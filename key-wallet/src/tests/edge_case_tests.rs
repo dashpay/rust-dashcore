@@ -19,11 +19,9 @@ fn test_account_index_overflow() {
         standard_account_type: StandardAccountType::BIP44Account,
     };
 
-    // This should succeed
-    account_type.derivation_path(Network::Testnet);
-
-    // Test overflow scenario (would need custom type to test properly)
-    // In practice, the index is limited by the AccountType enum definition
+    let path = account_type.derivation_path(Network::Testnet);
+    assert_eq!(path.to_string(), "m/44'/1'/2147483647'");
+    assert!(ChildIndex::new(MAX_HARDENED_INDEX + 1).is_err());
 }
 
 #[test]
