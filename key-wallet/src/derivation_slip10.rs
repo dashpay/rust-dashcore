@@ -387,10 +387,11 @@ impl ExtendedEd25519PubKey {
             data[9..13].try_into().map_err(|_| Error::WrongExtendedKeyLength(data.len()))?,
         );
 
+        // Ed25519 only uses hardened keys
         let child_number = if depth == 0 {
             ChildNumber::Hardened(ChildIndex::ZERO)
         } else {
-            ChildNumber::from(child_number_u32)
+            ChildNumber::from(child_number_u32 | (1 << 31))
         };
 
         let chain_code = ChainCode::from_bytes(
@@ -766,7 +767,7 @@ mod test {
         for &index in indexes {
             // Handle both hardened (0x80000000+) and non-hardened indices
             let child_number = if index & 0x80000000 != 0 {
-                // Already has hardening bit set, remove it for from_hardened_idx
+                // Already has hardening bit set, remove it for `ChildIndex::new`
                 ChildNumber::Hardened(ChildIndex::new(index & !0x80000000).unwrap())
             } else {
                 // Normal index, add hardening
@@ -834,6 +835,16 @@ mod test {
             master.derive_priv(&[ChildNumber::Hardened(ChildIndex::new_const(9)), child]),
             Err(Error::InvalidChildNumberFormat)
         ));
+    }
+
+    #[test]
+    fn test_pub_decode_reads_child_as_hardened() {
+        let child = ChildNumber::Hardened(ChildIndex::new_const(7));
+        let sk = ExtendedEd25519PrivKey::new_master(Network::Mainnet, &[7; 32]).unwrap();
+        let pk = ExtendedEd25519PubKey::from_priv(&sk.ckd_priv(child).unwrap()).unwrap();
+        let mut bytes = pk.encode();
+        bytes[9] &= 0x7f;
+        assert_eq!(ExtendedEd25519PubKey::decode(&bytes).unwrap().child_number, child);
     }
 
     #[test]
