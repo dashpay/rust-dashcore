@@ -17,7 +17,8 @@ pub struct WalletMetadata {
     pub birth_height: CoreBlockHeight,
     /// Last processed block height
     pub last_processed_height: CoreBlockHeight,
-    /// Sync checkpoint height
+    /// Sync checkpoint height. Lower it with `update_synced_height`, which also bumps the
+    /// account generation that in-flight filter scans are checked against.
     pub synced_height: CoreBlockHeight,
     /// Highest chainlock that has been applied to this wallet,
     /// establishing the finality boundary: every block at or below
