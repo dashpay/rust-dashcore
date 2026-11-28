@@ -1282,14 +1282,17 @@ mod tests {
     async fn test_eviction_of_clean_segment_writes_nothing() {
         let tmp_dir = TempDir::new().unwrap();
         let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
-        cache.get_segment_mut(&0).await.unwrap().insert(FilterHeader::dummy(0), 0);
-        cache.persist(tmp_dir.path()).await;
         cache.get_segment_mut(&1).await.unwrap().insert(FilterHeader::dummy(1), 0);
+        cache.persist(tmp_dir.path()).await;
+        cache.get_segment_mut(&0).await.unwrap().insert(FilterHeader::dummy(0), 0);
 
-        // A directory at the segment 1 path makes its write fail.
-        fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(1))).unwrap();
+        // A directory at the segment 0 path makes its write fail.
+        fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(0))).unwrap();
 
+        // Segment 1 is clean and the least recently used, so loading segment 2 evicts it.
         cache.get_segment_mut(&2).await.unwrap();
+        assert!(cache.segments.contains_key(&0));
+        assert!(!cache.segments.contains_key(&1));
     }
 
     #[test]
