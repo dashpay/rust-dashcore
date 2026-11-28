@@ -208,7 +208,9 @@ impl<I: Persistable> SegmentCache<I> {
                 self.segments.iter().min_by_key(|(_, s)| s.last_accessed).map(|(k, _)| *k);
 
             if let Some(key) = key_to_evict {
-                Self::persist_in_order(&mut self.segments, &self.segments_dir).await?;
+                if self.segments.get(&key).is_some_and(|s| s.state == SegmentState::Dirty) {
+                    Self::persist_in_order(&mut self.segments, &self.segments_dir, key).await?;
+                }
                 self.segments.remove(&key);
             }
         }
@@ -487,19 +489,20 @@ impl<I: Persistable> SegmentCache<I> {
     pub async fn persist(&mut self, segments_dir: impl Into<PathBuf>) {
         let segments_dir = segments_dir.into();
 
-        if let Err(e) = Self::persist_in_order(&mut self.segments, &segments_dir).await {
+        if let Err(e) = Self::persist_in_order(&mut self.segments, &segments_dir, u32::MAX).await {
             tracing::error!("Failed to persist segments in {segments_dir:?}: {e}");
         }
     }
 
-    /// Persists the segments by ascending id and stops at the first failure.
+    /// Persists the segments up to `max_id` by ascending id and stops at the first failure.
     ///
     /// A crash or failed write then never leaves a segment on disk above an unwritten one.
     async fn persist_in_order(
         segments: &mut HashMap<u32, Segment<I>>,
         segments_dir: &Path,
+        max_id: u32,
     ) -> StorageResult<()> {
-        let mut segments: Vec<_> = segments.iter_mut().collect();
+        let mut segments: Vec<_> = segments.iter_mut().filter(|(id, _)| **id <= max_id).collect();
         segments.sort_unstable_by_key(|(id, _)| **id);
 
         for (_, segment) in segments {
@@ -1258,6 +1261,35 @@ mod tests {
         cache.persist(tmp_dir.path()).await;
 
         assert!(!tmp_dir.path().join(FilterHeader::segment_file_name(1)).exists());
+    }
+
+    #[tokio::test]
+    async fn test_eviction_persists_lower_dirty_segments_first() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        for (id, offset) in [(0, 0), (1, 0), (0, 1)] {
+            cache.get_segment_mut(&id).await.unwrap().insert(FilterHeader::dummy(id), offset);
+        }
+
+        // Segment 1 is the least recently used, so loading segment 2 evicts it.
+        cache.get_segment_mut(&2).await.unwrap();
+
+        assert!(tmp_dir.path().join(FilterHeader::segment_file_name(1)).exists());
+        assert!(tmp_dir.path().join(FilterHeader::segment_file_name(0)).exists());
+    }
+
+    #[tokio::test]
+    async fn test_eviction_of_clean_segment_writes_nothing() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        cache.get_segment_mut(&0).await.unwrap().insert(FilterHeader::dummy(0), 0);
+        cache.persist(tmp_dir.path()).await;
+        cache.get_segment_mut(&1).await.unwrap().insert(FilterHeader::dummy(1), 0);
+
+        // A directory at the segment 1 path makes its write fail.
+        fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(1))).unwrap();
+
+        cache.get_segment_mut(&2).await.unwrap();
     }
 
     #[test]
