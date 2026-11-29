@@ -81,9 +81,15 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             .await
             .ok_or_else(|| SyncError::MissingDependency("No tip in storage".to_string()))?;
 
-        // Restore persisted target height, fall back to tip height
-        let target_height =
-            metadata_storage.read().await.load_last_target_height().await?.unwrap_or(tip.height());
+        // Restore persisted target height, fall back to tip height. Peers rebuild the target, so
+        // a failed read must not block startup.
+        let target_height = match metadata_storage.read().await.load_last_target_height().await {
+            Ok(target_height) => target_height.unwrap_or(tip.height()),
+            Err(e) => {
+                tracing::warn!("Failed to load the last target height, using the tip: {e}");
+                tip.height()
+            }
+        };
 
         let mut initial_progress = BlockHeadersProgress::default();
         initial_progress.set_state(SyncState::WaitingForConnections);
@@ -895,6 +901,24 @@ mod tests {
         assert_eq!(manager.identifier(), ManagerIdentifier::BlockHeader);
         assert_eq!(manager.state(), SyncState::WaitingForConnections);
         assert_eq!(manager.wanted_message_types(), [MessageType::Headers, MessageType::Inv]);
+    }
+
+    #[tokio::test]
+    async fn test_new_falls_back_to_tip_on_corrupt_target_height() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = HashedBlockHeader::from(Header::dummy(0));
+        storage.store_headers(&[genesis]).await.unwrap();
+        storage.store_metadata("last_target_height", b"not json").await.unwrap();
+
+        let manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            storage.metadata(),
+            create_test_checkpoint_manager(),
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        assert_eq!(manager.progress.target_height(), 0);
     }
 
     #[tokio::test]
