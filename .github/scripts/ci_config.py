@@ -40,24 +40,57 @@ def github_output(name: str, value: str):
             f.write(f"{name}={value}\n")
 
 
-def tested_crates(groups_file: Path):
+def workspace_packages():
     metadata = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1"],
         capture_output=True,
         text=True,
         check=True,
     )
-    crates = {pkg["name"] for pkg in json.loads(metadata.stdout)["packages"]}
+    return json.loads(metadata.stdout)["packages"]
+
+
+def tested_crates(groups_file: Path):
+    crates = {pkg["name"] for pkg in workspace_packages()}
     excluded = set(load_yaml(groups_file).get("excluded") or [])
     return sorted(crates - excluded)
 
 
+def crate_dirs():
+    """Map each workspace crate to its directory and those of every crate it depends on."""
+    packages = workspace_packages()
+    dir_of = {pkg["name"]: Path(pkg["manifest_path"]).parent.relative_to(ROOT) for pkg in packages}
+    path_deps = {
+        pkg["name"]: {dep["name"] for dep in pkg["dependencies"] if dep.get("path")}
+        for pkg in packages
+    }
+    closure = {}
+    for name in dir_of:
+        seen, stack = set(), [name]
+        while stack:
+            crate = stack.pop()
+            if crate in seen or crate not in dir_of:
+                continue
+            seen.add(crate)
+            stack.extend(path_deps[crate])
+        closure[name] = {dir_of[crate].as_posix() for crate in seen}
+    return closure
+
+
+def flatten(globs):
+    if isinstance(globs, str):
+        return [globs]
+    return [glob for item in globs for glob in flatten(item)]
+
+
 def verify_groups(args):
-    """Verify every tested crate has a path filter in rust.yml, and no filter is unknown."""
+    """Verify every tested crate has a path filter covering it and its dependencies."""
     expected = tested_crates(args.groups_file)
     steps = load_yaml(WORKFLOW_FILE)["jobs"]["changes"]["steps"]
-    filters = next(step["with"]["filters"] for step in steps if step.get("id") == "crates")
-    actual = sorted(yaml.safe_load(filters))
+    filters = yaml.safe_load(
+        next(step["with"]["filters"] for step in steps if step.get("id") == "crates")
+    )
+    actual = sorted(filters)
 
     if actual != expected:
         github_error(
@@ -66,7 +99,18 @@ def verify_groups(args):
         )
         return 1
 
-    print(f"Every tested crate has a path filter: {expected}")
+    dirs = crate_dirs()
+    failed = False
+    for crate in expected:
+        globs = flatten(filters[crate])
+        missing = sorted(d for d in dirs[crate] if not any(g.startswith(f"{d}/") for g in globs))
+        if missing:
+            github_error(f"The {crate} filter in {WORKFLOW_FILE} misses {missing}.")
+            failed = True
+    if failed:
+        return 1
+
+    print(f"Every tested crate has a path filter covering it and its dependencies: {expected}")
     return 0
 
 
