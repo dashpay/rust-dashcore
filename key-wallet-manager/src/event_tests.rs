@@ -123,11 +123,30 @@ async fn test_mempool_tx_with_instant_lock_emits_detected_event_with_locked_bala
     let (mut manager, wallet_id, addr) = setup_manager_with_wallet();
     let mut rx = manager.subscribe_events();
     let tx = create_tx_paying_to(&addr, 0xbb);
+    let lock = dummy_instant_lock(tx.txid());
 
-    manager.process_mempool_transaction(&tx, Some(dummy_instant_lock(tx.txid()))).await;
+    manager.process_mempool_transaction(&tx, Some(lock.clone())).await;
 
     let events = drain_events(&mut rx);
-    assert_eq!(events.len(), 1, "one event expected for first-seen IS-locked tx, got {:?}", events);
+    assert_eq!(
+        events.len(),
+        2,
+        "detection and lock expected for first-seen IS-locked tx, got {:?}",
+        events
+    );
+    match &events[1] {
+        WalletEvent::TransactionInstantLocked {
+            wallet_id: wid,
+            txid,
+            instant_lock,
+            ..
+        } => {
+            assert_eq!(*wid, wallet_id);
+            assert_eq!(*txid, tx.txid());
+            assert_eq!(*instant_lock, lock);
+        }
+        other => panic!("expected TransactionInstantLocked after the detection, got {:?}", other),
+    }
     match &events[0] {
         WalletEvent::TransactionDetected {
             wallet_id: wid,
@@ -155,6 +174,9 @@ async fn test_mempool_tx_with_instant_lock_emits_detected_event_with_locked_bala
         }
         other => panic!("expected TransactionDetected with IS context, got {:?}", other),
     }
+
+    manager.process_mempool_instant_send_lock(&tx, lock).await;
+    assert_no_events(&mut rx);
 }
 
 #[tokio::test]
@@ -194,8 +216,10 @@ async fn test_irrelevant_mempool_tx_emits_no_events() {
 // InstantSend path
 // ---------------------------------------------------------------------------
 
+#[test_case(false ; "lock alone")]
+#[test_case(true ; "lock with its transaction")]
 #[tokio::test]
-async fn test_instant_send_lock_on_known_mempool_tx_emits_instant_locked_event() {
+async fn test_instant_send_lock_on_known_mempool_tx_emits_instant_locked_event(with_tx: bool) {
     let (mut manager, wallet_id, addr) = setup_manager_with_wallet();
     let tx = create_tx_paying_to(&addr, 0xe1);
 
@@ -212,7 +236,11 @@ async fn test_instant_send_lock_on_known_mempool_tx_emits_instant_locked_event()
         signature: BLSSignature::from([0xcd; 96]),
         ..InstantLock::default()
     };
-    manager.process_instant_send_lock(lock.clone());
+    if with_tx {
+        manager.process_mempool_instant_send_lock(&tx, lock.clone()).await;
+    } else {
+        manager.process_instant_send_lock(lock.clone());
+    }
 
     let events = drain_events(&mut rx);
     assert_eq!(events.len(), 1, "exactly one event expected, got {:?}", events);
@@ -993,10 +1021,26 @@ async fn test_block_winner_emits_swept_event_naming_the_released_outpoints() {
     let mut rx = manager.subscribe_events();
 
     let winner = spend(vec![coin_a], 400_000);
-    let winner_block = make_block(vec![winner.clone()], 0x5b, 1100);
-    manager
-        .process_block_for_wallets(&winner_block, winner_block.block_hash(), 101, &wallets)
-        .await;
+    let unrelated = Transaction {
+        version: 2,
+        lock_time: 0,
+        input: vec![TxIn {
+            previous_output: OutPoint {
+                txid: Txid::from_byte_array([0x5c; 32]),
+                vout: 0,
+            },
+            script_sig: ScriptBuf::new(),
+            sequence: u32::MAX,
+            witness: Witness::default(),
+        }],
+        output: vec![TxOut {
+            value: 1_000,
+            script_pubkey: ScriptBuf::new(),
+        }],
+        special_transaction_payload: None,
+    };
+    let mined_block = make_block(vec![unrelated, winner.clone()], 0x5b, 1100);
+    manager.process_block_for_wallets(&mined_block, mined_block.block_hash(), 101, &wallets).await;
 
     let events = drain_events(&mut rx);
     let swept = events
@@ -1006,10 +1050,10 @@ async fn test_block_winner_emits_swept_event_naming_the_released_outpoints() {
                 wallet_id: wid,
                 txids,
                 superseded_by,
-                winner_mined_height,
+                winner_block,
                 released_outpoints,
                 ..
-            } => Some((wid, txids, superseded_by, winner_mined_height, released_outpoints)),
+            } => Some((wid, txids, superseded_by, winner_block, released_outpoints)),
             _ => None,
         })
         .unwrap_or_else(|| panic!("a sweep must be emitted, got {:?}", events));
@@ -1017,18 +1061,19 @@ async fn test_block_winner_emits_swept_event_naming_the_released_outpoints() {
     assert_eq!(swept.0, &wallet_id);
     assert_eq!(swept.1, &vec![loser.txid()], "the beaten transaction is named");
     assert_eq!(swept.2, &winner.txid(), "attributed to the transaction that beat it");
+    let block = swept.3.expect("a block-context sweep must carry the winner's block");
+    assert_eq!(block.height(), 101, "the height of the block that triggered the sweep");
     assert_eq!(
-        swept.3,
-        &Some(101),
-        "a block-context sweep must carry the winner's mined height — the height of \
-         the block whose processing triggered the sweep, not None and not any other \
-         height the manager has seen"
+        block.block_hash(),
+        mined_block.block_hash(),
+        "the height alone cannot tell the branch that mined the winner from one that replaced it"
     );
+    assert_eq!(block.position(), Some(1), "the winner's index in that block");
     assert_eq!(swept.4, &vec![coin_b], "only the coin the winner did not take is released");
 }
 
 /// The mempool emission site's counterpart to the block test above, pinning
-/// the other half of `winner_mined_height`'s contract: a sweep triggered by
+/// the other half of `winner_block`'s contract: a sweep triggered by
 /// an InstantSend-locked winner that has not been mined carries `None`. This
 /// is the distinction the field exists to make — a consumer retiring durable
 /// records of the swept spends can anchor a block-context sweep to the
@@ -1116,10 +1161,10 @@ async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height() {
                 wallet_id: wid,
                 txids,
                 superseded_by,
-                winner_mined_height,
+                winner_block,
                 released_outpoints,
                 ..
-            } => Some((wid, txids, superseded_by, winner_mined_height, released_outpoints)),
+            } => Some((wid, txids, superseded_by, winner_block, released_outpoints)),
             _ => None,
         })
         .unwrap_or_else(|| panic!("a sweep must be emitted, got {:?}", events));

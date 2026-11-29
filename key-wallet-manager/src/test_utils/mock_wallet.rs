@@ -417,8 +417,8 @@ pub struct MockWalletState {
     pub addresses: Vec<Address>,
     pub synced_height: CoreBlockHeight,
     pub last_processed_height: CoreBlockHeight,
-    /// Mirrors `ManagedWalletInfo::account_generation`: bumped by tests to
-    /// simulate an account being added to this wallet mid-flight.
+    /// Mirrors `ManagedWalletInfo::account_generation`: bumped by `truncate_above`
+    /// when it lowers `synced_height`, and by tests to simulate an account add.
     pub account_generation: u64,
 }
 
@@ -614,7 +614,10 @@ impl WalletInterface for MultiMockWallet {
 
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError> {
         for state in self.wallets.values_mut() {
-            state.synced_height = state.synced_height.min(height);
+            if height < state.synced_height {
+                state.synced_height = height;
+                state.account_generation += 1;
+            }
         }
         Ok(())
     }
