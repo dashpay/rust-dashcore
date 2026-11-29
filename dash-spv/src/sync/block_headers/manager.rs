@@ -904,9 +904,10 @@ mod tests {
         }
     }
 
-    /// A peer's handshake height can lag the stored tip.
+    /// The target rises with the best peer height, also once sync runs, but never drops below
+    /// the stored tip, since a peer's handshake height can lag it.
     #[tokio::test]
-    async fn test_target_height_never_below_tip() {
+    async fn test_target_height_follows_peers_above_tip() {
         let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
         let stored = Header::dummy_batch(0..10);
         storage
@@ -930,6 +931,20 @@ mod tests {
         }]);
         manager.handle_network_event(&lagging, &network).await.unwrap();
         assert_eq!(manager.progress.target_height(), 9);
+        assert_eq!(manager.state(), SyncState::Syncing);
+
+        let ahead = NetworkEvent::PeersUpdated(vec![
+            PeerInfo {
+                addr: test_socket_address(1),
+                start_height: 3,
+            },
+            PeerInfo {
+                addr: test_socket_address(2),
+                start_height: 50,
+            },
+        ]);
+        manager.handle_network_event(&ahead, &network).await.unwrap();
+        assert_eq!(manager.progress.target_height(), 50);
     }
 
     #[tokio::test]

@@ -246,10 +246,10 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
                 self.announced_peers.remove(&peer.addr);
             }
             NetworkEvent::PeersUpdated(peers) => {
+                self.progress.update_target_height(best_start_height(peers));
                 if peers.is_empty() {
                     self.stop_sync();
                 } else if self.state() == SyncState::WaitingForConnections {
-                    self.progress.update_target_height(best_start_height(peers));
                     return self.start_sync(network).await;
                 }
             }

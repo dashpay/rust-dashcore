@@ -90,9 +90,9 @@ pub(super) async fn default_handle_network_event<M: SyncManager + ?Sized>(
             manager.stop_sync();
             return Ok(vec![]);
         }
+        manager.update_target_height(best_start_height(peers));
         if manager.state() == SyncState::WaitingForConnections {
             tracing::info!("{} - peers available, starting sync", manager.identifier());
-            manager.update_target_height(best_start_height(peers));
             return manager.start_sync(network).await;
         }
     }
