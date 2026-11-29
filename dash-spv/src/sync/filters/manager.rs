@@ -1372,12 +1372,6 @@ mod tests {
         PersistentFilterStorage,
         MockWallet,
     >;
-    type MultiTestFiltersManager = FiltersManager<
-        PersistentBlockHeaderStorage,
-        PersistentFilterHeaderStorage,
-        PersistentFilterStorage,
-        MultiMockWallet,
-    >;
     type TestSyncManager = dyn SyncManager;
 
     async fn create_test_manager() -> TestFiltersManager {
@@ -1393,27 +1387,13 @@ mod tests {
         .await
     }
 
-    async fn create_multi_test_manager(
-        wallet: Arc<RwLock<MultiMockWallet>>,
-    ) -> MultiTestFiltersManager {
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        FiltersManager::new(
-            wallet,
-            storage.block_headers(),
-            storage.filter_headers(),
-            storage.filters(),
-            0,
-        )
-        .await
-    }
-
-    async fn create_wallet_manager_test_manager(
-        wallet: Arc<RwLock<WalletManager<ManagedWalletInfo>>>,
+    async fn create_multi_test_manager<W: WalletInterface>(
+        wallet: Arc<RwLock<W>>,
     ) -> FiltersManager<
         PersistentBlockHeaderStorage,
         PersistentFilterHeaderStorage,
         PersistentFilterStorage,
-        WalletManager<ManagedWalletInfo>,
+        W,
     > {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         FiltersManager::new(
@@ -4364,7 +4344,7 @@ mod tests {
         wm.update_wallet_synced_height(&wallet_a, 10);
         let watched = coinjoin_external_addresses(&wm, &wallet_a, 1).remove(0);
         let wallet = Arc::new(RwLock::new(wm));
-        let mut manager = create_wallet_manager_test_manager(Arc::clone(&wallet)).await;
+        let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
         let block_40 = Block::dummy(40, vec![Transaction::dummy(&watched, 0..1, &[100_000])]);
         anchor_headers_at(&manager.header_storage, 0, 101).await;
         {
@@ -4423,7 +4403,7 @@ mod tests {
             .unwrap();
         wm.get_wallet_info_mut(&wallet_id).unwrap().update_synced_height(0);
         let wallet = Arc::new(RwLock::new(wm));
-        let mut manager = create_wallet_manager_test_manager(Arc::clone(&wallet)).await;
+        let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
         seed_anchored_storage(&manager, 1, 109).await;
 
         let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
