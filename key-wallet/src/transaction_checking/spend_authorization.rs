@@ -3,9 +3,10 @@ use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaSignature};
 use dashcore::ecdsa::Signature;
 use dashcore::hashes::hash160;
 use dashcore::script::{Instruction, PushBytes};
-use dashcore::sighash::{EcdsaSighashType, SighashCache};
+use dashcore::sighash::{EcdsaSighashType, Error as SighashError, SighashCache};
 use dashcore::{Transaction, TxOut};
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::slice;
 
 /// A pending spend whose authorization cannot be decided by the wallet signer contract.
@@ -19,6 +20,8 @@ pub enum SpendAuthorizationError {
     UnsupportedScriptSig,
     /// The signature does not commit to the complete transaction.
     UnsupportedSighash(u8),
+    /// The transaction's signature hash could not be computed.
+    Sighash(SighashError),
 }
 
 impl core::fmt::Display for SpendAuthorizationError {
@@ -36,15 +39,25 @@ impl core::fmt::Display for SpendAuthorizationError {
             Self::UnsupportedSighash(mode) => {
                 write!(f, "pending spend uses unsupported signature hash type {:#x}", mode)
             }
+            Self::Sighash(error) => {
+                write!(f, "cannot compute pending spend signature hash: {error}")
+            }
         }
     }
 }
 
-impl std::error::Error for SpendAuthorizationError {}
+impl Error for SpendAuthorizationError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Sighash(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// Whether input `input_index` carries the owner's P2PKH `SIGHASH_ALL` signature for `prevout`.
 /// The caller takes `prevout` from the funding transaction of that input's outpoint.
-/// An unsupported form or a missing input returns an error, so a pending hold is not released.
+/// An unsupported form, missing input or failed signature hash returns an error, preserving the hold.
 /// A signature or key built at run time, for example by `OP_CAT`, returns `false`.
 pub fn verify_input_authorization(
     transaction: &Transaction,
@@ -95,18 +108,22 @@ pub fn verify_input_authorization(
     };
     // Signatures with the same hash type share a digest, which bounds the hashing per script.
     let mut digests = BTreeMap::new();
-    let Some(mode) = signatures.iter().find_map(|signature| {
+    let mode = signatures.iter().find_map(|signature| {
         let (&mode, _) = signature.split_last()?;
         let signature = EcdsaSignature::from(Signature::from_slice(signature).ok()?.signature);
         let digest = digests.entry(mode).or_insert_with(|| {
             SighashCache::new(transaction)
                 .legacy_signature_hash(input_index, &prevout.script_pubkey, u32::from(mode))
-                .ok()
                 .map(|hash| hash.to_byte_array())
         });
-        public_key.verify(&(*digest)?, signature).ok()?;
-        Some(mode)
-    }) else {
+        let digest = match digest {
+            Ok(digest) => digest,
+            Err(error) => return Some(Err(SpendAuthorizationError::Sighash(error.clone()))),
+        };
+        public_key.verify(digest, signature).ok()?;
+        Some(Ok(mode))
+    });
+    let Some(mode) = mode.transpose()? else {
         return Ok(false);
     };
     // Other modes can authorize only part of a transaction; SINGLE can even
@@ -128,10 +145,14 @@ mod tests {
     use crate::managed_account::managed_account_trait::ManagedAccountTrait;
     use crate::test_utils::TestWalletContext;
     use crate::wallet::managed_wallet_info::transaction_builder::TransactionSigner;
+    use dashcore::bls_sig_utils::BLSPublicKey;
     use dashcore::crypto::ecdsa::EcdsaSecretKey;
+    use dashcore::io::ErrorKind;
     use dashcore::opcodes::all::{OP_NOP, OP_SWAP};
     use dashcore::script::{Builder, PushBytesBuf};
-    use dashcore::{Address, Network, PrivateKey, ScriptBuf, TxIn};
+    use dashcore::transaction::special_transaction::provider_update_registrar::ProviderUpdateRegistrarPayload;
+    use dashcore::transaction::special_transaction::TransactionPayload;
+    use dashcore::{Address, Network, PrivateKey, ScriptBuf, TxIn, Txid};
     use test_case::test_case;
 
     fn key(byte: u8) -> PrivateKey {
@@ -161,6 +182,35 @@ mod tests {
         };
         sign_input(&mut tx, 0, &prevout, &owner, 1);
         (tx, prevout)
+    }
+
+    #[test]
+    fn should_return_sighash_computation_error() {
+        let (mut tx, prevout) = owner_signed_spend();
+        tx.version = 3;
+        tx.special_transaction_payload =
+            Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(
+                ProviderUpdateRegistrarPayload {
+                    version: 3,
+                    pro_tx_hash: Txid::from_byte_array([1; 32]),
+                    provider_mode: 0,
+                    operator_public_key: BLSPublicKey::from([0; 48]),
+                    voting_key_hash: [2; 20].into(),
+                    script_payout: ScriptBuf::new(),
+                    inputs_hash: [3; 32].into(),
+                    payload_sig: vec![],
+                    payouts: None,
+                },
+            ));
+        let error = verify_input_authorization(&tx, 0, &prevout).unwrap_err();
+        assert_eq!(
+            error,
+            SpendAuthorizationError::Sighash(SighashError::Io(ErrorKind::InvalidInput))
+        );
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<SighashError>(),
+            Some(&SighashError::Io(ErrorKind::InvalidInput))
+        );
     }
 
     #[test_case(|_, _| {}, Ok(true); "owner signature")]
@@ -229,6 +279,30 @@ mod tests {
         sign_input(tx, 0, prevout, &key(7), 0x83);
         tx.lock_time += 1;
     }, Err(SpendAuthorizationError::UnsupportedSighash(0x83)); "SINGLE ANYONECANPAY without matching output")]
+    #[test_case(|tx, prevout| sign_input(tx, 0, prevout, &key(7), 0),
+        Err(SpendAuthorizationError::UnsupportedSighash(0)); "signed mode 0")]
+    #[test_case(|tx, prevout| sign_input(tx, 0, prevout, &key(7), 2),
+        Err(SpendAuthorizationError::UnsupportedSighash(2)); "signed NONE")]
+    #[test_case(|tx, prevout| sign_input(tx, 0, prevout, &key(7), 3),
+        Err(SpendAuthorizationError::UnsupportedSighash(3)); "signed SINGLE")]
+    #[test_case(|tx, prevout| sign_input(tx, 0, prevout, &key(7), 4),
+        Err(SpendAuthorizationError::UnsupportedSighash(4)); "signed mode 4")]
+    #[test_case(|tx, prevout| sign_input(tx, 0, prevout, &key(7), 0x81),
+        Err(SpendAuthorizationError::UnsupportedSighash(0x81)); "signed ALL ANYONECANPAY")]
+    #[test_case(|tx, prevout| sign_input(tx, 0, prevout, &key(7), 0x82),
+        Err(SpendAuthorizationError::UnsupportedSighash(0x82)); "signed NONE ANYONECANPAY")]
+    #[test_case(|tx, prevout| sign_input(tx, 0, prevout, &key(7), 0x83),
+        Err(SpendAuthorizationError::UnsupportedSighash(0x83)); "signed SINGLE ANYONECANPAY")]
+    #[test_case(|tx, prevout| sign_input(tx, 0, prevout, &key(7), 0xff),
+        Err(SpendAuthorizationError::UnsupportedSighash(0xff)); "signed mode 0xff")]
+    #[test_case(|tx, _| change_sighash_flag(tx, 0), Ok(false); "changed flag 0")]
+    #[test_case(|tx, _| change_sighash_flag(tx, 2), Ok(false); "changed flag NONE")]
+    #[test_case(|tx, _| change_sighash_flag(tx, 3), Ok(false); "changed flag SINGLE")]
+    #[test_case(|tx, _| change_sighash_flag(tx, 4), Ok(false); "changed flag 4")]
+    #[test_case(|tx, _| change_sighash_flag(tx, 0x81), Ok(false); "changed flag ALL ANYONECANPAY")]
+    #[test_case(|tx, _| change_sighash_flag(tx, 0x82), Ok(false); "changed flag NONE ANYONECANPAY")]
+    #[test_case(|tx, _| change_sighash_flag(tx, 0x83), Ok(false); "changed flag SINGLE ANYONECANPAY")]
+    #[test_case(|tx, _| change_sighash_flag(tx, 0xff), Ok(false); "changed flag 0xff")]
     fn input_authorization(
         mutate: fn(&mut Transaction, &mut TxOut),
         expected: Result<bool, SpendAuthorizationError>,
@@ -238,28 +312,9 @@ mod tests {
         assert_eq!(verify_input_authorization(&tx, 0, &prevout), expected);
     }
 
-    #[test_case(0)]
-    #[test_case(2)]
-    #[test_case(3)]
-    #[test_case(4)]
-    #[test_case(0x81)]
-    #[test_case(0x82)]
-    #[test_case(0x83)]
-    #[test_case(0xff)]
-    fn should_keep_every_non_all_sighash_mode_unsupported(mode: u8) {
-        let (signed, prevout) = owner_signed_spend();
-        let mut resigned = signed.clone();
-        sign_input(&mut resigned, 0, &prevout, &key(7), mode);
-        assert_eq!(
-            verify_input_authorization(&resigned, 0, &prevout),
-            Err(SpendAuthorizationError::UnsupportedSighash(mode))
-        );
-
-        // Changing only the flag invalidates the owner's signature instead.
-        let mut flagged = signed;
-        let bytes = flagged.input[0].script_sig.as_mut_bytes();
+    fn change_sighash_flag(tx: &mut Transaction, mode: u8) {
+        let bytes = tx.input[0].script_sig.as_mut_bytes();
         bytes[usize::from(bytes[0])] = mode;
-        assert_eq!(verify_input_authorization(&flagged, 0, &prevout), Ok(false));
     }
 
     #[test]
