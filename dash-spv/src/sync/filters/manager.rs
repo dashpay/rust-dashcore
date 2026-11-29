@@ -677,9 +677,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     async fn try_commit_batches(&mut self) -> SyncResult<Vec<SyncEvent>> {
         let mut events = Vec::new();
 
-        // Lowest height any scan can ever reach. Read once, before the wallet
-        // write lock below, so header storage is never locked underneath it.
-        let scan_floor = self.header_storage.read().await.get_start_height().await.unwrap_or(0);
+        // Read before the wallet write lock below, so header storage is never locked under it.
+        let header_start = self.header_storage.read().await.get_start_height().await.unwrap_or(0);
 
         while let Some((&batch_start, batch)) = self.active_batches.first_key_value() {
             // Check if batch was scanned - can't commit until scanned
@@ -713,6 +712,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 let scanned_wallets = batch.scanned_wallets().clone();
                 if !scanned_wallets.is_empty() {
                     let mut wallet = self.wallet.write().await;
+                    // The floor every scan starts at, as in `start_download` and `tick`.
+                    // Read under the same guard that advances the checkpoints.
+                    let scan_floor = wallet.earliest_required_height().await.max(header_start);
                     for (wallet_id, generation_at_scan) in &scanned_wallets {
                         // Generation guard: an account added after this batch
                         // was scanned means the scan never tested the new
@@ -732,17 +734,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                         // the batch's start; a gap below the batch must be
                         // rescanned, not silently certified.
                         //
-                        // Heights below `scan_floor` are the one exception: no
-                        // batch can ever reach them, because the chain is
-                        // anchored at a checkpoint and no headers exist below
-                        // it. Treating that range as a gap leaves a wallet
-                        // whose `synced_height` sits under the anchor
-                        // permanently uncertifiable, which also starves the
-                        // account-add rescan that clears
-                        // dashpay/rust-dashcore#649. `scan_floor` itself is
-                        // scanned, so only heights strictly below it count as
-                        // out of scope. The guard is otherwise unchanged, so a
-                        // genuine gap above the floor still blocks the advance.
+                        // Heights below `scan_floor` count as covered: no scan
+                        // starts below it, so a wallet rewound under it could
+                        // otherwise never be certified again.
                         let effective_synced = wallet
                             .wallet_synced_height(wallet_id)
                             .max(scan_floor.saturating_sub(1));
@@ -4393,6 +4387,33 @@ mod tests {
 
         manager.tick(&network).await.unwrap();
         assert!(manager.active_batches.contains_key(&0), "the tick rescans wallet A");
+    }
+
+    /// A wallet rewound below its birth height, as a full rescan does, is certified again
+    /// by the scan that starts at its birth height, and the sync completes.
+    #[tokio::test]
+    async fn rescan_below_birth_completes_when_headers_start_under_the_birth_height() {
+        let mut wm = WalletManager::<ManagedWalletInfo>::new(Network::Regtest);
+        let wallet_id = wm
+            .create_wallet_from_mnemonic(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                100,
+                WalletAccountCreationOptions::Default,
+            )
+            .unwrap();
+        wm.get_wallet_info_mut(&wallet_id).unwrap().update_synced_height(0);
+        let wallet = Arc::new(RwLock::new(wm));
+        let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
+        seed_anchored_storage(&manager, 1, 109).await;
+
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let mut events = manager.handle_new_filter_headers(110, &network).await.unwrap();
+        for _ in 0..3 {
+            events.extend(manager.tick(&network).await.unwrap());
+        }
+
+        assert_eq!(wallet.read().await.wallet_synced_height(&wallet_id), 110);
+        assert!(events.iter().any(|e| matches!(e, SyncEvent::FiltersSyncComplete { .. })));
     }
 
     /// `committed_height = 0` on a fresh manager must not falsely trip the
