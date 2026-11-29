@@ -58,6 +58,8 @@ impl Error for SpendAuthorizationError {
 /// Whether input `input_index` carries the owner's P2PKH `SIGHASH_ALL` signature for `prevout`.
 /// The caller takes `prevout` from the funding transaction of that input's outpoint.
 /// An unsupported form, missing input or failed signature hash returns an error, preserving the hold.
+/// That includes an owner's CoinJoin input, which Dash Core signs `SIGHASH_ALL | SIGHASH_ANYONECANPAY`
+/// (`UnsupportedSighash(0x81)`), so such a hold needs another release path.
 /// A signature or key built at run time, for example by `OP_CAT`, returns `false`.
 pub fn verify_input_authorization(
     transaction: &Transaction,
