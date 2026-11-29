@@ -3,7 +3,8 @@ use crate::network::{InboundMessage, MessageType, NetworkEvent, NetworkManager, 
 use crate::storage::{BlockHeaderStorage, MetadataStorage};
 use crate::sync::sync_manager::{best_start_height, ensure_not_started};
 use crate::sync::{
-    BlockHeadersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
+    BlockHeadersManager, ManagerIdentifier, ProgressPercentage, SyncEvent, SyncManager,
+    SyncManagerProgress, SyncState,
 };
 use async_trait::async_trait;
 use dashcore::network::message::NetworkMessage;
@@ -54,11 +55,15 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
 
         if !self.pipeline.is_initialized() {
             let tip = self.tip().await?;
-            self.pipeline.init(tip.height(), *tip.hash());
+            let target_height = self.progress.target_height();
+
+            // Initialize the pipeline with checkpoint-based segments
+            self.pipeline.init(tip.height(), *tip.hash(), target_height);
 
             tracing::info!(
-                "Starting parallel header sync from {} ({} segments)",
+                "Starting parallel header sync from {} to {} ({} segments)",
                 tip.height(),
+                target_height,
                 self.pipeline.segment_count()
             );
         } else {

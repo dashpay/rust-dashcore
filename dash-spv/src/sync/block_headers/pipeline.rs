@@ -59,13 +59,14 @@ impl HeadersPipeline {
         }
     }
 
-    /// Initialize the pipeline for downloading from current_height to the chain tip.
-    pub fn init(&mut self, current_height: u32, current_hash: BlockHash) {
+    /// Initialize the pipeline for downloading from current_height to target_height.
+    pub fn init(&mut self, current_height: u32, current_hash: BlockHash, target_height: u32) {
         self.segments.clear();
         self.next_to_store = 0;
         self.initialized = true;
         self.below.clear();
 
+        // Find checkpoints between current_height and target_height
         let mut boundaries: Vec<(u32, BlockHash)> = Vec::new();
 
         // Start from current position
@@ -74,7 +75,7 @@ impl HeadersPipeline {
         // Add checkpoints that are above current_height
         for checkpoint in self.checkpoint_manager.checkpoints() {
             let height = checkpoint.height();
-            if height > current_height {
+            if height > current_height && height <= target_height {
                 boundaries.push((height, *checkpoint.hash()));
             }
         }
@@ -108,9 +109,10 @@ impl HeadersPipeline {
         }
 
         tracing::info!(
-            "HeadersPipeline initialized with {} segments from height {}",
+            "HeadersPipeline initialized with {} segments for heights {} to {}",
             self.segments.len(),
-            current_height
+            current_height,
+            target_height
         );
     }
 
@@ -458,11 +460,17 @@ mod tests {
         let cm = create_test_checkpoint_manager(true);
         let mut pipeline = HeadersPipeline::new(cm);
 
-        pipeline.init(0, testnet_genesis_hash());
+        pipeline.init(0, testnet_genesis_hash(), 1_200_000);
 
         assert!(pipeline.is_initialized());
         // Should have segments: 0->500k, 500k->800k, 800k->1.1M, 1.1M->tip
         assert!(pipeline.segment_count() >= 3);
+
+        // Checkpoints above the target get no segment, so the tip segment starts below them.
+        pipeline.init(0, testnet_genesis_hash(), 600_000);
+        let up_to_target =
+            cm.checkpoints().filter(|cp| (1..=600_000).contains(&cp.height())).count();
+        assert_eq!(pipeline.segment_count(), up_to_target + 1);
     }
 
     #[test]
@@ -472,7 +480,7 @@ mod tests {
 
         // Start from checkpoint 500k
         let cp_500k = cm.last_checkpoint_before_height(500_000).unwrap();
-        pipeline.init(500_000, *cp_500k.hash());
+        pipeline.init(500_000, *cp_500k.hash(), 1_200_000);
 
         // Should have fewer segments since we're starting from 500k
         assert!(pipeline.is_initialized());
@@ -485,7 +493,7 @@ mod tests {
         let cm = create_test_checkpoint_manager(true);
         let mut pipeline = HeadersPipeline::new(cm);
 
-        pipeline.init(0, testnet_genesis_hash());
+        pipeline.init(0, testnet_genesis_hash(), 1_200_000);
 
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
@@ -518,7 +526,7 @@ mod tests {
         let cm = create_test_checkpoint_manager(true);
         let mut pipeline = HeadersPipeline::new(cm);
 
-        pipeline.init(0, testnet_genesis_hash());
+        pipeline.init(0, testnet_genesis_hash(), 1_200_000);
 
         assert!(!pipeline.is_complete());
     }
@@ -528,7 +536,7 @@ mod tests {
         let cm = create_test_checkpoint_manager(true);
         let mut pipeline = HeadersPipeline::new(cm);
 
-        pipeline.init(0, testnet_genesis_hash());
+        pipeline.init(0, testnet_genesis_hash(), 1_200_000);
 
         let ready = pipeline.take_ready_to_store();
         assert!(ready.is_empty());
