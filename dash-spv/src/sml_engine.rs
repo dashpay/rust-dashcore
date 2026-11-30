@@ -1073,25 +1073,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             None => None,
         };
 
-        if base_height == 0 {
-            let masternode_list =
-                MasternodeList::from_diff(masternode_list_diff, diff_end_height, self.network)?;
-
-            if let (Some(validator), Some(coinbase_tx)) = (&self.validator, &coinbase_tx) {
-                validator.validate_coinbase_roots(&masternode_list, coinbase_tx)?;
-            }
-
-            self.masternode_lists.insert(diff_end_height, masternode_list);
-            self.coinbase_chain_locks.insert(diff_end_height, chain_lock);
-            self.observe_coinbase_if_higher(coinbase_tx);
-            return Ok(());
-        }
-
-        let Some(base_masternode_list) = self.masternode_lists.get(&base_height) else {
-            return Err(SmlError::MissingStartMasternodeList(base_block_hash).into());
+        let masternode_list = if base_height == 0 {
+            MasternodeList::from_diff(masternode_list_diff, diff_end_height, self.network)?
+        } else {
+            let Some(base_masternode_list) = self.masternode_lists.get(&base_height) else {
+                return Err(SmlError::MissingStartMasternodeList(base_block_hash).into());
+            };
+            base_masternode_list.apply_diff(masternode_list_diff, diff_end_height, self.network)?
         };
-        let masternode_list =
-            base_masternode_list.apply_diff(masternode_list_diff, diff_end_height, self.network)?;
 
         if let (Some(validator), Some(coinbase_tx)) = (&self.validator, &coinbase_tx) {
             validator.validate_coinbase_roots(&masternode_list, coinbase_tx)?;
@@ -3061,6 +3050,44 @@ mod tests {
             super::max_new_quorums(LLMQType::Llmqtype100_67, 100_000),
             llmq_type.active_quorum_count() as usize
         );
+    }
+
+    /// A list built from the empty list takes the status other lists hold
+    /// for its quorums, so validating its copy never undoes a `Verified`.
+    #[tokio::test]
+    async fn a_list_from_the_empty_list_keeps_a_verified_quorum_verified() {
+        let llmq_type = LLMQType::Llmqtype100_67;
+        let (below, older_list, tip, mined) = (1_998_995, 1_999_000, 2_000_000, 1_998_992);
+        let quorum_hash = BlockHash::dummy(mined);
+        let mut engine = engine_with_tip_quorums(
+            &[(llmq_type, mined, LLMQEntryVerificationStatus::Verified)],
+            older_list,
+            tip,
+            &[below],
+        );
+        let complete = MnListDiff::dummy(0, 1);
+
+        engine
+            .apply_diff(MnListDiff {
+                base_block_hash: BlockHash::all_zeros(),
+                merkle_hashes: complete.merkle_hashes,
+                new_masternodes: complete.new_masternodes,
+                quorums_chainlock_signatures: vec![QuorumCLSigObject {
+                    signature: BLSSignature::from([1; 96]),
+                    index_set: vec![0],
+                }],
+                ..tip_update(0, below, &[(llmq_type, mined)])
+            })
+            .await
+            .expect("the list below applies");
+
+        for height in [below, tip] {
+            assert_eq!(
+                engine.masternode_lists[&height].quorums[&llmq_type][&quorum_hash].verified,
+                LLMQEntryVerificationStatus::Verified,
+                "at {height}"
+            );
+        }
     }
 
     /// A quorum the work-block list a tip update asked for shows `Invalid`
