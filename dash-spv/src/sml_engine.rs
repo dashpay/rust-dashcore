@@ -3217,14 +3217,14 @@ mod tests {
         }
     }
 
-    /// A `Llmqtype100_67` quorum of the 2240504 fixture, mined at 2239488
-    /// with its work block at 2239480. The 2240056 list holds it, the
-    /// 2240504 list no longer does.
+    /// A `Llmqtype100_67` quorum of the 2240504 fixture. Its DKG starts at
+    /// 2239488, so its commitment is mined by 2239506, and its work block is
+    /// 2239480. The 2240056 list holds it, the 2240504 list no longer does.
     const RETIRED_QUORUM: &str = "00000000000000158b3785cad03b0c6ea72ff0e9f65a15e5948c5ef5541963d5";
 
     /// A quorum retired before the newest list still waits for its work-block
-    /// list and verifies once it arrives. A lookup at its mining height, above the
-    /// nearest list, resolves it from the next list.
+    /// list and verifies once it arrives. A lookup after it was mined, above
+    /// the nearest list, resolves it from the next list.
     #[tokio::test]
     async fn a_quorum_retired_before_the_newest_list_verifies_and_resolves() {
         let quorum_hash: QuorumHash = RETIRED_QUORUM.parse().expect("a quorum hash");
@@ -3247,7 +3247,7 @@ mod tests {
             .expect("the work-block list applies");
 
         let (height, quorum) = engine
-            .quorum_entry_at_height(LLMQType::Llmqtype100_67, quorum_hash, 2239488)
+            .quorum_entry_at_height(LLMQType::Llmqtype100_67, quorum_hash, 2239520)
             .expect("the quorum resolves");
         assert_eq!(height, 2240056);
         assert_eq!(quorum.verified, LLMQEntryVerificationStatus::Verified);
