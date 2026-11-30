@@ -850,7 +850,8 @@ impl Supervisor {
         let mut discoverer = self.state.discoverer.lock().await;
         for peer in peers {
             peer.close();
-            discoverer.probed(peer.addr(), peer.lag_ms());
+            let lag = peer.lag_ms();
+            discoverer.probed(peer.addr(), lag, self.is_bad_lag(lag));
         }
     }
 
@@ -2486,6 +2487,36 @@ mod tests {
         }
         assert_eq!(net.state.connected.len().await, 3);
         assert_eq!(dials(), 3);
+    }
+
+    /// Candidates turned away for their ping go after every untried one. Otherwise they would
+    /// fill every batch and keep a slot empty.
+    #[tokio::test(start_paused = true)]
+    async fn rejected_candidates_do_not_hide_another() {
+        let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
+        let late = Duration::from_millis(2 * BAD_LAG_FLOOR_MS as u64);
+        let mut nodes = HandshakingPeer::filtering(&[SLOW; 2]).await;
+        for _ in 0..1 + DIAL_MARGIN {
+            nodes.push(HandshakingPeer::answering(services, Some(late), SLOW).await);
+        }
+        nodes.extend(HandshakingPeer::filtering(&[SLOW]).await);
+        let (net, mut events) = started(&nodes, 3).await;
+
+        // The last node answers no handshake until the late ones have all been turned away.
+        let rejected = |node: &HandshakingPeer| node.closed.load(Ordering::SeqCst) > 0;
+        let end = Instant::now() + SWAP_COOLDOWN;
+        while !nodes[2..5].iter().all(rejected) && Instant::now() < end {
+            work(&net, &mut events, &nodes[..5]).await;
+        }
+        assert_eq!(net.state.connected.len().await, 2);
+        assert!(nodes[2..5].iter().all(rejected));
+
+        let end = Instant::now() + SWAP_COOLDOWN * 2;
+        while net.state.connected.len().await < 3 && Instant::now() < end {
+            work(&net, &mut events, &nodes).await;
+        }
+        let joined = net.state.connected.read().await.iter().any(|p| p.addr() == nodes[5].addr);
+        assert!(joined, "the slot was not refilled by the candidate that answers in time");
     }
 
     #[test]
