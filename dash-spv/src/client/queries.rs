@@ -84,7 +84,9 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// right after a restart only up to the newest list it stored, until sync
     /// catches up with the tip.
     ///
-    /// Returns `SpvError::QuorumLookupError` if the quorum is not found.
+    /// Returns `SpvError::QuorumHistoryNotCovered` if the lists do not reach
+    /// `height`, and `SpvError::QuorumLookupError` if they do and the quorum
+    /// is not found.
     pub async fn get_quorum_at_height(
         &self,
         height: u32,
@@ -92,13 +94,15 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         quorum_hash: QuorumHash,
     ) -> Result<QualifiedQuorumEntry> {
         let engine = self.masternode_list_engine()?;
-        let quorum = engine
-            .read()
-            .await
-            .quorum_entry_at_height(quorum_type, quorum_hash, height)
-            .map(|(_, quorum)| quorum.clone());
+        let engine = engine.read().await;
+        if let Some((_, quorum)) = engine.quorum_entry_at_height(quorum_type, quorum_hash, height) {
+            return Ok(quorum.clone());
+        }
+        if !engine.lists_cover_height(height) {
+            return Err(SpvError::QuorumHistoryNotCovered(height));
+        }
 
-        quorum.ok_or_else(|| {
+        Err({
             let message = format!(
                 "Quorum not found: type {} at height {} with hash {}",
                 quorum_type,

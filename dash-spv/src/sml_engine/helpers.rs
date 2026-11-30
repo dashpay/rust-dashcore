@@ -172,6 +172,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     .map(|quorum| (list.known_height, quorum))
             })
     }
+
+    /// Whether the lists can tell a quorum is absent at `height`: one list is
+    /// at or below it and one at or above it. Outside that range a quorum
+    /// missing from the lists may still exist.
+    pub(crate) fn lists_cover_height(&self, height: CoreBlockHeight) -> bool {
+        self.masternode_lists.range(..=height).next().is_some()
+            && self.masternode_lists.range(height..).next().is_some()
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +193,7 @@ mod tests {
     use dashcore::sml::quorum_validation_error::QuorumValidationError;
     use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
     use dashcore::{BlockHash, Network};
+    use test_case::test_case;
 
     pub(super) const PLATFORM_TYPE: LLMQType = LLMQType::LlmqtypeDevnetPlatform;
 
@@ -270,6 +279,26 @@ mod tests {
             .quorum_entry_at_height(PLATFORM_TYPE, QuorumHash::from_byte_array([0xEE; 32]), 208)
             .is_none());
         assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, CoreBlockHeight::MAX).is_none());
+    }
+
+    /// Only heights from the oldest to the newest list prove a quorum absent.
+    #[test_case(&[], 148, false; "no lists")]
+    #[test_case(&[148, 208], 147, false; "below the oldest list")]
+    #[test_case(&[148, 208], 148, true; "at the oldest list")]
+    #[test_case(&[148, 208], 160, true; "between lists")]
+    #[test_case(&[148, 208], 208, true; "at the newest list")]
+    #[test_case(&[148, 208], 209, false; "above the newest list")]
+    fn an_unknown_quorum_is_proven_absent_only_between_the_lists(
+        heights: &[u32],
+        height: u32,
+        covered: bool,
+    ) {
+        let mut engine = TestEngine::empty(Network::Mainnet);
+        for list_height in heights {
+            engine.masternode_lists.insert(*list_height, list_with_quorums(*list_height, &[]));
+        }
+
+        assert_eq!(engine.lists_cover_height(height), covered);
     }
 
     /// An `Invalid` entry is skipped, even when it is the only list holding the hash.
