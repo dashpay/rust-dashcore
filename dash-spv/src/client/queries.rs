@@ -98,7 +98,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         if let Some((_, quorum)) = engine.quorum_entry_at_height(quorum_type, quorum_hash, height) {
             return Ok(quorum.clone());
         }
-        if !engine.lists_cover_height(height) {
+        if !engine.lists_cover_height(quorum_type, height) {
             return Err(SpvError::QuorumHistoryNotCovered(height));
         }
 
