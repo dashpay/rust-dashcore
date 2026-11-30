@@ -418,7 +418,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     }
 
     /// The `(base, target)` diffs that bring the work-block list of every
-    /// non-rotating quorum of the newest list still to validate, oldest first.
+    /// non-rotating quorum of every list still to validate, oldest first.
     /// A retired quorum type is never validated, so it needs none. Fails when
     /// the header storage cannot read a block it looks up.
     #[cfg(test)]
@@ -499,7 +499,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         self.work_block_list_requests(work_heights.into_keys()).await.0
     }
 
-    /// The work heights of the newest list's non-rotating quorums still to
+    /// The work heights of the non-rotating quorums of every list still to
     /// validate that `wanted` selects, with the quorums waiting on each, and
     /// the first header storage failure met. A quorum whose block cannot be
     /// read is left out.
@@ -509,12 +509,15 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     ) -> (BTreeMap<CoreBlockHeight, BTreeSet<(LLMQType, QuorumHash)>>, Option<StorageError>) {
         let mut work_heights: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         let mut unread = None;
-        let Some(newest) = self.latest_masternode_list() else {
+        let Some(tip) = self.latest_masternode_list().map(|list| list.known_height) else {
             return (work_heights, unread);
         };
-        for (llmq_type, quorums) in newest.quorums.iter() {
+        let mut seen = BTreeSet::new();
+        for (llmq_type, quorums) in
+            self.masternode_lists.values().flat_map(|list| list.quorums.iter())
+        {
             if llmq_type.is_rotating_quorum_type()
-                || self.network.should_skip_quorum_type(llmq_type, newest.known_height)
+                || self.network.should_skip_quorum_type(llmq_type, tip)
             {
                 continue;
             }
@@ -523,7 +526,10 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     quorum.verified,
                     LLMQEntryVerificationStatus::Unknown | LLMQEntryVerificationStatus::Skipped(_)
                 );
-                if !awaits_validation || !wanted(llmq_type, quorum_hash) {
+                if !awaits_validation
+                    || !wanted(llmq_type, quorum_hash)
+                    || !seen.insert((*llmq_type, *quorum_hash))
+                {
                     continue;
                 }
                 match self.height_of(quorum_hash).await {
@@ -1003,7 +1009,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
         let complete_cycle_height =
             cycle.filter(|(key, _)| self.is_cycle_fully_verified(key)).map(|(_, height)| height);
-        self.verify_newest_quorums().await;
+        self.verify_listed_quorums().await;
         Ok(QRInfoFeedResult {
             rotated_quorum_count,
             expected_rotated_quorum_count: rotation_quorum_type.active_quorum_count() as usize,
@@ -1013,14 +1019,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         })
     }
 
-    /// Applies a diff, then verifies the newest list's non-rotating quorums: the
+    /// Applies a diff, then verifies the non-rotating quorums of every list: the
     /// diff may have brought one, or the work-block list one needs.
     pub async fn apply_diff(
         &mut self,
         masternode_list_diff: MnListDiff,
     ) -> Result<(), FeedError<SmlError>> {
         self.apply_and_prune(masternode_list_diff).await?;
-        self.verify_newest_quorums().await;
+        self.verify_listed_quorums().await;
         Ok(())
     }
 
@@ -1124,27 +1130,30 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         self.latest_coinbase = Some(payload);
     }
 
-    /// Verifies the newest list's unverified non-rotating quorums against their
-    /// work-block lists (DIP-6). Rotated ones are verified per QRInfo.
-    async fn verify_newest_quorums(&mut self) {
-        let Some(list) = self.latest_masternode_list() else {
-            return;
-        };
+    /// Verifies the unverified non-rotating quorums of every list against their
+    /// work-block lists (DIP-6). A lookup serves quorums from any list, not only
+    /// the newest. Rotated ones are verified per QRInfo.
+    async fn verify_listed_quorums(&mut self) {
+        let mut seen = BTreeSet::new();
         let mut changes = Vec::new();
-        for (quorum_type, quorums) in list.quorums.iter() {
-            if quorum_type.is_rotating_quorum_type() {
-                continue;
-            }
-            for (quorum_hash, quorum) in quorums {
-                if quorum.verified == LLMQEntryVerificationStatus::Verified {
+        for list in self.masternode_lists.values() {
+            for (quorum_type, quorums) in list.quorums.iter() {
+                if quorum_type.is_rotating_quorum_type() {
                     continue;
                 }
-                let status = match self.validate_quorum(quorum).await {
-                    Ok(()) => LLMQEntryVerificationStatus::Verified,
-                    Err(e) => e.into(),
-                };
-                if status != quorum.verified {
-                    changes.push((*quorum_type, *quorum_hash, status));
+                for (quorum_hash, quorum) in quorums {
+                    if quorum.verified == LLMQEntryVerificationStatus::Verified
+                        || !seen.insert((*quorum_type, *quorum_hash))
+                    {
+                        continue;
+                    }
+                    let status = match self.validate_quorum(quorum).await {
+                        Ok(()) => LLMQEntryVerificationStatus::Verified,
+                        Err(e) => e.into(),
+                    };
+                    if status != quorum.verified {
+                        changes.push((*quorum_type, *quorum_hash, status));
+                    }
                 }
             }
         }
@@ -2759,7 +2768,7 @@ mod tests {
         assert_eq!(engine.rotated_quorums_of_cycle(&cycle_key), Some(&stored_before));
     }
 
-    /// The non-rotating quorums of the newest list still to validate ask for
+    /// The non-rotating quorums of every list still to validate ask for
     /// the list at their work block, oldest first, each from the nearest lower
     /// list the engine holds. A list held without its coinbase ChainLock is
     /// asked for from its own block.
@@ -2817,7 +2826,6 @@ mod tests {
         let unknown = LLMQEntryVerificationStatus::Unknown;
         let quorums = [
             quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(second), unknown.clone()),
-            quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(first), unknown.clone()),
             quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(held), unknown.clone()),
             quorum(LLMQType::Llmqtype400_60, not_in_chain, unknown.clone()),
             quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(no_work_block), unknown.clone()),
@@ -2830,7 +2838,7 @@ mod tests {
             ),
             quorum(LLMQType::Llmqtype60_75, BlockHash::dummy(rotating), unknown.clone()),
             // Retired on mainnet at this height.
-            quorum(LLMQType::Llmqtype50_60, BlockHash::dummy(retired), unknown),
+            quorum(LLMQType::Llmqtype50_60, BlockHash::dummy(retired), unknown.clone()),
         ];
         let mut quorum_map: BTreeMap<LLMQType, BTreeMap<QuorumHash, Arc<QualifiedQuorumEntry>>> =
             BTreeMap::new();
@@ -2840,9 +2848,22 @@ mod tests {
                 .or_default()
                 .insert(entry.quorum_entry.quorum_hash, Arc::new(entry));
         }
-        engine
-            .masternode_lists
-            .insert(older_list, MasternodeList::empty(BlockHash::dummy(older_list), older_list));
+        // Retired before the tip, so only an older list holds it.
+        let first_quorum = quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(first), unknown);
+        let older_quorums = BTreeMap::from([(
+            LLMQType::Llmqtype400_60,
+            BTreeMap::from([(first_quorum.quorum_entry.quorum_hash, Arc::new(first_quorum))]),
+        )]);
+        engine.masternode_lists.insert(
+            older_list,
+            MasternodeList::build(
+                BTreeMap::new(),
+                older_quorums,
+                BlockHash::dummy(older_list),
+                older_list,
+            )
+            .build(),
+        );
         engine
             .masternode_lists
             .insert(work(held), MasternodeList::empty(BlockHash::dummy(work(held)), work(held)));
@@ -3116,9 +3137,7 @@ mod tests {
                 status(&engine)
             );
             assert!(
-                engine
-                    .quorum_entry_for_hash_at_or_before_height(llmq_type, quorum_hash, next)
-                    .is_none(),
+                engine.quorum_entry_at_height(llmq_type, quorum_hash, next).is_none(),
                 "at {next}: an invalid quorum is never served"
             );
         }
@@ -3301,7 +3320,7 @@ mod tests {
         engine.validator = None;
 
         let work_diff = &diffs[&COINBASE_QUORUM_WORK_DIFF];
-        engine.verify_newest_quorums().await;
+        engine.verify_listed_quorums().await;
         assert_eq!(
             coinbase_quorum_status(&engine),
             LLMQEntryVerificationStatus::Skipped(

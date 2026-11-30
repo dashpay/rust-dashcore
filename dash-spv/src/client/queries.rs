@@ -95,7 +95,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         let quorum = engine
             .read()
             .await
-            .quorum_entry_for_hash_at_or_before_height(quorum_type, quorum_hash, height)
+            .quorum_entry_at_height(quorum_type, quorum_hash, height)
             .map(|(_, quorum)| quorum.clone());
 
         quorum.ok_or_else(|| {
