@@ -835,6 +835,16 @@ impl Supervisor {
         discoverer.get(want, &skip).await
     }
 
+    /// Whether a handshake ping turns a candidate away. A missing one (0) does.
+    fn is_bad_lag(&self, lag: u32) -> bool {
+        let bad_lag = self
+            .best_lag_ms
+            .load(Ordering::Relaxed)
+            .saturating_mul(BAD_LAG_MULTIPLIER)
+            .max(BAD_LAG_FLOOR_MS);
+        lag == 0 || lag >= bad_lag
+    }
+
     /// Closes probed-but-unused peers and remembers them for the next round.
     async fn stash_backups(&self, peers: impl IntoIterator<Item = ConnectedPeer>) {
         let mut discoverer = self.state.discoverer.lock().await;
@@ -915,16 +925,12 @@ impl Supervisor {
             if lag > 0 {
                 self.best_lag_ms.fetch_min(lag, Ordering::Relaxed);
             }
-            let bad_lag = self
-                .best_lag_ms
-                .load(Ordering::Relaxed)
-                .saturating_mul(BAD_LAG_MULTIPLIER)
-                .max(BAD_LAG_FLOOR_MS);
+            let turned_away = self.is_bad_lag(lag);
             // A late pong is a measurement, stall or not.
-            if held_back && lag < bad_lag {
+            if held_back && (lag == 0 || !turned_away) {
                 self.state.swap_wanted.store(true, Ordering::Relaxed);
             }
-            if lag == 0 || lag >= bad_lag {
+            if turned_away {
                 leftover.push(peer);
                 continue;
             }
