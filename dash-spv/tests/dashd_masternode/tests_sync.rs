@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dash_spv::{ProgressPercentage, SyncEvent, SyncState};
+use dash_spv::{ProgressPercentage, SpvError, SyncEvent, SyncState};
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
 use dashcore::{Amount, QuorumHash};
@@ -99,6 +99,30 @@ async fn test_masternode_list_sync() {
         let engine_coinbase = client_handle.engine.read().await.latest_coinbase().cloned();
         assert!(engine_coinbase.is_some());
         assert_eq!(client_handle.client.latest_coinbase().await, engine_coinbase);
+    }
+
+    // A lookup finds a listed quorum, proves an unknown one absent at the
+    // newest list, and cannot tell above it.
+    {
+        let (tip, llmq_type, quorum_hash) = {
+            let engine = client_handle.engine.read().await;
+            let list = engine.latest_masternode_list().expect("a masternode list");
+            let (llmq_type, quorums) = list.quorums.iter().next().expect("a quorum type");
+            let quorum_hash = *quorums.keys().next().expect("a quorum");
+            (list.known_height, *llmq_type, quorum_hash)
+        };
+        let unknown = QuorumHash::from_byte_array([0xEE; 32]);
+        let client = &client_handle.client;
+        let quorum = client.get_quorum_at_height(tip, llmq_type, quorum_hash).await;
+        assert_eq!(quorum.expect("a listed quorum").quorum_entry.quorum_hash, quorum_hash);
+        assert!(matches!(
+            client.get_quorum_at_height(tip, llmq_type, unknown).await,
+            Err(SpvError::QuorumLookupError(_))
+        ));
+        assert!(matches!(
+            client.get_quorum_at_height(tip + 1, llmq_type, unknown).await,
+            Err(SpvError::QuorumHistoryNotCovered(height)) if height == tip + 1
+        ));
     }
 
     client_handle.stop().await;
