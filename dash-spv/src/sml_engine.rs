@@ -4,6 +4,7 @@ mod snapshot_codec;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::Arc;
 
 use crate::error::{StorageError, StorageResult};
@@ -394,7 +395,10 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     ) -> (Option<&MasternodeList>, Option<&MasternodeList>) {
         (
             self.masternode_lists.range(..=height).next_back().map(|(_, list)| list),
-            self.masternode_lists.range(height + 1..).next().map(|(_, list)| list),
+            self.masternode_lists
+                .range((Bound::Excluded(height), Bound::Unbounded))
+                .next()
+                .map(|(_, list)| list),
         )
     }
 

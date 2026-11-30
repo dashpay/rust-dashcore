@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(resolved_height, 148);
     }
 
-    /// A lookup for an unknown hash finds nothing.
+    /// A lookup for an unknown hash, or at the highest height, finds nothing.
     #[test]
     fn returns_none_when_not_present() {
         let hash = QuorumHash::from_byte_array([0xAB; 32]);
@@ -269,6 +269,7 @@ mod tests {
         assert!(engine
             .quorum_entry_at_height(PLATFORM_TYPE, QuorumHash::from_byte_array([0xEE; 32]), 208)
             .is_none());
+        assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, CoreBlockHeight::MAX).is_none());
     }
 
     /// An `Invalid` entry is skipped, even when it is the only list holding the hash.
