@@ -1359,12 +1359,15 @@ mod tests {
         drop(writes);
         assert_eq!(route.await, 2);
 
-        let peers = [holder.clone(), stuck, other];
+        let peers = [holder, stuck, other];
         let mut waited = HEDGE_AFTER;
         while waited < HEDGE_OVERDUE {
             assert_eq!(broker.hedge_filters(&peers).await, None, "after {waited:?}");
             time::advance(HEDGE_AFTER / 2).await;
-            broker.progress(holder.id()).await;
+            // Both keep delivering, so only the deadline of the lowest batch can hedge.
+            for peer in &peers[..2] {
+                broker.progress(peer.id()).await;
+            }
             waited += HEDGE_AFTER / 2;
         }
         assert_eq!(broker.hedge_filters(&peers).await, Some(0));
