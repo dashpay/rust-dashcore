@@ -435,8 +435,7 @@ impl Broker {
 
     /// Asks a second peer for the lowest filter batch due a copy and returns its height. The
     /// lowest on the wire is due once [`OnWire::overdue`], a higher one once its peer sent nothing
-    /// for [`HEDGE_AFTER`]. Batches above a lower one still queued wait. Filters are stored in
-    /// height order, so only the lowest on the wire may go past a peer's cap.
+    /// for [`HEDGE_AFTER`]. Batches above a lower one still queued wait.
     pub(super) async fn hedge_filters(&self, peers: &[PeerHandle]) -> Option<u32> {
         // Read first, so a held queue does not also hold up every user of the requests lock.
         let lowest_queued = self.queue.lowest_height(MsgClass::CFilters).await;
