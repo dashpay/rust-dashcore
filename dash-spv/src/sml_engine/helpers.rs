@@ -187,14 +187,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         // A rotating quorum is replaced in the next cycle, a non-rotating one
         // once each active slot has had a new one. Both can be mined late in
         // their mining window and replaced early in the next.
-        let cycles = if llmq_type.is_rotating_quorum_type() {
-            1
+        let active_life = if llmq_type.is_rotating_quorum_type() {
+            llmq_type.dkg_interval()
         } else {
-            llmq_type.active_quorum_count()
+            llmq_type.active_window()
         };
         let mining = llmq_type.dkg_window_at_cycle(0);
-        let shortest_life = (cycles * llmq_type.dkg_interval())
-            .saturating_sub(mining.mining_end.saturating_sub(mining.mining_start));
+        let shortest_life =
+            active_life.saturating_sub(mining.mining_end.saturating_sub(mining.mining_start));
         above - below <= shortest_life
     }
 }

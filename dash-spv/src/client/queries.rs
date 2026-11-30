@@ -84,9 +84,9 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// right after a restart only up to the newest list it stored, until sync
     /// catches up with the tip.
     ///
-    /// Returns `SpvError::QuorumHistoryNotCovered` if the lists do not reach
-    /// `height`, and `SpvError::QuorumLookupError` if they do and the quorum
-    /// is not found.
+    /// Returns `SpvError::QuorumHistoryNotCovered` if no lists surround
+    /// `height` closely enough to rule the quorum out, and
+    /// `SpvError::QuorumLookupError` if they do and the quorum is not found.
     pub async fn get_quorum_at_height(
         &self,
         height: u32,

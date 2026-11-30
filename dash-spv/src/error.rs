@@ -29,8 +29,8 @@ pub enum SpvError {
     #[error("Quorum lookup error: {0}")]
     QuorumLookupError(String),
 
-    /// The masternode lists do not reach `height`, so whether a quorum exists
-    /// there is unknown. A proof naming it may be honest.
+    /// No masternode lists surround `height` closely enough, so whether a
+    /// quorum exists there is unknown. A proof naming it may be honest.
     #[error("Masternode lists do not cover height {0}")]
     QuorumHistoryNotCovered(u32),
 }
