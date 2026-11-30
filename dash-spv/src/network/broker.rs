@@ -1145,49 +1145,25 @@ mod tests {
         rounds
     }
 
-    /// Whether the second copy goes to a measured, busy peer rather than a faster idle one not
-    /// measured yet. Only a block skips a peer at its cap.
-    #[test_case(get_cfilters(0), false => true; "a filter batch does")]
-    #[test_case(get_cfilters(0), true => true; "a filter batch does while the measured peer is full")]
-    #[test_case(get_block(0), false => true; "a block does")]
-    #[test_case(get_block(0), true => false; "a block does not while the measured peer is full")]
-    #[tokio::test(start_paused = true)]
-    async fn a_hedge_goes_to_a_measured_peer(request: NetworkMessage, full: bool) -> bool {
-        let broker = Broker::new();
-        let holder = ConnectedPeer::for_test(conn(1, 0)).await;
-        let unmeasured = ConnectedPeer::for_test(conn(2, 0)).await;
-        let measured = ConnectedPeer::for_test(conn(3, 0)).await;
-        unmeasured.set_served(1000 << 10);
-        measured.set_serving_rate(100 << 10);
-        broker.enqueue(0, request.clone()).await;
-        assert_eq!(broker.route(&[holder.handle()], &ResponseCosts::new()).await, 1);
-        time::advance(HEDGE_AFTER).await;
-        measured.handle().send(&get_cfilters(5000)).await.expect("loopback send");
-        let queued = measured.in_flight_bytes();
-        if full {
-            measured.set_cap(queued);
-        }
-
-        let peers = [holder.handle(), unmeasured.handle(), measured.handle()];
-        assert_eq!(hedge_for(&broker, &request, &peers).await, Some(0));
-        let to_measured = measured.in_flight_bytes() > queued;
-        assert_eq!(unmeasured.in_flight_bytes() > 0, !to_measured, "one copy is sent");
-        to_measured
-    }
-
-    /// The fast peer serves ten times the rate of the slow one. `queued` is how many copies of
-    /// the request each already holds. Returns whether the second copy goes to the fast peer.
-    #[test_case(get_cfilters(0), [0, 1], true => true; "a filter batch to a fast peer with a short queue")]
-    #[test_case(get_cfilters(0), [0, 20], true => false; "a filter batch to an idle slow peer")]
-    #[test_case(get_cfilters(0), [0, 1], false => true; "a filter batch to a fast peer not measured yet")]
-    #[test_case(get_block(0), [0, 1], true => true; "a block to a fast peer with a short queue")]
-    #[test_case(get_block(0), [0, 20], true => false; "a block to an idle slow peer")]
-    #[test_case(get_block(0), [0, 1], false => true; "a block to a fast peer not measured yet")]
+    /// The fast peer serves ten times the rate of the slow one. `measured` is whether each rate
+    /// is measured yet, `queued` how many copies of the request each already holds, and `full`
+    /// puts the slow peer at its cap. Returns whether the second copy goes to the fast peer.
+    #[test_case(get_cfilters(0), [true; 2], [0, 1], false => true; "a filter batch to a fast peer with a short queue")]
+    #[test_case(get_cfilters(0), [true; 2], [0, 20], false => false; "a filter batch to an idle slow peer")]
+    #[test_case(get_cfilters(0), [false; 2], [0, 1], false => true; "a filter batch to a fast peer not measured yet")]
+    #[test_case(get_cfilters(0), [true, false], [1, 0], false => false; "a filter batch to a busy measured peer over an idle one not measured yet")]
+    #[test_case(get_cfilters(0), [true, false], [1, 0], true => false; "a filter batch to a measured peer at its cap")]
+    #[test_case(get_block(0), [true; 2], [0, 1], false => true; "a block to a fast peer with a short queue")]
+    #[test_case(get_block(0), [true; 2], [0, 20], false => false; "a block to an idle slow peer")]
+    #[test_case(get_block(0), [false; 2], [0, 1], false => true; "a block to a fast peer not measured yet")]
+    #[test_case(get_block(0), [true, false], [1, 0], false => false; "a block to a busy measured peer over an idle one not measured yet")]
+    #[test_case(get_block(0), [true, false], [1, 0], true => true; "a block past a measured peer at its cap")]
     #[tokio::test(start_paused = true)]
     async fn a_hedge_goes_to_the_peer_that_finishes_first(
         request: NetworkMessage,
+        measured: [bool; 2],
         queued: [usize; 2],
-        measured: bool,
+        full: bool,
     ) -> bool {
         let broker = Broker::new();
         let holder = ConnectedPeer::for_test(conn(1, 0)).await;
@@ -1196,17 +1172,19 @@ mod tests {
         broker.enqueue(0, request.clone()).await;
         assert_eq!(broker.route(&[holder.handle()], &ResponseCosts::new()).await, 1);
         time::advance(HEDGE_AFTER).await;
-        for (peer, rate, queued) in [(&slow, 100 << 10, queued[0]), (&fast, 1000 << 10, queued[1])]
-        {
+        for (n, (peer, rate)) in [(&slow, 100 << 10), (&fast, 1000 << 10)].into_iter().enumerate() {
             peer.set_cap(1 << 30);
-            if measured {
+            if measured[n] {
                 peer.set_serving_rate(rate);
             } else {
                 peer.set_served(rate);
             }
-            for _ in 0..queued {
+            for _ in 0..queued[n] {
                 peer.handle().send(&request).await.expect("loopback send");
             }
+        }
+        if full {
+            slow.set_cap(slow.in_flight_bytes());
         }
         let before = [slow.in_flight_bytes(), fast.in_flight_bytes()];
 
