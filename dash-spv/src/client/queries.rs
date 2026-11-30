@@ -100,7 +100,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 
         quorum.ok_or_else(|| {
             let message = format!(
-                "Quorum not found: type {} at or before height {} with hash {}",
+                "Quorum not found: type {} at height {} with hash {}",
                 quorum_type,
                 height,
                 quorum_hash.as_byte_array().to_lower_hex_string()
