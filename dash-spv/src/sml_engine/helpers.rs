@@ -259,20 +259,6 @@ mod tests {
         assert_eq!(resolved_height, 148);
     }
 
-    /// A quorum mined after the nearest list at or below the lookup height
-    /// resolves from the next list above.
-    #[test]
-    fn resolves_a_quorum_mined_after_the_nearest_list_from_the_next_one() {
-        let hash = QuorumHash::from_byte_array([0xAB; 32]);
-        let mut engine = TestEngine::empty(Network::Mainnet);
-        engine.masternode_lists.insert(148, list_with_quorums(148, &[]));
-        engine.masternode_lists.insert(208, list_with_quorums(208, &[quorum_entry(hash, 7)]));
-
-        let (resolved_height, _) =
-            engine.quorum_entry_at_height(PLATFORM_TYPE, hash, 160).expect("quorum resolves");
-        assert_eq!(resolved_height, 208);
-    }
-
     /// A lookup for an unknown hash finds nothing.
     #[test]
     fn returns_none_when_not_present() {
@@ -345,7 +331,6 @@ mod shared_map_tests {
     use dashcore::sml::quorum_validation_error::QuorumValidationError;
     use dashcore::{BlockHash, QuorumHash};
     use std::sync::Arc;
-    use test_case::test_case;
 
     const TIP: CoreBlockHeight = 1_000_000;
 
@@ -381,25 +366,21 @@ mod shared_map_tests {
         );
     }
 
-    /// A quorum retired before the newest list is still served from an older
-    /// one, so it is verified there too.
-    #[test_case(TIP - 1; "the newest list")]
-    #[test_case(TIP - 2; "only an older list")]
     #[tokio::test]
-    async fn applying_a_diff_verifies_the_quorums_of_every_list(holder: CoreBlockHeight) {
+    async fn applying_a_diff_verifies_the_newest_lists_quorums() {
         let quorum_hash = QuorumHash::from_byte_array([0x42; 32]);
-        let mut engine = TestEngine::dummy_with_lists(&[TIP - 2, TIP - 1]);
+        let mut engine = TestEngine::dummy_with_lists(&[TIP - 1]);
         engine.feed_block_height(TIP, BlockHash::dummy(TIP));
         let mut quorum = quorum_entry(quorum_hash, 1);
         quorum.verified = LLMQEntryVerificationStatus::Skipped(
             LLMQEntryVerificationSkipStatus::NotMarkedForVerification,
         );
-        insert_quorum(&mut engine, holder, quorum);
+        insert_quorum(&mut engine, TIP - 1, quorum);
 
         engine.apply_diff(MnListDiff::dummy_between(TIP - 1, TIP)).await.unwrap();
 
         assert_eq!(
-            engine.masternode_lists[&holder].quorums[&PLATFORM_TYPE][&quorum_hash].verified,
+            engine.masternode_lists[&TIP].quorums[&PLATFORM_TYPE][&quorum_hash].verified,
             LLMQEntryVerificationStatus::Invalid(QuorumValidationError::InsufficientSigners {
                 required: 8,
                 found: 4,

@@ -2768,7 +2768,7 @@ mod tests {
         assert_eq!(engine.rotated_quorums_of_cycle(&cycle_key), Some(&stored_before));
     }
 
-    /// The non-rotating quorums of every list still to validate ask for
+    /// The non-rotating quorums of the newest list still to validate ask for
     /// the list at their work block, oldest first, each from the nearest lower
     /// list the engine holds. A list held without its coinbase ChainLock is
     /// asked for from its own block.
@@ -2826,6 +2826,7 @@ mod tests {
         let unknown = LLMQEntryVerificationStatus::Unknown;
         let quorums = [
             quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(second), unknown.clone()),
+            quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(first), unknown.clone()),
             quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(held), unknown.clone()),
             quorum(LLMQType::Llmqtype400_60, not_in_chain, unknown.clone()),
             quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(no_work_block), unknown.clone()),
@@ -2838,7 +2839,7 @@ mod tests {
             ),
             quorum(LLMQType::Llmqtype60_75, BlockHash::dummy(rotating), unknown.clone()),
             // Retired on mainnet at this height.
-            quorum(LLMQType::Llmqtype50_60, BlockHash::dummy(retired), unknown.clone()),
+            quorum(LLMQType::Llmqtype50_60, BlockHash::dummy(retired), unknown),
         ];
         let mut quorum_map: BTreeMap<LLMQType, BTreeMap<QuorumHash, Arc<QualifiedQuorumEntry>>> =
             BTreeMap::new();
@@ -2848,22 +2849,9 @@ mod tests {
                 .or_default()
                 .insert(entry.quorum_entry.quorum_hash, Arc::new(entry));
         }
-        // Retired before the tip, so only an older list holds it.
-        let first_quorum = quorum(LLMQType::Llmqtype400_60, BlockHash::dummy(first), unknown);
-        let older_quorums = BTreeMap::from([(
-            LLMQType::Llmqtype400_60,
-            BTreeMap::from([(first_quorum.quorum_entry.quorum_hash, Arc::new(first_quorum))]),
-        )]);
-        engine.masternode_lists.insert(
-            older_list,
-            MasternodeList::build(
-                BTreeMap::new(),
-                older_quorums,
-                BlockHash::dummy(older_list),
-                older_list,
-            )
-            .build(),
-        );
+        engine
+            .masternode_lists
+            .insert(older_list, MasternodeList::empty(BlockHash::dummy(older_list), older_list));
         engine
             .masternode_lists
             .insert(work(held), MasternodeList::empty(BlockHash::dummy(work(held)), work(held)));
@@ -3196,6 +3184,42 @@ mod tests {
             }
             other => panic!("a coinbase payload, got {other:?}"),
         }
+    }
+
+    /// A `Llmqtype100_67` quorum of the 2240504 fixture, mined at 2239488
+    /// with its work block at 2239480. The 2240056 list holds it, the
+    /// 2240504 list no longer does.
+    const RETIRED_QUORUM: &str = "00000000000000158b3785cad03b0c6ea72ff0e9f65a15e5948c5ef5541963d5";
+
+    /// A quorum retired before the newest list still waits for its work-block
+    /// list and verifies once it arrives. A lookup at its mining height, above the
+    /// nearest list, resolves it from the next list.
+    #[tokio::test]
+    async fn a_quorum_retired_before_the_newest_list_verifies_and_resolves() {
+        let quorum_hash: QuorumHash = RETIRED_QUORUM.parse().expect("a quorum hash");
+        let mut diffs = fixture_diffs();
+        let mut engine = TestEngine::knowing(
+            Network::Mainnet,
+            fixture_heights(include_bytes!(
+                "../../dash/tests/data/test_DML_diffs/block_container_2240504.dat"
+            )),
+        );
+        for key in [(0, 2227096), (2227096, 2240056), (2227096, 2240504)] {
+            engine.apply_diff(diffs.remove(&key).expect("a fixture diff")).await.expect("applies");
+        }
+        let (work_heights, _) = engine.work_heights_awaiting_validation(|_, _| true).await;
+        assert!(work_heights[&2239480].contains(&(LLMQType::Llmqtype100_67, quorum_hash)));
+
+        engine
+            .apply_diff(diffs.remove(&(2227096, 2239480)).expect("the work-block diff"))
+            .await
+            .expect("the work-block list applies");
+
+        let (height, quorum) = engine
+            .quorum_entry_at_height(LLMQType::Llmqtype100_67, quorum_hash, 2239488)
+            .expect("the quorum resolves");
+        assert_eq!(height, 2240056);
+        assert_eq!(quorum.verified, LLMQEntryVerificationStatus::Verified);
     }
 
     /// The ChainLock in the coinbase of the fixture diff `key`.
