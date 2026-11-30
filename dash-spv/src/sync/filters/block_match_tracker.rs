@@ -49,6 +49,9 @@ pub(super) enum BlockTrackResult {
     AlreadyProcessed,
 }
 
+/// Owner of an in-flight block that no active batch covers yet.
+pub(super) const UNOWNED_BATCH: u32 = u32::MAX;
+
 /// A matched block awaiting `BlockProcessed`.
 #[derive(Debug)]
 struct InFlightBlock {
@@ -66,9 +69,8 @@ pub(super) struct BlockMatchTracker {
     blocks_remaining: BTreeMap<BlockHash, InFlightBlock>,
     /// Per-(height, hash) record of which wallets have had this block
     /// applied, with the number of each wallet's last pass. Bounded by
-    /// `prune_at_or_below` after every commit, since below `committed_height`
-    /// a new wallet can only re-enter via the `tick` rescan trigger which
-    /// calls `clear` outright.
+    /// `prune_at_or_below` after every commit, apart from the records a
+    /// pending committed-range rescan still needs (`retain_from_pass`).
     processed_blocks_per_wallet: BTreeMap<u32, HashMap<BlockHash, BTreeMap<WalletId, u64>>>,
     /// Number of the last pass given to `record_processed`. Never reset, so a
     /// record that outlives a `clear` can't look newer than a later pass.
@@ -76,6 +78,13 @@ pub(super) struct BlockMatchTracker {
     /// Whether the wallet checks a block against the addresses it derives
     /// while applying it, so the deriving pass already saw its own scripts.
     checks_derived_addresses: bool,
+    /// Earliest deriving pass of a pending committed-range rescan. Processed
+    /// records at or after it survive `prune_at_or_below`, so the rescan can
+    /// still tell a block applied after its scripts existed from one applied
+    /// before. Records pruned before a rescan is queued predate its scripts:
+    /// passes are numbered in arrival order and the rescan is queued by the
+    /// pass that derived them.
+    retain_from_pass: Option<u64>,
 }
 
 impl BlockMatchTracker {
@@ -220,13 +229,49 @@ impl BlockMatchTracker {
         self.blocks_remaining.insert(*key.hash(), block);
     }
 
-    /// Drop every per-wallet processing record at or below `height`. Called
-    /// after `try_commit_batches` advances `committed_height`: below the new
-    /// committed height a new wallet can only re-enter via the `tick` rescan
-    /// trigger, which already wipes the map outright via `clear`.
+    /// Hand every in-flight block no batch owns, at a height at or below
+    /// `end`, to the batch at `start`, returning how many.
+    pub(super) fn adopt_unowned(&mut self, start: u32, end: u32) -> u32 {
+        let mut adopted = 0;
+        for block in self.blocks_remaining.values_mut() {
+            if block.batch_start == UNOWNED_BATCH && block.height <= end {
+                block.batch_start = start;
+                adopted += 1;
+            }
+        }
+        adopted
+    }
+
+    /// Drop every per-wallet processing record at or below `height`, except
+    /// records at or after `retain_from_pass`. Called after
+    /// `try_commit_batches` advances `committed_height`.
     pub(super) fn prune_at_or_below(&mut self, height: u32) {
-        self.processed_blocks_per_wallet =
-            self.processed_blocks_per_wallet.split_off(&(height + 1));
+        let mut kept = self.processed_blocks_per_wallet.split_off(&(height + 1));
+        if let Some(retain_from) = self.retain_from_pass {
+            for (h, by_hash) in &self.processed_blocks_per_wallet {
+                let retained: HashMap<BlockHash, BTreeMap<WalletId, u64>> = by_hash
+                    .iter()
+                    .filter_map(|(hash, passes)| {
+                        let passes: BTreeMap<WalletId, u64> = passes
+                            .iter()
+                            .filter(|(_, pass)| **pass >= retain_from)
+                            .map(|(id, pass)| (*id, *pass))
+                            .collect();
+                        (!passes.is_empty()).then_some((*hash, passes))
+                    })
+                    .collect();
+                if !retained.is_empty() {
+                    kept.insert(*h, retained);
+                }
+            }
+        }
+        self.processed_blocks_per_wallet = kept;
+    }
+
+    /// Set the earliest deriving pass whose processed records must survive
+    /// pruning, or clear it when no committed-range rescan is pending.
+    pub(super) fn set_retain_from_pass(&mut self, pass: Option<u64>) {
+        self.retain_from_pass = pass;
     }
 
     /// True when there is no in-flight or processed-record state.
@@ -238,6 +283,7 @@ impl BlockMatchTracker {
     pub(super) fn clear(&mut self) {
         self.blocks_remaining.clear();
         self.processed_blocks_per_wallet.clear();
+        self.retain_from_pass = None;
     }
 
     /// Wallets that have already had this block applied to their state.

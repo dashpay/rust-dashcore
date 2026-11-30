@@ -155,6 +155,11 @@ impl FiltersBatch {
         mem::take(&mut self.deferred_scripts)
     }
 
+    /// Every script and filter element already matched against this batch, per wallet.
+    pub(super) fn tested(&self) -> &HashMap<WalletId, HashSet<Vec<u8>>> {
+        &self.tested
+    }
+
     /// Record the wallets that were behind for this batch at scan time, each
     /// with its `account_generation` snapshot.
     pub(super) fn set_scanned_wallets(&mut self, wallets: BTreeMap<WalletId, u64>) {

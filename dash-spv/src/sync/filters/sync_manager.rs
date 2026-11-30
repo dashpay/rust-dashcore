@@ -253,7 +253,7 @@ impl<
         }
 
         // Run tick when Syncing OR when Synced with pending work (new blocks arriving)
-        let has_pending_work = !self.active_batches.is_empty();
+        let has_pending_work = !self.active_batches.is_empty() || self.has_committed_rescans();
         let should_tick = match self.state() {
             SyncState::Syncing => true,
             SyncState::Synced => has_pending_work,
@@ -269,6 +269,7 @@ impl<
         drop(header_storage);
 
         let mut events = self.rescan_next_deferred().await?;
+        events.extend(self.rescan_next_committed().await?);
 
         // Store completed batches and do speculative matching
         events.extend(self.store_and_match_batches().await?);

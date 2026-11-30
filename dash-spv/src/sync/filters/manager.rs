@@ -4,14 +4,14 @@
 //! and matches against wallet to identify blocks for download.
 //! Emits FiltersStored, FiltersSyncComplete and BlocksNeeded events.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use dashcore::bip158::{BlockFilter, FilterQuery};
 use dashcore::ScriptBuf;
 
 use super::batch::FiltersBatch;
-use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
+use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult, UNOWNED_BATCH};
 use super::pipeline::FiltersPipeline;
 use crate::error::SyncResult;
 use crate::network::{NetworkManager, RequestKey};
@@ -123,6 +123,32 @@ pub(super) type DerivedScripts = BTreeMap<u64, HashSet<ScriptBuf>>;
 /// match is re-applied.
 const UNKNOWN_PASS: u64 = u64::MAX;
 
+/// Newly watched scripts and elements still to be matched against the stored
+/// filters of an already-committed range, for one wallet. Matched one chunk
+/// per call, like a deferred batch rescan.
+struct CommittedRescan {
+    wallet_id: WalletId,
+    by_pass: DerivedScripts,
+    elements: Vec<Vec<u8>>,
+    start_height: u32,
+    next_height: u32,
+    end_height: u32,
+    /// Per item, how far batches that committed while this rescan was
+    /// pending tested it, contiguously above `end_height`. Coverage at drain
+    /// reaches this far, not just `end_height`.
+    tested_through: HashMap<Vec<u8>, u32>,
+}
+
+impl CommittedRescan {
+    fn items(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        self.by_pass
+            .values()
+            .flatten()
+            .map(|script| script.as_bytes().to_vec())
+            .chain(self.elements.iter().cloned())
+    }
+}
+
 /// Snapshot of a behind wallet's compact-filter query inputs for a batch scan.
 struct WalletScanState {
     /// The wallet these inputs belong to.
@@ -185,6 +211,14 @@ pub struct FiltersManager<
     /// Lowest height to sync down to, whatever a wallet's birth height: the
     /// explicit start height, or else the network's HD sync floor.
     sync_floor: u32,
+    /// Committed-range rescans queued for newly watched scripts and elements.
+    committed_rescans: VecDeque<CommittedRescan>,
+    /// Per wallet, per script or element bytes, the highest height through
+    /// which it has been matched contiguously from the scan floor, across
+    /// committed batches and committed rescans.
+    committed_coverage: HashMap<WalletId, HashMap<Vec<u8>, u32>>,
+    /// Wallets whose coverage has been seeded from their `synced_height`.
+    coverage_seeded: HashSet<WalletId>,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -218,7 +252,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         initial_progress.update_target_height(target_height);
         initial_progress.update_filter_header_tip_height(filter_header_tip);
 
-        Self {
+        let mut manager = Self {
             progress: initial_progress,
             header_storage,
             filter_header_storage,
@@ -232,7 +266,12 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
-        }
+            committed_rescans: VecDeque::new(),
+            committed_coverage: HashMap::new(),
+            coverage_seeded: HashSet::new(),
+        };
+        manager.seed_unseen_coverage().await;
+        manager
     }
 
     /// Returns true if there is no in-flight processing state.
@@ -247,6 +286,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             && self.filter_pipeline.is_idle()
     }
 
+    pub(super) fn has_committed_rescans(&self) -> bool {
+        !self.committed_rescans.is_empty()
+    }
+
     /// Drop all in-flight processing state so a fresh scan can begin from a
     /// rolled-back `committed_height`. Used by the wallet-rescan trigger in
     /// `tick` when a wallet's `synced_height` falls below the manager's
@@ -256,6 +299,18 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     pub(super) async fn reset_for_rescan(&mut self, network: &Arc<dyn NetworkManager>) {
         self.active_batches.clear();
         self.tracker.clear();
+        // Committed rescans and coverage survive: their ranges are over the
+        // stored filters a reset keeps, and dropping them would reopen the
+        // missed-payment window for scripts no batch in the new round may
+        // ever be behind for. The tracker records are gone, so the kept
+        // jobs lose their deriving pass and re-apply rather than skip.
+        for rescan in &mut self.committed_rescans {
+            let scripts: HashSet<ScriptBuf> =
+                std::mem::take(&mut rescan.by_pass).into_values().flatten().collect();
+            if !scripts.is_empty() {
+                rescan.by_pass.insert(UNKNOWN_PASS, scripts);
+            }
+        }
         self.pending_batches.clear();
         for stop_hash in self.filter_pipeline.wanted_stops() {
             network.release_request(RequestKey::CFilters(*stop_hash)).await;
@@ -286,12 +341,302 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         Ok(filters)
     }
 
+    /// The floor every scan starts at, as in `start_download` and the commit
+    /// path's contiguity guard: heights below it count as covered.
+    async fn scan_floor(&self, header_start: u32) -> u32 {
+        self.wallet
+            .read()
+            .await
+            .earliest_required_height()
+            .await
+            .max(self.sync_floor)
+            .max(header_start)
+    }
+
+    /// The range a committed rescan can match against: the scan floor raised
+    /// to the stored filters' start, since heights below it hold no filter,
+    /// through the stored filters' tip.
+    async fn committed_range(&self) -> Option<(u32, u32)> {
+        let header_start = self.header_storage.read().await.get_start_height().await.unwrap_or(0);
+        let floor = self.scan_floor(header_start).await;
+        let storage = self.filter_storage.read().await;
+        let stored_start = storage.filter_start_height().await?;
+        let stored_tip = storage.filter_tip_height().await.unwrap_or(0);
+        Some((floor.max(stored_start), stored_tip))
+    }
+
+    /// Seed the committed coverage of every wallet seen for the first time
+    /// from its `synced_height`, which certifies the set it holds now.
+    /// Anything it watches later gets no seed, so the committed rescan
+    /// matches it from the floor.
+    async fn seed_unseen_coverage(&mut self) {
+        let wallet = self.wallet.read().await;
+        for wallet_id in wallet.wallets_behind(u32::MAX) {
+            if !self.coverage_seeded.insert(wallet_id) {
+                continue;
+            }
+            let synced = wallet.wallet_synced_height(&wallet_id);
+            let coverage = self.committed_coverage.entry(wallet_id).or_default();
+            for script in wallet.scan_script_pubkeys_for(&wallet_id) {
+                coverage.entry(script.as_bytes().to_vec()).or_insert(synced);
+            }
+            for element in wallet.monitored_filter_elements_for(&wallet_id) {
+                coverage.entry(element).or_insert(synced);
+            }
+        }
+    }
+
+    fn refresh_retained_pass(&mut self) {
+        let earliest = self
+            .committed_rescans
+            .iter()
+            .flat_map(|rescan| rescan.by_pass.keys())
+            .filter(|pass| **pass != UNKNOWN_PASS)
+            .min()
+            .copied();
+        self.tracker.set_retain_from_pass(earliest);
+        if earliest.is_none() {
+            self.tracker.prune_at_or_below(self.progress.committed_height());
+        }
+    }
+
+    /// Queue `by_pass` scripts and `elements` for matching against the stored
+    /// filters of the committed range they have not covered yet. Items are
+    /// grouped by the height their coverage ended at, and items already
+    /// queued for this wallet are skipped.
+    fn enqueue_committed_rescan(
+        &mut self,
+        wallet_id: WalletId,
+        by_pass: DerivedScripts,
+        elements: Vec<Vec<u8>>,
+        floor: u32,
+        end: u32,
+    ) {
+        if end < floor {
+            return;
+        }
+        let queued: HashSet<Vec<u8>> = self
+            .committed_rescans
+            .iter()
+            .filter(|rescan| rescan.wallet_id == wallet_id)
+            .flat_map(|rescan| rescan.items())
+            .collect();
+        let start_for = |item: &[u8]| -> Option<u32> {
+            if queued.contains(item) {
+                return None;
+            }
+            let covered = self
+                .committed_coverage
+                .get(&wallet_id)
+                .and_then(|coverage| coverage.get(item))
+                .copied();
+            let start = covered.map_or(floor, |covered| covered.saturating_add(1).max(floor));
+            (start <= end).then_some(start)
+        };
+
+        let mut groups: BTreeMap<u32, (DerivedScripts, Vec<Vec<u8>>)> = BTreeMap::new();
+        for (pass, scripts) in by_pass {
+            for script in scripts {
+                if let Some(start) = start_for(script.as_bytes()) {
+                    groups.entry(start).or_default().0.entry(pass).or_default().insert(script);
+                }
+            }
+        }
+        for element in elements {
+            if let Some(start) = start_for(&element) {
+                let group_elements = &mut groups.entry(start).or_default().1;
+                if !group_elements.contains(&element) {
+                    group_elements.push(element);
+                }
+            }
+        }
+
+        for (start, (by_pass, elements)) in groups {
+            if let Some(pending) = self.committed_rescans.iter_mut().find(|rescan| {
+                rescan.wallet_id == wallet_id
+                    && rescan.start_height == start
+                    && rescan.next_height == rescan.start_height
+            }) {
+                for (pass, scripts) in by_pass {
+                    pending.by_pass.entry(pass).or_default().extend(scripts);
+                }
+                for element in elements {
+                    if !pending.elements.contains(&element) {
+                        pending.elements.push(element);
+                    }
+                }
+                pending.end_height = pending.end_height.max(end);
+            } else {
+                self.committed_rescans.push_back(CommittedRescan {
+                    wallet_id,
+                    by_pass,
+                    elements,
+                    start_height: start,
+                    next_height: start,
+                    end_height: end,
+                    tested_through: HashMap::new(),
+                });
+            }
+        }
+        self.refresh_retained_pass();
+    }
+
+    /// Track rescan matches and build the `BlocksNeeded` map, returning it
+    /// with the count of genuinely new blocks.
+    fn track_rescan_matches(
+        &mut self,
+        block_to_wallets: BTreeMap<FilterMatchKey, BTreeMap<WalletId, RescanMatch>>,
+        batch_start: u32,
+    ) -> (BTreeMap<FilterMatchKey, BTreeSet<WalletId>>, u32) {
+        let mut blocks_needed: BTreeMap<FilterMatchKey, BTreeSet<WalletId>> = BTreeMap::new();
+        let mut new_blocks_count = 0;
+        if !block_to_wallets.is_empty() {
+            self.progress.add_matched(block_to_wallets.len() as u32);
+        }
+        for (key, matched) in block_to_wallets {
+            let derived_at = matched.iter().map(|(id, m)| (*id, m.pass())).collect();
+            let result = self.tracker.track_for_new_scripts(&key, batch_start, derived_at);
+            if let BlockTrackResult::NewlyTracked {
+                wallets,
+            }
+            | BlockTrackResult::InFlight {
+                wallets,
+            } = &result
+            {
+                for (wallet_id, m) in matched.iter().filter(|(id, _)| wallets.contains(*id)) {
+                    if let Some(last_pass) = self.tracker.last_pass(&key, wallet_id) {
+                        tracing::debug!(
+                            "Re-applying block {} for wallet {}: last pass {}, matched {:?}",
+                            key.height(),
+                            wallet_id[..4].as_hex(),
+                            last_pass,
+                            m
+                        );
+                    }
+                }
+            }
+            match result {
+                BlockTrackResult::NewlyTracked {
+                    wallets,
+                } => {
+                    blocks_needed.insert(key, wallets);
+                    new_blocks_count += 1;
+                }
+                BlockTrackResult::InFlight {
+                    wallets,
+                } => {
+                    blocks_needed.insert(key, wallets);
+                }
+                BlockTrackResult::AlreadyProcessed => {}
+            }
+        }
+        (blocks_needed, new_blocks_count)
+    }
+
+    /// Match one chunk of the oldest queued committed rescan against the
+    /// stored filters. One chunk per call keeps a tick short.
+    pub(super) async fn rescan_next_committed(&mut self) -> SyncResult<Vec<SyncEvent>> {
+        let Some(front) = self.committed_rescans.front() else {
+            return Ok(vec![]);
+        };
+        let (wallet_id, chunk_start, chunk_end) = (
+            front.wallet_id,
+            front.next_height,
+            front.next_height.saturating_add(BATCH_PROCESSING_SIZE - 1).min(front.end_height),
+        );
+        // A restarted download may have cleared the stored filters: wait until
+        // it has stored this chunk again.
+        {
+            let storage = self.filter_storage.read().await;
+            let stored_start = storage.filter_start_height().await;
+            if stored_start.is_none_or(|start| start > chunk_start)
+                || storage.filter_tip_height().await? < chunk_end
+            {
+                return Ok(vec![]);
+            }
+        }
+        let filters = Arc::new(self.load_filters(chunk_start, chunk_end).await?);
+
+        let Some(front) = self.committed_rescans.front() else {
+            return Ok(vec![]);
+        };
+        let scripts_vec: Vec<ScriptBuf> = front.by_pass.values().flatten().cloned().collect();
+        let elements = front.elements.clone();
+        let by_pass = front.by_pass.clone();
+
+        let mut block_to_wallets: BTreeMap<FilterMatchKey, BTreeMap<WalletId, RescanMatch>> =
+            BTreeMap::new();
+        if !scripts_vec.is_empty() || !elements.is_empty() {
+            let matches = match_filters(
+                &filters,
+                scripts_vec,
+                elements.clone(),
+                chunk_start.saturating_sub(1),
+            )
+            .await;
+            for key in matches {
+                let matched = rescan_match(filters.get(&key), &key, &by_pass, &elements);
+                block_to_wallets.entry(key).or_default().insert(wallet_id, matched);
+            }
+        }
+        // A match above `committed_height` (a wallet ahead of it) belongs to
+        // the active batch holding its height, which must wait for it. The
+        // rest belong to no batch yet; a batch created over them adopts them.
+        // A match below every active batch belongs to the lowest, which
+        // commits first.
+        let mut by_batch: BTreeMap<u32, BTreeMap<FilterMatchKey, BTreeMap<WalletId, RescanMatch>>> =
+            BTreeMap::new();
+        for (key, matched) in block_to_wallets {
+            let owner = match self.active_batches.range(..=key.height()).next_back() {
+                Some((start, batch)) if batch.end_height() >= key.height() => *start,
+                Some(_) => UNOWNED_BATCH,
+                None => self.active_batches.keys().next().copied().unwrap_or(UNOWNED_BATCH),
+            };
+            by_batch.entry(owner).or_default().insert(key, matched);
+        }
+        let mut blocks_needed = BTreeMap::new();
+        for (owner, matched) in by_batch {
+            let (needed, new_blocks) = self.track_rescan_matches(matched, owner);
+            if let Some(batch) = self.active_batches.get_mut(&owner) {
+                batch.set_pending_blocks(batch.pending_blocks() + new_blocks);
+            }
+            blocks_needed.extend(needed);
+        }
+
+        let finished = match self.committed_rescans.front_mut() {
+            Some(front) if chunk_end >= front.end_height => self.committed_rescans.pop_front(),
+            Some(front) => {
+                front.next_height = chunk_end + 1;
+                None
+            }
+            None => None,
+        };
+        if let Some(rescan) = finished {
+            let coverage = self.committed_coverage.entry(rescan.wallet_id).or_default();
+            for item in rescan.items() {
+                let through = rescan.tested_through.get(&item).copied().unwrap_or(0);
+                let covered = coverage.entry(item).or_default();
+                *covered = (*covered).max(rescan.end_height).max(through);
+            }
+            self.refresh_retained_pass();
+        }
+
+        if blocks_needed.is_empty() {
+            Ok(vec![])
+        } else {
+            Ok(vec![SyncEvent::BlocksNeeded {
+                blocks: blocks_needed,
+            }])
+        }
+    }
+
     /// Initialize the filter download state and begin downloading from the current position.
     pub(super) async fn start_download(
         &mut self,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         debug_assert!(self.is_idle(), "manager should have no in-flight state on start");
+        self.seed_unseen_coverage().await;
 
         // Coverage certified before this process is certified maturity too, so
         // lift each wallet's clock to its own checkpoint. A boot that is already
@@ -400,6 +745,14 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         } else {
             scan_start
         };
+        debug_assert!(
+            {
+                let held_from = stored_filters_start.filter(|_| stored_covers_scan);
+                let held_from = held_from.unwrap_or(scan_start);
+                self.committed_rescans.iter().all(|rescan| rescan.next_height >= held_from)
+            },
+            "a kept committed rescan starts below the filters storage will hold"
+        );
 
         // Also wait until the filter headers reach below the filters we are about to download.
         let filter_header_start =
@@ -427,6 +780,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             // This prevents premature sync complete while filter headers are still syncing
             if self.progress.committed_height() >= self.progress.target_height() {
                 self.set_state(SyncState::Synced);
+                if !self.committed_rescans.is_empty() {
+                    return Ok(vec![]);
+                }
                 tracing::info!("Filters already synced to {}", self.progress.target_height());
                 return Ok(vec![SyncEvent::FiltersSyncComplete {
                     tip_height: self.progress.committed_height(),
@@ -653,6 +1009,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         // This handles both initial sync (Syncing → Synced transition) and incremental
         // updates (already Synced, signal BlocksManager that no more blocks are coming).
         if self.active_batches.is_empty()
+            && self.committed_rescans.is_empty()
             && matches!(self.state(), SyncState::Syncing | SyncState::Synced)
             && self.progress.committed_height() >= self.progress.filter_header_tip_height()
             && self.progress.committed_height() >= self.progress.target_height()
@@ -679,6 +1036,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
         // Read before the wallet write lock below, so header storage is never locked under it.
         let header_start = self.header_storage.read().await.get_start_height().await.unwrap_or(0);
+        let floor = self.scan_floor(header_start).await;
 
         while let Some((&batch_start, batch)) = self.active_batches.first_key_value() {
             // Check if batch was scanned - can't commit until scanned
@@ -752,10 +1110,40 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                     }
                 }
             }
-            // Drop processed-wallet records for the committed range. Below the
-            // new committed_height a new wallet can only get here via the
-            // `tick` rescan trigger, which already wipes the map via
-            // `reset_for_rescan`, so older entries can never be consulted.
+            // Extend committed coverage for the items this batch tested, from
+            // the batch's own record: no wallet lock is held here. An item
+            // advances where its coverage already reached this batch, with
+            // heights below the scan floor counting as covered, as in the
+            // contiguity guard above. Where coverage cannot advance yet, a
+            // pending committed rescan holding the item is credited instead,
+            // so its drain does not leave coverage behind this batch.
+            for (wallet_id, items) in batch.tested() {
+                let pending: HashMap<Vec<u8>, usize> = self
+                    .committed_rescans
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, rescan)| rescan.wallet_id == *wallet_id)
+                    .flat_map(|(idx, rescan)| rescan.items().map(move |item| (item, idx)))
+                    .collect();
+                let coverage = self.committed_coverage.entry(*wallet_id).or_default();
+                for item in items {
+                    let reach = coverage.get(item).map_or(0, |covered| *covered);
+                    let reach = reach.max(floor.saturating_sub(1));
+                    if reach.saturating_add(1) >= batch_start {
+                        coverage.insert(item.clone(), reach.max(end));
+                    } else if let Some(&idx) = pending.get(item) {
+                        let rescan = &mut self.committed_rescans[idx];
+                        let through =
+                            rescan.tested_through.get(item).copied().unwrap_or(rescan.end_height);
+                        if through.saturating_add(1) >= batch_start {
+                            rescan.tested_through.insert(item.clone(), through.max(end));
+                        }
+                    }
+                }
+            }
+            // Drop processed-wallet records for the committed range, except
+            // those a pending committed rescan still needs (the tracker
+            // retains records at or after its earliest deriving pass).
             self.tracker.prune_at_or_below(end);
             self.processing_height = end + 1;
 
@@ -831,6 +1219,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 batch.mark_verified();
             }
             self.active_batches.insert(next_start, batch);
+            let adopted = self.tracker.adopt_unowned(next_start, next_end);
+            if let Some(batch) = self.active_batches.get_mut(&next_start) {
+                batch.set_pending_blocks(batch.pending_blocks() + adopted);
+            }
 
             // Scan immediately if filters are available
             if self.progress.stored_height() >= next_end {
@@ -854,6 +1246,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         }
 
         let mut untested: HashMap<WalletId, DerivedScripts> = HashMap::new();
+        let mut watched: HashMap<WalletId, (Vec<ScriptBuf>, u32)> = HashMap::new();
         {
             let wallet = self.wallet.read().await;
             let Some(batch) = self.active_batches.get(&batch_start) else {
@@ -869,6 +1262,22 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 if !missing.is_empty() {
                     by_pass.insert(UNKNOWN_PASS, missing);
                 }
+                // The same read-lock list feeds the committed-range check
+                // below, so growth no `BlockProcessed` reported is queued
+                // without rebuilding it under any other lock. Elements are
+                // queued from the list `rescan_batch` already builds.
+                watched.insert(*wallet_id, (monitored, wallet.wallet_synced_height(wallet_id)));
+            }
+        }
+
+        if let Some((floor, stored_tip)) = self.committed_range().await {
+            for (wallet_id, (scripts, synced)) in watched {
+                let by_pass = DerivedScripts::from([(UNKNOWN_PASS, scripts.into_iter().collect())]);
+                // A wallet ahead of `committed_height` gets the range through
+                // its own checkpoint too: batches in between skipped its
+                // heights, but the stored filters still hold them.
+                let end = self.progress.committed_height().max(synced).min(stored_tip);
+                self.enqueue_committed_rescan(wallet_id, by_pass, Vec::new(), floor, end);
             }
         }
 
@@ -901,10 +1310,26 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 batch.defer(*wallet_id, pass, scripts);
             }
         }
-        let Some(&lowest) = self.active_batches.keys().next() else {
-            return Ok(vec![]);
-        };
-        self.rescan_deferred(lowest).await
+        // Batches already committed cannot be deferred to: queue the same
+        // scripts against their stored filters instead, through each
+        // wallet's own checkpoint where that is ahead of `committed_height`.
+        if let Some((floor, stored_tip)) = self.committed_range().await {
+            let synced_heights: HashMap<WalletId, u32> = {
+                let wallet = self.wallet.read().await;
+                new_scripts.keys().map(|id| (*id, wallet.wallet_synced_height(id))).collect()
+            };
+            for (wallet_id, scripts) in new_scripts {
+                let by_pass = DerivedScripts::from([(pass, scripts.iter().cloned().collect())]);
+                let synced = synced_heights.get(wallet_id).copied().unwrap_or(0);
+                let end = self.progress.committed_height().max(synced).min(stored_tip);
+                self.enqueue_committed_rescan(*wallet_id, by_pass, Vec::new(), floor, end);
+            }
+        }
+        let mut events = self.rescan_next_committed().await?;
+        if let Some(&lowest) = self.active_batches.keys().next() {
+            events.extend(self.rescan_deferred(lowest).await?);
+        }
+        Ok(events)
     }
 
     /// Rescan the lowest batch with deferred scripts. One batch per call keeps a
@@ -941,6 +1366,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         let Some(batch) = self.active_batches.get(&batch_start) else {
             return Ok(vec![]);
         };
+        let batch_end = batch.end_height();
 
         // Per-wallet `synced_height` snapshot so heights below the wallet's
         // own progress are skipped during the rescan, plus the filter elements
@@ -948,6 +1374,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         // element was already found when that element was matched.
         let mut synced_heights: HashMap<WalletId, u32> = HashMap::new();
         let mut filter_elements: HashMap<WalletId, Vec<Vec<u8>>> = HashMap::new();
+        let mut all_elements: HashMap<WalletId, Vec<Vec<u8>>> = HashMap::new();
         {
             let wallet = self.wallet.read().await;
             for id in new_scripts.keys() {
@@ -957,6 +1384,24 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 if !untested.is_empty() {
                     filter_elements.insert(*id, untested);
                 }
+                if !elements.is_empty() {
+                    all_elements.insert(*id, elements);
+                }
+            }
+        }
+        // Queue the same element lists against the committed range: an element
+        // first watched after a batch committed is found there, not here.
+        if let Some((floor, stored_tip)) = self.committed_range().await {
+            for (wallet_id, elements) in all_elements {
+                let synced = synced_heights.get(&wallet_id).copied().unwrap_or(0);
+                let end = self.progress.committed_height().max(synced).min(stored_tip);
+                self.enqueue_committed_rescan(
+                    wallet_id,
+                    DerivedScripts::new(),
+                    elements,
+                    floor,
+                    end,
+                );
             }
         }
         if filter_elements.is_empty() && new_scripts.values().all(BTreeMap::is_empty) {
@@ -965,8 +1410,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
         tracing::info!(
             "Rescan filters ({}-{}) for new scripts across {} wallets",
-            batch.start_height(),
-            batch.end_height(),
+            batch_start,
+            batch_end,
             new_scripts.len()
         );
 
@@ -1009,49 +1454,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         }
 
         let mut events = Vec::new();
-        let mut blocks_needed: BTreeMap<FilterMatchKey, BTreeSet<WalletId>> = BTreeMap::new();
-        let mut new_blocks_count = 0;
-
-        if !block_to_wallets.is_empty() {
-            self.progress.add_matched(block_to_wallets.len() as u32);
-        }
-        for (key, matched) in block_to_wallets {
-            let derived_at = matched.iter().map(|(id, m)| (*id, m.pass())).collect();
-            let result = self.tracker.track_for_new_scripts(&key, batch_start, derived_at);
-            if let BlockTrackResult::NewlyTracked {
-                wallets,
-            }
-            | BlockTrackResult::InFlight {
-                wallets,
-            } = &result
-            {
-                for (wallet_id, m) in matched.iter().filter(|(id, _)| wallets.contains(*id)) {
-                    if let Some(last_pass) = self.tracker.last_pass(&key, wallet_id) {
-                        tracing::debug!(
-                            "Re-applying block {} for wallet {}: last pass {}, matched {:?}",
-                            key.height(),
-                            wallet_id[..4].as_hex(),
-                            last_pass,
-                            m
-                        );
-                    }
-                }
-            }
-            match result {
-                BlockTrackResult::NewlyTracked {
-                    wallets,
-                } => {
-                    blocks_needed.insert(key, wallets);
-                    new_blocks_count += 1;
-                }
-                BlockTrackResult::InFlight {
-                    wallets,
-                } => {
-                    blocks_needed.insert(key, wallets);
-                }
-                BlockTrackResult::AlreadyProcessed => {}
-            }
-        }
+        let (blocks_needed, new_blocks_count) =
+            self.track_rescan_matches(block_to_wallets, batch_start);
 
         // Update batch pending_blocks count for the genuinely new entries only.
         if new_blocks_count > 0 {
@@ -1129,6 +1533,29 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             .map(|wallet_id| (*wallet_id, wallet.wallet_account_generation(wallet_id)))
             .collect();
         drop(wallet);
+
+        // A wallet first seen here, added after `start_download`, is seeded
+        // from the set it holds now. Coverage of anything a scanned wallet no
+        // longer watches is dropped.
+        for state in &wallet_states {
+            let seed = self.coverage_seeded.insert(state.id);
+            let watched: HashSet<&[u8]> = state
+                .scripts
+                .iter()
+                .map(|script| script.as_bytes())
+                .chain(state.elements.iter().map(Vec::as_slice))
+                .collect();
+            let coverage = self.committed_coverage.entry(state.id).or_default();
+            coverage.retain(|item, _| watched.contains(item.as_slice()));
+            if seed {
+                for item in watched {
+                    coverage.entry(item.to_vec()).or_insert(state.synced);
+                }
+            }
+        }
+        for wallet_id in &behind {
+            self.coverage_seeded.insert(*wallet_id);
+        }
 
         if let Some(batch) = self.active_batches.get_mut(&batch_start) {
             batch.set_scanned_wallets(scanned_wallets);
@@ -3307,6 +3734,252 @@ mod tests {
             manager.active_batches.contains_key(&0),
             "the batch must wait for the block it just found"
         );
+    }
+
+    /// A script the wallet starts watching only after its paying block's
+    /// batch committed is matched against the committed range's stored
+    /// filters when a later `BlockProcessed` carries it, and the paying
+    /// block is requested. Regression for dashpay/rust-dashcore#1348.
+    #[tokio::test]
+    async fn test_new_scripts_rescan_committed_filters_after_commit() {
+        let wallet_id: WalletId = [7; 32];
+        let watched = Address::dummy(Network::Regtest, 71);
+        let grown = Address::dummy(Network::Regtest, 72);
+        let unrelated = Address::dummy(Network::Regtest, 73);
+
+        let mut multi = MultiMockWallet::new();
+        multi.insert_wallet(
+            wallet_id,
+            MockWalletState {
+                addresses: vec![watched.clone()],
+                ..MockWalletState::default()
+            },
+        );
+        let mut manager = create_multi_test_manager(Arc::new(RwLock::new(multi))).await;
+        manager.set_state(SyncState::Syncing);
+        manager.progress.update_stored_height(199);
+        manager.progress.update_filter_header_tip_height(199);
+
+        // Stored headers and filters for the first batch's range, dense so
+        // the committed rescan can load them back. Block 30 pays `grown`.
+        let headers = Header::dummy_batch(0..100);
+        manager
+            .header_storage
+            .write()
+            .await
+            .store_headers(&headers.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
+            .await
+            .unwrap();
+        let mut key_30 = None;
+        {
+            let mut fs = manager.filter_storage.write().await;
+            for height in 0..100 {
+                let address = if height == 30 {
+                    &grown
+                } else {
+                    &unrelated
+                };
+                let (key, filter) = filter_for_address(height, address);
+                if height == 30 {
+                    key_30 = Some(key);
+                }
+                fs.store_filter(height, &filter.content).await.unwrap();
+            }
+        }
+        let key_30 = key_30.unwrap();
+
+        let (key_150, filter_150) = filter_for_address(150, &watched);
+        let (_, filter_30) = filter_for_address(30, &grown);
+        let mut batch = FiltersBatch::new(0, 99, HashMap::from([(key_30.clone(), filter_30)]));
+        batch.mark_verified();
+        manager.active_batches.insert(0, batch);
+        let mut batch = FiltersBatch::new(100, 199, HashMap::from([(key_150.clone(), filter_150)]));
+        batch.mark_verified();
+        manager.active_batches.insert(100, batch);
+
+        assert!(manager.scan_batch(0).await.unwrap().is_empty(), "block 30 pays only `grown`");
+        let events = manager.scan_batch(100).await.unwrap();
+        assert!(
+            events.iter().any(
+                |e| matches!(e, SyncEvent::BlocksNeeded { blocks } if blocks.contains_key(&key_150))
+            ),
+            "block 150 pays the watched address"
+        );
+
+        manager.try_commit_batches().await.unwrap();
+        assert_eq!(manager.progress.committed_height(), 99, "the first batch commits");
+        assert!(!manager.active_batches.contains_key(&0));
+
+        // The wallet grows by `grown` after block 30's batch committed, and
+        // block 150's pass reports it.
+        manager.wallet.write().await.set_scan_addresses(wallet_id, vec![watched, grown.clone()]);
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let processed_150 = SyncEvent::BlockProcessed {
+            block_hash: *key_150.hash(),
+            height: 150,
+            wallets: BTreeSet::from([wallet_id]),
+            new_scripts: BTreeMap::from([(wallet_id, vec![grown.script_pubkey()])]),
+            confirmed_txids: vec![],
+        };
+        let mut requested = Vec::new();
+        let collect = |events: &[SyncEvent], requested: &mut Vec<FilterMatchKey>| {
+            for event in events {
+                if let SyncEvent::BlocksNeeded {
+                    blocks,
+                } = event
+                {
+                    requested.extend(blocks.keys().cloned());
+                }
+            }
+        };
+        collect(
+            &manager.handle_sync_event(&processed_150, &network).await.unwrap(),
+            &mut requested,
+        );
+        for _ in 0..5 {
+            collect(&manager.tick(&network).await.unwrap(), &mut requested);
+            collect(&manager.try_process_batch().await.unwrap(), &mut requested);
+        }
+        assert!(
+            requested.contains(&key_30),
+            "block 30 in the committed range must be requested for the grown script"
+        );
+        assert_eq!(manager.progress.committed_height(), 99, "batch 100 waits for block 30");
+
+        let processed_30 = SyncEvent::BlockProcessed {
+            block_hash: *key_30.hash(),
+            height: 30,
+            wallets: BTreeSet::from([wallet_id]),
+            new_scripts: BTreeMap::new(),
+            confirmed_txids: vec![],
+        };
+        manager.handle_sync_event(&processed_30, &network).await.unwrap();
+        assert_eq!(manager.progress.committed_height(), 199);
+        assert_eq!(manager.wallet.read().await.wallet_synced_height(&wallet_id), 199);
+    }
+
+    /// A script derived for a wallet ahead of `committed_height` is matched
+    /// through the wallet's own checkpoint, which batches above
+    /// `committed_height` skip, and its committed rescan survives the
+    /// `reset_for_rescan` a wallet added mid-rescan triggers, waiting for the
+    /// restarted download to store the filters that reset cleared.
+    #[tokio::test]
+    async fn test_committed_rescan_reaches_wallet_checkpoint_across_reset() {
+        let wallet_id: WalletId = [8; 32];
+        let watched = Address::dummy(Network::Regtest, 81);
+        let grown = Address::dummy(Network::Regtest, 82);
+        let unrelated = Address::dummy(Network::Regtest, 83);
+
+        let mut multi = MultiMockWallet::new();
+        multi.insert_wallet(
+            wallet_id,
+            MockWalletState {
+                addresses: vec![watched.clone()],
+                synced_height: 10150,
+                last_processed_height: 10150,
+                account_generation: 0,
+            },
+        );
+        let mut manager = create_multi_test_manager(Arc::new(RwLock::new(multi))).await;
+        manager.set_state(SyncState::Syncing);
+        manager.progress.update_committed_height(10099);
+        manager.progress.update_stored_height(10199);
+        manager.progress.update_filter_header_tip_height(10199);
+
+        // Blocks 7000 and 10120 pay `grown`, 10180 pays `watched`. The first
+        // sync stored filters from 5000.
+        anchor_headers_at(&manager.header_storage, 0, 10200).await;
+        let pays = |height: u32| match height {
+            7000 | 10120 => grown.clone(),
+            10180 => watched.clone(),
+            _ => unrelated.clone(),
+        };
+        let mut keys = HashMap::new();
+        let mut batch_filters = HashMap::new();
+        {
+            let mut fs = manager.filter_storage.write().await;
+            for height in 5000..10200 {
+                let address = pays(height);
+                let (key, filter) = filter_for_address(height, &address);
+                fs.store_filter(height, &filter.content).await.unwrap();
+                if address != unrelated {
+                    keys.insert(height, key.clone());
+                    batch_filters.insert(key, filter);
+                }
+            }
+        }
+        batch_filters.retain(|key, _| key.height() >= 10100);
+        let mut batch = FiltersBatch::new(10100, 10199, batch_filters);
+        batch.mark_verified();
+        manager.active_batches.insert(10100, batch);
+
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let mut requested: BTreeMap<u32, usize> = BTreeMap::new();
+        let collect = |events: Vec<SyncEvent>, requested: &mut BTreeMap<u32, usize>| {
+            for event in events {
+                if let SyncEvent::BlocksNeeded {
+                    blocks,
+                } = event
+                {
+                    for key in blocks.keys() {
+                        *requested.entry(key.height()).or_default() += 1;
+                    }
+                }
+            }
+        };
+        collect(manager.try_process_batch().await.unwrap(), &mut requested);
+        assert_eq!(requested, BTreeMap::from([(10180, 1)]));
+
+        // Block 10180's pass derives `grown`, and its batch commits while the
+        // committed rescan still has chunks to go.
+        manager
+            .wallet
+            .write()
+            .await
+            .set_scan_addresses(wallet_id, vec![watched.clone(), grown.clone()]);
+        let processed = SyncEvent::BlockProcessed {
+            block_hash: *keys[&10180].hash(),
+            height: 10180,
+            wallets: BTreeSet::from([wallet_id]),
+            new_scripts: BTreeMap::from([(wallet_id, vec![grown.script_pubkey()])]),
+            confirmed_txids: vec![],
+        };
+        collect(manager.handle_sync_event(&processed, &network).await.unwrap(), &mut requested);
+        assert_eq!(manager.progress.committed_height(), 10099, "batch 10100 waits for block 7000");
+        let processed_7000 = SyncEvent::BlockProcessed {
+            block_hash: *keys[&7000].hash(),
+            height: 7000,
+            wallets: BTreeSet::from([wallet_id]),
+            new_scripts: BTreeMap::new(),
+            confirmed_txids: vec![],
+        };
+        collect(
+            manager.handle_sync_event(&processed_7000, &network).await.unwrap(),
+            &mut requested,
+        );
+        assert_eq!(manager.progress.committed_height(), 10199);
+        assert!(manager.has_committed_rescans());
+
+        // A wallet added at height 0 rewinds the scan through `reset_for_rescan`,
+        // whose `start_download` clears the filters to download from 0.
+        manager.wallet.write().await.insert_wallet([9; 32], MockWalletState::default());
+        for _ in 0..5 {
+            collect(manager.tick(&network).await.unwrap(), &mut requested);
+        }
+        assert!(manager.has_committed_rescans());
+        assert_eq!(requested, BTreeMap::from([(7000, 1), (10180, 1)]));
+
+        {
+            let mut fs = manager.filter_storage.write().await;
+            for height in 0..10200 {
+                let (_, filter) = filter_for_address(height, &pays(height));
+                fs.store_filter(height, &filter.content).await.unwrap();
+            }
+        }
+        for _ in 0..5 {
+            collect(manager.tick(&network).await.unwrap(), &mut requested);
+        }
+        assert_eq!(requested, BTreeMap::from([(7000, 1), (10120, 1), (10180, 1)]));
     }
 
     #[tokio::test]
