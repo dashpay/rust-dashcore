@@ -134,9 +134,9 @@ impl PeerDiscoverer {
             .collect();
         probed.sort_by_key(|(_, probe)| *probe);
         let turned_away = probed.split_off(probed.partition_point(|(_, p)| !p.turned_away));
-        let mut picked: Vec<SocketAddr> =
-            probed.into_iter().take(count).map(|(addr, _)| addr).collect();
         let reserved = usize::from(stranded && !turned_away.is_empty());
+        let mut picked: Vec<SocketAddr> =
+            probed.into_iter().take(count.saturating_sub(reserved)).map(|(addr, _)| addr).collect();
 
         let gossiped: Vec<SocketAddr>;
         let (seeds, gossiped): (&[SocketAddr], &[SocketAddr]) = if !self.fixed.is_empty() {
@@ -265,7 +265,7 @@ mod tests {
 
     /// A backup goes first even when slower, then the seeds, then the many gossiped addresses,
     /// and the peers turned away only once none is left, or in the one slot kept for them when
-    /// stranded. A new probe replaces the verdict.
+    /// stranded, even ahead of a backup. A new probe replaces the verdict.
     #[tokio::test]
     async fn get_ranks_backups_seeds_gossip_then_turned_away() {
         let mut discoverer = PeerDiscoverer::new(&ClientConfig::regtest());
@@ -287,6 +287,13 @@ mod tests {
             assert_eq!(got[0], backup);
             assert!(got[1..].iter().all(|addr| seeds[3..].contains(addr)), "got {got:?}");
         }
+
+        discoverer.probed(backup, 40, false);
+        discoverer.probed(seeds[3], 50, false);
+        let got = addrs(discoverer.get(2, &HashSet::new(), true).await);
+        assert_eq!(got[0], backup);
+        assert!(turned_away.contains(&got[1]), "got {got:?}");
+        discoverer.probed(got[1], 20, true);
 
         let skip: HashSet<SocketAddr> =
             seeds.iter().filter(|addr| !turned_away.contains(addr)).copied().collect();
