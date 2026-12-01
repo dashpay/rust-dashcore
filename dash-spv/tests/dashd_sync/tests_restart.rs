@@ -277,13 +277,14 @@ async fn test_clear_storage_stops_running_client() {
     ctx.assert_synced(&client_handle.client.progress().await).await;
 }
 
-/// Verify a storage file corrupted while the client is stopped is wiped and synced again.
-#[test_case("block_headers/segment_000000.dat"; "block headers")]
-#[test_case("filter_headers/segment_000000.dat"; "filter headers")]
-#[test_case("filters/segment_000000.dat"; "filters")]
-#[test_case("blocks/segment_000000.dat"; "blocks")]
+/// Verify a storage file corrupted or lost while the client is stopped is wiped and synced again.
+#[test_case("block_headers/segment_000000.dat", corrupt; "block headers")]
+#[test_case("filter_headers/segment_000000.dat", corrupt; "filter headers")]
+#[test_case("filters/segment_000000.dat", corrupt; "filters")]
+#[test_case("blocks/segment_000000.dat", corrupt; "blocks")]
+#[test_case("block_headers/segment_000001.dat", remove; "block header gap")]
 #[tokio::test]
-async fn test_restart_corruption_resyncs(file: &str) {
+async fn test_restart_corruption_resyncs(file: &str, damage: fn(&Path) -> Vec<u8>) {
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -294,7 +295,7 @@ async fn test_restart_corruption_resyncs(file: &str) {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let path = ctx.client_config.storage_path.join(file);
-    let original = corrupt(&path);
+    let original = damage(&path);
 
     // A fresh wallet rescans from genesis, so the client downloads every wiped file again.
     let (wallet, wallet_id) = create_test_wallet(&ctx.dashd.wallet.mnemonic, Network::Regtest);
@@ -356,5 +357,12 @@ fn corrupt(path: &Path) -> Vec<u8> {
     let mut corrupted = original.clone();
     corrupted[0] ^= 1;
     fs::write(path, corrupted).unwrap();
+    original
+}
+
+/// Deletes the file at `path` and returns its original bytes.
+fn remove(path: &Path) -> Vec<u8> {
+    let original = fs::read(path).unwrap();
+    fs::remove_file(path).unwrap();
     original
 }

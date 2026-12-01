@@ -177,7 +177,17 @@ async fn verify_segments(storage_path: &Path) -> Result<(), MigratorError> {
     verify_folder::<HashedBlockHeader>(&storage_path.join("block_headers")).await?;
     verify_folder::<FilterHeader>(&storage_path.join("filter_headers")).await?;
     verify_folder::<Vec<u8>>(&storage_path.join("filters")).await?;
-    verify_folder::<HashedBlock>(&storage_path.join("blocks")).await
+    verify_folder::<HashedBlock>(&storage_path.join("blocks")).await?;
+
+    SegmentCache::<HashedBlockHeader>::load_or_new(storage_path.join("block_headers"))
+        .await?
+        .check_no_gaps()
+        .await?;
+    SegmentCache::<FilterHeader>::load_or_new(storage_path.join("filter_headers"))
+        .await?
+        .check_no_gaps()
+        .await?;
+    Ok(())
 }
 
 async fn verify_folder<I: Persistable>(folder: &Path) -> Result<(), MigratorError> {

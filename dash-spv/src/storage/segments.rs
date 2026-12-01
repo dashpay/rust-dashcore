@@ -441,6 +441,35 @@ impl<I: Persistable> SegmentCache<I> {
         Ok(())
     }
 
+    /// Returns `StorageError::Corruption` if a slot between the start and the tip is empty.
+    ///
+    /// Segments are persisted one by one, so a crash or failed write can leave a hole below
+    /// a tip that the next open reads as complete.
+    pub(super) async fn check_no_gaps(&mut self) -> StorageResult<()> {
+        let (Some(start), Some(tip)) = (self.start_height, self.tip_height) else {
+            return Ok(());
+        };
+
+        for segment_id in Self::height_to_segment_id(start)..=Self::height_to_segment_id(tip) {
+            let first_height = Self::segment_id_to_start_height(segment_id);
+            let from = start.saturating_sub(first_height) as usize;
+            let to = (tip - first_height + 1).min(Segment::<I>::ITEMS_PER_SEGMENT) as usize;
+
+            let segment = self.get_segment(&segment_id).await?;
+            if let Some(offset) =
+                segment.items[from..to].iter().position(|item| item == I::sentinel())
+            {
+                return Err(StorageError::Corruption(format!(
+                    "SegmentCache<{}>: no item at height {} below the tip {tip}",
+                    std::any::type_name::<I>(),
+                    first_height + (from + offset) as u32
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
     /// Drop every stored item, leaving the cache empty.
     ///
     /// All backing segment files — including segments not currently resident
@@ -691,6 +720,8 @@ impl<I: Persistable> Segment<I> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use tempfile::TempDir;
 
     use super::*;
@@ -1228,6 +1259,41 @@ mod tests {
         let reloaded = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
         assert_eq!(reloaded.tip_height(), None);
         assert_eq!(reloaded.start_height(), None);
+    }
+
+    /// Stores `items` across two segments, then puts back a stale copy of segment 0.
+    async fn check_no_gaps_rejects_stale_segment_hole<I: Persistable>(items: &[I]) {
+        let tmp_dir = TempDir::new().unwrap();
+        let first_segment = tmp_dir.path().join(I::segment_file_name(0));
+
+        let mut cache = SegmentCache::<I>::load_or_new(tmp_dir.path()).await.unwrap();
+        cache.store_items_at_height(&items[..100], 0).await.unwrap();
+        cache.persist(tmp_dir.path()).await;
+        let stale_first_segment = fs::read(&first_segment).unwrap();
+
+        cache.store_items_at_height(&items[100..], 100).await.unwrap();
+        cache.persist(tmp_dir.path()).await;
+        drop(cache);
+
+        // A kill after segment 1 reached disk but before segment 0 was rewritten.
+        fs::write(&first_segment, stale_first_segment).unwrap();
+
+        let mut cache = SegmentCache::<I>::load_or_new(tmp_dir.path()).await.unwrap();
+        let result = cache.check_no_gaps().await;
+        assert!(matches!(result, Err(StorageError::Corruption(_))));
+    }
+
+    #[tokio::test]
+    async fn test_check_no_gaps_rejects_stale_segment_hole() {
+        let filter_headers = FilterHeader::dummy_batch(0..FilterHeader::ITEMS_PER_SEGMENT + 10);
+        check_no_gaps_rejects_stale_segment_hole(&filter_headers).await;
+
+        let headers: Vec<_> =
+            BlockHeader::dummy_batch(0..HashedBlockHeader::ITEMS_PER_SEGMENT + 10)
+                .iter()
+                .map(HashedBlockHeader::from)
+                .collect();
+        check_no_gaps_rejects_stale_segment_hole(&headers).await;
     }
 
     #[test]
