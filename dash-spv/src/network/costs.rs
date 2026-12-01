@@ -289,9 +289,10 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilters};
     use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
-    use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFHeaders, GetCFilters};
+    use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
     use dashcore::{Block, Header};
     use test_case::test_case;
@@ -299,14 +300,6 @@ mod tests {
 
     fn locator() -> GetHeadersMessage {
         GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0))
-    }
-
-    fn get_cfheaders(stop: u32) -> NetworkMessage {
-        NetworkMessage::GetCFHeaders(GetCFHeaders {
-            filter_type: 0,
-            start_height: 0,
-            stop_hash: BlockHash::dummy(stop),
-        })
     }
 
     fn cfheaders(stop: u32) -> NetworkMessage {
@@ -318,24 +311,12 @@ mod tests {
         })
     }
 
-    fn get_cfilters(stop: u32) -> NetworkMessage {
-        NetworkMessage::GetCFilters(GetCFilters {
-            filter_type: 0,
-            start_height: 0,
-            stop_hash: BlockHash::dummy(stop),
-        })
-    }
-
     fn cfilter(block: u32) -> NetworkMessage {
         NetworkMessage::CFilter(CFilter {
             filter_type: 0,
             block_hash: BlockHash::dummy(block),
             filter: Vec::new(),
         })
-    }
-
-    fn get_block(n: u32) -> NetworkMessage {
-        NetworkMessage::GetData(vec![Inventory::Block(Header::dummy(n).block_hash())])
     }
 
     fn block(n: u32) -> NetworkMessage {
@@ -415,7 +396,7 @@ mod tests {
     /// request sent after the reply's own is still owed, so both stay charged.
     #[test_case(get_cfheaders(1), get_cfheaders(2), cfheaders(2), get_cfheaders(3); "filter headers")]
     #[test_case(get_cfilters(1), get_cfilters(2), cfilter(2), get_cfilters(3); "filters")]
-    #[test_case(get_block(1), get_block(2), block(2), get_block(3); "blocks")]
+    #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), block(2), get_block(Header::dummy(3).block_hash()); "blocks")]
     #[tokio::test]
     async fn a_reply_settles_the_requests_its_peer_skipped(
         skipped: NetworkMessage,
