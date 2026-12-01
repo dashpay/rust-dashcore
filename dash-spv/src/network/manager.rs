@@ -3469,4 +3469,38 @@ mod tests {
         yield_until(|| carrier().is_some()).await;
         feeders.iter().position(|f| carrier() == Some(f.id)).map_or(0, |i| i as u8 + 1)
     }
+
+    /// Peer 1 serves 256 KB/s, peer 2 takes a block and goes silent, and peer 3 serves 16 KB/s.
+    /// Peer 1 owes two filter batches and keeps answering with filters of `filter` bytes at
+    /// `rate` bytes/s. Returns the peer the block's second copy goes to, peer 1 unless it stalled.
+    #[test_case(256, 0 => 3; "a peer answering next to nothing gets no copy")]
+    #[test_case(64 << 10, 32 << 10 => 1; "a peer still delivering gets it")]
+    #[tokio::test(start_paused = true)]
+    async fn a_hedge_skips_a_stalled_peer(rate: u64, filter: usize) -> u8 {
+        let net = broker().await;
+        let mut feeders = drained_peers(&net, &[256 << 10, 16 << 10, 16 << 10]).await;
+        for _ in 0..2 {
+            feeders[0].handle.send(&get_cfilters(0)).await.expect("loopback send");
+        }
+        feeders.iter_mut().zip([rate, 0, 0]).for_each(|(f, rate)| f.rate = rate);
+        let frame = filter_frame(filter);
+        let key = RequestKey::Block(BlockHash::dummy(2));
+        // Peer 1 may stall in the first 8 ticks, the block is overdue 8 ticks after it is sent.
+        for tick in 0..20 {
+            if tick == 8 {
+                net.state.broker.enqueue(0, get_block(2)).await;
+                let carrier = || net.state.broker.carrier_of(&key).now_or_never().flatten();
+                yield_until(|| carrier() == Some(feeders[1].id)).await;
+            }
+            for feeder in feeders.iter_mut() {
+                feeder.tick(&net, &frame).await;
+            }
+            time::advance(FLOW_TICK).await;
+            settle().await;
+            if let Some(&hedge) = net.state.broker.hedges_of(&key).await.first() {
+                return feeders.iter().position(|f| f.id == hedge).map_or(0, |i| i as u8 + 1);
+            }
+        }
+        panic!("the block was never hedged");
+    }
 }

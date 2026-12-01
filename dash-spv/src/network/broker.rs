@@ -509,6 +509,14 @@ impl Broker {
     }
 
     #[cfg(test)]
+    pub async fn hedges_of(&self, key: &RequestKey) -> Vec<PeerId> {
+        match self.requests.lock().await.get(key) {
+            Some(ReqState::OnWire(o)) => o.hedges.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
     pub async fn state_of(&self, key: &RequestKey) -> Option<&'static str> {
         self.requests.lock().await.get(key).map(|s| match s {
             ReqState::Queued(_) => "queued",
@@ -573,17 +581,24 @@ fn classify(msg: &NetworkMessage) -> MsgClass {
     }
 }
 
-/// Picks the peer among `open` for a message of `class`. A stalled peer is picked only when
-/// every peer in `open` is stalled, since its rate and cap still describe it before the stall.
+/// Returns the peers of `peers` that are not stalled, or all of them when every one is. A
+/// stalled peer keeps the rate and cap it had before the stall, so ranking alone can pick it.
+fn delivering_first<'a>(peers: impl Iterator<Item = &'a PeerHandle>) -> Vec<&'a PeerHandle> {
+    let (delivering, stalled): (Vec<_>, Vec<_>) = peers.partition(|p| !p.stalled());
+    if delivering.is_empty() {
+        stalled
+    } else {
+        delivering
+    }
+}
+
+/// Picks the peer among `open` for a message of `class`, a stalled one only when every peer in
+/// `open` is stalled.
 fn choose_peer<'a>(
-    open: impl Iterator<Item = &'a PeerHandle> + Clone,
+    open: impl Iterator<Item = &'a PeerHandle>,
     class: MsgClass,
 ) -> Option<&'a PeerHandle> {
-    let delivering = open.clone().filter(|p| !p.stalled());
-    if delivering.clone().next().is_some() {
-        return choose_ranked(delivering, class);
-    }
-    choose_ranked(open, class)
+    choose_ranked(delivering_first(open).into_iter(), class)
 }
 
 /// Picks the peer among `open` for a message of `class`. A header or block request goes to
@@ -606,24 +621,26 @@ fn choose_ranked<'a>(
 }
 
 /// Picks the peer among `others` for the second copy of `msg`: the one that finishes its reply
-/// soonest at its rate. A rate not measured yet is less reliable, so such a peer is asked only
-/// when no measured peer is among `others`.
+/// soonest at its rate, a stalled one only when every peer in `others` is stalled. A rate not
+/// measured yet is less reliable, so such a peer is asked only when no measured peer is left.
 fn hedge_peer<'a>(
-    others: impl Iterator<Item = &'a PeerHandle> + Clone,
+    others: impl Iterator<Item = &'a PeerHandle>,
     msg: &NetworkMessage,
 ) -> Option<&'a PeerHandle> {
+    let others = delivering_first(others);
     let key = |p: &PeerHandle| {
         let finish = (p.in_flight_bytes() + p.expected_cost(msg)) as f64 / rate(p) as f64;
         (p.serving_rate() == 0, finish)
     };
     others
-        .clone()
+        .iter()
+        .copied()
         .filter(|p| rate(p) > 0)
         .min_by(|a, b| {
             let (a, b) = (key(a), key(b));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         })
-        .or_else(|| choose_peer(others, MsgClass::Headers))
+        .or_else(|| choose_ranked(others.into_iter(), MsgClass::Headers))
 }
 
 /// Bytes/s the peer serves: its serving rate once measured, its last two seconds before.
