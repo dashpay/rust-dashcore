@@ -85,17 +85,18 @@ impl PeerDiscoverer {
     }
 
     pub fn probed(&mut self, addr: SocketAddr, lag_ms: u32) {
-        let lag_ms = if lag_ms == 0 {
-            u32::MAX
-        } else {
-            lag_ms
-        };
         let best = self.probed.entry(addr).or_insert(lag_ms);
         *best = (*best).min(lag_ms);
         if self.probed.len() > MAX_PROBED {
             let worst = self.probed.iter().max_by_key(|(_, lag)| **lag).map(|(addr, _)| *addr);
             worst.map(|addr| self.probed.remove(&addr));
         }
+    }
+
+    /// Whether `addr` is among the probed peers tried first.
+    #[cfg(test)]
+    pub(super) fn is_probed(&self, addr: SocketAddr) -> bool {
+        self.probed.contains_key(&addr)
     }
 
     /// Up to `count` distinct addresses to try, none of them in `skip`: the best probed

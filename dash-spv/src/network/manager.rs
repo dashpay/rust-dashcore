@@ -783,8 +783,8 @@ fn lag_key(peer: &ConnectedPeer) -> u32 {
 ///   bad peer is taken only when the set would otherwise be empty.
 /// - At cap it waits to be woken by a lost or underserving peer, then probes for a
 ///   replacement. No periodic improvement pass: each probe costs a full handshake.
-/// - Probed-but-unused peers are closed and remembered in the discoverer so
-///   later rounds reconnect the best without probing blindly.
+/// - Probed-but-unused peers are closed. Those with a decent ping are remembered in the
+///   discoverer so later rounds reconnect the best without probing blindly.
 struct Supervisor {
     state: Arc<NetworkState>,
     shutdown: CancellationToken,
@@ -835,12 +835,25 @@ impl Supervisor {
         discoverer.get(want, &skip).await
     }
 
-    /// Closes probed-but-unused peers and remembers them for the next round.
+    /// The handshake ping at or above which a peer is not taken, unless as a last resort.
+    fn bad_lag_ms(&self) -> u32 {
+        self.best_lag_ms
+            .load(Ordering::Relaxed)
+            .saturating_mul(BAD_LAG_MULTIPLIER)
+            .max(BAD_LAG_FLOOR_MS)
+    }
+
+    /// Closes probed-but-unused peers and remembers those with a decent ping for the next
+    /// round. One rejected for its ping would rank ahead of untried seeds and fail again.
     async fn stash_backups(&self, peers: impl IntoIterator<Item = ConnectedPeer>) {
+        let bad_lag = self.bad_lag_ms();
         let mut discoverer = self.state.discoverer.lock().await;
         for peer in peers {
             peer.close();
-            discoverer.probed(peer.addr(), peer.lag_ms());
+            let lag = peer.lag_ms();
+            if lag > 0 && lag < bad_lag {
+                discoverer.probed(peer.addr(), lag);
+            }
         }
     }
 
@@ -915,11 +928,7 @@ impl Supervisor {
             if lag > 0 {
                 self.best_lag_ms.fetch_min(lag, Ordering::Relaxed);
             }
-            let bad_lag = self
-                .best_lag_ms
-                .load(Ordering::Relaxed)
-                .saturating_mul(BAD_LAG_MULTIPLIER)
-                .max(BAD_LAG_FLOOR_MS);
+            let bad_lag = self.bad_lag_ms();
             // A late pong is a measurement, stall or not.
             if held_back && lag < bad_lag {
                 self.state.swap_wanted.store(true, Ordering::Relaxed);
@@ -2083,6 +2092,45 @@ mod tests {
         yield_until(|| banned.closed.load(Ordering::SeqCst) > 0).await;
         let joined: Vec<_> = net.state.connected.read().await.iter().map(|p| p.addr()).collect();
         assert_eq!(joined, [other.addr]);
+    }
+
+    /// Of two backups, one left over from a full set and one rejected for its ping, only the
+    /// first is tried before the untried addresses next time.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_backup_with_a_decent_ping_is_tried_first() {
+        let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
+        let pong_delay = Duration::from_millis(2 * BAD_LAG_FLOOR_MS as u64);
+        let mut nodes = Vec::new();
+        for _ in 0..4 {
+            nodes.push(HandshakingPeer::listen().await);
+        }
+        nodes.push(HandshakingPeer::answering(services, Some(pong_delay), 0).await);
+        let laggy = nodes[4].addr;
+        let net = gossiped(&nodes.iter().collect::<Vec<_>>()).await;
+
+        // The default three slots fill from the four fast nodes, one of them is left over.
+        net.start().await;
+        nodes.iter().for_each(|node| node.go.notify_one());
+        yield_until(|| nodes.iter().all(|node| node.pinged.load(Ordering::SeqCst) > 0)).await;
+        // Small steps, so the fast pongs are read long before the slow one.
+        for _ in 0..20 {
+            time::advance(pong_delay / 20).await;
+            settle().await;
+        }
+        let closed = || nodes.iter().filter(|node| node.closed.load(Ordering::SeqCst) > 0);
+        yield_until(|| closed().count() == 2).await;
+
+        let backup = closed().map(|node| node.addr).find(|addr| *addr != laggy);
+        let backup = backup.expect("a fast node left over");
+        {
+            let discoverer = net.state.discoverer.lock().await;
+            assert!(discoverer.is_probed(backup));
+            assert!(!discoverer.is_probed(laggy));
+        }
+        let supervisor = Supervisor::new(net.state.clone(), CancellationToken::new());
+        let picked: Vec<_> =
+            supervisor.next_candidates(1, false).await.iter().map(|p| p.addr()).collect();
+        assert_eq!(picked, [backup]);
     }
 
     /// Gossiped addresses whose service bits lack what the client needs are not learned.
