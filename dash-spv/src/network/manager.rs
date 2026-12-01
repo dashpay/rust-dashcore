@@ -75,7 +75,7 @@ const LINK_STALL_TIMEOUTS: u32 = 6;
 
 use crate::error::{NetworkError, NetworkResult};
 use crate::network::bans::{Ban, Bans};
-use crate::network::broker::{inventory_keys, Broker, RequestKey, ANSWER_TIMEOUTS};
+use crate::network::broker::{inventory_keys, Broker, RequestKey, ANSWER_TIMEOUTS, HEDGE_AFTER};
 use crate::network::peer_set::{Admission, PeerSet};
 use crate::network::NetworkManager;
 use crate::network::TransportPreference;
@@ -478,6 +478,10 @@ const MIN_CAP_BYTES: u64 = INITIAL_CAP_BYTES;
 /// the round trip, or a peer limited by its cap cannot show it could serve more.
 const TARGET_QUEUE_SECS: f64 = 2.0;
 
+/// A peer owing replies that delivers less than this for [`HEDGE_AFTER`] is stalled. Pings
+/// and announcements stay well below it, any reply streaming in rises above it.
+const STALLED_BELOW_BYTES_PER_SEC: f64 = 8.0 * 1024.0;
+
 /// Horizon of the served rate. A burst of `n` bytes raises the cap by about `n`.
 const SERVED_RATE_SECS: f64 = 2.0;
 
@@ -576,6 +580,8 @@ struct PeerFlow {
     limiter: ByteLimiter,
     serving_rate: f64,
     serving_ticks: u32,
+    /// Consecutive ticks in which the peer owed replies and delivered nearly nothing.
+    stalled_ticks: u32,
 }
 
 impl PeerFlow {
@@ -584,6 +590,7 @@ impl PeerFlow {
             limiter: ByteLimiter::new(bytes),
             serving_rate: 0.0,
             serving_ticks: 0,
+            stalled_ticks: 0,
         }
     }
 
@@ -599,6 +606,48 @@ impl PeerFlow {
             self.serving_rate += alpha * (self.limiter.rate - self.serving_rate);
         }
         cap
+    }
+
+    /// Ticks the flow of `peer` with `in_flight` bytes owed and publishes its cap, rates and
+    /// whether it stalled. A tick of our own link's stall neither adds to a stall nor ends it.
+    fn update(&mut self, peer: &ConnectedPeer, in_flight: u64, link_stalled: bool) {
+        let bytes = peer.bytes_read();
+        let got = bytes.saturating_sub(self.limiter.last_bytes);
+        let (was_stalled, stalled_for) = (self.stalled(), FLOW_TICK * self.stalled_ticks);
+        peer.set_cap(self.tick(bytes, in_flight, link_stalled));
+        peer.set_serving_rate(self.serving_rate());
+        peer.set_served(self.limiter.served as u64);
+        let delivering = got as f64 >= STALLED_BELOW_BYTES_PER_SEC * FLOW_TICK.as_secs_f64();
+        if in_flight == 0 || delivering {
+            self.stalled_ticks = 0;
+        } else if !link_stalled {
+            self.stalled_ticks += 1;
+        }
+        let stalled = self.stalled();
+        peer.set_stalled(stalled);
+        if stalled && !was_stalled {
+            tracing::debug!(
+                target: "dash_spv::network",
+                "{} stalled: owes {} KB and delivered under {} KB/s for {:.1}s",
+                peer.addr(),
+                in_flight >> 10,
+                STALLED_BELOW_BYTES_PER_SEC as u64 >> 10,
+                (FLOW_TICK * self.stalled_ticks).as_secs_f64(),
+            );
+        } else if was_stalled && !stalled {
+            tracing::debug!(
+                target: "dash_spv::network",
+                "{} no longer stalled after {:.1}s, owes {} KB",
+                peer.addr(),
+                stalled_for.as_secs_f64(),
+                in_flight >> 10,
+            );
+        }
+    }
+
+    /// Whether the peer owed replies and delivered nearly nothing for [`HEDGE_AFTER`].
+    fn stalled(&self) -> bool {
+        FLOW_TICK * self.stalled_ticks >= HEDGE_AFTER
     }
 
     /// Returns the peer's serving rate in bytes/s, 0 until measured.
@@ -659,9 +708,7 @@ fn spawn_flow_controller(state: Arc<NetworkState>, shutdown: CancellationToken) 
             let stalled = state.link_looks_stalled();
             for (p, &in_flight) in g.iter().zip(&in_flights) {
                 let flow = peers.entry(p.id()).or_insert_with(|| PeerFlow::new(p.bytes_read()));
-                p.set_cap(flow.tick(p.bytes_read(), in_flight, stalled));
-                p.set_serving_rate(flow.serving_rate());
-                p.set_served(flow.limiter.served as u64);
+                flow.update(p, in_flight, stalled);
             }
 
             if ticks.is_multiple_of(2) {
@@ -1559,7 +1606,7 @@ mod tests {
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
-    use dashcore::network::message_blockdata::Inventory;
+    use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
     use dashcore::network::message_filter::CFilter;
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
@@ -1577,6 +1624,17 @@ mod tests {
 
     fn block(n: u32) -> Inventory {
         Inventory::Block(BlockHash::dummy(n))
+    }
+
+    fn get_block(n: u32) -> NetworkMessage {
+        NetworkMessage::GetData(vec![block(n)])
+    }
+
+    fn get_headers() -> NetworkMessage {
+        NetworkMessage::GetHeaders(GetHeadersMessage::new(
+            vec![BlockHash::dummy(2)],
+            BlockHash::dummy(0),
+        ))
     }
 
     fn conn(addr: u8, n: u64) -> PeerId {
@@ -3425,5 +3483,63 @@ mod tests {
             limiter.tick(bytes + delivered, cap, false).0 > earned / 2,
             "the rate is still known"
         );
+    }
+
+    /// Peer 1 serves 256 KB/s and owes a header reply, peer 2 serves 16 KB/s and owes a block.
+    /// Then peer `n + 1` delivers `rates[n]` bytes/s for `ticks` ticks, with our link stalled
+    /// if `link_stalled`. Returns the peer `request` goes to, peer 1 unless it stalled.
+    #[test_case(8, [256, 16 << 10], false, get_block(2) => 2; "a peer owing replies that delivers next to nothing ranks last")]
+    #[test_case(8, [256, 16 << 10], false, get_headers() => 2; "so it does for a header request")]
+    #[test_case(7, [256, 16 << 10], false, get_block(2) => 1; "a reply in the making for less than the hedge delay keeps its rank")]
+    #[test_case(40, [16 << 10, 16 << 10], false, get_block(2) => 1; "a reply streaming in slowly keeps its rank")]
+    #[test_case(8, [256, 256], false, get_block(2) => 1; "a stalled peer is still picked when every peer stalled")]
+    #[test_case(8, [256, 16 << 10], true, get_block(2) => 1; "a stall of our link is no stall of the peer")]
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_peer_gets_no_new_requests(
+        ticks: u32,
+        rates: [u64; 2],
+        link_stalled: bool,
+        request: NetworkMessage,
+    ) -> u8 {
+        let net = broker().await;
+        let mut feeders = feeders(&net, &[256 << 10, 16 << 10]).await;
+        let handles: Vec<PeerHandle> = feeders.iter().map(|f| f.handle.clone()).collect();
+        let locator = GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0));
+        handles[0].send(&NetworkMessage::GetHeaders2(locator)).await.expect("loopback send");
+        handles[1].send(&get_block(1)).await.expect("loopback send");
+        let frame = serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload: filter_of(32 * 1024),
+        });
+        // Bulk download keeps both peers at their caps first. Time stands still, so only these
+        // flows tick.
+        let mut flows = [PeerFlow::new(0), PeerFlow::new(0)];
+        for (bulk, ticks, link_stalled) in [(true, 40, false), (false, ticks, link_stalled)] {
+            if !bulk {
+                feeders.iter_mut().zip(rates).for_each(|(f, rate)| f.rate = rate);
+            }
+            for _ in 0..ticks {
+                for feeder in feeders.iter_mut() {
+                    feeder.tick(&net, &frame).await;
+                }
+                let connected = net.state.connected.read().await;
+                for (feeder, flow) in feeders.iter().zip(&mut flows) {
+                    let peer = connected.iter().find(|p| p.id() == feeder.id).expect("connected");
+                    let in_flight = if bulk {
+                        peer.cap()
+                    } else {
+                        peer.in_flight_bytes()
+                    };
+                    flow.update(peer, in_flight, link_stalled);
+                }
+            }
+        }
+
+        let broker = Broker::new();
+        broker.enqueue(0, request).await;
+        let before: Vec<u64> = handles.iter().map(PeerHandle::in_flight_bytes).collect();
+        assert_eq!(broker.route(&handles, &ResponseCosts::new()).await, 1);
+        let routed = handles.iter().zip(before).position(|(p, b)| p.in_flight_bytes() > b);
+        routed.map_or(0, |i| i as u8 + 1)
     }
 }
