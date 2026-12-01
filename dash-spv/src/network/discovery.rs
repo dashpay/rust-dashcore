@@ -114,10 +114,11 @@ impl PeerDiscoverer {
 
     /// Up to `count` distinct addresses to try, none of them in `skip`: the fastest backups
     /// first, then a random sample of the untried seeds, then of the untried gossiped
-    /// addresses, then those turned away. Seeds are masternodes with collateral behind them,
+    /// addresses, then of those turned away. Seeds are masternodes with collateral behind them,
     /// while one peer can gossip any number of addresses for free. Those turned away go last,
-    /// or they would fill every batch. `skip` is applied before sampling, so excluded addresses
-    /// never take a slot an eligible one could have had.
+    /// or they would fill every batch, and take turns, so one that lost a pong is dialed again.
+    /// `skip` is applied before sampling, so excluded addresses never take a slot an eligible
+    /// one could have had.
     pub async fn get(&mut self, count: usize, skip: &HashSet<SocketAddr>) -> Vec<DisconnectedPeer> {
         let mut probed: Vec<(SocketAddr, Probe)> = self
             .probed
@@ -157,7 +158,8 @@ impl PeerDiscoverer {
             picked.extend(untried);
         }
         let missing = count - picked.len();
-        picked.extend(turned_away.into_iter().take(missing).map(|(addr, _)| addr));
+        let turned_away = turned_away.into_iter().choose_multiple(&mut rand::rng(), missing);
+        picked.extend(turned_away.into_iter().map(|(addr, _)| addr));
         for addr in &picked {
             self.probed.remove(addr);
         }
@@ -287,10 +289,10 @@ mod tests {
         assert_eq!(got, HashSet::from(turned_away));
     }
 
-    /// Past `MAX_PROBED` the slowest peer turned away is forgotten first, and a peer handed
-    /// out is forgotten too.
+    /// Peers turned away take turns, not the fastest first. Past `MAX_PROBED` the slowest
+    /// turned away is forgotten first, and a peer handed out is forgotten too.
     #[tokio::test]
-    async fn probed_forgets_the_slowest_turned_away_first() {
+    async fn turned_away_peers_take_turns_and_the_slowest_is_forgotten_first() {
         let mut discoverer = PeerDiscoverer::new(&ClientConfig::regtest());
         let all: Vec<SocketAddr> = (0..=MAX_PROBED as u8).map(test_socket_address).collect();
         let (backups, turned_away) = all.split_at(MAX_PROBED - 1);
@@ -298,6 +300,19 @@ mod tests {
         for (addr, lag) in turned_away.iter().zip([10, 20]) {
             discoverer.probed(*addr, lag, true);
         }
+        let mut dialed = HashSet::new();
+        for _ in 0..50 {
+            let got = addrs(discoverer.get(1, &HashSet::new()).await);
+            let lag = if got[0] == turned_away[0] {
+                10
+            } else {
+                20
+            };
+            discoverer.probed(got[0], lag, true);
+            dialed.insert(got[0]);
+        }
+        assert_eq!(dialed, turned_away.iter().copied().collect());
+
         for (lag, addr) in (100..).zip(backups) {
             discoverer.probed(*addr, lag, false);
         }
