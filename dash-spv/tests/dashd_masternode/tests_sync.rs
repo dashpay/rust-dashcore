@@ -749,7 +749,8 @@ async fn test_quorum_mined_after_start_is_verified_on_arrival() {
     let next_quorum_height = (ctx.mn_ctx.expected_height / interval + 1) * interval;
     let start_height = next_quorum_height - QUORUM_MEMBER_LIST_OFFSET / 2;
     if let Some(blocks) = start_height.checked_sub(ctx.mn_ctx.expected_height) {
-        ctx.mn_ctx.mine_blocks_and_wait_for_chainlock(blocks.into(), 15);
+        let chainlocked_height = ctx.mn_ctx.mine_blocks_and_wait_for_chainlock(blocks.into(), 15);
+        assert_eq!(chainlocked_height, Some(start_height), "the masternodes must sign ChainLocks");
     }
 
     let wallet = create_dummy_wallet();

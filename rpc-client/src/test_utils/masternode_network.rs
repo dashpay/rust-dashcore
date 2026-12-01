@@ -268,6 +268,7 @@ impl MasternodeTestContext {
         };
         ctx.wait_for_sync();
         ctx.wait_for_masternodes_ready().await;
+        ctx.force_finish_mnsync();
 
         info!("Network ready: controller at height {}, mocktime={}", expected_height, mocktime);
 
@@ -341,6 +342,34 @@ impl MasternodeTestContext {
                 );
                 time::sleep(Duration::from_millis(100)).await;
             }
+        }
+    }
+
+    /// Switches every node's masternode sync to finished, as Dash Core's functional tests do.
+    ///
+    /// Masternodes sign ChainLocks only after the blockchain sync step. dashd ends that step
+    /// after 30 seconds of mocktime without a new block, and the tests mine more often.
+    fn force_finish_mnsync(&self) {
+        // `BLOCKCHAIN` and `GOVERNANCE` are the only steps before `FINISHED`.
+        const MAX_SWITCHES: usize = 2;
+        for node in iter::once(&self.controller).chain(&self.masternodes) {
+            let client = node.rpc_client_for_wallet("");
+            let mut status = client.mnsync_status();
+            for _ in 0..MAX_SWITCHES {
+                if status.as_ref().is_ok_and(|s| s.is_synced) {
+                    break;
+                }
+                if let Err(e) = client.mnsync_next() {
+                    panic!("mnsync next failed on {}: {}", node.datadir().display(), e);
+                }
+                status = client.mnsync_status();
+            }
+            assert!(
+                status.as_ref().is_ok_and(|s| s.is_synced),
+                "{} masternode sync not finished, last status: {:?}",
+                node.datadir().display(),
+                status
+            );
         }
     }
 
