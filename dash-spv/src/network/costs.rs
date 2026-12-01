@@ -397,6 +397,7 @@ mod tests {
     #[test_case(get_cfheaders(1), get_cfheaders(2), cfheaders(2), get_cfheaders(3); "filter headers")]
     #[test_case(get_cfilters(1), get_cfilters(2), cfilter(2), get_cfilters(3); "filters")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), block(2), get_block(Header::dummy(3).block_hash()); "blocks")]
+    #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), block(2), get_cfilters(3); "a filter batch before a block")]
     #[tokio::test]
     async fn a_reply_settles_the_requests_its_peer_skipped(
         skipped: NetworkMessage,
