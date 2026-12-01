@@ -1106,6 +1106,8 @@ impl MasternodeTestContext {
                     .expect("getblock height");
                 info!("ChainLock found at height {}", height);
                 last_chainlocked_height = Some(height);
+            } else {
+                warn!("ChainLock for {} not received within {}s", block_hash, timeout_secs);
             }
         }
 
