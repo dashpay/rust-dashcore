@@ -74,6 +74,13 @@ impl Reply {
         }
     }
 
+    /// Whether a peer sends this reply for every such request it serves, and never unasked.
+    /// Peers answer in request order, so such a reply proves the peer skipped every earlier
+    /// request of these kinds it still owes.
+    fn in_order(&self) -> bool {
+        matches!(self, Reply::CfHeaders(_) | Reply::CFilters(_) | Reply::Block(_))
+    }
+
     fn of_item(item: &Inventory) -> Option<Reply> {
         match item {
             Inventory::Block(hash) => Some(Reply::Block(*hash)),
@@ -235,9 +242,10 @@ impl Ledger {
                 };
                 *self.last_answer.lock().await = Instant::now();
                 awaited[i].bytes += size;
-                if awaited[i].reply != Reply::CFilters(filter.block_hash) {
+                let stop = Reply::CFilters(filter.block_hash);
+                let Some(i) = awaited.iter().position(|a| a.reply == stop) else {
                     return;
-                }
+                };
                 i
             }
             msg => {
@@ -252,7 +260,17 @@ impl Ledger {
                 i
             }
         };
-        let a = awaited.remove(i);
+        let mut a = awaited.remove(i);
+        if a.reply.in_order() {
+            let (skipped, kept): (Vec<Awaited>, Vec<Awaited>) =
+                awaited.drain(..i).partition(|earlier| earlier.reply.in_order());
+            awaited.splice(0..0, kept);
+            for earlier in skipped {
+                self.release(earlier.cost);
+                // Only a skipped filter batch holds bytes: those of the batch streamed after it.
+                a.bytes += earlier.bytes;
+            }
+        }
         self.release(a.cost);
         self.costs.record(&a.reply, a.bytes);
         let ns = a.sent.elapsed().as_nanos() as u64;
@@ -271,14 +289,57 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
-    use dashcore::network::message_filter::{CFilter, GetCFilters};
+    use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFHeaders, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
+    use dashcore::{Block, Header};
     use test_case::test_case;
     use tokio::time;
 
     fn locator() -> GetHeadersMessage {
         GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0))
+    }
+
+    fn get_cfheaders(stop: u32) -> NetworkMessage {
+        NetworkMessage::GetCFHeaders(GetCFHeaders {
+            filter_type: 0,
+            start_height: 0,
+            stop_hash: BlockHash::dummy(stop),
+        })
+    }
+
+    fn cfheaders(stop: u32) -> NetworkMessage {
+        NetworkMessage::CFHeaders(CFHeaders {
+            filter_type: 0,
+            stop_hash: BlockHash::dummy(stop),
+            previous_filter_header: FilterHeader::all_zeros(),
+            filter_hashes: Vec::new(),
+        })
+    }
+
+    fn get_cfilters(stop: u32) -> NetworkMessage {
+        NetworkMessage::GetCFilters(GetCFilters {
+            filter_type: 0,
+            start_height: 0,
+            stop_hash: BlockHash::dummy(stop),
+        })
+    }
+
+    fn cfilter(block: u32) -> NetworkMessage {
+        NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: BlockHash::dummy(block),
+            filter: Vec::new(),
+        })
+    }
+
+    fn get_block(n: u32) -> NetworkMessage {
+        NetworkMessage::GetData(vec![Inventory::Block(Header::dummy(n).block_hash())])
+    }
+
+    fn block(n: u32) -> NetworkMessage {
+        NetworkMessage::Block(Block::dummy(n, Vec::new()))
     }
 
     fn headers2() -> NetworkMessage {
@@ -327,13 +388,6 @@ mod tests {
     async fn a_peer_is_silent_while_it_owes_a_reply_and_answers_nothing() {
         let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
         let second = Duration::from_secs(1);
-        let cfilter = |n: u32| {
-            NetworkMessage::CFilter(CFilter {
-                filter_type: 0,
-                block_hash: BlockHash::dummy(n),
-                filter: Vec::new(),
-            })
-        };
         time::advance(second).await;
         assert_eq!(ledger.silent_for().await, Duration::ZERO, "it owes nothing");
 
@@ -354,5 +408,30 @@ mod tests {
         ledger.settle(&cfilter(2), 10).await;
         time::advance(second).await;
         assert_eq!(ledger.silent_for().await, Duration::ZERO, "it owes nothing anymore");
+    }
+
+    /// The peer skipped the first request of a kind it answers in order, so the reply to the
+    /// second settles both. A header request is no such kind, and a request sent after the
+    /// reply's own is still owed, so both stay charged.
+    #[test_case(get_cfheaders(1), get_cfheaders(2), cfheaders(2), get_cfheaders(3); "filter headers")]
+    #[test_case(get_cfilters(1), get_cfilters(2), cfilter(2), get_cfilters(3); "filters")]
+    #[test_case(get_block(1), get_block(2), block(2), get_block(3); "blocks")]
+    #[tokio::test]
+    async fn a_reply_settles_the_requests_its_peer_skipped(
+        skipped: NetworkMessage,
+        served: NetworkMessage,
+        reply: NetworkMessage,
+        later: NetworkMessage,
+    ) {
+        let costs = Arc::new(ResponseCosts::new());
+        let ledger = Ledger::new(costs.clone());
+        let headers = NetworkMessage::GetHeaders2(locator());
+        for request in [&headers, &skipped, &served, &later] {
+            ledger.charge(request).await;
+        }
+        let owed = costs.cost(&headers) + costs.cost(&later);
+
+        ledger.settle(&reply, 100).await;
+        assert_eq!(ledger.in_flight_bytes(), owed);
     }
 }
