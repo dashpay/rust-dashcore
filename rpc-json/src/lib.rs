@@ -2727,15 +2727,15 @@ pub struct MasternodeStatus {
     #[serde_as(serialize_as = "DisplayFromStr", deserialize_as = "ServiceOrUnspecified")]
     pub service: SocketAddr,
     #[serde(rename = "proTxHash")]
-    pub pro_tx_hash: ProTxHash,
+    pub pro_tx_hash: Option<ProTxHash>,
     #[serde(rename = "type")]
-    pub node_type: String,
-    #[serde(rename = "collateralHash", with = "serde_hex")]
-    pub collateral_hash: Vec<u8>,
+    pub node_type: Option<String>,
+    #[serde(rename = "collateralHash")]
+    pub collateral_hash: Option<Txid>,
     #[serde(rename = "collateralIndex")]
-    pub collateral_index: u32,
+    pub collateral_index: Option<u32>,
     #[serde(rename = "dmnState")]
-    pub dmn_state: DMNState,
+    pub dmn_state: Option<DMNState>,
     #[serde(deserialize_with = "deserialize_mn_state")]
     pub state: MasternodeState,
     pub status: String,
@@ -3367,7 +3367,7 @@ pub struct MetaInfo {
 }
 
 #[serde_as]
-#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProTxInfo {
     #[serde(rename = "type")]
@@ -3381,7 +3381,7 @@ pub struct ProTxInfo {
     /// shared masternode's), or Core cannot look the collateral transaction up (no `-txindex`).
     #[serde(default, deserialize_with = "deserialize_address_optional")]
     pub collateral_address: Option<[u8; 20]>,
-    pub operator_reward: u32,
+    pub operator_reward: f32,
     pub state: DMNState,
     pub confirmations: u32,
     #[serde(default)]
@@ -3389,7 +3389,7 @@ pub struct ProTxInfo {
     pub meta_info: MetaInfo,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ProTxList {
     Hex(Vec<ProTxHash>),
@@ -3702,8 +3702,9 @@ mod tests {
     use crate::{
         Bip9SoftforkStatus, DMNPayout, DMNState, DMNStateDiff, ExtendedQuorumListResult,
         GetBlockchainInfoResult, GetDeploymentInfoResult, Masternode, MasternodeAddresses,
-        MasternodeListDiff, MasternodeStatus, MnSyncStatus, ProTxInfo, QuorumMasternodeListItem,
-        QuorumType, SoftforkInfo, SoftforkType, deserialize_u32_opt, parse_host_port,
+        MasternodeListDiff, MasternodeState, MasternodeStatus, MnSyncStatus, ProTxInfo,
+        QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType, deserialize_u32_opt,
+        parse_host_port,
     };
     use hex_conservative::DisplayHex;
 
@@ -4427,7 +4428,21 @@ mod tests {
         }))
         .expect("non-IP service must not fail the status");
         assert_eq!(status.service, unspecified_service());
-        assert_eq!(status.dmn_state.service, unspecified_service());
+        assert_eq!(status.dmn_state.unwrap().service, unspecified_service());
+    }
+
+    #[test]
+    fn masternode_status_not_ready_deserializes_without_its_protx_fields() {
+        let status: MasternodeStatus = serde_json::from_value(json!({
+            "outpoint": "0000000000000000000000000000000000000000000000000000000000000000-4294967295",
+            "service": "192.0.2.1:9999",
+            "state": "ERROR",
+            "status": "Error. Local address 192.0.2.1:9999 does not match the ProTx address"
+        }))
+        .expect("a masternode that is not ready must deserialize");
+        assert_eq!(status.state, MasternodeState::MasternodeError);
+        assert_eq!(status.pro_tx_hash, None);
+        assert_eq!(status.dmn_state, None);
     }
 
     #[test]
@@ -4832,6 +4847,11 @@ mod tests {
     /// `protx info` for a `CORE_V24_LISTDIFF` added masternode: the listdiff entry plus
     /// confirmations and meta info.
     fn core_v24_protx_info(added_index: usize) -> ProTxInfo {
+        serde_json::from_value(core_v24_protx_info_json(added_index))
+            .expect("Core v24 protx info must deserialize")
+    }
+
+    fn core_v24_protx_info_json(added_index: usize) -> serde_json::Value {
         let listdiff: serde_json::Value =
             serde_json::from_str(CORE_V24_LISTDIFF).expect("valid json");
         let mut info = listdiff["addedMNs"][added_index].clone();
@@ -4847,7 +4867,7 @@ mod tests {
             "is_platform_banned": false,
             "platform_ban_height_updated": 0
         });
-        serde_json::from_value(info).expect("Core v24 protx info must deserialize")
+        info
     }
 
     fn hash160(hex: &str) -> [u8; 20] {
@@ -4862,6 +4882,14 @@ mod tests {
             Some(hash160("1ba1ae9799af495a38619dad703a079919a48144")),
             "yNqYnF9sHURjwRmhZMLFGQ3WjC5DZNJMUi"
         );
+    }
+
+    #[test]
+    fn protx_info_decodes_fractional_operator_reward() {
+        let mut info = core_v24_protx_info_json(1);
+        info["operatorReward"] = json!(12.5);
+        let info: ProTxInfo = serde_json::from_value(info).unwrap();
+        assert_eq!(info.operator_reward, 12.5);
     }
 
     #[test]
@@ -4881,7 +4909,7 @@ mod tests {
             "quorumParticipation": true
         }))
         .expect("extended-address masternode status must deserialize");
-        assert_eq!(status.dmn_state.service, unspecified_service());
+        assert_eq!(status.dmn_state.unwrap().service, unspecified_service());
     }
 
     fn p2pkh_payout(key_hash: [u8; 20], reward: u16) -> DMNPayout {
