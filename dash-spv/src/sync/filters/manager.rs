@@ -241,6 +241,28 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             && self.filter_pipeline.is_idle()
     }
 
+    /// Returns the lowest `synced_height` of the wallets behind the committed height, if
+    /// a scan from there starts below the committed height.
+    pub(super) async fn rescan_from(&self) -> Option<u32> {
+        let committed = self.progress.committed_height();
+        let wallet_read = self.wallet.read().await;
+        let behind = wallet_read.wallets_behind(committed);
+        let stale_min_synced =
+            behind.iter().map(|id| wallet_read.wallet_synced_height(id)).min()?;
+        let birth_height = wallet_read.earliest_required_height().await;
+        drop(wallet_read);
+        // Where a restart would actually resume: `start_download` floors the
+        // scan at the wallets' birth heights and at the stored headers' start.
+        let scan_floor = birth_height
+            .max(self.header_storage.read().await.get_start_height().await.unwrap_or(0));
+        let restart_at = stale_min_synced.saturating_add(1).max(scan_floor);
+        // Restart only if that reaches below the committed frontier. Comparing
+        // the raw `synced_height` instead would fire on every tick for a wallet
+        // that reports 0 yet needs nothing below the floor, wiping the in-flight
+        // filter batches before any can complete.
+        (restart_at <= committed).then_some(stale_min_synced)
+    }
+
     /// Drop all in-flight processing state so a fresh scan can begin from a
     /// rolled-back `committed_height`. Used by the wallet-rescan trigger in
     /// `tick` when a wallet's `synced_height` falls below the manager's
@@ -1067,12 +1089,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// addresses individually so already-synced wallets are not redundantly
     /// rescanned.
     async fn scan_batch(&mut self, batch_start: u32) -> SyncResult<Vec<SyncEvent>> {
-        let mut events = Vec::new();
-
         let (batch_end, filters_empty) = {
             let Some(batch) = self.active_batches.get_mut(&batch_start) else {
                 tracing::debug!("scan_batch: batch {} not found", batch_start);
-                return Ok(events);
+                return Ok(vec![]);
             };
 
             tracing::debug!(
@@ -1134,14 +1154,14 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
         if filters_empty {
             tracing::debug!("scan_batch: batch filters are empty, returning early");
-            return Ok(events);
+            return Ok(vec![]);
         }
 
         if wallet_states.is_empty() {
             // No addresses to scan, but `scanned_wallets` was still recorded
             // so any zero-address behind wallets advance at commit.
             tracing::trace!("scan_batch: no behind wallets with monitored addresses");
-            return Ok(events);
+            return Ok(vec![]);
         }
 
         // Single-pass union-then-attribute: build the union of all scripts
@@ -1167,7 +1187,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
         let block_to_wallets = {
             let Some(batch) = self.active_batches.get(&batch_start) else {
-                return Ok(events);
+                return Ok(vec![]);
             };
             let batch_filters = batch.shared_filters();
 
@@ -1215,8 +1235,18 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             wallet_states.len()
         );
 
+        Ok(self.request_blocks(batch_start, block_to_wallets))
+    }
+
+    /// Requests the matched blocks for their wallets. They count against the batch at
+    /// `batch_start`, if one is active.
+    fn request_blocks(
+        &mut self,
+        batch_start: u32,
+        block_to_wallets: BTreeMap<FilterMatchKey, BTreeSet<WalletId>>,
+    ) -> Vec<SyncEvent> {
         if block_to_wallets.is_empty() {
-            return Ok(events);
+            return vec![];
         }
 
         self.progress.add_matched(block_to_wallets.len() as u32);
@@ -1250,13 +1280,12 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             }
         }
 
-        if !blocks_needed.is_empty() {
-            events.push(SyncEvent::BlocksNeeded {
-                blocks: blocks_needed,
-            });
+        if blocks_needed.is_empty() {
+            return vec![];
         }
-
-        Ok(events)
+        vec![SyncEvent::BlocksNeeded {
+            blocks: blocks_needed,
+        }]
     }
 
     /// Handle notification that new filter headers are available.
