@@ -1927,11 +1927,11 @@ mod tests {
             self.cap = self.flow.tick(self.bytes, in_flight, false);
         }
 
-        /// Bulk download at `rate` bytes/s, with `work(cap)` bytes in flight.
-        fn bulk(&mut self, rate: u64, ticks: u32, work: impl Fn(u64) -> u64) {
+        /// Bulk download at `rate` bytes/s, with the router keeping the peer at its cap.
+        fn bulk(&mut self, rate: u64, ticks: u32) {
             let delivered = (rate as f64 * FLOW_TICK.as_secs_f64()) as u64;
             for _ in 0..ticks {
-                self.tick(delivered, work(self.cap));
+                self.tick(delivered, self.cap);
             }
         }
 
@@ -1962,7 +1962,7 @@ mod tests {
     ) -> Option<usize> {
         let mut served = [Served::new(), Served::new()];
         for (s, rate) in served.iter_mut().zip([1_000_000, second_rate]) {
-            s.bulk(rate, SERVING_SAMPLE_TICKS * 10, |cap| cap);
+            s.bulk(rate, SERVING_SAMPLE_TICKS * 10);
             assert!(s.flow.serving_rate() > 0, "a peer at its cap is measured");
         }
         if then_idle {
@@ -1979,19 +1979,19 @@ mod tests {
         peers.iter().position(|p| p.addr() == slow.addr)
     }
 
-    /// A burst at 5 MB/s lifts the peer's cap, then it serves 100 KB/s of a 1 MB backlog below
-    /// that cap. Its serving rate is measured on the same ticks the limiter counts as serving
-    /// all, not only once the cap has fallen enough to bind it.
-    #[test]
-    fn a_backlogged_peer_is_measured_below_its_cap() {
-        let mut served = Served::new();
-        served.bulk(5_000_000, 8, |cap| cap);
-        // The limiter counts the backlog from its ninth tick, once the 1 s rate average has
-        // fallen. With the 8 burst ticks that is exactly enough to be measured.
-        served.bulk(100_000, SERVING_SAMPLE_TICKS, |_| 1 << 20);
+    /// A burst at 20 MB/s lifts the peer's cap to 5 MB over the 768 KB it has in flight, then it
+    /// serves that backlog at 100 KB/s. Its serving rate is measured while the cap is still far
+    /// above the backlog, not only once the cap has decayed enough to bind it.
+    #[tokio::test(start_paused = true)]
+    async fn a_backlogged_peer_is_measured_below_its_cap() {
+        let net = broker().await;
+        let mut feeders = feeders(&net, &[20_000_000]).await;
+        feed(&net, &mut feeders, 2, |cap| cap).await;
+        feeders[0].rate = 100_000;
+        feed(&net, &mut feeders, SERVING_SAMPLE_TICKS + 20, |_| 0).await;
 
-        let rate = served.flow.serving_rate();
-        assert!((100_000..500_000).contains(&rate), "{rate}");
+        let rate = serving_rates(&net).await[0];
+        assert!((100_000..200_000).contains(&rate), "{rate}");
     }
 
     /// A node that cannot serve compact filters is banned on the spot, not only backed
