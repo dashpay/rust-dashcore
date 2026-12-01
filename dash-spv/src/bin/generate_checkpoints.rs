@@ -107,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     synced.notified().await;
     client.stop().await;
 
-    let tip = client.tip_header().await.ok_or("no headers synced")?.height();
+    let tip = client.tip_header().await?.ok_or("no headers synced")?.height();
     tracing::info!("Headers synced up to {}", tip);
 
     let mut checkpoints = Vec::new();

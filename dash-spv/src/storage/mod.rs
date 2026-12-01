@@ -388,7 +388,7 @@ impl BlockHeaderStorage for DiskStorageManager {
         self.block_headers.read().await.get_tip_height().await
     }
 
-    async fn get_tip(&self) -> Option<BlockHeaderTip> {
+    async fn get_tip(&self) -> StorageResult<Option<BlockHeaderTip>> {
         self.block_headers.read().await.get_tip().await
     }
 

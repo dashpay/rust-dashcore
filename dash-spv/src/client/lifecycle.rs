@@ -178,7 +178,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                     config.network,
                     Some(storage.masternodes()),
                 )
-                .await,
+                .await?,
             );
             managers.chainlock = Some(
                 ChainLockManager::new(
@@ -524,7 +524,7 @@ mod tests {
         let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
             .await
             .expect("client construction must succeed");
-        let fork = client.tip_header().await.expect("anchored at the checkpoint").height();
+        let fork = client.tip_header().await.unwrap().expect("anchored at the checkpoint").height();
 
         let engine = client.masternode_list_engine().expect("masternodes are enabled");
         for height in [fork - 1, fork, fork + 1, fork + 2] {

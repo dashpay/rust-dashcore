@@ -88,7 +88,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
         // Load block header tip for progress display
         let header_tip =
-            header_storage.read().await.get_tip().await.map(|t| t.height()).unwrap_or(0);
+            header_storage.read().await.get_tip().await?.map(|t| t.height()).unwrap_or(0);
 
         let mut initial_progress = FilterHeadersProgress::default();
         initial_progress.update_current_height(filter_tip);

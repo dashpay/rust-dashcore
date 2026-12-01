@@ -45,8 +45,8 @@ impl BlockHeaderStorage for MockHeaderStorage {
     async fn get_tip_height(&self) -> Option<u32> {
         None
     }
-    async fn get_tip(&self) -> Option<BlockHeaderTip> {
-        None
+    async fn get_tip(&self) -> StorageResult<Option<BlockHeaderTip>> {
+        Ok(None)
     }
     async fn get_start_height(&self) -> Option<u32> {
         None
