@@ -539,16 +539,17 @@ impl ByteLimiter {
             || (in_flight >= MIN_CAP_BYTES && in_flight as f64 > self.rate * TARGET_QUEUE_SECS)
     }
 
-    /// One tick with the cumulative bytes received and the bytes in flight now. A stall
-    /// of our own link says nothing about the peer, so it leaves the cap alone.
-    fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> u64 {
+    /// One tick with the cumulative bytes received and the bytes in flight now. Returns the
+    /// new cap and whether the peer served all it can. A stall of our own link says nothing
+    /// about the peer, so it leaves the cap alone and never counts as serving all.
+    fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> (u64, bool) {
         let tick_s = FLOW_TICK.as_secs_f64();
         let got = bytes.saturating_sub(self.last_bytes) as f64 / tick_s;
         self.last_bytes = bytes;
         self.rate += FLOW_EMA_ALPHA * (got - self.rate);
         self.in_flight += FLOW_EMA_ALPHA * (in_flight as f64 - self.in_flight);
         if link_stalled {
-            return self.cap as u64;
+            return (self.cap as u64, false);
         }
 
         let serving_all = self.serving_all(in_flight);
@@ -566,7 +567,7 @@ impl ByteLimiter {
             self.cap -= (self.cap - target).max(0.0) * CAP_DECAY_PER_SEC * tick_s;
         }
         self.cap = self.cap.max(MIN_CAP_BYTES as f64);
-        self.cap as u64
+        (self.cap as u64, serving_all)
     }
 }
 
@@ -589,11 +590,10 @@ impl PeerFlow {
     /// One tick with the peer's cumulative bytes received, its bytes in flight now and
     /// whether our link is stalled. Returns its new cap.
     fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> u64 {
-        let serving_all = self.limiter.serving_all(in_flight);
-        let cap = self.limiter.tick(bytes, in_flight, link_stalled);
+        let (cap, serving_all) = self.limiter.tick(bytes, in_flight, link_stalled);
         // A stall of our own link says nothing about the peer and would drag its average
-        // for 30 s, so ticks are skipped once the timeout monitor sees one.
-        if serving_all && !link_stalled {
+        // for 30 s, so the limiter never counts it as serving all.
+        if serving_all {
             self.serving_ticks += 1;
             let alpha = 1.0 / self.serving_ticks.min(SERVING_SAMPLE_TICKS) as f64;
             self.serving_rate += alpha * (self.limiter.rate - self.serving_rate);
@@ -1969,14 +1969,15 @@ mod tests {
     }
 
     /// A burst at 5 MB/s lifts the peer's cap, then it serves 100 KB/s of a 1 MB backlog below
-    /// that cap. Its serving rate is measured while it is backlogged, not only once the cap has
-    /// fallen enough to bind it.
+    /// that cap. Its serving rate is measured on the same ticks the limiter counts as serving
+    /// all, not only once the cap has fallen enough to bind it.
     #[test]
     fn a_backlogged_peer_is_measured_below_its_cap() {
         let mut served = Served::new();
         served.bulk(5_000_000, 8, |cap| cap);
-        // The 1 s rate average reads the backlog after about 10 ticks. The cap binds after 35.
-        served.bulk(100_000, SERVING_SAMPLE_TICKS + 12, |_| 1 << 20);
+        // The limiter counts the backlog from its ninth tick, once the 1 s rate average has
+        // fallen. With the 8 burst ticks that is exactly enough to be measured.
+        served.bulk(100_000, SERVING_SAMPLE_TICKS, |_| 1 << 20);
 
         let rate = served.flow.serving_rate();
         assert!((100_000..500_000).contains(&rate), "{rate}");
@@ -3132,7 +3133,7 @@ mod tests {
             let second = tick as f64 * tick_s;
             let in_flight = work(second, caps[caps.len() - 1]);
             bytes += serve(second, in_flight as f64) * tick_s;
-            caps.push(limiter.tick(bytes as u64, in_flight, false));
+            caps.push(limiter.tick(bytes as u64, in_flight, false).0);
         }
         caps
     }
@@ -3218,17 +3219,17 @@ mod tests {
         let mut cap = MIN_CAP_BYTES;
         for _ in 0..40 {
             bytes += delivered;
-            cap = limiter.tick(bytes, cap, false);
+            cap = limiter.tick(bytes, cap, false).0;
         }
         let earned = cap;
 
         for _ in 0..ticks {
             bytes += per_tick;
-            assert_eq!(limiter.tick(bytes, in_flight, false), earned);
+            assert_eq!(limiter.tick(bytes, in_flight, false).0, earned);
         }
         for _ in 0..40 {
             bytes += delivered;
-            cap = limiter.tick(bytes, cap, false);
+            cap = limiter.tick(bytes, cap, false).0;
             assert!(cap as f64 > earned as f64 * 0.9, "{cap} fell from {earned}");
         }
     }
@@ -3251,16 +3252,16 @@ mod tests {
         let mut cap = MIN_CAP_BYTES;
         for _ in 0..40 {
             bytes += delivered;
-            cap = limiter.tick(bytes, cap, false);
+            cap = limiter.tick(bytes, cap, false).0;
         }
         let earned = cap;
 
         for _ in 0..40 {
-            cap = limiter.tick(bytes, cap, true);
+            cap = limiter.tick(bytes, cap, true).0;
         }
         assert_eq!(cap, earned);
         assert!(
-            limiter.tick(bytes + delivered, cap, false) > earned / 2,
+            limiter.tick(bytes + delivered, cap, false).0 > earned / 2,
             "the rate is still known"
         );
     }
