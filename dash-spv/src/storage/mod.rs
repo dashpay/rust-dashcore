@@ -15,18 +15,12 @@ mod segments;
 use crate::error::StorageResult;
 use crate::storage::lockfile::LockFile;
 use crate::storage::migrator::StorageMigrator;
-#[cfg(test)]
-use crate::storage::segments::Persistable;
 use crate::types::{HashedBlock, HashedBlockHeader};
 use crate::ClientConfig;
 use async_trait::async_trait;
-#[cfg(test)]
-use dashcore::block::Header as BlockHeader;
 use dashcore::hash_types::FilterHeader;
 use dashcore::prelude::CoreBlockHeight;
 use serde::de::DeserializeOwned;
-#[cfg(test)]
-use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -124,6 +118,9 @@ impl DiskStorageManager {
         &self,
         tip: u32,
     ) -> Vec<HashedBlockHeader> {
+        use crate::storage::segments::Persistable;
+        use dashcore::block::Header as BlockHeader;
+
         assert!(tip >= 2 * HashedBlockHeader::ITEMS_PER_SEGMENT, "the first segment stays cached");
         let headers: Vec<_> =
             BlockHeader::dummy_batch(0..tip + 1).iter().map(HashedBlockHeader::from).collect();
@@ -145,7 +142,9 @@ impl DiskStorageManager {
         self.corrupt_segment::<HashedBlock>("blocks", 0);
     }
 
-    fn corrupt_segment<I: Persistable>(&self, folder: &str, segment_id: u32) {
+    fn corrupt_segment<I: segments::Persistable>(&self, folder: &str, segment_id: u32) {
+        use std::fs;
+
         let path = self.storage_path.join(folder).join(I::segment_file_name(segment_id));
         let mut bytes = fs::read(&path).unwrap();
         bytes[0] ^= 1;
