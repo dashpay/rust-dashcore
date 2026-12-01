@@ -833,17 +833,20 @@ impl Supervisor {
             swapped_out.retain(|_, at| at.elapsed() < SWAP_BACK_AFTER);
             skip.extend(swapped_out.keys());
         }
-        discoverer.get(want, &skip, stranded).await
+        discoverer.get(want, &skip, stranded, self.bad_lag_ms()).await
+    }
+
+    /// The handshake ping from which a candidate is turned away.
+    fn bad_lag_ms(&self) -> u32 {
+        self.best_lag_ms
+            .load(Ordering::Relaxed)
+            .saturating_mul(BAD_LAG_MULTIPLIER)
+            .max(BAD_LAG_FLOOR_MS)
     }
 
     /// Whether a handshake ping turns a candidate away. A missing one (0) does.
     fn is_bad_lag(&self, lag: u32) -> bool {
-        let bad_lag = self
-            .best_lag_ms
-            .load(Ordering::Relaxed)
-            .saturating_mul(BAD_LAG_MULTIPLIER)
-            .max(BAD_LAG_FLOOR_MS);
-        lag == 0 || lag >= bad_lag
+        lag == 0 || lag >= self.bad_lag_ms()
     }
 
     /// Closes probed-but-unused peers and remembers them for the next round.
@@ -851,8 +854,7 @@ impl Supervisor {
         let mut discoverer = self.state.discoverer.lock().await;
         for peer in peers {
             peer.close();
-            let lag = peer.lag_ms();
-            discoverer.probed(peer.addr(), lag, self.is_bad_lag(lag));
+            discoverer.probed(peer.addr(), peer.lag_ms());
         }
     }
 
@@ -2121,7 +2123,8 @@ mod tests {
             .expect("the pump is running");
         settle().await;
 
-        let known = net.state.discoverer.lock().await.get(10, &HashSet::new(), false).await;
+        let known =
+            net.state.discoverer.lock().await.get(10, &HashSet::new(), false, u32::MAX).await;
         let known: Vec<SocketAddr> = known.iter().map(|p| p.addr()).collect();
         assert_eq!(known, [serves]);
     }
