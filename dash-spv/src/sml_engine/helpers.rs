@@ -246,17 +246,20 @@ mod tests {
         assert_eq!(resolved.quorum_entry.quorum_public_key, retired.quorum_entry.quorum_public_key);
     }
 
-    /// While still in the active set the quorum resolves from the nearest list directly.
+    /// While still in the active set the quorum resolves from the nearest list directly,
+    /// and below every list from the next list above.
     #[test]
     fn resolves_active_quorum_from_nearest_list() {
         let hash = QuorumHash::from_byte_array([0xAB; 32]);
         let mut engine = TestEngine::empty(Network::Mainnet);
         engine.masternode_lists.insert(148, list_with_quorums(148, &[quorum_entry(hash, 7)]));
 
-        let (resolved_height, _) = engine
-            .quorum_entry_at_height(PLATFORM_TYPE, hash, 148)
-            .expect("active quorum resolves");
-        assert_eq!(resolved_height, 148);
+        for height in [148, 100] {
+            let (resolved_height, _) = engine
+                .quorum_entry_at_height(PLATFORM_TYPE, hash, height)
+                .expect("active quorum resolves");
+            assert_eq!(resolved_height, 148, "at {height}");
+        }
     }
 
     /// A lookup for an unknown hash, or at the highest height, finds nothing.

@@ -16,7 +16,9 @@ use dashcore::network::message_qrinfo::{QRInfo, QuorumSnapshot};
 use dashcore::network::message_sml::MnListDiff;
 use dashcore::prelude::CoreBlockHeight;
 use dashcore::sml::error::SmlError;
-use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
+use dashcore::sml::llmq_entry_verification::{
+    LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
+};
 use dashcore::sml::llmq_type::devnet_isd_type_override;
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
@@ -1144,7 +1146,17 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                         Ok(()) => LLMQEntryVerificationStatus::Verified,
                         Err(e) => e.into(),
                     };
-                    if status != quorum.verified {
+                    // A pruned work-block list says nothing new about an `Invalid` quorum.
+                    let loses_invalid = matches!(
+                        (&quorum.verified, &status),
+                        (
+                            LLMQEntryVerificationStatus::Invalid(_),
+                            LLMQEntryVerificationStatus::Skipped(
+                                LLMQEntryVerificationSkipStatus::MissedList(_)
+                            )
+                        )
+                    );
+                    if status != quorum.verified && !loses_invalid {
                         changes.push((*quorum_type, *quorum_hash, status));
                     }
                 }
@@ -3099,12 +3111,14 @@ mod tests {
         let (older_list, tip, mined) = (1_999_000, 2_000_000, 1_999_992);
         let work = mined - QUORUM_MEMBER_LIST_OFFSET;
         let quorum_hash = BlockHash::dummy(mined);
-        let next_tips = [tip + 1, tip + 2];
+        // The last tip update prunes the work-block list, but not the tip list.
+        let retention = engine_with_tip_quorums(&[], older_list, tip, &[]).retention_window();
+        let next_tips = [tip + 1, tip + 2, tip + retention];
         let mut engine = engine_with_tip_quorums(
             &[(llmq_type, mined, LLMQEntryVerificationStatus::Unknown)],
             older_list,
             tip,
-            &[tip - 1, next_tips[0], next_tips[1]],
+            &[tip - 1, next_tips[0], next_tips[1], next_tips[2]],
         );
         // Well formed and ChainLock-signed, so only its signers decide: the
         // work-block list has no members, so its signature cannot verify.
@@ -3160,6 +3174,7 @@ mod tests {
                 "at {next}: an invalid quorum is never served"
             );
         }
+        assert!(!engine.masternode_lists.contains_key(&work), "the work-block list is pruned");
     }
 
     #[test_case(FeedError::HeaderStorage(StorageError::ReadFailed("unreadable".into())) => false; "header storage")]
