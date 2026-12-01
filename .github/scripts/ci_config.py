@@ -168,29 +168,17 @@ def run_group_tests(args):
         github_output("crate_flags", ",".join(selected))
 
     failed = []
-    for group in selected:
-        for crate in groups[group] or []:
-            github_group_start(f"Testing {crate}")
-
-            try:
-                if coverage:
-                    cmd = ["cargo", "llvm-cov", "--no-report", "-p", crate, "--all-features"]
-                else:
-                    cmd = ["cargo", "test", "-p", crate, "--all-features"]
-                result = subprocess.run(cmd, env=env)
-
-                if (
-                    result.returncode == 0
-                    and not coverage
-                    and crate == "key-wallet-manager"
-                ):
-                    result = subprocess.run(["cargo", "test", "-p", crate], env=env)
-
-                if result.returncode != 0:
-                    failed.append(crate)
-                    github_error(f"Test failed for {crate} on {args.os}")
-            finally:
-                github_group_end()
+    for name, cmd in test_commands(group_crates(groups, selected), coverage):
+        github_group_start(name)
+        try:
+            if subprocess.run(cmd, env=env).returncode != 0:
+                failed.append(name)
+                github_error(
+                    f"{name} failed on {args.os}. cargo's summary at the end of the group names "
+                    "each failing test target and its crate."
+                )
+        finally:
+            github_group_end()
 
     if failed:
         print("\n" + "=" * 40)
@@ -201,6 +189,31 @@ def run_group_tests(args):
         return 1
 
     return 0
+
+
+def group_crates(groups, selected):
+    """Return the crates of the selected groups, in group order."""
+    return [crate for group in selected for crate in groups[group] or []]
+
+
+def test_commands(crates, coverage):
+    """Return the named cargo commands that test the crates.
+
+    One cargo run builds a shared crate once. Separate runs enable different
+    features in it, so each run would compile it again.
+    """
+    packages = [arg for crate in crates for arg in ("-p", crate)]
+    tool = ["llvm-cov", "--no-report"] if coverage else ["test"]
+    commands = [
+        (f"Testing {', '.join(crates)}", ["cargo", *tool, *packages, "--all-features", "--no-fail-fast"])
+    ]
+    # `--all-features` enables `keep-finalized-transactions`, so only this run tests the default path
+    if not coverage and "key-wallet-manager" in crates:
+        commands.append(
+            ("Testing key-wallet-manager with default features",
+             ["cargo", "test", "-p", "key-wallet-manager", "--no-fail-fast"])
+        )
+    return commands
 
 
 def main():

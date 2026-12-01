@@ -89,6 +89,7 @@ jobs:
       - uses: taiki-e/install-action@v2.90.8
         with:
           tool: just
+      - run: pip install pyyaml
       - name: Test the workflow scripts
         run: just gha::test-scripts
 
