@@ -30,7 +30,6 @@ const MAX_ADDR_FUTURE: u32 = 10 * 60;
 const MAX_PROBED: usize = 32;
 
 /// The handshake ping of a peer probed but not kept, and whether that ping turned it away.
-/// Ordered backups first, then by ping.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Probe {
     turned_away: bool,
@@ -46,7 +45,7 @@ pub struct PeerDiscoverer {
     /// on every drop, and a drained pool would leave the client nothing to reconnect to.
     discovered: Option<Vec<SocketAddr>>,
     learned: HashMap<SocketAddr, u32>,
-    /// Peers probed but not kept. Backups are tried first next time, those turned away last.
+    /// Peers probed but not kept.
     probed: HashMap<SocketAddr, Probe>,
 }
 

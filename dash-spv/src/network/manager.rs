@@ -2489,8 +2489,7 @@ mod tests {
         assert_eq!(dials(), 3);
     }
 
-    /// Candidates turned away for their ping go after every untried one. Otherwise they would
-    /// fill every batch and keep a slot empty.
+    /// Candidates turned away for their ping do not keep an untried one from filling a slot.
     #[tokio::test(start_paused = true)]
     async fn rejected_candidates_do_not_hide_another() {
         let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
