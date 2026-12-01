@@ -1916,11 +1916,11 @@ mod tests {
             self.cap = self.flow.tick(self.bytes, in_flight, false);
         }
 
-        /// Bulk download at `rate` bytes/s, with the router keeping the peer at its cap.
-        fn bulk(&mut self, rate: u64, ticks: u32) {
+        /// Bulk download at `rate` bytes/s, with `work(cap)` bytes in flight.
+        fn bulk(&mut self, rate: u64, ticks: u32, work: impl Fn(u64) -> u64) {
             let delivered = (rate as f64 * FLOW_TICK.as_secs_f64()) as u64;
             for _ in 0..ticks {
-                self.tick(delivered, self.cap);
+                self.tick(delivered, work(self.cap));
             }
         }
 
@@ -1951,7 +1951,7 @@ mod tests {
     ) -> Option<usize> {
         let mut served = [Served::new(), Served::new()];
         for (s, rate) in served.iter_mut().zip([1_000_000, second_rate]) {
-            s.bulk(rate, SERVING_SAMPLE_TICKS * 10);
+            s.bulk(rate, SERVING_SAMPLE_TICKS * 10, |cap| cap);
             assert!(s.flow.serving_rate() > 0, "a peer at its cap is measured");
         }
         if then_idle {
@@ -1974,12 +1974,9 @@ mod tests {
     #[test]
     fn a_backlogged_peer_is_measured_below_its_cap() {
         let mut served = Served::new();
-        served.bulk(5_000_000, 8);
+        served.bulk(5_000_000, 8, |cap| cap);
         // The 1 s rate average reads the backlog after about 10 ticks. The cap binds after 35.
-        let delivered = (100e3 * FLOW_TICK.as_secs_f64()) as u64;
-        for _ in 0..SERVING_SAMPLE_TICKS + 12 {
-            served.tick(delivered, 1 << 20);
-        }
+        served.bulk(100_000, SERVING_SAMPLE_TICKS + 12, |_| 1 << 20);
 
         let rate = served.flow.serving_rate();
         assert!((100_000..500_000).contains(&rate), "{rate}");
