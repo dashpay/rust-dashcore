@@ -1770,6 +1770,26 @@ mod tests {
         feeders
     }
 
+    /// A framed [`filter_of`] `bytes`.
+    fn filter_frame(bytes: usize) -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload: filter_of(bytes),
+        })
+    }
+
+    /// A framed `cfilter` that answers a [`get_cfilters`]`(0)` batch.
+    fn batch_answer() -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload: NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: BlockHash::dummy(0),
+                filter: Vec::new(),
+            }),
+        })
+    }
+
     /// Feeds every peer at its rate for `ticks` flow controller ticks, sending requests while
     /// it has less than `work(cap)` in flight. Bulk download keeps it at its cap.
     async fn feed(
@@ -1778,10 +1798,7 @@ mod tests {
         ticks: u32,
         work: impl Fn(u64) -> u64,
     ) {
-        let frame = serialize(&RawNetworkMessage {
-            magic: Network::Regtest.magic(),
-            payload: filter_of(32 * 1024),
-        });
+        let frame = filter_frame(32 * 1024);
         for _ in 0..ticks {
             for feeder in feeders.iter() {
                 while feeder.handle.in_flight_bytes() < work(feeder.handle.cap()) {
@@ -1794,6 +1811,32 @@ mod tests {
             }
             settle().await;
         }
+    }
+
+    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s in bulk
+    /// download, which then drains. Every batch is answered and counted, so each peer has a
+    /// served rate and owes nothing.
+    async fn drained_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+        let mut feeders = feeders(net, rates).await;
+        feed(net, &mut feeders, 40, |cap| cap).await;
+        let (frame, answer) = (filter_frame(32 * 1024), batch_answer());
+        for feeder in feeders.iter_mut() {
+            let at = feeder.sent % frame.len();
+            if at > 0 {
+                deliver(net, feeder.id, &mut feeder.far, &frame[at..]).await;
+            }
+            // The stream ends on a message boundary, whatever frame a feeder sends next.
+            feeder.sent = 0;
+            while feeder.handle.in_flight_bytes() > 0 {
+                let owed = feeder.handle.in_flight_bytes();
+                deliver(net, feeder.id, &mut feeder.far, &answer).await;
+                yield_until(|| feeder.handle.in_flight_bytes() < owed).await;
+            }
+        }
+        // The answers land in a tick of their own, so the next tick counts only its own bytes.
+        time::advance(FLOW_TICK).await;
+        settle().await;
+        feeders
     }
 
     /// The peers' serving rates, by connection.
@@ -3504,41 +3547,14 @@ mod tests {
         request: NetworkMessage,
     ) -> u8 {
         let net = broker().await;
-        let mut feeders = feeders(&net, &[256 << 10, 16 << 10]).await;
-        feed(&net, &mut feeders, 40).await;
-        let frame = serialize(&RawNetworkMessage {
-            magic: Network::Regtest.magic(),
-            payload: filter_of(32 * 1024),
-        });
-        let answer = serialize(&RawNetworkMessage {
-            magic: Network::Regtest.magic(),
-            payload: NetworkMessage::CFilter(CFilter {
-                filter_type: 0,
-                block_hash: BlockHash::dummy(0),
-                filter: Vec::new(),
-            }),
-        });
-        for feeder in feeders.iter_mut() {
-            let at = feeder.sent % frame.len();
-            if at > 0 {
-                deliver(&net, feeder.id, &mut feeder.far, &frame[at..]).await;
-                feeder.sent += frame.len() - at;
-            }
-            while feeder.handle.in_flight_bytes() > 0 {
-                let owed = feeder.handle.in_flight_bytes();
-                deliver(&net, feeder.id, &mut feeder.far, &answer).await;
-                yield_until(|| feeder.handle.in_flight_bytes() < owed).await;
-            }
-        }
+        let mut feeders = drained_peers(&net, &[256 << 10, 16 << 10]).await;
         let locator = GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0));
         let owed = [NetworkMessage::GetHeaders2(locator), get_block(1)];
         for (feeder, msg) in feeders.iter().zip(&owed) {
             feeder.handle.send(msg).await.expect("loopback send");
         }
-        // The answers land in a tick of their own, so the first phase counts only its bytes.
-        time::advance(FLOW_TICK).await;
-        settle().await;
 
+        let frame = filter_frame(32 * 1024);
         for &(ticks, rates) in phases {
             feeders.iter_mut().zip(rates).for_each(|(f, rate)| f.rate = rate);
             for _ in 0..ticks {
