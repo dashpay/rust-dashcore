@@ -286,6 +286,8 @@ pub struct PeerHandle {
     /// Bytes/s this peer served over its last two seconds of serving all it could, 0 before.
     /// A rough stand-in for `serving_rate` while that is still being measured.
     served: Arc<AtomicU64>,
+    /// Whether this peer delivered nearly nothing for a while although it owes replies.
+    stalled: Arc<AtomicBool>,
     headers2: bool,
     /// Child of the global shutdown; cancelling it stops the reader and closes the socket.
     token: CancellationToken,
@@ -306,6 +308,10 @@ impl PeerHandle {
 
     pub(super) fn served(&self) -> u64 {
         self.served.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn stalled(&self) -> bool {
+        self.stalled.load(Ordering::Relaxed)
     }
 
     pub fn in_flight_bytes(&self) -> u64 {
@@ -438,6 +444,10 @@ impl ConnectedPeer {
         self.handle.served.store(bytes_per_sec, Ordering::Relaxed);
     }
 
+    pub(super) fn set_stalled(&self, stalled: bool) {
+        self.handle.stalled.store(stalled, Ordering::Relaxed);
+    }
+
     /// A handshaken connection `id` over a loopback socket, with no reader running.
     /// The far end discards what it reads, so sends succeed.
     #[cfg(test)]
@@ -491,6 +501,7 @@ impl ConnectedPeer {
                 cap: Arc::new(AtomicU64::new(INITIAL_CAP_BYTES)),
                 serving_rate: Arc::new(AtomicU64::new(0)),
                 served: Arc::new(AtomicU64::new(0)),
+                stalled: Arc::new(AtomicBool::new(false)),
                 headers2: false,
                 token,
             },
@@ -721,6 +732,7 @@ impl DisconnectedPeer {
                 cap,
                 serving_rate: Arc::new(AtomicU64::new(0)),
                 served: Arc::new(AtomicU64::new(0)),
+                stalled: Arc::new(AtomicBool::new(false)),
                 headers2,
                 token,
             },
