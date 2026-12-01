@@ -1670,8 +1670,9 @@ mod tests {
         })
     }
 
-    /// Connects peer `n + 1` for each of `rates`, to be fed `rates[n]` bytes/s.
-    async fn feeders(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s until the
+    /// flow controller has measured how fast every peer serves.
+    async fn measured_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
         let session = net.session.lock().await.clone();
         let mut feeders = Vec::new();
         for (n, &rate) in rates.iter().enumerate() {
@@ -1692,13 +1693,6 @@ mod tests {
                 sent: 0,
             });
         }
-        feeders
-    }
-
-    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s until the
-    /// flow controller has measured how fast every peer serves.
-    async fn measured_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
-        let mut feeders = feeders(net, rates).await;
         feed(net, &mut feeders, SERVING_SAMPLE_TICKS * 2, |cap| cap).await;
         let measured = net.state.connected.read().await.iter().all(|p| p.serving_rate() > 0);
         assert!(measured, "every peer has a serving rate");
@@ -1979,19 +1973,27 @@ mod tests {
         peers.iter().position(|p| p.addr() == slow.addr)
     }
 
-    /// A burst at 20 MB/s lifts the peer's cap to 5 MB over the 768 KB it has in flight, then it
-    /// serves that backlog at 100 KB/s. Its serving rate is measured while the cap is still far
-    /// above the backlog, not only once the cap has decayed enough to bind it.
+    /// A burst at 20 MB/s lifts a measured peer's cap far above the work it has in flight, then
+    /// it serves that backlog at 100 KB/s. Its published rate follows the slowdown while the cap
+    /// is still above the backlog, not only once the cap has decayed enough to bind it.
     #[tokio::test(start_paused = true)]
     async fn a_backlogged_peer_is_measured_below_its_cap() {
         let net = broker().await;
-        let mut feeders = feeders(&net, &[20_000_000]).await;
-        feed(&net, &mut feeders, 2, |cap| cap).await;
-        feeders[0].rate = 100_000;
-        feed(&net, &mut feeders, SERVING_SAMPLE_TICKS + 20, |_| 0).await;
+        let mut feeders = measured_peers(&net, &[1 << 20]).await;
+        feeders[0].rate = 20_000_000;
+        feed(&net, &mut feeders, 2, |_| 0).await;
+        let before = serving_rates(&net).await[0];
 
-        let rate = serving_rates(&net).await[0];
-        assert!((100_000..200_000).contains(&rate), "{rate}");
+        feeders[0].rate = 100_000;
+        for _ in 0..SERVING_SAMPLE_TICKS {
+            if serving_rates(&net).await[0] != before {
+                break;
+            }
+            feed(&net, &mut feeders, 1, |_| 0).await;
+        }
+        let (cap, in_flight) = (feeders[0].handle.cap(), feeders[0].handle.in_flight_bytes());
+        assert!(serving_rates(&net).await[0] < before, "the rate never followed the slowdown");
+        assert!(cap > in_flight, "measured only once bound: cap {cap}, in flight {in_flight}");
     }
 
     /// A node that cannot serve compact filters is banned on the spot, not only backed
