@@ -826,13 +826,27 @@ impl Supervisor {
         let mut discoverer = self.state.discoverer.lock().await;
         let mut skip: HashSet<SocketAddr> =
             self.state.connected.read().await.iter().map(|p| p.addr()).collect();
+        let stranded = skip.is_empty();
         skip.extend(self.state.bans.banned().await);
         if swap {
             let mut swapped_out = self.swapped_out.lock().await;
             swapped_out.retain(|_, at| at.elapsed() < SWAP_BACK_AFTER);
             skip.extend(swapped_out.keys());
         }
-        discoverer.get(want, &skip).await
+        discoverer.get(want, &skip, stranded, self.bad_lag_ms()).await
+    }
+
+    /// The handshake ping from which a candidate is turned away.
+    fn bad_lag_ms(&self) -> u32 {
+        self.best_lag_ms
+            .load(Ordering::Relaxed)
+            .saturating_mul(BAD_LAG_MULTIPLIER)
+            .max(BAD_LAG_FLOOR_MS)
+    }
+
+    /// Whether a handshake ping turns a candidate away. A missing one (0) does.
+    fn is_bad_lag(&self, lag: u32) -> bool {
+        lag == 0 || lag >= self.bad_lag_ms()
     }
 
     /// Closes probed-but-unused peers and remembers them for the next round.
@@ -915,16 +929,12 @@ impl Supervisor {
             if lag > 0 {
                 self.best_lag_ms.fetch_min(lag, Ordering::Relaxed);
             }
-            let bad_lag = self
-                .best_lag_ms
-                .load(Ordering::Relaxed)
-                .saturating_mul(BAD_LAG_MULTIPLIER)
-                .max(BAD_LAG_FLOOR_MS);
+            let turned_away = self.is_bad_lag(lag);
             // A late pong is a measurement, stall or not.
-            if held_back && lag < bad_lag {
+            if held_back && (lag == 0 || !turned_away) {
                 self.state.swap_wanted.store(true, Ordering::Relaxed);
             }
-            if lag == 0 || lag >= bad_lag {
+            if turned_away {
                 leftover.push(peer);
                 continue;
             }
@@ -2113,7 +2123,8 @@ mod tests {
             .expect("the pump is running");
         settle().await;
 
-        let known = net.state.discoverer.lock().await.get(10, &HashSet::new()).await;
+        let known =
+            net.state.discoverer.lock().await.get(10, &HashSet::new(), false, u32::MAX).await;
         let known: Vec<SocketAddr> = known.iter().map(|p| p.addr()).collect();
         assert_eq!(known, [serves]);
     }
@@ -2480,6 +2491,35 @@ mod tests {
         }
         assert_eq!(net.state.connected.len().await, 3);
         assert_eq!(dials(), 3);
+    }
+
+    /// Candidates turned away for their ping do not keep an untried one from filling a slot.
+    #[tokio::test(start_paused = true)]
+    async fn rejected_candidates_do_not_hide_another() {
+        let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
+        let late = Duration::from_millis(2 * BAD_LAG_FLOOR_MS as u64);
+        let mut nodes = HandshakingPeer::filtering(&[SLOW; 2]).await;
+        for _ in 0..1 + DIAL_MARGIN {
+            nodes.push(HandshakingPeer::answering(services, Some(late), SLOW).await);
+        }
+        nodes.extend(HandshakingPeer::filtering(&[SLOW]).await);
+        let (net, mut events) = started(&nodes, 3).await;
+
+        // The last node answers no handshake until the late ones have all been turned away.
+        let rejected = |node: &HandshakingPeer| node.closed.load(Ordering::SeqCst) > 0;
+        let end = Instant::now() + SWAP_COOLDOWN;
+        while !nodes[2..5].iter().all(rejected) && Instant::now() < end {
+            work(&net, &mut events, &nodes[..5]).await;
+        }
+        assert_eq!(net.state.connected.len().await, 2);
+        assert!(nodes[2..5].iter().all(rejected));
+
+        let end = Instant::now() + SWAP_COOLDOWN * 2;
+        while net.state.connected.len().await < 3 && Instant::now() < end {
+            work(&net, &mut events, &nodes).await;
+        }
+        let joined = net.state.connected.read().await.iter().any(|p| p.addr() == nodes[5].addr);
+        assert!(joined, "the slot was not refilled by the candidate that answers in time");
     }
 
     #[test]
