@@ -1542,12 +1542,12 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::build_version;
-    use crate::test_utils::test_socket_address;
+    use crate::test_utils::{get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
-    use dashcore::network::message_filter::{CFilter, GetCFilters};
+    use dashcore::network::message_filter::CFilter;
     use dashcore::{BlockHash, Network};
     use futures::{poll, FutureExt};
     use std::sync::atomic::AtomicUsize;
@@ -1560,14 +1560,6 @@ mod tests {
     use tokio::task;
     use tokio::time;
     use tokio_util::codec::FramedRead;
-
-    fn get_cfilters(start: u32) -> NetworkMessage {
-        NetworkMessage::GetCFilters(GetCFilters {
-            filter_type: 0,
-            start_height: start,
-            stop_hash: BlockHash::dummy(start),
-        })
-    }
 
     fn block(n: u32) -> Inventory {
         Inventory::Block(BlockHash::dummy(n))
