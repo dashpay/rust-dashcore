@@ -609,7 +609,7 @@ impl PeerFlow {
     }
 
     /// Ticks the flow of `peer` with `in_flight` bytes owed and publishes its cap, rates and
-    /// whether it stalled. A tick of our own link's stall neither adds to a stall nor ends it.
+    /// whether it stalled. A tick of our own link's stall adds nothing to a stall.
     fn update(&mut self, peer: &ConnectedPeer, in_flight: u64, link_stalled: bool) {
         let bytes = peer.bytes_read();
         let got = bytes.saturating_sub(self.limiter.last_bytes);
