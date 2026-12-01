@@ -1,3 +1,4 @@
+use crate::error::StorageResult;
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
 use dashcore::prelude::CoreBlockHeight;
@@ -54,11 +55,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
     /// Once a diff on `base` moved the tip, drops the lists below the retention
     /// window, keeping `base` and the next QRInfo's base, and their cycles.
-    pub(super) async fn prune_after_extending(&mut self, base: CoreBlockHeight) {
+    pub(super) async fn prune_after_extending(
+        &mut self,
+        base: CoreBlockHeight,
+    ) -> StorageResult<()> {
         let Some(tip) =
             self.latest_masternode_list().map(|list| list.known_height).filter(|tip| *tip > base)
         else {
-            return;
+            return Ok(());
         };
         let qr_info_base = self.qr_info_base_list(tip).map_or(tip, |list| list.known_height);
         let floor = tip.saturating_sub(self.retention_window()).min(base).min(qr_info_base);
@@ -67,25 +71,25 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         let lists = &self.masternode_lists;
         self.coinbase_chain_locks.retain(|height, _| lists.contains_key(height));
         if self.masternode_lists.len() == before {
-            return;
+            return Ok(());
         }
 
         let mut below_floor = BTreeSet::new();
         for cycle_hash in self.rotated_quorums_per_cycle.keys() {
-            if self.height_if_known(cycle_hash).await.is_some_and(|height| height < floor) {
+            if self.height_of(cycle_hash).await?.is_some_and(|height| height < floor) {
                 below_floor.insert(*cycle_hash);
             }
         }
         self.rotated_quorums_per_cycle.retain(|hash, _| !below_floor.contains(hash));
+        Ok(())
     }
 
     /// Drops what the engine built on blocks above `height`, once the header
     /// chain has dropped them for another branch: the lists above it, and the
     /// rotated cycles whose base block left the chain or whose mining window
     /// ends above it, since their commitments may have been mined on the
-    /// dropped branch. A cycle whose base block cannot be read goes too:
-    /// nothing shows it was mined below `height`.
-    pub(crate) async fn truncate_above(&mut self, height: CoreBlockHeight) {
+    /// dropped branch.
+    pub(crate) async fn truncate_above(&mut self, height: CoreBlockHeight) -> StorageResult<()> {
         if let Some(above) = height.checked_add(1) {
             self.masternode_lists.split_off(&above);
             self.coinbase_chain_locks.split_off(&above);
@@ -95,8 +99,8 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         let mut dropped = BTreeSet::new();
         for cycle_hash in self.rotated_quorums_per_cycle.keys() {
             let mined_below = self
-                .height_if_known(cycle_hash)
-                .await
+                .height_of(cycle_hash)
+                .await?
                 .is_some_and(|base| isd_type.dkg_window_at_cycle(base).mining_end <= height);
             if !mined_below {
                 dropped.insert(*cycle_hash);
@@ -107,6 +111,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         if self.latest_coinbase.as_ref().is_some_and(|coinbase| coinbase.height > height) {
             self.latest_coinbase = None;
         }
+        Ok(())
     }
 
     /// Sets the verification status of a quorum in every list holding it.
@@ -361,7 +366,7 @@ mod shared_map_tests {
         insert_quorum(&mut engine, TIP, quorum_entry(quorum_hash, 1));
         assert!(!engine.masternode_lists.contains_key(&(quorum_height - 8)));
 
-        engine.verify_newest_quorums().await;
+        engine.verify_newest_quorums().await.unwrap();
 
         assert_eq!(
             engine.masternode_lists[&TIP].quorums[&PLATFORM_TYPE][&quorum_hash].verified,
@@ -486,7 +491,7 @@ mod prune_tests {
         }
         engine.latest_coinbase = Some(CoinbasePayload::dummy(coinbase_height));
 
-        engine.truncate_above(fork).await;
+        engine.truncate_above(fork).await.unwrap();
 
         assert_eq!(engine.latest_coinbase.is_some(), coinbase_kept);
 
@@ -533,7 +538,7 @@ mod prune_tests {
             engine.rotated_quorums_per_cycle.insert(BlockHash::dummy(height), Default::default());
         }
 
-        engine.prune_after_extending(kept).await;
+        engine.prune_after_extending(kept).await.unwrap();
 
         assert_eq!(heights(&engine), vec![QR_INFO_BASE, kept, TIP]);
         assert_eq!(
@@ -550,7 +555,7 @@ mod prune_tests {
         let mut engine = TestEngine::mainnet_fixture();
         let before = engine.masternode_lists.len();
         let tip = engine.latest_masternode_list().unwrap().known_height;
-        engine.prune_after_extending(tip - 1).await;
+        engine.prune_after_extending(tip - 1).await.unwrap();
         assert!(engine.masternode_lists.len() < before);
 
         for chain_lock in ChainLock::mainnet_fixture_pair() {

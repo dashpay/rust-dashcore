@@ -304,7 +304,7 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
         engine: Arc<RwLock<MasternodeListEngine<H>>>,
         network: dashcore::Network,
         engine_storage: Option<Arc<RwLock<PersistentMasternodeStorage<H>>>>,
-    ) -> Self {
+    ) -> StorageResult<Self> {
         // Recover sync state from the engine's stored masternode lists so that a
         // restart can resume from where the previous run left off.
         let current_height =
@@ -312,7 +312,7 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
 
         // Load block header tip for progress display
         let header_tip =
-            header_storage.read().await.get_tip().await.map(|t| t.height()).unwrap_or(0);
+            header_storage.read().await.get_tip().await?.map(|t| t.height()).unwrap_or(0);
 
         let mut initial_progress = MasternodesProgress::default();
         initial_progress.update_current_height(current_height);
@@ -322,14 +322,14 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
 
         let sync_state = MasternodeSyncState::new();
 
-        Self {
+        Ok(Self {
             progress: initial_progress,
             header_storage,
             engine,
             network,
             sync_state,
             engine_storage,
-        }
+        })
     }
 
     /// Stores the engine for the next start. A failure is logged and only
@@ -447,7 +447,7 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
     ) -> SyncResult<Vec<SyncEvent>> {
         let new_tip_hash = {
             let storage = self.header_storage.read().await;
-            match storage.get_tip().await {
+            match storage.get_tip().await? {
                 Some(tip) => *tip.hash(),
                 None => return Ok(vec![]),
             }
@@ -606,7 +606,7 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
         // Get info from storage
         let (tip_height, tip_block_hash) = {
             let storage = self.header_storage.read().await;
-            match storage.get_tip().await {
+            match storage.get_tip().await? {
                 Some(tip) => (tip.height(), *tip.hash()),
                 None => {
                     tracing::warn!("MasternodesManager: No headers available for QRInfo request");
@@ -727,6 +727,7 @@ mod tests {
             None,
         )
         .await
+        .unwrap()
     }
 
     async fn create_test_manager() -> TestMasternodesManager {
@@ -765,7 +766,8 @@ mod tests {
             dashcore::Network::Regtest,
             None,
         )
-        .await;
+        .await
+        .unwrap();
         manager.set_state(SyncState::Synced);
         manager.sync_state.pipeline_mode = PipelineMode::Incremental;
         manager.progress.update_block_header_tip_height(tip);
@@ -1000,7 +1002,8 @@ mod tests {
             dashcore::Network::Testnet,
             None,
         )
-        .await;
+        .await
+        .unwrap();
 
         assert_eq!(
             manager.progress.current_height(),

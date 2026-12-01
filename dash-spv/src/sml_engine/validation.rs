@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
+use crate::error::StorageResult;
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::network::message_qrinfo::QuorumSnapshot;
+use dashcore::prelude::CoreBlockHeight;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::llmq_type::QUORUM_MEMBER_LIST_OFFSET;
 use dashcore::sml::masternode_list_entry::qualified_masternode_list_entry::QualifiedMasternodeListEntry;
@@ -13,17 +15,27 @@ use dashcore::sml::quorum_validation_error::QuorumValidationError;
 use dashcore::{BlockHash, QuorumHash};
 
 impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
+    /// [`Self::validate_quorum_at`] at the height the header chain holds for the quorum's block.
+    pub(super) async fn validate_quorum(
+        &self,
+        quorum: &QualifiedQuorumEntry,
+    ) -> StorageResult<Result<(), QuorumValidationError>> {
+        let height = self.height_of(&quorum.quorum_entry.quorum_hash).await?;
+        Ok(self.validate_quorum_at(quorum, height))
+    }
+
     /// Validates a non-rotating quorum against the members the list at its
     /// work block selects (DIP-6), under that block's coinbase ChainLock as
     /// Dash Core reads it (`GetHashModifierFromWorkBlock`,
     /// `src/llmq/utils.cpp:87-97`), not the `quorumsCLSigs` value of a diff.
-    pub(super) async fn validate_quorum(
+    fn validate_quorum_at(
         &self,
         quorum: &QualifiedQuorumEntry,
+        height: Option<CoreBlockHeight>,
     ) -> Result<(), QuorumValidationError> {
         quorum.quorum_entry.validate_structure()?;
         let quorum_hash = quorum.quorum_entry.quorum_hash;
-        let height = self.height_if_known(&quorum_hash).await.ok_or_else(|| {
+        let height = height.ok_or_else(|| {
             QuorumValidationError::RequiredBlockNotPresent(quorum_hash, "quorum height".to_string())
         })?;
         let work_height = height.saturating_sub(QUORUM_MEMBER_LIST_OFFSET);
@@ -61,9 +73,9 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         &self,
         quorums: &[&QualifiedQuorumEntry],
         snapshots: &BTreeMap<BlockHash, QuorumSnapshot>,
-    ) -> BTreeMap<QuorumHash, LLMQEntryVerificationStatus> {
-        let members = self.find_rotated_masternodes_for_quorums(quorums, snapshots).await;
-        quorums
+    ) -> StorageResult<BTreeMap<QuorumHash, LLMQEntryVerificationStatus>> {
+        let members = self.find_rotated_masternodes_for_quorums(quorums, snapshots).await?;
+        Ok(quorums
             .iter()
             .zip(members)
             .map(|(quorum, members)| {
@@ -83,7 +95,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                 };
                 (quorum_hash, status)
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -142,7 +154,8 @@ mod tests {
                 &[&broken, &unknown_block, &second_unknown_block],
                 &BTreeMap::new(),
             )
-            .await;
+            .await
+            .unwrap();
 
         assert!(
             matches!(statuses.get(&broken_hash), Some(LLMQEntryVerificationStatus::Invalid(_))),
