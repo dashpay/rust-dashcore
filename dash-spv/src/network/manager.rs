@@ -1609,7 +1609,7 @@ mod tests {
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
     use crate::test_utils::{get_block, get_cfilters, test_socket_address};
-    use dashcore::consensus::encode::serialize;
+    use dashcore::consensus::encode::{self, serialize};
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
@@ -1714,19 +1714,22 @@ mod tests {
         handle: PeerHandle,
         far: OwnedWriteHalf,
         /// What the peer's far end received.
-        inbox: UnboundedReceiver<NetworkMessage>,
+        inbox: UnboundedReceiver<Result<NetworkMessage, encode::Error>>,
         rate: u64,
         sent: usize,
     }
 
     impl Feeder {
-        /// Whether the peer received `msg` since the last look. Panics once its recorder stopped,
-        /// so a broken recorder never reads as a peer that was sent nothing.
+        /// Whether the peer received `msg` since the last look. Panics on a frame its recorder cannot
+        /// decode or once the recorder stopped, so neither reads as a peer that was sent nothing.
         fn received(&mut self, msg: &NetworkMessage) -> bool {
             let mut received = false;
             loop {
                 match self.inbox.try_recv() {
-                    Ok(got) => received |= got == *msg,
+                    Ok(Ok(got)) => received |= got == *msg,
+                    Ok(Err(e)) => {
+                        panic!("{:?} sent a frame its recorder cannot decode: {e}", self.id)
+                    }
                     Err(TryRecvError::Empty) => return received,
                     Err(TryRecvError::Disconnected) => {
                         panic!("the recorder of {:?} stopped", self.id)

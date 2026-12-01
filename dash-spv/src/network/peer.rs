@@ -486,16 +486,17 @@ impl ConnectedPeer {
     pub(crate) async fn for_test_recording(
         id: PeerId,
         state: Arc<NetworkState>,
-    ) -> (Self, OwnedWriteHalf, UnboundedReceiver<NetworkMessage>) {
+    ) -> (Self, OwnedWriteHalf, UnboundedReceiver<Result<NetworkMessage, encode::Error>>) {
         let (peer, far_read, far_write) = Self::for_test_link(id, state).await;
         let (received_tx, received) = unbounded_channel();
         tokio::spawn(async move {
             let mut frames = FramedRead::new(far_read, RawNetworkMessageCodec);
-            // A frame it cannot decode ends the recorder, which the test sees as a gone inbox.
-            while let Some(Ok(raw)) = frames.next().await {
+            while let Some(frame) = frames.next().await {
                 // Read on after the receiver is gone, so the peer's writes never block.
-                let _ = received_tx.send(raw.payload);
+                let _ = received_tx.send(frame.map(|raw| raw.payload));
             }
+            // The codec yields nothing after an error, so drain the rest raw.
+            let _ = io::copy(frames.get_mut(), &mut io::sink()).await;
         });
         (peer, far_write, received)
     }
