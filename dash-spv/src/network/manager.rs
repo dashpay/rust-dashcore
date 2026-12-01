@@ -1672,9 +1672,8 @@ mod tests {
         })
     }
 
-    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s until the
-    /// flow controller has measured how fast every peer serves.
-    async fn measured_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+    /// Connects peer `n + 1` for each of `rates`, to be fed `rates[n]` bytes/s.
+    async fn feeders(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
         let session = net.session.lock().await.clone();
         let mut feeders = Vec::new();
         for (n, &rate) in rates.iter().enumerate() {
@@ -1695,6 +1694,13 @@ mod tests {
                 sent: 0,
             });
         }
+        feeders
+    }
+
+    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s until the
+    /// flow controller has measured how fast every peer serves.
+    async fn measured_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+        let mut feeders = feeders(net, rates).await;
         feed(net, &mut feeders, SERVING_SAMPLE_TICKS * 2, |cap| cap).await;
         let measured = net.state.connected.read().await.iter().all(|p| p.serving_rate() > 0);
         assert!(measured, "every peer has a serving rate");
