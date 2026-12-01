@@ -1660,6 +1660,11 @@ pub trait RpcApi: Sized {
     fn mnsync_status(&self) -> Result<json::MnSyncStatus> {
         self.call::<json::MnSyncStatus>("mnsync", &["status".into()])
     }
+
+    /// Switches masternode sync to its next asset and returns dashd's status message.
+    fn mnsync_next(&self) -> Result<String> {
+        self.call::<String>("mnsync", &["next".into()])
+    }
 }
 
 /// Client implements a JSON-RPC client for the Dash Core daemon or compatible APIs.
