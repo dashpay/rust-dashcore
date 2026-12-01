@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(test)]
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+#[cfg(test)]
 use tokio::{io, net::TcpListener};
 use tokio::{
     io::{AsyncRead, AsyncWriteExt, ReadBuf},
@@ -474,18 +476,35 @@ impl ConnectedPeer {
         id: PeerId,
         state: Arc<NetworkState>,
     ) -> (Self, OwnedWriteHalf) {
+        let (peer, far_write, _) = Self::for_test_recording(id, state).await;
+        (peer, far_write)
+    }
+
+    /// Like [`Self::for_test_reading`], and also returns the messages the far end receives.
+    #[cfg(test)]
+    pub(crate) async fn for_test_recording(
+        id: PeerId,
+        state: Arc<NetworkState>,
+    ) -> (Self, OwnedWriteHalf, UnboundedReceiver<NetworkMessage>) {
         let (link, far) = test_link().await;
         // A test writes in small pieces, which Nagle would hold back for a delayed ACK.
         far.set_nodelay(true).expect("loopback nodelay");
-        let (mut far_read, far_write) = far.into_split();
-        tokio::spawn(async move { io::copy(&mut far_read, &mut io::sink()).await });
+        let (far_read, far_write) = far.into_split();
+        let (received_tx, received) = unbounded_channel();
+        tokio::spawn(async move {
+            let mut frames = FramedRead::new(far_read, RawNetworkMessageCodec);
+            while let Some(Ok(raw)) = frames.next().await {
+                // Read on after the receiver is gone, so the peer's writes never block.
+                let _ = received_tx.send(raw.payload);
+            }
+        });
         let (reader, bytes, partial) = peer_reader(link.reader, link.codec, state.clone());
         let writer = Arc::new(Mutex::new(link.writer));
         let ledger = Arc::new(Ledger::new(state.costs.clone()));
         let token = CancellationToken::new();
         let magic = Network::Regtest.magic();
         spawn_reader(id, magic, reader, writer.clone(), state, token.clone(), ledger.clone());
-        (Self::from_test_parts(id, writer, ledger, (bytes, partial), token), far_write)
+        (Self::from_test_parts(id, writer, ledger, (bytes, partial), token), far_write, received)
     }
 
     #[cfg(test)]
