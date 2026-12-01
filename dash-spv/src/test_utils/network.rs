@@ -22,12 +22,17 @@ pub fn test_socket_address(id: u8) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 40000 + id as u16)
 }
 
-/// Returns a `getcfilters` from height `start` up to the block `BlockHash::dummy(start)`.
+/// Returns a `getcfilters` for the single block at height `start`, `BlockHash::dummy(start)`.
 pub fn get_cfilters(start: u32) -> NetworkMessage {
+    get_cfilter_range(start, start)
+}
+
+/// Returns a `getcfilters` from height `start` up to the block `BlockHash::dummy(stop)`.
+pub fn get_cfilter_range(start: u32, stop: u32) -> NetworkMessage {
     NetworkMessage::GetCFilters(GetCFilters {
         filter_type: 0,
         start_height: start,
-        stop_hash: BlockHash::dummy(start),
+        stop_hash: BlockHash::dummy(stop),
     })
 }
 
