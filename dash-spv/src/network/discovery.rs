@@ -206,6 +206,10 @@ mod tests {
     use super::*;
     use crate::test_utils::test_socket_address;
 
+    fn addrs(peers: Vec<DisconnectedPeer>) -> Vec<SocketAddr> {
+        peers.iter().map(DisconnectedPeer::addr).collect()
+    }
+
     #[tokio::test]
     async fn test_dns_discovery_testnet_returns_embedded_when_dns_fails() {
         // This test does not require network access: even if DNS resolution
@@ -224,7 +228,7 @@ mod tests {
 
     /// Skipped addresses are left out before sampling, so the one eligible address in a
     /// mostly banned pool is still handed out, once even if configured twice. A skipped
-    /// probed peer keeps its rank. Those turned away go after every untried address.
+    /// probed peer keeps its rank.
     #[tokio::test]
     async fn get_samples_only_addresses_not_skipped() {
         let mut config = ClientConfig::regtest();
@@ -248,45 +252,58 @@ mod tests {
         assert_eq!(got.iter().map(|p| p.addr()).collect::<Vec<_>>(), [addrs[2]]);
         let got = discoverer.get(1, &HashSet::new()).await;
         assert_eq!(got.iter().map(|p| p.addr()).collect::<Vec<_>>(), [addrs[1]]);
-
-        for (addr, lag) in [(addrs[3], 30), (addrs[4], 0), (addrs[5], 20)] {
-            discoverer.probed(addr, lag, true);
-        }
-        for _ in 0..20 {
-            let got: Vec<SocketAddr> =
-                discoverer.get(3, &HashSet::new()).await.iter().map(|p| p.addr()).collect();
-            assert!(got.iter().all(|addr| !addrs[3..6].contains(addr)), "got {got:?}");
-        }
-        let skip = addrs[1..3].iter().chain(&addrs[6..]).copied().collect();
-        let got = discoverer.get(3, &skip).await;
-        assert_eq!(
-            got.iter().map(|p| p.addr()).collect::<Vec<_>>(),
-            [addrs[0], addrs[5], addrs[3]]
-        );
     }
 
-    /// A peer that gossips many addresses gets no dial while a seed is left.
+    /// A backup goes first even when slower, then the seeds, then the many gossiped addresses,
+    /// and the peers turned away only once none is left. A new probe replaces the verdict.
     #[tokio::test]
-    async fn gossip_only_fills_what_the_seeds_cannot() {
+    async fn get_ranks_backups_seeds_gossip_then_turned_away() {
         let mut discoverer = PeerDiscoverer::new(&ClientConfig::regtest());
         let seeds: Vec<SocketAddr> = (1..=10).map(test_socket_address).collect();
         discoverer.discovered = Some(seeds.clone());
         let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970").as_secs();
         let gossiped: Vec<SocketAddr> = (11..=250).map(test_socket_address).collect();
         assert_eq!(discoverer.learn(gossiped.iter().map(|addr| (*addr, now as u32))), 240);
+        let (backup, turned_away) = (seeds[0], [seeds[1], seeds[2]]);
+        discoverer.probed(turned_away[0], 5, false);
 
         for _ in 0..20 {
-            let got: Vec<SocketAddr> =
-                discoverer.get(5, &HashSet::new()).await.iter().map(|p| p.addr()).collect();
-            assert!(got.iter().all(|addr| seeds.contains(addr)), "got {got:?}");
+            for (addr, lag, rejected) in
+                [(backup, 40, false), (turned_away[0], 20, true), (turned_away[1], 30, true)]
+            {
+                discoverer.probed(addr, lag, rejected);
+            }
+            let got = addrs(discoverer.get(5, &HashSet::new()).await);
+            assert_eq!(got[0], backup);
+            assert!(got[1..].iter().all(|addr| seeds[3..].contains(addr)), "got {got:?}");
         }
 
-        let skip = seeds[1..].iter().copied().collect();
-        let got: Vec<SocketAddr> =
-            discoverer.get(3, &skip).await.iter().map(|p| p.addr()).collect();
-        assert_eq!(got[0], seeds[0]);
-        assert_eq!(got.len(), 3);
-        assert!(got[1..].iter().all(|addr| gossiped.contains(addr)), "got {got:?}");
+        let skip: HashSet<SocketAddr> =
+            seeds.iter().filter(|addr| !turned_away.contains(addr)).copied().collect();
+        let got = addrs(discoverer.get(2, &skip).await);
+        assert!(got.iter().all(|addr| gossiped.contains(addr)), "got {got:?}");
+        let skip = skip.into_iter().chain(gossiped).collect();
+        let got: HashSet<SocketAddr> = addrs(discoverer.get(3, &skip).await).into_iter().collect();
+        assert_eq!(got, HashSet::from(turned_away));
+    }
+
+    /// Past `MAX_PROBED` the slowest peer turned away is forgotten first, and a peer handed
+    /// out is forgotten too.
+    #[tokio::test]
+    async fn probed_forgets_the_slowest_turned_away_first() {
+        let mut discoverer = PeerDiscoverer::new(&ClientConfig::regtest());
+        let all: Vec<SocketAddr> = (0..=MAX_PROBED as u8).map(test_socket_address).collect();
+        let (backups, turned_away) = all.split_at(MAX_PROBED - 1);
+
+        for (addr, lag) in turned_away.iter().zip([10, 20]) {
+            discoverer.probed(*addr, lag, true);
+        }
+        for (lag, addr) in (100..).zip(backups) {
+            discoverer.probed(*addr, lag, false);
+        }
+        let got = addrs(discoverer.get(all.len(), &HashSet::new()).await);
+        assert_eq!(got, [backups, &turned_away[..1]].concat());
+        assert!(discoverer.get(all.len(), &HashSet::new()).await.is_empty());
     }
 
     #[tokio::test]
