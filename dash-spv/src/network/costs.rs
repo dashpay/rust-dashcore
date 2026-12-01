@@ -267,8 +267,11 @@ impl Ledger {
             awaited.splice(0..0, kept);
             for earlier in skipped {
                 self.release(earlier.cost);
-                // Only a skipped filter batch holds bytes: those of the batch streamed after it.
-                a.bytes += earlier.bytes;
+                // Only a skipped filter batch holds bytes, those of filters streamed after it.
+                // They can belong to this reply only if it ends a filter batch too.
+                if earlier.reply.kind() == a.reply.kind() {
+                    a.bytes += earlier.bytes;
+                }
             }
         }
         self.release(a.cost);
@@ -392,8 +395,8 @@ mod tests {
     }
 
     /// The peer skipped the first request of a kind it answers in order, so the reply to the
-    /// second settles both and records all its bytes. A header request is no such kind, and a
-    /// request sent after the reply's own is still owed, so both stay charged.
+    /// second settles both and is sized as if nothing was skipped. A filter no batch ends on
+    /// counts only toward a filter batch. Header requests and later requests stay charged.
     #[test_case(get_cfheaders(1), get_cfheaders(2), cfheaders(2), get_cfheaders(3); "filter headers")]
     #[test_case(get_cfilters(1), get_cfilters(2), cfilter(2), get_cfilters(3); "filters")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), block(2), get_block(Header::dummy(3).block_hash()); "blocks")]
@@ -416,8 +419,10 @@ mod tests {
         let alone = Ledger::new(unskipped.clone());
         alone.charge(&served).await;
 
-        ledger.settle(&reply, 100).await;
-        alone.settle(&reply, 100).await;
+        for ledger in [&ledger, &alone] {
+            ledger.settle(&cfilter(0), 100).await;
+            ledger.settle(&reply, 100).await;
+        }
         assert_eq!(ledger.in_flight_bytes(), owed);
         assert_eq!(costs.cost(&served), unskipped.cost(&served));
     }
