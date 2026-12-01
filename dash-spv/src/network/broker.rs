@@ -509,14 +509,6 @@ impl Broker {
     }
 
     #[cfg(test)]
-    pub async fn hedges_of(&self, key: &RequestKey) -> Vec<PeerId> {
-        match self.requests.lock().await.get(key) {
-            Some(ReqState::OnWire(o)) => o.hedges.clone(),
-            _ => Vec::new(),
-        }
-    }
-
-    #[cfg(test)]
     pub async fn state_of(&self, key: &RequestKey) -> Option<&'static str> {
         self.requests.lock().await.get(key).map(|s| match s {
             ReqState::Queued(_) => "queued",
