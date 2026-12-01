@@ -1620,6 +1620,7 @@ mod tests {
     use tokio::net::tcp::OwnedWriteHalf;
     use tokio::net::{TcpListener, TcpStream};
     use tokio::pin;
+    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::task;
     use tokio::time;
     use tokio_util::codec::FramedRead;
@@ -1715,13 +1716,19 @@ mod tests {
     }
 
     impl Feeder {
-        /// Whether the peer received `msg` since the last look.
+        /// Whether the peer received `msg` since the last look. Panics once its recorder stopped,
+        /// so a broken recorder never reads as a peer that was sent nothing.
         fn received(&mut self, msg: &NetworkMessage) -> bool {
             let mut received = false;
-            while let Ok(got) = self.inbox.try_recv() {
-                received |= got == *msg;
+            loop {
+                match self.inbox.try_recv() {
+                    Ok(got) => received |= got == *msg,
+                    Err(TryRecvError::Empty) => return received,
+                    Err(TryRecvError::Disconnected) => {
+                        panic!("the recorder of {:?} stopped", self.id)
+                    }
+                }
             }
-            received
         }
 
         /// Delivers what the peer receives in one [`FLOW_TICK`].

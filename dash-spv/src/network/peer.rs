@@ -490,6 +490,7 @@ impl ConnectedPeer {
         let (received_tx, received) = unbounded_channel();
         tokio::spawn(async move {
             let mut frames = FramedRead::new(far_read, RawNetworkMessageCodec);
+            // A frame it cannot decode ends the recorder, which the test sees as a gone inbox.
             while let Some(Ok(raw)) = frames.next().await {
                 // Read on after the receiver is gone, so the peer's writes never block.
                 let _ = received_tx.send(raw.payload);
