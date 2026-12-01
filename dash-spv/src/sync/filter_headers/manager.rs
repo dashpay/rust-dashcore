@@ -9,7 +9,7 @@ use dashcore::network::message_filter::CFHeaders;
 use tokio::sync::RwLock;
 
 use super::pipeline::FilterHeadersPipeline;
-use crate::error::{SyncError, SyncResult};
+use crate::error::{StorageResult, SyncError, SyncResult};
 use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filter_headers::util::compute_filter_headers;
@@ -81,7 +81,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
     pub async fn new(
         header_storage: Arc<RwLock<H>>,
         filter_header_storage: Arc<RwLock<FH>>,
-    ) -> SyncResult<Self> {
+    ) -> StorageResult<Self> {
         // Load current filter tip
         let filter_tip =
             filter_header_storage.read().await.get_filter_tip_height().await?.unwrap_or(0);
