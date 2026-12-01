@@ -175,8 +175,8 @@ def run_group_tests(args):
             if subprocess.run(cmd, env=env).returncode != 0:
                 failed.append(name)
                 github_error(
-                    f"{name} failed on {args.os}. cargo's summary at the end of the group names "
-                    "each failing test target and its crate."
+                    f"{name} failed on {args.os}. The end of the group shows the compile error "
+                    "or cargo's list of failing test targets."
                 )
         finally:
             github_group_end()
@@ -222,6 +222,7 @@ def check_crates(args):
 
     The tests build the crates of a group together, so a crate can lean on a
     feature that another crate of its group enables in a shared dependency.
+    It does not cover doc tests.
     """
     config = load_yaml(args.groups_file)
     groups = config.get("groups", {})
