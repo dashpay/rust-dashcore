@@ -1670,9 +1670,8 @@ mod tests {
         })
     }
 
-    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s until the
-    /// flow controller has measured how fast every peer serves.
-    async fn measured_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+    /// Connects peer `n + 1` for each of `rates`, to be fed `rates[n]` bytes/s.
+    async fn feeders(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
         let session = net.session.lock().await.clone();
         let mut feeders = Vec::new();
         for (n, &rate) in rates.iter().enumerate() {
@@ -1693,22 +1692,34 @@ mod tests {
                 sent: 0,
             });
         }
-        feed(net, &mut feeders, SERVING_SAMPLE_TICKS * 2).await;
+        feeders
+    }
+
+    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s until the
+    /// flow controller has measured how fast every peer serves.
+    async fn measured_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+        let mut feeders = feeders(net, rates).await;
+        feed(net, &mut feeders, SERVING_SAMPLE_TICKS * 2, |cap| cap).await;
         let measured = net.state.connected.read().await.iter().all(|p| p.serving_rate() > 0);
         assert!(measured, "every peer has a serving rate");
         feeders
     }
 
-    /// Feeds every peer at its rate for `ticks` flow controller ticks, with work up to its
-    /// cap, as bulk download keeps it.
-    async fn feed(net: &PeerNetworkManager, feeders: &mut [Feeder], ticks: u32) {
+    /// Feeds every peer at its rate for `ticks` flow controller ticks, sending requests while
+    /// it has less than `work(cap)` in flight. Bulk download keeps it at its cap.
+    async fn feed(
+        net: &PeerNetworkManager,
+        feeders: &mut [Feeder],
+        ticks: u32,
+        work: impl Fn(u64) -> u64,
+    ) {
         let frame = serialize(&RawNetworkMessage {
             magic: Network::Regtest.magic(),
             payload: filter_of(32 * 1024),
         });
         for _ in 0..ticks {
             for feeder in feeders.iter() {
-                while feeder.handle.in_flight_bytes() < feeder.handle.cap() {
+                while feeder.handle.in_flight_bytes() < work(feeder.handle.cap()) {
                     let _ = feeder.handle.send(&get_cfilters(0)).await;
                 }
             }
@@ -3031,7 +3042,7 @@ mod tests {
         advance_silent(start_at).await;
         if burst {
             // The second tick is the first to see bytes.
-            feed(&net, &mut feeders[..1], 2).await;
+            feed(&net, &mut feeders[..1], 2, |cap| cap).await;
         }
         net.start().await;
         settle().await;
@@ -3056,7 +3067,7 @@ mod tests {
         // ahead.
         replacement.go.notify_one();
         for _ in 0..8 * 4 {
-            feed(&net, &mut feeders, 1).await;
+            feed(&net, &mut feeders, 1, |cap| cap).await;
             if slow.is_closed() {
                 break;
             }
