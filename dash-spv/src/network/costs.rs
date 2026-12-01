@@ -292,7 +292,7 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilters};
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
     use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
@@ -395,16 +395,17 @@ mod tests {
     }
 
     /// The peer skipped the first request of a kind it answers in order, so the reply to the
-    /// second settles both and is sized as if nothing was skipped. A filter no batch ends on
-    /// counts only toward a filter batch. Header requests and later requests stay charged.
-    #[test_case(get_cfheaders(1), get_cfheaders(2), cfheaders(2), get_cfheaders(3); "filter headers")]
-    #[test_case(get_cfilters(1), get_cfilters(2), cfilter(2), get_cfilters(3); "filters")]
-    #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), block(2), get_block(Header::dummy(3).block_hash()); "blocks")]
-    #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), block(2), get_cfilters(3); "a filter batch before a block")]
+    /// second settles both and is sized as if nothing was skipped. A filter streamed before the
+    /// reply counts toward a filter batch only. Header requests and later requests stay charged.
+    #[test_case(get_cfheaders(1), get_cfheaders(2), None, cfheaders(2), get_cfheaders(3); "filter headers")]
+    #[test_case(get_cfilters(1), get_cfilter_range(2, 3), Some(cfilter(2)), cfilter(3), get_cfilters(4); "filters")]
+    #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(3).block_hash()); "blocks")]
+    #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), Some(cfilter(0)), block(2), get_cfilters(3); "a filter batch before a block")]
     #[tokio::test]
     async fn a_reply_settles_the_requests_its_peer_skipped(
         skipped: NetworkMessage,
         served: NetworkMessage,
+        streamed: Option<NetworkMessage>,
         reply: NetworkMessage,
         later: NetworkMessage,
     ) {
@@ -420,8 +421,9 @@ mod tests {
         alone.charge(&served).await;
 
         for ledger in [&ledger, &alone] {
-            ledger.settle(&cfilter(0), 100).await;
-            ledger.settle(&reply, 100).await;
+            for msg in streamed.iter().chain([&reply]) {
+                ledger.settle(msg, 100).await;
+            }
         }
         assert_eq!(ledger.in_flight_bytes(), owed);
         assert_eq!(costs.cost(&served), unskipped.cost(&served));
