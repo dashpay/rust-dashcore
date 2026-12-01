@@ -103,7 +103,7 @@ def verify_groups(args):
     failed = False
     for crate in expected:
         globs = flatten(filters[crate])
-        missing = sorted(d for d in dirs[crate] if not any(g.startswith(f"{d}/") for g in globs))
+        missing = sorted(d for d in dirs[crate] if f"{d}/**/!(*.md)" not in globs)
         if missing:
             github_error(f"The {crate} filter in {WORKFLOW_FILE} misses {missing}.")
             failed = True
