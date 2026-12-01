@@ -1146,13 +1146,15 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                         Ok(()) => LLMQEntryVerificationStatus::Verified,
                         Err(e) => e.into(),
                     };
-                    // A pruned work-block list says nothing new about an `Invalid` quorum.
+                    // A pruned work-block list or an unreadable header says nothing new
+                    // about an `Invalid` quorum.
                     let loses_invalid = matches!(
                         (&quorum.verified, &status),
                         (
                             LLMQEntryVerificationStatus::Invalid(_),
                             LLMQEntryVerificationStatus::Skipped(
                                 LLMQEntryVerificationSkipStatus::MissedList(_)
+                                    | LLMQEntryVerificationSkipStatus::UnknownBlock(_)
                             )
                         )
                     );

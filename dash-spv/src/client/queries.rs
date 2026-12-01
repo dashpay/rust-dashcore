@@ -80,9 +80,11 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// Get a quorum entry by type and hash at a specific block height.
     ///
     /// The newest list at or below `height` holding the quorum answers, else the
-    /// next list above `height`. The engine keeps lists within its retention
-    /// window below its newest list, a few days of blocks, and right after a
-    /// restart only up to the newest list it stored, until sync catches up.
+    /// next list above `height`. Lists more than a few active windows below
+    /// `height` and `Invalid` copies are not read. The engine keeps lists within
+    /// its retention window below its newest list, a few days of blocks, and
+    /// right after a restart only up to the newest list it stored, until sync
+    /// catches up.
     ///
     /// Returns `SpvError::QuorumLookupError` if the quorum is not found.
     pub async fn get_quorum_at_height(
