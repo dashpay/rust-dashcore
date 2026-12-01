@@ -56,7 +56,7 @@ pub struct ChainLockManager<H: BlockHeaderStorage, M: MetadataStorage> {
 enum HeaderMatch {
     Matches,
     Mismatch,
-    /// The header is not stored yet, or storage failed to return it.
+    /// The header is not stored yet.
     Unknown,
 }
 
