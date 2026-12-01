@@ -411,8 +411,8 @@ mod tests {
     }
 
     /// The peer skipped the first request of a kind it answers in order, so the reply to the
-    /// second settles both. A header request is no such kind, and a request sent after the
-    /// reply's own is still owed, so both stay charged.
+    /// second settles both and records all its bytes. A header request is no such kind, and a
+    /// request sent after the reply's own is still owed, so both stay charged.
     #[test_case(get_cfheaders(1), get_cfheaders(2), cfheaders(2), get_cfheaders(3); "filter headers")]
     #[test_case(get_cfilters(1), get_cfilters(2), cfilter(2), get_cfilters(3); "filters")]
     #[test_case(get_block(1), get_block(2), block(2), get_block(3); "blocks")]
@@ -430,8 +430,13 @@ mod tests {
             ledger.charge(request).await;
         }
         let owed = costs.cost(&headers) + costs.cost(&later);
+        let unskipped = Arc::new(ResponseCosts::new());
+        let alone = Ledger::new(unskipped.clone());
+        alone.charge(&served).await;
 
         ledger.settle(&reply, 100).await;
+        alone.settle(&reply, 100).await;
         assert_eq!(ledger.in_flight_bytes(), owed);
+        assert_eq!(costs.cost(&served), unskipped.cost(&served));
     }
 }
