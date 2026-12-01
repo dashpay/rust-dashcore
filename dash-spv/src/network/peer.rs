@@ -473,7 +473,8 @@ impl ConnectedPeer {
         id: PeerId,
         state: Arc<NetworkState>,
     ) -> (Self, OwnedWriteHalf) {
-        let (peer, far_write, _) = Self::for_test_recording(id, state).await;
+        let (peer, mut far_read, far_write) = Self::for_test_link(id, state).await;
+        tokio::spawn(async move { io::copy(&mut far_read, &mut io::sink()).await });
         (peer, far_write)
     }
 
@@ -483,10 +484,7 @@ impl ConnectedPeer {
         id: PeerId,
         state: Arc<NetworkState>,
     ) -> (Self, OwnedWriteHalf, UnboundedReceiver<NetworkMessage>) {
-        let (link, far) = test_link().await;
-        // A test writes in small pieces, which Nagle would hold back for a delayed ACK.
-        far.set_nodelay(true).expect("loopback nodelay");
-        let (far_read, far_write) = far.into_split();
+        let (peer, far_read, far_write) = Self::for_test_link(id, state).await;
         let (received_tx, received) = unbounded_channel();
         tokio::spawn(async move {
             let mut frames = FramedRead::new(far_read, RawNetworkMessageCodec);
@@ -496,13 +494,26 @@ impl ConnectedPeer {
                 let _ = received_tx.send(raw.payload);
             }
         });
+        (peer, far_write, received)
+    }
+
+    /// The connection of [`Self::for_test_reading`] with both halves of the far end.
+    #[cfg(test)]
+    async fn for_test_link(
+        id: PeerId,
+        state: Arc<NetworkState>,
+    ) -> (Self, OwnedReadHalf, OwnedWriteHalf) {
+        let (link, far) = test_link().await;
+        // A test writes in small pieces, which Nagle would hold back for a delayed ACK.
+        far.set_nodelay(true).expect("loopback nodelay");
+        let (far_read, far_write) = far.into_split();
         let (reader, bytes, partial) = peer_reader(link.reader, link.codec, state.clone());
         let writer = Arc::new(Mutex::new(link.writer));
         let ledger = Arc::new(Ledger::new(state.costs.clone()));
         let token = CancellationToken::new();
         let magic = Network::Regtest.magic();
         spawn_reader(id, magic, reader, writer.clone(), state, token.clone(), ledger.clone());
-        (Self::from_test_parts(id, writer, ledger, (bytes, partial), token), far_write, received)
+        (Self::from_test_parts(id, writer, ledger, (bytes, partial), token), far_read, far_write)
     }
 
     #[cfg(test)]
