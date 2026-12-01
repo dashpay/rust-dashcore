@@ -10,7 +10,8 @@
 //!    client can bootstrap.
 //!
 //! Results from both sources are merged and deduplicated. Addresses gossiped by
-//! connected peers are folded in later via [`PeerDiscoverer::learn`].
+//! connected peers are folded in later via [`PeerDiscoverer::learn`], and only fill
+//! what the seeds cannot.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -98,8 +99,10 @@ impl PeerDiscoverer {
     }
 
     /// Up to `count` distinct addresses to try, none of them in `skip`: the best probed
-    /// first, then a random sample. `skip` is applied before sampling, so excluded
-    /// addresses never take a slot an eligible one could have had.
+    /// first, then a random sample of the seeds, then of the gossiped addresses for the rest.
+    /// Seeds are masternodes with collateral behind them, while one peer can gossip any number
+    /// of addresses for free. `skip` is applied before sampling, so excluded addresses never
+    /// take a slot an eligible one could have had.
     pub async fn get(&mut self, count: usize, skip: &HashSet<SocketAddr>) -> Vec<DisconnectedPeer> {
         let mut best: Vec<(SocketAddr, u32)> = self
             .probed
@@ -114,11 +117,11 @@ impl PeerDiscoverer {
         }
         let mut out: Vec<DisconnectedPeer> =
             best.into_iter().map(|(addr, _)| DisconnectedPeer::new(addr, self.network)).collect();
-        let count = count - out.len();
+        let mut missing = count - out.len();
 
-        let gathered: Vec<SocketAddr>;
-        let pool: &[SocketAddr] = if !self.fixed.is_empty() {
-            &self.fixed
+        let gossiped: Vec<SocketAddr>;
+        let (seeds, gossiped): (&[SocketAddr], &[SocketAddr]) = if !self.fixed.is_empty() {
+            (&self.fixed, &[])
         } else if self.restrict_to_configured_peers {
             return Vec::new();
         } else {
@@ -126,20 +129,21 @@ impl PeerDiscoverer {
                 Some(found) => found,
                 None => Self::discover(self.network).await,
             };
-            let mut all = self.discovered.insert(discovered).clone();
-            all.extend(self.learned.keys());
-            all.sort();
-            all.dedup();
-            gathered = all;
-            &gathered
+            gossiped = self.learned.keys().copied().collect();
+            (self.discovered.insert(discovered), &gossiped)
         };
 
-        let taken: HashSet<SocketAddr> = out.iter().map(|p| p.addr()).collect();
-        let sample = pool
-            .iter()
-            .filter(|addr| !skip.contains(*addr) && !taken.contains(*addr))
-            .choose_multiple(&mut rand::rng(), count);
-        out.extend(sample.into_iter().map(|addr| DisconnectedPeer::new(*addr, self.network)));
+        let mut taken: HashSet<SocketAddr> = out.iter().map(|p| p.addr()).collect();
+        for pool in [seeds, gossiped] {
+            let sample = pool
+                .iter()
+                .filter(|addr| !skip.contains(*addr) && !taken.contains(*addr))
+                .copied()
+                .choose_multiple(&mut rand::rng(), missing);
+            missing -= sample.len();
+            taken.extend(&sample);
+            out.extend(sample.into_iter().map(|addr| DisconnectedPeer::new(addr, self.network)));
+        }
         out
     }
 
@@ -227,6 +231,30 @@ mod tests {
         assert_eq!(got.iter().map(|p| p.addr()).collect::<Vec<_>>(), [addrs[2]]);
         let got = discoverer.get(1, &HashSet::new()).await;
         assert_eq!(got.iter().map(|p| p.addr()).collect::<Vec<_>>(), [addrs[1]]);
+    }
+
+    /// A peer that gossips many addresses gets no dial while a seed is left.
+    #[tokio::test]
+    async fn gossip_only_fills_what_the_seeds_cannot() {
+        let mut discoverer = PeerDiscoverer::new(&ClientConfig::regtest());
+        let seeds: Vec<SocketAddr> = (1..=10).map(test_socket_address).collect();
+        discoverer.discovered = Some(seeds.clone());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970").as_secs();
+        let gossiped: Vec<SocketAddr> = (11..=250).map(test_socket_address).collect();
+        assert_eq!(discoverer.learn(gossiped.iter().map(|addr| (*addr, now as u32))), 240);
+
+        for _ in 0..20 {
+            let got: Vec<SocketAddr> =
+                discoverer.get(5, &HashSet::new()).await.iter().map(|p| p.addr()).collect();
+            assert!(got.iter().all(|addr| seeds.contains(addr)), "got {got:?}");
+        }
+
+        let skip = seeds[1..].iter().copied().collect();
+        let got: Vec<SocketAddr> =
+            discoverer.get(3, &skip).await.iter().map(|p| p.addr()).collect();
+        assert_eq!(got[0], seeds[0]);
+        assert_eq!(got.len(), 3);
+        assert!(got[1..].iter().all(|addr| gossiped.contains(addr)), "got {got:?}");
     }
 
     #[tokio::test]
