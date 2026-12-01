@@ -595,8 +595,10 @@ impl PeerFlow {
     }
 
     /// One tick with the peer's cumulative bytes received, its bytes in flight now and
-    /// whether our link is stalled. Returns its new cap.
+    /// whether our link is stalled. Returns its new cap. A tick of our own link's stall adds
+    /// nothing to a stall.
     fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> u64 {
+        let got = bytes.saturating_sub(self.limiter.last_bytes);
         let (cap, serving_all) = self.limiter.tick(bytes, in_flight, link_stalled);
         // A stall of our own link says nothing about the peer and would drag its average
         // for 30 s, so the limiter never counts it as serving all.
@@ -605,24 +607,22 @@ impl PeerFlow {
             let alpha = 1.0 / self.serving_ticks.min(SERVING_SAMPLE_TICKS) as f64;
             self.serving_rate += alpha * (self.limiter.rate - self.serving_rate);
         }
-        cap
-    }
-
-    /// Ticks the flow of `peer` with `in_flight` bytes owed and publishes its cap, rates and
-    /// whether it stalled. A tick of our own link's stall adds nothing to a stall.
-    fn update(&mut self, peer: &ConnectedPeer, in_flight: u64, link_stalled: bool) {
-        let bytes = peer.bytes_read();
-        let got = bytes.saturating_sub(self.limiter.last_bytes);
-        let (was_stalled, stalled_for) = (self.stalled(), FLOW_TICK * self.stalled_ticks);
-        peer.set_cap(self.tick(bytes, in_flight, link_stalled));
-        peer.set_serving_rate(self.serving_rate());
-        peer.set_served(self.limiter.served as u64);
         let delivering = got as f64 >= STALLED_BELOW_BYTES_PER_SEC * FLOW_TICK.as_secs_f64();
         if in_flight == 0 || delivering {
             self.stalled_ticks = 0;
         } else if !link_stalled {
             self.stalled_ticks += 1;
         }
+        cap
+    }
+
+    /// Ticks the flow of `peer` with `in_flight` bytes owed and publishes its cap, rates and
+    /// whether it stalled.
+    fn update(&mut self, peer: &ConnectedPeer, in_flight: u64, link_stalled: bool) {
+        let (was_stalled, stalled_for) = (self.stalled(), FLOW_TICK * self.stalled_ticks);
+        peer.set_cap(self.tick(peer.bytes_read(), in_flight, link_stalled));
+        peer.set_serving_rate(self.serving_rate());
+        peer.set_served(self.limiter.served as u64);
         let stalled = self.stalled();
         peer.set_stalled(stalled);
         if stalled && !was_stalled {
