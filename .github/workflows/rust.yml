@@ -44,7 +44,7 @@ jobs:
           filters: |
             dashcore_hashes: &dashcore_hashes
               - &common
-                - 'Cargo.toml'
+                - '**/Cargo.toml'
                 - 'rust-toolchain.toml'
                 - 'Justfile'
                 - 'mod.just'
