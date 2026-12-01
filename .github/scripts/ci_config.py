@@ -6,6 +6,7 @@ Used by GitHub Actions workflows for test management.
 Subcommands:
     verify-groups    Check all workspace crates are assigned to test groups
     run-group        Run tests for all crates in some groups, or in every group
+    check-crates     Check that each tested crate compiles on its own
 """
 
 import argparse
@@ -216,6 +217,29 @@ def test_commands(crates, coverage):
     return commands
 
 
+def check_crates(args):
+    """Check that each tested crate compiles on its own with all features and targets.
+
+    The tests build the crates of a group together, so a crate can lean on a
+    feature that another crate of its group enables in a shared dependency.
+    """
+    config = load_yaml(args.groups_file)
+    groups = config.get("groups", {})
+
+    failed = []
+    for crate in group_crates(groups, list(groups)):
+        github_group_start(f"Checking {crate}")
+        try:
+            cmd = ["cargo", "check", "-p", crate, "--all-features", "--all-targets"]
+            if subprocess.run(cmd).returncode != 0:
+                failed.append(crate)
+                github_error(f"{crate} does not compile on its own. Is a feature of a dependency missing?")
+        finally:
+            github_group_end()
+
+    return 1 if failed else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="CI configuration management")
     parser.add_argument(
@@ -242,11 +266,14 @@ def main():
         help="Use cargo-llvm-cov for coverage collection",
     )
 
+    subparsers.add_parser("check-crates", help="Check each tested crate compiles on its own")
+
     args = parser.parse_args()
 
     commands = {
         "verify-groups": verify_groups,
         "run-group": run_group_tests,
+        "check-crates": check_crates,
     }
 
     return commands[args.command](args)
