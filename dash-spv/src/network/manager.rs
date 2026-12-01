@@ -826,13 +826,14 @@ impl Supervisor {
         let mut discoverer = self.state.discoverer.lock().await;
         let mut skip: HashSet<SocketAddr> =
             self.state.connected.read().await.iter().map(|p| p.addr()).collect();
+        let stranded = skip.is_empty();
         skip.extend(self.state.bans.banned().await);
         if swap {
             let mut swapped_out = self.swapped_out.lock().await;
             swapped_out.retain(|_, at| at.elapsed() < SWAP_BACK_AFTER);
             skip.extend(swapped_out.keys());
         }
-        discoverer.get(want, &skip).await
+        discoverer.get(want, &skip, stranded).await
     }
 
     /// Whether a handshake ping turns a candidate away. A missing one (0) does.
@@ -2120,7 +2121,7 @@ mod tests {
             .expect("the pump is running");
         settle().await;
 
-        let known = net.state.discoverer.lock().await.get(10, &HashSet::new()).await;
+        let known = net.state.discoverer.lock().await.get(10, &HashSet::new(), false).await;
         let known: Vec<SocketAddr> = known.iter().map(|p| p.addr()).collect();
         assert_eq!(known, [serves]);
     }

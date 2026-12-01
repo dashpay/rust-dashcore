@@ -117,9 +117,15 @@ impl PeerDiscoverer {
     /// addresses, then of those turned away. Seeds are masternodes with collateral behind them,
     /// while one peer can gossip any number of addresses for free. Those turned away go last,
     /// or they would fill every batch, and take turns, so one that lost a pong is dialed again.
-    /// `skip` is applied before sampling, so excluded addresses never take a slot an eligible
-    /// one could have had.
-    pub async fn get(&mut self, count: usize, skip: &HashSet<SocketAddr>) -> Vec<DisconnectedPeer> {
+    /// `stranded` means no peer is connected, and then one slot is kept for them, as they may
+    /// be the only peers that answer. `skip` is applied before sampling, so excluded addresses
+    /// never take a slot an eligible one could have had.
+    pub async fn get(
+        &mut self,
+        count: usize,
+        skip: &HashSet<SocketAddr>,
+        stranded: bool,
+    ) -> Vec<DisconnectedPeer> {
         let mut probed: Vec<(SocketAddr, Probe)> = self
             .probed
             .iter()
@@ -130,6 +136,7 @@ impl PeerDiscoverer {
         let turned_away = probed.split_off(probed.partition_point(|(_, p)| !p.turned_away));
         let mut picked: Vec<SocketAddr> =
             probed.into_iter().take(count).map(|(addr, _)| addr).collect();
+        let reserved = usize::from(stranded && !turned_away.is_empty());
 
         let gossiped: Vec<SocketAddr>;
         let (seeds, gossiped): (&[SocketAddr], &[SocketAddr]) = if !self.fixed.is_empty() {
@@ -154,7 +161,7 @@ impl PeerDiscoverer {
                         && !picked.contains(*addr)
                 })
                 .copied()
-                .choose_multiple(&mut rand::rng(), count - picked.len());
+                .choose_multiple(&mut rand::rng(), (count - picked.len()).saturating_sub(reserved));
             picked.extend(untried);
         }
         let missing = count - picked.len();
@@ -244,20 +251,21 @@ mod tests {
 
         for _ in 0..20 {
             let got: Vec<SocketAddr> =
-                discoverer.get(3, &skip).await.iter().map(|p| p.addr()).collect();
+                discoverer.get(3, &skip, false).await.iter().map(|p| p.addr()).collect();
             assert_eq!(got, [eligible]);
         }
 
         discoverer.probed(addrs[1], 10, false);
         discoverer.probed(addrs[2], 20, false);
-        let got = discoverer.get(1, &HashSet::from([addrs[1]])).await;
+        let got = discoverer.get(1, &HashSet::from([addrs[1]]), false).await;
         assert_eq!(got.iter().map(|p| p.addr()).collect::<Vec<_>>(), [addrs[2]]);
-        let got = discoverer.get(1, &HashSet::new()).await;
+        let got = discoverer.get(1, &HashSet::new(), false).await;
         assert_eq!(got.iter().map(|p| p.addr()).collect::<Vec<_>>(), [addrs[1]]);
     }
 
     /// A backup goes first even when slower, then the seeds, then the many gossiped addresses,
-    /// and the peers turned away only once none is left. A new probe replaces the verdict.
+    /// and the peers turned away only once none is left, or in the one slot kept for them when
+    /// stranded. A new probe replaces the verdict.
     #[tokio::test]
     async fn get_ranks_backups_seeds_gossip_then_turned_away() {
         let mut discoverer = PeerDiscoverer::new(&ClientConfig::regtest());
@@ -275,17 +283,20 @@ mod tests {
             {
                 discoverer.probed(addr, lag, rejected);
             }
-            let got = addrs(discoverer.get(5, &HashSet::new()).await);
+            let got = addrs(discoverer.get(5, &HashSet::new(), false).await);
             assert_eq!(got[0], backup);
             assert!(got[1..].iter().all(|addr| seeds[3..].contains(addr)), "got {got:?}");
         }
 
         let skip: HashSet<SocketAddr> =
             seeds.iter().filter(|addr| !turned_away.contains(addr)).copied().collect();
-        let got = addrs(discoverer.get(2, &skip).await);
+        let got = addrs(discoverer.get(2, &skip, false).await);
         assert!(got.iter().all(|addr| gossiped.contains(addr)), "got {got:?}");
+        let stranded = addrs(discoverer.get(2, &skip, true).await);
+        assert!(gossiped.contains(&stranded[0]), "got {stranded:?}");
         let skip = skip.into_iter().chain(gossiped).collect();
-        let got: HashSet<SocketAddr> = addrs(discoverer.get(3, &skip).await).into_iter().collect();
+        let rest = addrs(discoverer.get(3, &skip, false).await);
+        let got: HashSet<SocketAddr> = stranded[1..].iter().chain(&rest).copied().collect();
         assert_eq!(got, HashSet::from(turned_away));
     }
 
@@ -302,7 +313,7 @@ mod tests {
         }
         let mut dialed = HashSet::new();
         for _ in 0..50 {
-            let got = addrs(discoverer.get(1, &HashSet::new()).await);
+            let got = addrs(discoverer.get(1, &HashSet::new(), false).await);
             let lag = if got[0] == turned_away[0] {
                 10
             } else {
@@ -316,9 +327,9 @@ mod tests {
         for (lag, addr) in (100..).zip(backups) {
             discoverer.probed(*addr, lag, false);
         }
-        let got = addrs(discoverer.get(all.len(), &HashSet::new()).await);
+        let got = addrs(discoverer.get(all.len(), &HashSet::new(), false).await);
         assert_eq!(got, [backups, &turned_away[..1]].concat());
-        assert!(discoverer.get(all.len(), &HashSet::new()).await.is_empty());
+        assert!(discoverer.get(all.len(), &HashSet::new(), false).await.is_empty());
     }
 
     #[tokio::test]
