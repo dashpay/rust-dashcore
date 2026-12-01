@@ -694,6 +694,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::test_utils::corrupt_file;
 
     #[tokio::test]
     async fn test_segment_cache_eviction() {
@@ -819,10 +820,7 @@ mod tests {
             [FilterHeader::dummy(MAX_ITEMS / 2 - 1)]
         );
 
-        let path = tmp_dir.path().join(FilterHeader::segment_file_name(segment_id));
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[0] ^= 1;
-        fs::write(&path, bytes).unwrap();
+        corrupt_file(&tmp_dir.path().join(FilterHeader::segment_file_name(segment_id)));
 
         let result = Segment::<FilterHeader>::load(tmp_dir.path(), segment_id).await;
         assert!(matches!(result, Err(StorageError::Corruption(_))));

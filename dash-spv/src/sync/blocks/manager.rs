@@ -222,6 +222,7 @@ mod tests {
     use crate::sync::{ManagerIdentifier, SyncEvent, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::types::HashedBlock;
+    use test_case::test_case;
 
     use dashcore::network::message::NetworkMessage;
     use dashcore::network::message_blockdata::Inventory;
@@ -240,50 +241,19 @@ mod tests {
         BlocksManager::new(wallet, storage.block_headers(), storage.blocks()).await
     }
 
-    /// A storage corruption met while re-applying a stored block is reported.
+    /// A storage corruption met while reading a stored block is reported, both when the wallet
+    /// asks to re-apply it and when it is needed again.
+    #[test_case(Some(200), 2_100; "reapply")]
+    #[test_case(None, 200; "needed block")]
     #[tokio::test]
-    async fn test_corrupted_block_storage_on_reapply_is_reported() {
+    async fn test_corrupted_block_storage_is_reported(reapply: Option<u32>, needed: u32) {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         let mut wallet = MockWallet::new();
-        wallet.set_reapply_heights(2_100, BTreeSet::from([200]));
+        if let Some(height) = reapply {
+            wallet.set_reapply_heights(needed, BTreeSet::from([height]));
+        }
         let mut manager: TestBlocksManager = BlocksManager::new(
             Arc::new(RwLock::new(wallet)),
-            storage.block_headers(),
-            storage.blocks(),
-        )
-        .await;
-        let block = HashedBlock::dummy(2_100, vec![]);
-        {
-            let blocks = storage.blocks();
-            let mut blocks = blocks.write().await;
-            blocks.store_block(200, HashedBlock::dummy(200, vec![])).await.unwrap();
-            blocks.store_block(1_100, HashedBlock::dummy(1_100, vec![])).await.unwrap();
-            blocks.store_block(2_100, block.clone()).await.unwrap();
-        }
-        storage.corrupt_first_block_segment();
-        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-
-        let result = manager
-            .handle_sync_event(
-                &SyncEvent::BlocksNeeded {
-                    blocks: BTreeMap::from([(
-                        FilterMatchKey::new(2_100, *block.hash()),
-                        BTreeSet::from([MOCK_WALLET_ID]),
-                    )]),
-                },
-                &network,
-            )
-            .await;
-
-        assert!(matches!(result, Err(SyncError::Storage(StorageError::Corruption(_)))));
-    }
-
-    /// A storage corruption met while looking for a needed block in storage is reported.
-    #[tokio::test]
-    async fn test_corrupted_block_storage_on_needed_block_is_reported() {
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let mut manager: TestBlocksManager = BlocksManager::new(
-            Arc::new(RwLock::new(MockWallet::new())),
             storage.block_headers(),
             storage.blocks(),
         )
@@ -295,14 +265,14 @@ mod tests {
                 blocks.store_block(height, HashedBlock::dummy(height, vec![])).await.unwrap();
             }
         }
-        storage.corrupt_first_block_segment();
+        storage.corrupt_file("blocks/segment_000000.dat");
         let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
 
         let result = manager
             .handle_sync_event(
                 &SyncEvent::BlocksNeeded {
                     blocks: BTreeMap::from([(
-                        FilterMatchKey::new(200, *HashedBlock::dummy(200, vec![]).hash()),
+                        FilterMatchKey::new(needed, *HashedBlock::dummy(needed, vec![]).hash()),
                         BTreeSet::from([MOCK_WALLET_ID]),
                     )]),
                 },

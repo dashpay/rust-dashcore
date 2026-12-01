@@ -125,30 +125,17 @@ impl DiskStorageManager {
         let headers: Vec<_> =
             BlockHeader::dummy_batch(0..tip + 1).iter().map(HashedBlockHeader::from).collect();
         self.block_headers.write().await.store_headers(&headers).await.unwrap();
-        self.corrupt_header_segment(0);
+        self.corrupt_file("block_headers/segment_000000.dat");
         headers
     }
 
-    /// Corrupts the header segment `segment_id` on disk. A read of its heights fails with
-    /// `StorageError::Corruption` while the cache does not hold the segment.
-    pub(crate) fn corrupt_header_segment(&self, segment_id: u32) {
-        self.corrupt_segment::<HashedBlockHeader>("block_headers", segment_id);
-    }
+    /// Flips a bit of the file at `path`, relative to the storage directory. A read of the
+    /// heights of a segment corrupted this way fails with `StorageError::Corruption` while the
+    /// cache does not hold it.
+    pub(crate) fn corrupt_file(&self, path: &str) {
+        use crate::test_utils::corrupt_file;
 
-    /// Corrupts the first block segment on disk. A read of its heights fails with
-    /// `StorageError::Corruption` while the cache does not hold the segment, as after
-    /// storing blocks in two later segments.
-    pub(crate) fn corrupt_first_block_segment(&self) {
-        self.corrupt_segment::<HashedBlock>("blocks", 0);
-    }
-
-    fn corrupt_segment<I: segments::Persistable>(&self, folder: &str, segment_id: u32) {
-        use std::fs;
-
-        let path = self.storage_path.join(folder).join(I::segment_file_name(segment_id));
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[0] ^= 1;
-        fs::write(&path, bytes).unwrap();
+        corrupt_file(&self.storage_path.join(path));
     }
 }
 

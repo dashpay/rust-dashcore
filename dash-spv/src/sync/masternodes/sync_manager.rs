@@ -1028,7 +1028,7 @@ mod tests {
         for height in [0, 10_000] {
             block_headers.read().await.get_header(height).await.unwrap();
         }
-        storage.corrupt_header_segment(2);
+        storage.corrupt_file("block_headers/segment_000002.dat");
 
         let result = manager
             .handle_message(
