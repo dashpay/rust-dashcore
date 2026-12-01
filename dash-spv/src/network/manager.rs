@@ -617,8 +617,8 @@ impl PeerFlow {
     }
 
     /// Ticks the flow of `peer` with `in_flight` bytes owed and publishes its cap, rates and
-    /// whether it stalled.
-    fn update(&mut self, peer: &ConnectedPeer, in_flight: u64, link_stalled: bool) {
+    /// whether it stalled. Returns whether its stall began or ended.
+    fn update(&mut self, peer: &ConnectedPeer, in_flight: u64, link_stalled: bool) -> bool {
         let (was_stalled, stalled_for) = (self.stalled(), FLOW_TICK * self.stalled_ticks);
         peer.set_cap(self.tick(peer.bytes_read(), in_flight, link_stalled));
         peer.set_serving_rate(self.serving_rate());
@@ -643,6 +643,7 @@ impl PeerFlow {
                 in_flight >> 10,
             );
         }
+        stalled != was_stalled
     }
 
     /// Whether the peer owed replies and delivered nearly nothing for [`HEDGE_AFTER`].
@@ -706,9 +707,14 @@ fn spawn_flow_controller(state: Arc<NetworkState>, shutdown: CancellationToken) 
             // By the time the timeout monitor sees a stall the caps would have decayed, so the
             // silent tick itself holds them.
             let stalled = state.link_looks_stalled();
+            let mut stalls_changed = false;
             for (p, &in_flight) in g.iter().zip(&in_flights) {
                 let flow = peers.entry(p.id()).or_insert_with(|| PeerFlow::new(p.bytes_read()));
-                flow.update(p, in_flight, stalled);
+                stalls_changed |= flow.update(p, in_flight, stalled);
+            }
+            // Stalls decide which peers may take work, so queued work may fit now.
+            if stalls_changed {
+                state.broker.wake();
             }
 
             if ticks.is_multiple_of(2) {
@@ -3471,7 +3477,8 @@ mod tests {
     #[test_case(&[(7, [256, 16 << 10])], 1, false, get_block(2) => 1; "a reply in the making for less than the hedge delay keeps its rank")]
     #[test_case(&[(40, [16 << 10, 16 << 10])], 1, false, get_block(2) => 1; "a reply streaming in slowly keeps its rank")]
     #[test_case(&[(8, [256, 256])], 1, false, get_block(2) => 1; "a stalled peer is still picked when every peer stalled")]
-    #[test_case(&[(8, [256, 16 << 10])], 1, true, get_block(2) => 1; "a stalled peer is still picked when the delivering one is full")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, true, get_block(2) => 0; "a stalled peer gets nothing while the delivering one is full")]
+    #[test_case(&[(8, [256, 16 << 10]), (8, [256, 0])], 1, true, get_block(2) => 1; "a stalled peer gets the request once the full one stalls too")]
     #[test_case(&[(8, [0, 0]), (7, [0, 16 << 10])], 2, false, get_block(2) => 1; "a stall of our link is no stall of the peer")]
     #[tokio::test(start_paused = true)]
     async fn a_stalled_peer_gets_no_new_requests(
@@ -3508,6 +3515,7 @@ mod tests {
     /// `full`. Returns the peer the block's second copy goes to, 0 if none.
     #[test_case(256, 0, false => 3; "a peer answering next to nothing gets no copy")]
     #[test_case(64 << 10, 32 << 10, false => 1; "a peer still delivering gets it")]
+    #[test_case(256, 0, true => 0; "a peer answering next to nothing gets no copy while the delivering one is full")]
     #[tokio::test(start_paused = true)]
     async fn a_hedge_skips_a_stalled_peer(rate: u64, filter: usize, full: bool) -> u8 {
         let net = broker().await;

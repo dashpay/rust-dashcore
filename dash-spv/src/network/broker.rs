@@ -322,18 +322,16 @@ impl Broker {
     }
 
     /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`]
-    /// picks.
+    /// picks. A stalled peer's cap counts only while every peer is stalled, so work waits for a
+    /// peer that delivers.
     pub async fn route(&self, peers: &[PeerHandle], costs: &ResponseCosts) -> usize {
         if peers.is_empty() {
             return 0;
         }
         // A closed peer still listed is sent nothing, so its room would pop work that only
         // goes back to the queue and wakes the router again at once.
-        let budget: u64 = peers
-            .iter()
-            .filter(|p| !p.is_closed())
-            .map(|p| p.cap().saturating_sub(p.in_flight_bytes()))
-            .sum();
+        let live = delivering_first(peers.iter().filter(|p| !p.is_closed()));
+        let budget: u64 = live.iter().map(|p| p.cap().saturating_sub(p.in_flight_bytes())).sum();
         if budget == 0 {
             return 0;
         }
@@ -356,7 +354,8 @@ impl Broker {
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
             // `peers` can be a snapshot taken before the timeout monitor closed one of them.
-            let open = peers.iter().filter(|p| !p.is_closed() && p.in_flight_bytes() < p.cap());
+            let open =
+                live.iter().copied().filter(|p| !p.is_closed() && p.in_flight_bytes() < p.cap());
             let Some(peer) = choose_peer(open, classify(&msg)) else {
                 unsent.push((height, msg));
                 break;
@@ -424,10 +423,10 @@ impl Broker {
             if !o.hedges.is_empty() || !o.overdue() {
                 return None;
             }
-            let others = answering
-                .into_iter()
-                .filter(|p| !p.is_closed() && p.id() != o.peer && p.in_flight_bytes() < p.cap());
-            let peer = hedge_peer(others, &o.msg)?;
+            let others = answering.into_iter().filter(|p| !p.is_closed() && p.id() != o.peer);
+            let others = delivering_first(others);
+            let peer =
+                hedge_peer(others.into_iter().filter(|p| p.in_flight_bytes() < p.cap()), &o.msg)?;
             o.hedge_to(peer)
         };
         peer.send(&msg).await.ok().map(|()| height)
@@ -469,11 +468,11 @@ impl Broker {
                 .find_map(|o| {
                     // Bulk download keeps every peer at its cap, so a cap would rule out all of
                     // them for the lowest batch.
-                    let others = answering.iter().copied().filter(|p| {
-                        p.id() != o.peer
-                            && !p.is_closed()
-                            && (o.height == lowest || p.in_flight_bytes() < p.cap())
-                    });
+                    let others =
+                        answering.iter().copied().filter(|p| p.id() != o.peer && !p.is_closed());
+                    let others = delivering_first(others)
+                        .into_iter()
+                        .filter(|p| o.height == lowest || p.in_flight_bytes() < p.cap());
                     let peer = hedge_peer(others, &o.msg)?;
                     Some(o.hedge_to(peer))
                 })?
@@ -584,20 +583,11 @@ fn delivering_first<'a>(peers: impl Iterator<Item = &'a PeerHandle>) -> Vec<&'a 
     }
 }
 
-/// Picks the peer among `open` for a message of `class`, a stalled one only when every peer in
-/// `open` is stalled.
-fn choose_peer<'a>(
-    open: impl Iterator<Item = &'a PeerHandle>,
-    class: MsgClass,
-) -> Option<&'a PeerHandle> {
-    choose_ranked(delivering_first(open).into_iter(), class)
-}
-
 /// Picks the peer among `open` for a message of `class`. A header or block request goes to
 /// the peer that will answer it soonest, since sync waits on each of them in height order.
 /// Bulk filter traffic goes to the peer least loaded relative to its own cap, and so does
 /// any request while no peer has a rate yet.
-fn choose_ranked<'a>(
+fn choose_peer<'a>(
     open: impl Iterator<Item = &'a PeerHandle> + Clone,
     class: MsgClass,
 ) -> Option<&'a PeerHandle> {
@@ -613,26 +603,24 @@ fn choose_ranked<'a>(
 }
 
 /// Picks the peer among `others` for the second copy of `msg`: the one that finishes its reply
-/// soonest at its rate, a stalled one only when every peer in `others` is stalled. A rate not
-/// measured yet is less reliable, so such a peer is asked only when no measured peer is left.
+/// soonest at its rate. A rate not measured yet is less reliable, so such a peer is asked only
+/// when no measured peer is among `others`.
 fn hedge_peer<'a>(
-    others: impl Iterator<Item = &'a PeerHandle>,
+    others: impl Iterator<Item = &'a PeerHandle> + Clone,
     msg: &NetworkMessage,
 ) -> Option<&'a PeerHandle> {
-    let others = delivering_first(others);
     let key = |p: &PeerHandle| {
         let finish = (p.in_flight_bytes() + p.expected_cost(msg)) as f64 / rate(p) as f64;
         (p.serving_rate() == 0, finish)
     };
     others
-        .iter()
-        .copied()
+        .clone()
         .filter(|p| rate(p) > 0)
         .min_by(|a, b| {
             let (a, b) = (key(a), key(b));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         })
-        .or_else(|| choose_ranked(others.into_iter(), MsgClass::Headers))
+        .or_else(|| choose_peer(others, MsgClass::Headers))
 }
 
 /// Bytes/s the peer serves: its serving rate once measured, its last two seconds before.
