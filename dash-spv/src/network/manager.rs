@@ -487,7 +487,7 @@ const CAP_PROBE_BYTES_PER_SEC: f64 = 32.0 * 1024.0;
 /// Share per second of its excess over the target that a bound peer's cap gives back.
 const CAP_DECAY_PER_SEC: f64 = 0.5;
 
-/// Ticks a peer must have been bandwidth bound before its rate is compared, and the
+/// Ticks a peer must have served all it can before its rate is compared, and the
 /// span its serving rate is averaged over, so a momentary dip never condemns it.
 const SERVING_SAMPLE_TICKS: u32 = 120;
 
@@ -570,7 +570,7 @@ impl ByteLimiter {
     }
 }
 
-/// A peer's limiter plus how fast it serves while bandwidth bound, for eviction.
+/// A peer's limiter plus how fast it serves while serving all it can, for eviction.
 struct PeerFlow {
     limiter: ByteLimiter,
     serving_rate: f64,
@@ -589,11 +589,11 @@ impl PeerFlow {
     /// One tick with the peer's cumulative bytes received, its bytes in flight now and
     /// whether our link is stalled. Returns its new cap.
     fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> u64 {
-        let bound = self.limiter.bound(in_flight);
+        let serving_all = self.limiter.serving_all(in_flight);
         let cap = self.limiter.tick(bytes, in_flight, link_stalled);
         // A stall of our own link says nothing about the peer and would drag its average
         // for 30 s, so ticks are skipped once the timeout monitor sees one.
-        if bound && !link_stalled {
+        if serving_all && !link_stalled {
             self.serving_ticks += 1;
             let alpha = 1.0 / self.serving_ticks.min(SERVING_SAMPLE_TICKS) as f64;
             self.serving_rate += alpha * (self.limiter.rate - self.serving_rate);
@@ -614,7 +614,7 @@ impl PeerFlow {
 
 /// Sizes the byte cap of every peer with a [`ByteLimiter`] on its own throughput. Each cap
 /// follows its peer's share of the client's link, so a full link needs no cap of its own.
-/// Also reports how fast each peer serves while bandwidth bound, for [`underserving_peer`].
+/// Also reports how fast each peer serves while serving all it can, for [`underserving_peer`].
 fn spawn_flow_controller(state: Arc<NetworkState>, shutdown: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
         let NetworkState {
@@ -1052,7 +1052,7 @@ fn link_silent(peers: impl IntoIterator<Item = (u64, u64)>) -> bool {
 }
 
 /// The connected peer clearly underserving the rest, if any: serving bytes at a small
-/// fraction of the best connected peer's rate while bandwidth bound. Relative, so a slow
+/// fraction of the best connected peer's rate while serving all it can. Relative, so a slow
 /// client link (every peer slow alike) never condemns anyone.
 fn underserving_peer(peers: &[ConnectedPeer]) -> Option<SlowPeer> {
     let measured: Vec<(SocketAddr, u64)> = peers
@@ -1940,19 +1940,19 @@ mod tests {
         }
     }
 
-    /// Only a peer serving all the work its caps allow is compared. Small replies at the
-    /// tip measure the round trip, so a far peer must not look slow for them.
+    /// Only a peer serving all it can is compared. Small replies at the tip measure the round
+    /// trip, so a far peer must not look slow for them.
     #[test_case(1_000_000, true => None; "latency bound replies at the tip")]
     #[test_case(100_000, false => Some(1); "a slow peer at its own cap")]
     #[tokio::test]
-    async fn only_bandwidth_bound_service_condemns_a_peer(
+    async fn only_a_peer_serving_all_it_can_is_condemned(
         second_rate: u64,
         then_idle: bool,
     ) -> Option<usize> {
         let mut served = [Served::new(), Served::new()];
         for (s, rate) in served.iter_mut().zip([1_000_000, second_rate]) {
             s.bulk(rate, SERVING_SAMPLE_TICKS * 10);
-            assert!(s.flow.serving_rate() > 0, "a bandwidth bound peer is measured");
+            assert!(s.flow.serving_rate() > 0, "a peer at its cap is measured");
         }
         if then_idle {
             served[0].replies(1, 50);
@@ -1966,6 +1966,23 @@ mod tests {
         }
         let slow = underserving_peer(&peers)?;
         peers.iter().position(|p| p.addr() == slow.addr)
+    }
+
+    /// A burst at 5 MB/s lifts the peer's cap, then it serves 100 KB/s of a 1 MB backlog below
+    /// that cap. Its serving rate is measured while it is backlogged, not only once the cap has
+    /// fallen enough to bind it.
+    #[test]
+    fn a_backlogged_peer_is_measured_below_its_cap() {
+        let mut served = Served::new();
+        served.bulk(5_000_000, 8);
+        // The 1 s rate average reads the backlog after about 10 ticks. The cap binds after 35.
+        let delivered = (100e3 * FLOW_TICK.as_secs_f64()) as u64;
+        for _ in 0..SERVING_SAMPLE_TICKS + 12 {
+            served.tick(delivered, 1 << 20);
+        }
+
+        let rate = served.flow.serving_rate();
+        assert!((100_000..500_000).contains(&rate), "{rate}");
     }
 
     /// A node that cannot serve compact filters is banned on the spot, not only backed
