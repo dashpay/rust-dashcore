@@ -169,8 +169,13 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> ChainLockManager<H, M> {
     async fn verify_signature(&self, chainlock: &ChainLock) -> ValidationResult<()> {
         let engine = self.masternode_engine.read().await;
         let (before, after) = engine.masternode_lists_around_height(chainlock.signing_height());
-        ChainLockValidator::new(engine.network().chain_locks_type(), before, after)
-            .validate(chainlock)
+        ChainLockValidator::new(
+            engine.network().chain_locks_type(),
+            before,
+            after,
+            engine.quorum_statuses(),
+        )
+        .validate(chainlock)
     }
 
     /// Whether the engine's newest masternode list is below the chainlock's

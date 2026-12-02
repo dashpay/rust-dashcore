@@ -618,12 +618,13 @@ async fn test_masternode_list_sync_end_to_end() {
         // Unknown in `quorum_statuses` because validation only runs on
         // the latest MN list; that's fine — they're no longer active.
         if let Some(latest_quorums) = latest_list.quorums.get(&LLMQType::LlmqtypeTest) {
-            for (quorum_hash, entry) in latest_quorums {
+            for quorum_hash in latest_quorums.keys() {
+                let status = engine.quorum_status(LLMQType::LlmqtypeTest, *quorum_hash);
                 assert!(
-                    matches!(entry.verified, LLMQEntryVerificationStatus::Verified),
+                    matches!(status, LLMQEntryVerificationStatus::Verified),
                     "Non-rotating quorum {} in latest MN list should be Verified, got {}",
                     quorum_hash,
-                    entry.verified
+                    status
                 );
             }
         }
@@ -787,15 +788,19 @@ async fn test_quorum_mined_after_start_is_verified_on_arrival() {
                 else {
                     continue;
                 };
-                let statuses: Option<Vec<(QuorumHash, LLMQEntryVerificationStatus)>> =
-                    engine.read().await.masternode_lists.get(&height).map(|list| {
+                let statuses: Option<Vec<(QuorumHash, LLMQEntryVerificationStatus)>> = {
+                    let engine = engine.read().await;
+                    engine.masternode_lists.get(&height).map(|list| {
                         list.quorums
                             .get(&LLMQType::LlmqtypeTest)
                             .into_iter()
-                            .flatten()
-                            .map(|(hash, quorum)| (*hash, quorum.verified.clone()))
+                            .flat_map(|quorums| quorums.keys())
+                            .map(|hash| {
+                                (*hash, engine.quorum_status(LLMQType::LlmqtypeTest, *hash))
+                            })
                             .collect()
-                    });
+                    })
+                };
                 if let Some(statuses) = statuses {
                     published.lock().await.push((height, qr_info_result.is_none(), statuses));
                 }
