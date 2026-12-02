@@ -137,21 +137,15 @@ def run_tests(args):
         github_output("crate_flags", ",".join(selected))
 
     failed = []
-    for crate in selected:
-        print(f"::group::Testing {crate}", flush=True)
+    for name, cmd in test_commands(selected, coverage):
+        print(f"::group::{name}", flush=True)
         try:
-            if coverage:
-                cmd = ["cargo", "llvm-cov", "--no-report", "-p", crate, "--all-features"]
-            else:
-                cmd = ["cargo", "test", "-p", crate, "--all-features"]
-            result = subprocess.run(cmd, env=env)
-
-            if result.returncode == 0 and not coverage and crate == "key-wallet-manager":
-                result = subprocess.run(["cargo", "test", "-p", crate], env=env)
-
-            if result.returncode != 0:
-                failed.append(crate)
-                github_error(f"Test failed for {crate} on {args.os}")
+            if subprocess.run(cmd, env=env).returncode != 0:
+                failed.append(name)
+                github_error(
+                    f"{name} failed on {args.os}. The end of the group shows the compile error "
+                    "or cargo's list of failing test targets."
+                )
         finally:
             print("::endgroup::", flush=True)
 
@@ -164,6 +158,57 @@ def run_tests(args):
         return 1
 
     return 0
+
+
+def test_commands(crates, coverage):
+    """Return the named cargo commands that test the crates.
+
+    One cargo run builds a shared crate once. Separate runs enable different
+    features in it, so each run would compile it again.
+    """
+    # Without any `-p`, cargo would test the whole workspace
+    if not crates:
+        return []
+    packages = [arg for crate in crates for arg in ("-p", crate)]
+    tool = ["llvm-cov", "--no-report"] if coverage else ["test"]
+    commands = [
+        (f"Testing {', '.join(crates)}", ["cargo", *tool, *packages, "--all-features", "--no-fail-fast"])
+    ]
+    # `--all-features` enables `keep-finalized-transactions`, so only this run tests the default path
+    if not coverage and "key-wallet-manager" in crates:
+        commands.append(
+            ("Testing key-wallet-manager with default features",
+             ["cargo", "test", "-p", "key-wallet-manager", "--no-fail-fast"])
+        )
+    return commands
+
+
+def check_crates(args):
+    """Check that each tested crate compiles on its own with all features and targets.
+
+    The tests build the crates together, so a crate can lean on a feature
+    that another tested crate enables in a shared dependency.
+    The test targets add the features of the crate's own dev-dependencies, so
+    the library and bins are also checked without them. Doc tests are not covered.
+    """
+    failed = []
+    for crate in tested_crates(args.groups_file):
+        print(f"::group::Checking {crate}", flush=True)
+        try:
+            # A list, not a generator, so a failed first check doesn't skip the second
+            if any([subprocess.run(cmd).returncode for cmd in check_commands(crate)]):
+                failed.append(crate)
+                github_error(f"{crate} does not compile on its own. Is a feature of a dependency missing?")
+        finally:
+            print("::endgroup::", flush=True)
+
+    return 1 if failed else 0
+
+
+def check_commands(crate):
+    """Return the cargo commands that check the crate on its own."""
+    cmd = ["cargo", "check", "-p", crate, "--all-features"]
+    return [cmd, [*cmd, "--all-targets"]]
 
 
 def main():
@@ -190,11 +235,14 @@ def main():
         help="Use cargo-llvm-cov for coverage collection",
     )
 
+    subparsers.add_parser("check-crates", help="Check each tested crate compiles on its own")
+
     args = parser.parse_args()
 
     commands = {
         "verify-groups": verify_groups,
         "test": run_tests,
+        "check-crates": check_crates,
     }
 
     return commands[args.command](args)

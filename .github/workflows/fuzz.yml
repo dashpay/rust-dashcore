@@ -18,10 +18,13 @@ jobs:
       - name: Install test dependencies
         run: sudo apt-get update -y && sudo apt-get install -y binutils-dev libunwind8-dev libcurl4-openssl-dev libelf-dev libdw-dev cmake gcc libiberty-dev
       - uses: actions/checkout@v7.0.1
+      - name: Resolve dependencies into the cache key
+        run: cargo generate-lockfile
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: "fuzz -> target"
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - uses: taiki-e/install-action@v2.90.8
         with:
           tool: just
