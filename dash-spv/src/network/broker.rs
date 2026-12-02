@@ -946,8 +946,9 @@ impl MsgQueue {
 mod tests {
     use super::*;
     use crate::network::peer::{ConnectedPeer, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
-    use dashcore::network::message_blockdata::GetHeadersMessage;
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilters, get_headers, test_socket_address,
+    };
     use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::Txid;
     use futures::FutureExt;
@@ -955,13 +956,6 @@ mod tests {
     use std::slice;
     use test_case::test_case;
     use tokio::time;
-
-    fn get_headers(locator: u32) -> NetworkMessage {
-        NetworkMessage::GetHeaders(GetHeadersMessage::new(
-            vec![BlockHash::dummy(locator)],
-            BlockHash::dummy(0),
-        ))
-    }
 
     /// Requests the diff from block `base` to block 4.
     fn get_mnlistdiff(base: u32) -> NetworkMessage {
