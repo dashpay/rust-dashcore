@@ -238,7 +238,7 @@ fn cycle_quarter_work_heights(
         .map(|cycles_back: u32| cycle_base.checked_sub(cycles_back * interval + WORK_DIFF_DEPTH))
 }
 
-/// An engine's lists, rotated cycles, coinbase ChainLocks and latest coinbase.
+/// An engine's lists, rotated cycles, coinbase ChainLocks, latest coinbase and quorum statuses.
 type ListsAndCycles = (
     BTreeMap<CoreBlockHeight, MasternodeList>,
     BTreeMap<BlockHash, BTreeMap<u16, QualifiedQuorumEntry>>,
@@ -247,8 +247,8 @@ type ListsAndCycles = (
     QuorumStatuses,
 );
 
-/// The lists, rotated cycles, coinbase ChainLocks and latest coinbase of an
-/// engine as a QRInfo feed found them, put back when this drops unless the
+/// The lists, rotated cycles, coinbase ChainLocks, latest coinbase and quorum
+/// statuses of an engine as a QRInfo feed found them, put back when this drops unless the
 /// feed's changes are kept: a feed that fails or is dropped part way leaves the
 /// engine as it was. The copy shares the lists' maps; the few stored cycles are
 /// copied.
@@ -331,14 +331,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         self.latest_coinbase.as_ref()
     }
 
-    /// The engine's lists, rotated cycles and latest coinbase as bytes, see
+    /// The engine's lists, rotated cycles, latest coinbase and quorum statuses as bytes, see
     /// [`Self::from_snapshot`].
     pub fn snapshot(&self) -> Result<Vec<u8>, bincode::error::EncodeError> {
         bincode::encode_to_vec(self, snapshot_codec::config())
     }
 
-    /// Returns an engine holding the lists, rotated cycles and latest coinbase
-    /// [`Self::snapshot`] encoded. A cycle is restored only when one restored
+    /// Returns an engine holding the lists, rotated cycles, latest coinbase and quorum
+    /// statuses [`Self::snapshot`] encoded. A cycle is restored only when one restored
     /// list holds every entry of it.
     pub fn from_snapshot(
         network: Network,
