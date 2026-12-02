@@ -265,4 +265,28 @@ mod tests {
         assert!(!snapshot_path.exists());
         assert!(!marker_path.exists());
     }
+
+    /// A filter header segment left stale below a newer one is a gap, so the storage is wiped.
+    #[tokio::test]
+    async fn test_filter_header_gap_wipes_storage() {
+        let temp_dir = TempDir::new().unwrap();
+        let storage_path = temp_dir.path().to_path_buf();
+        let folder = storage_path.join("filter_headers");
+        let first_segment = folder.join(FilterHeader::segment_file_name(0));
+        StorageMigrator::migrate(&storage_path).await.unwrap();
+
+        let items = FilterHeader::dummy_batch(0..FilterHeader::ITEMS_PER_SEGMENT + 10);
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(&folder).await.unwrap();
+        cache.store_items_at_height(&items[..100], 0).await.unwrap();
+        cache.persist(&folder).await;
+        let stale_first_segment = fs::read(&first_segment).unwrap();
+        cache.store_items_at_height(&items[100..], 100).await.unwrap();
+        cache.persist(&folder).await;
+        drop(cache);
+        fs::write(&first_segment, stale_first_segment).unwrap();
+
+        StorageMigrator::migrate(&storage_path).await.unwrap();
+
+        assert!(!folder.join(FilterHeader::segment_file_name(1)).exists());
+    }
 }
