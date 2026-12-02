@@ -595,8 +595,7 @@ impl PeerFlow {
     }
 
     /// One tick with the peer's cumulative bytes received, its bytes in flight now and
-    /// whether our link is stalled. Returns its new cap. A tick of our own link's stall adds
-    /// nothing to a stall.
+    /// whether our link is stalled. Returns its new cap.
     fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> u64 {
         let got = bytes.saturating_sub(self.limiter.last_bytes);
         let (cap, serving_all) = self.limiter.tick(bytes, in_flight, link_stalled);
@@ -608,9 +607,12 @@ impl PeerFlow {
             self.serving_rate += alpha * (self.limiter.rate - self.serving_rate);
         }
         let delivering = got as f64 >= STALLED_BELOW_BYTES_PER_SEC * FLOW_TICK.as_secs_f64();
+        // Ticks of our own link's stall count too, as one tick cannot tell it from a peer's.
+        // Every owing peer then stalls, routing falls back to all of them, and a peer that
+        // delivers again clears its flag at once.
         if in_flight == 0 || delivering {
             self.stalled_ticks = 0;
-        } else if !link_stalled {
+        } else {
             self.stalled_ticks += 1;
         }
         cap
@@ -3599,7 +3601,8 @@ mod tests {
     #[test_case(&[(8, [256, 256])], 1, false, get_block(2) => 1; "a stalled peer is still picked when every peer stalled")]
     #[test_case(&[(8, [256, 16 << 10])], 1, true, get_block(2) => 0; "a stalled peer gets nothing while the delivering one is full")]
     #[test_case(&[(8, [256, 16 << 10]), (8, [256, 0])], 1, true, get_block(2) => 1; "a stalled peer gets the request once the full one stalls too")]
-    #[test_case(&[(8, [0, 0]), (7, [0, 16 << 10])], 2, false, get_block(2) => 1; "a stall of our link is no stall of the peer")]
+    #[test_case(&[(8, [0, 0]), (1, [0, 16 << 10])], 2, false, get_block(2) => 2; "a peer still silent once our link delivers again ranks last")]
+    #[test_case(&[(1, [0, 16 << 10]), (3, [0, 0]), (1, [0, 16 << 10]), (3, [0, 0])], 4, false, get_block(2) => 2; "a silent peer ranks last beside one delivering in bursts")]
     #[tokio::test(start_paused = true)]
     async fn a_stalled_peer_gets_no_new_requests(
         phases: &[(u32, [u64; 2])],
