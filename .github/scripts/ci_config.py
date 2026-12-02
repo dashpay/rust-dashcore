@@ -161,18 +161,15 @@ def run_tests(args):
 
 
 def test_commands(crates, coverage):
-    """Return the named cargo commands that test the crates.
+    """Return the named cargo commands that test the crates, one run per crate.
 
-    One cargo run builds a shared crate once. Separate runs enable different
-    features in it, so each run would compile it again.
+    Cargo unifies the features of the packages one run selects, so a shared run
+    would test a crate with features another crate enables.
     """
-    # Without any `-p`, cargo would test the whole workspace
-    if not crates:
-        return []
-    packages = [arg for crate in crates for arg in ("-p", crate)]
     tool = ["llvm-cov", "--no-report"] if coverage else ["test"]
     commands = [
-        (f"Testing {', '.join(crates)}", ["cargo", *tool, *packages, "--all-features", "--no-fail-fast"])
+        (f"Testing {crate}", ["cargo", *tool, "-p", crate, "--all-features", "--no-fail-fast"])
+        for crate in crates
     ]
     # `--all-features` enables `keep-finalized-transactions`, so only this run tests the default path
     if not coverage and "key-wallet-manager" in crates:
@@ -186,8 +183,6 @@ def test_commands(crates, coverage):
 def check_crates(args):
     """Check that each tested crate compiles on its own with all features and targets.
 
-    The tests build the crates together, so a crate can lean on a feature
-    that another tested crate enables in a shared dependency.
     The test targets add the features of the crate's own dev-dependencies, so
     the library and bins are also checked without them. Doc tests are not covered.
     """
