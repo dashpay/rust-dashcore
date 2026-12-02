@@ -3621,15 +3621,21 @@ mod tests {
         receiver_of(&mut feeders, &request).await
     }
 
-    /// Peer 1 serves 256 KB/s, peer 2 takes a block and goes silent, and peer 3 serves 16 KB/s.
+    /// Peer 1 serves 256 KB/s, peer 2 takes `request` and goes silent, and peer 3 serves 16 KB/s.
     /// Peer 1 owes two filter batches and keeps answering with filters of `filter` bytes at
-    /// `rate` bytes/s. Peer 3 is filled to its cap shortly before the block is due a copy if
-    /// `full`. Returns the peer the block's second copy goes to, 0 if none.
-    #[test_case(256, 0, false => 3; "a peer answering next to nothing gets no copy")]
-    #[test_case(64 << 10, 32 << 10, false => 1; "a peer still delivering gets it")]
-    #[test_case(256, 0, true => 0; "a peer answering next to nothing gets no copy while the delivering one is full")]
+    /// `rate` bytes/s. Peer 3 is filled to its cap shortly before `request` is due a copy if
+    /// `full`. Returns the peer the second copy of `request` goes to, 0 if none.
+    #[test_case(256, 0, false, get_block(BlockHash::dummy(2)) => 3; "a peer answering next to nothing gets no copy")]
+    #[test_case(64 << 10, 32 << 10, false, get_block(BlockHash::dummy(2)) => 1; "a peer still delivering gets it")]
+    #[test_case(256, 0, true, get_block(BlockHash::dummy(2)) => 0; "a peer answering next to nothing gets no copy while the delivering one is full")]
+    #[test_case(256, 0, false, get_cfilters(5) => 3; "so it does for a filter batch")]
     #[tokio::test(start_paused = true)]
-    async fn a_hedge_skips_a_stalled_peer(rate: u64, filter: usize, full: bool) -> u8 {
+    async fn a_hedge_skips_a_stalled_peer(
+        rate: u64,
+        filter: usize,
+        full: bool,
+        request: NetworkMessage,
+    ) -> u8 {
         let net = broker().await;
         let mut feeders = drained_peers(&net, &[256 << 10, 16 << 10, 16 << 10]).await;
         for _ in 0..2 {
@@ -3637,8 +3643,7 @@ mod tests {
         }
         feeders.iter_mut().zip([rate, 0, 0]).for_each(|(f, rate)| f.rate = rate);
         let frame = filter_frame(filter);
-        let request = get_block(BlockHash::dummy(2));
-        // Peer 1 may stall in the first 8 ticks, the block is due a copy 8 ticks after it is sent.
+        // Peer 1 may stall in the first 8 ticks, `request` is due a copy 8 ticks after it is sent.
         for tick in 0..20 {
             if tick == 8 {
                 net.enqueue(0, request.clone()).await;
