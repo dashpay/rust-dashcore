@@ -35,7 +35,10 @@ rustc --version
 export RUSTFLAGS="${RUSTFLAGS:-} -C lto=no --cfg=hashes_fuzz"
 
 # Testing
-cargo install --force honggfuzz --no-default-features
+# honggfuzz's build script fails unless `cargo-hfuzz` has the version of the locked library
+[ -f "$REPO_DIR/Cargo.lock" ] || cargo generate-lockfile
+honggfuzzVersion=$(cargo pkgid honggfuzz | sed 's/.*[#@]//')
+cargo install --force honggfuzz --version "$honggfuzzVersion" --no-default-features
 for targetFile in $targetFiles; do
   targetName=$(targetFileToName "$targetFile")
   echo "Fuzzing target $targetName ($targetFile)"
