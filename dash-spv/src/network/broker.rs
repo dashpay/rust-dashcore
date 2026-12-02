@@ -423,10 +423,11 @@ impl Broker {
             if !o.hedges.is_empty() || !o.overdue() {
                 return None;
             }
-            let others = answering.into_iter().filter(|p| !p.is_closed() && p.id() != o.peer);
-            let others = delivering_first(others);
-            let peer =
-                hedge_peer(others.into_iter().filter(|p| p.in_flight_bytes() < p.cap()), &o.msg)?;
+            // Room before rank, so a stalled peer with room still beats no copy at all.
+            let others = answering
+                .into_iter()
+                .filter(|p| !p.is_closed() && p.id() != o.peer && p.in_flight_bytes() < p.cap());
+            let peer = hedge_peer(delivering_first(others).into_iter(), &o.msg)?;
             o.hedge_to(peer)
         };
         peer.send(&msg).await.ok().map(|()| height)
@@ -468,12 +469,12 @@ impl Broker {
                 .find_map(|o| {
                     // Bulk download keeps every peer at its cap, so a cap would rule out all of
                     // them for the lowest batch.
-                    let others =
-                        answering.iter().copied().filter(|p| p.id() != o.peer && !p.is_closed());
-                    let others = delivering_first(others)
-                        .into_iter()
-                        .filter(|p| o.height == lowest || p.in_flight_bytes() < p.cap());
-                    let peer = hedge_peer(others, &o.msg)?;
+                    let others = answering.iter().copied().filter(|p| {
+                        p.id() != o.peer
+                            && !p.is_closed()
+                            && (o.height == lowest || p.in_flight_bytes() < p.cap())
+                    });
+                    let peer = hedge_peer(delivering_first(others).into_iter(), &o.msg)?;
                     Some(o.hedge_to(peer))
                 })?
         };
