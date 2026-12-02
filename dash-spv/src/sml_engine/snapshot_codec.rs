@@ -21,11 +21,11 @@ use dashcore::transaction::special_transaction::coinbase::CoinbasePayload;
 use dashcore::{BlockHash, Network, ProTxHash, QuorumHash};
 use tokio::sync::RwLock;
 
-use super::MasternodeListEngine;
+use super::{MasternodeListEngine, QuorumStatuses};
 use crate::storage::BlockHeaderStorage;
 
 const MAGIC: [u8; 4] = *b"DMLE";
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 /// Bounds what a corrupt length prefix can make the decoder allocate up front:
 /// bincode claims `len * size_of::<T>()` against it before preallocating.
@@ -266,7 +266,8 @@ impl<H: BlockHeaderStorage> Encode for MasternodeListEngine<H> {
         quorums.values.encode(encoder)?;
         records.encode(encoder)?;
         self.rotated_quorums_per_cycle.encode(encoder)?;
-        self.latest_coinbase.encode(encoder)
+        self.latest_coinbase.encode(encoder)?;
+        self.quorum_statuses.encode(encoder)
     }
 }
 
@@ -276,6 +277,7 @@ type Decoded = (
     Vec<ListRecord>,
     BTreeMap<BlockHash, BTreeMap<u16, QualifiedQuorumEntry>>,
     Option<CoinbasePayload>,
+    QuorumStatuses,
 );
 
 fn entry<T>(entries: &[Arc<T>], index: u32) -> Result<Arc<T>, DecodeError> {
@@ -346,6 +348,7 @@ impl<H: BlockHeaderStorage> Decode<(Network, Arc<RwLock<H>>)> for MasternodeList
             records,
             rotated_quorums_per_cycle,
             latest_coinbase,
+            quorum_statuses,
         ) = Decoded::decode(decoder)?;
 
         let masternode_entries: Vec<_> = masternode_entries.into_iter().map(Arc::new).collect();
@@ -386,6 +389,7 @@ impl<H: BlockHeaderStorage> Decode<(Network, Arc<RwLock<H>>)> for MasternodeList
             masternode_lists,
             rotated_quorums_per_cycle,
             latest_coinbase,
+            quorum_statuses,
             ..Self::new(network, headers)
         };
         engine.retain_listed_cycles();
@@ -486,7 +490,7 @@ mod tests {
         engine.set_quorum_status(
             llmq_type,
             quorum_hash,
-            &LLMQEntryVerificationStatus::Invalid(QuorumValidationError::InvalidQuorumPublicKey),
+            LLMQEntryVerificationStatus::Invalid(QuorumValidationError::InvalidQuorumPublicKey),
         );
         let list = engine.masternode_lists.values_mut().nth(150).expect("150 lists");
         Arc::make_mut(&mut list.quorums).entry(LLMQType::LlmqtypeTest).or_default();
@@ -583,6 +587,7 @@ mod tests {
 
             assert_eq!(restored.masternode_lists, engine.masternode_lists);
             assert_eq!(restored.latest_coinbase, engine.latest_coinbase);
+            assert_eq!(restored.quorum_statuses, engine.quorum_statuses);
             assert!(shares_at_least(&engine.masternode_lists, &restored.masternode_lists));
             assert!(distinct(&restored.masternode_lists) <= distinct(&engine.masternode_lists));
             assert!(entries_deduplicated(&restored.masternode_lists));

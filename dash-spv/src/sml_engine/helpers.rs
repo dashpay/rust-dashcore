@@ -1,14 +1,13 @@
-use crate::sml_engine::MasternodeListEngine;
+use crate::sml_engine::{MasternodeListEngine, QuorumStatuses};
 use crate::storage::BlockHeaderStorage;
 use dashcore::prelude::CoreBlockHeight;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
-use dashcore::sml::masternode_list::{MasternodeList, QuorumMap};
+use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
 use dashcore::QuorumHash;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 /// Active windows [`MasternodeListEngine::quorum_entry_at_height`]
 /// walks back. Platform selects a signing quorum about 4.5 DKG intervals back,
@@ -69,6 +68,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         if self.masternode_lists.len() == before {
             return;
         }
+        self.retain_listed_statuses();
 
         let mut below_floor = BTreeSet::new();
         for cycle_hash in self.rotated_quorums_per_cycle.keys() {
@@ -89,6 +89,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         if let Some(above) = height.checked_add(1) {
             self.masternode_lists.split_off(&above);
             self.coinbase_chain_locks.split_off(&above);
+            self.retain_listed_statuses();
         }
 
         let isd_type = self.network.isd_llmq_type();
@@ -109,45 +110,46 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         }
     }
 
-    /// Sets the verification status of a quorum in every list holding it.
-    /// Lists that shared a quorum map keep sharing the updated one.
+    /// Returns the verification status of a quorum.
+    pub fn quorum_status(
+        &self,
+        llmq_type: LLMQType,
+        quorum_hash: QuorumHash,
+    ) -> LLMQEntryVerificationStatus {
+        self.quorum_statuses.get(&(llmq_type, quorum_hash)).cloned().unwrap_or_default()
+    }
+
+    /// Returns the verification status of every quorum that has one.
+    pub fn quorum_statuses(&self) -> &QuorumStatuses {
+        &self.quorum_statuses
+    }
+
     pub(super) fn set_quorum_status(
         &mut self,
         llmq_type: LLMQType,
         quorum_hash: QuorumHash,
-        status: &LLMQEntryVerificationStatus,
+        status: LLMQEntryVerificationStatus,
     ) {
-        let mut replaced: Vec<(Arc<QuorumMap>, Arc<QuorumMap>)> = Vec::new();
-        for list in self.masternode_lists.values_mut() {
-            let current =
-                list.quorums.get(&llmq_type).and_then(|quorums| quorums.get(&quorum_hash));
-            if current.is_none_or(|quorum| &quorum.verified == status) {
-                continue;
-            }
-            if let Some((_, updated)) =
-                replaced.iter().find(|(old, _)| Arc::ptr_eq(old, &list.quorums))
-            {
-                list.quorums = Arc::clone(updated);
-                continue;
-            }
-            let old = Arc::clone(&list.quorums);
-            if let Some(quorum) = Arc::make_mut(&mut list.quorums)
-                .get_mut(&llmq_type)
-                .and_then(|quorums| quorums.get_mut(&quorum_hash))
-                .map(Arc::make_mut)
-            {
-                quorum.verified = status.clone();
-            }
-            replaced.push((old, Arc::clone(&list.quorums)));
-        }
+        self.quorum_statuses.insert((llmq_type, quorum_hash), status);
+    }
+
+    /// Drops the statuses of quorums no list holds anymore.
+    fn retain_listed_statuses(&mut self) {
+        let listed: BTreeSet<_> = self
+            .masternode_lists
+            .values()
+            .flat_map(|list| list.quorums.iter())
+            .flat_map(|(llmq_type, quorums)| quorums.keys().map(|hash| (*llmq_type, *hash)))
+            .collect();
+        self.quorum_statuses.retain(|key, _| listed.contains(key));
     }
 
     /// The quorum as the engine knows it at `height`, with the height of the
     /// list it is read from. The newest list at or below `height` still holding
     /// it answers. A retired quorum is gone from later lists, so the walk goes
     /// back, up to `QUORUM_WALK_BACK_ACTIVE_WINDOWS`. The lists are sparse, so
-    /// the next list above answers last, as for ChainLocks. `Invalid` entries
-    /// are skipped.
+    /// the next list above answers last, as for ChainLocks. An `Invalid` quorum
+    /// is not returned.
     pub fn quorum_entry_at_height(
         &self,
         llmq_type: LLMQType,
@@ -157,6 +159,12 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         let floor = height.saturating_sub(
             llmq_type.active_window().saturating_mul(QUORUM_WALK_BACK_ACTIVE_WINDOWS),
         );
+        if matches!(
+            self.quorum_status(llmq_type, quorum_hash),
+            LLMQEntryVerificationStatus::Invalid(_)
+        ) {
+            return None;
+        }
         let (_, next_above) = self.masternode_lists_around_height(height);
 
         self.masternode_lists
@@ -166,9 +174,6 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             .chain(next_above)
             .find_map(|list| {
                 list.quorum_entry_of_type_for_quorum_hash(llmq_type, quorum_hash)
-                    .filter(|quorum| {
-                        !matches!(quorum.verified, LLMQEntryVerificationStatus::Invalid(_))
-                    })
                     .map(|quorum| (list.known_height, quorum))
             })
     }
@@ -189,7 +194,7 @@ mod tests {
     pub(super) const PLATFORM_TYPE: LLMQType = LLMQType::LlmqtypeDevnetPlatform;
 
     pub(super) fn quorum_entry(quorum_hash: QuorumHash, pubkey: u8) -> QualifiedQuorumEntry {
-        let mut entry: QualifiedQuorumEntry = QuorumEntry {
+        QuorumEntry {
             version: 2,
             llmq_type: PLATFORM_TYPE,
             quorum_hash,
@@ -201,9 +206,7 @@ mod tests {
             threshold_sig: BLSSignature::from([1; 96]),
             all_commitment_aggregated_signature: BLSSignature::from([1; 96]),
         }
-        .into();
-        entry.verified = LLMQEntryVerificationStatus::Verified;
-        entry
+        .into()
     }
 
     fn list_with_quorums(height: u32, quorums: &[QualifiedQuorumEntry]) -> MasternodeList {
@@ -275,16 +278,17 @@ mod tests {
         assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, CoreBlockHeight::MAX).is_none());
     }
 
-    /// An `Invalid` entry is skipped, even when it is the only list holding the hash.
+    /// An `Invalid` quorum is not returned, even though a list holds it.
     #[test]
     fn skips_invalid_entries() {
         let hash = QuorumHash::from_byte_array([0xAB; 32]);
-        let mut invalid = quorum_entry(hash, 7);
-        invalid.verified =
-            LLMQEntryVerificationStatus::Invalid(QuorumValidationError::InvalidQuorumPublicKey);
-
         let mut engine = TestEngine::empty(Network::Mainnet);
-        engine.masternode_lists.insert(148, list_with_quorums(148, &[invalid]));
+        engine.masternode_lists.insert(148, list_with_quorums(148, &[quorum_entry(hash, 7)]));
+        engine.set_quorum_status(
+            PLATFORM_TYPE,
+            hash,
+            LLMQEntryVerificationStatus::Invalid(QuorumValidationError::InvalidQuorumPublicKey),
+        );
 
         assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, 208).is_none());
     }
@@ -328,9 +332,7 @@ mod shared_map_tests {
     use crate::sml_engine::test_support::TestEngine;
     use dashcore::network::message_sml::MnListDiff;
     use dashcore::prelude::CoreBlockHeight;
-    use dashcore::sml::llmq_entry_verification::{
-        LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
-    };
+    use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
     use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
     use dashcore::sml::quorum_validation_error::QuorumValidationError;
     use dashcore::{BlockHash, QuorumHash};
@@ -338,7 +340,7 @@ mod shared_map_tests {
 
     const TIP: CoreBlockHeight = 1_000_000;
 
-    fn insert_quorum(
+    pub(super) fn insert_quorum(
         engine: &mut TestEngine,
         height: CoreBlockHeight,
         quorum: QualifiedQuorumEntry,
@@ -360,12 +362,13 @@ mod shared_map_tests {
         let mut engine = TestEngine::dummy_with_lists(&[TIP]);
         engine.feed_block_height(quorum_height, BlockHash::dummy(quorum_height));
         insert_quorum(&mut engine, TIP, quorum_entry(quorum_hash, 1));
+        engine.set_quorum_status(PLATFORM_TYPE, quorum_hash, LLMQEntryVerificationStatus::Verified);
         assert!(!engine.masternode_lists.contains_key(&(quorum_height - 8)));
 
         engine.verify_listed_quorums().await;
 
         assert_eq!(
-            engine.masternode_lists[&TIP].quorums[&PLATFORM_TYPE][&quorum_hash].verified,
+            engine.quorum_status(PLATFORM_TYPE, quorum_hash),
             LLMQEntryVerificationStatus::Verified
         );
     }
@@ -375,16 +378,12 @@ mod shared_map_tests {
         let quorum_hash = QuorumHash::from_byte_array([0x42; 32]);
         let mut engine = TestEngine::dummy_with_lists(&[TIP - 1]);
         engine.feed_block_height(TIP, BlockHash::dummy(TIP));
-        let mut quorum = quorum_entry(quorum_hash, 1);
-        quorum.verified = LLMQEntryVerificationStatus::Skipped(
-            LLMQEntryVerificationSkipStatus::NotMarkedForVerification,
-        );
-        insert_quorum(&mut engine, TIP - 1, quorum);
+        insert_quorum(&mut engine, TIP - 1, quorum_entry(quorum_hash, 1));
 
         engine.apply_diff(MnListDiff::dummy_between(TIP - 1, TIP)).await.unwrap();
 
         assert_eq!(
-            engine.masternode_lists[&TIP].quorums[&PLATFORM_TYPE][&quorum_hash].verified,
+            engine.quorum_status(PLATFORM_TYPE, quorum_hash),
             LLMQEntryVerificationStatus::Invalid(QuorumValidationError::InsufficientSigners {
                 required: 8,
                 found: 4,
@@ -396,25 +395,19 @@ mod shared_map_tests {
     async fn a_status_change_keeps_the_lists_that_shared_a_quorum_map_sharing() {
         let quorum_hash = QuorumHash::from_byte_array([0x42; 32]);
         let mut engine = TestEngine::dummy_with_lists(&[TIP - 2]);
-        let mut quorum = quorum_entry(quorum_hash, 1);
-        quorum.verified = LLMQEntryVerificationStatus::Unknown;
-        insert_quorum(&mut engine, TIP - 2, quorum);
+        insert_quorum(&mut engine, TIP - 2, quorum_entry(quorum_hash, 1));
         for height in [TIP - 1, TIP] {
             engine.feed_block_height(height, BlockHash::dummy(height));
             engine.apply_and_prune(MnListDiff::dummy_between(height - 1, height)).await.unwrap();
         }
 
-        engine.set_quorum_status(
-            PLATFORM_TYPE,
-            quorum_hash,
-            &LLMQEntryVerificationStatus::Verified,
-        );
+        engine.set_quorum_status(PLATFORM_TYPE, quorum_hash, LLMQEntryVerificationStatus::Verified);
 
         let lists: Vec<_> = engine.masternode_lists.values().collect();
         assert!(Arc::ptr_eq(&lists[0].quorums, &lists[1].quorums));
         assert!(Arc::ptr_eq(&lists[1].quorums, &lists[2].quorums));
         assert_eq!(
-            lists[2].quorums[&PLATFORM_TYPE][&quorum_hash].verified,
+            engine.quorum_status(PLATFORM_TYPE, quorum_hash),
             LLMQEntryVerificationStatus::Verified
         );
     }
@@ -422,6 +415,8 @@ mod shared_map_tests {
 
 #[cfg(test)]
 mod prune_tests {
+    use super::shared_map_tests::insert_quorum;
+    use super::tests::{quorum_entry, PLATFORM_TYPE};
     use super::*;
     use crate::sml_engine::test_support::TestEngine;
     use dashcore::network::message_sml::MnListDiff;
@@ -450,14 +445,25 @@ mod prune_tests {
         assert_eq!(engine.retention_window(), 4 * 576 + 8);
     }
 
+    /// The status of a quorum only a dropped list held goes with it.
     #[tokio::test]
     async fn a_diff_that_moves_the_tip_drops_the_lists_below_the_window() {
         let floor = TIP + 1 - TestEngine::dummy_with_lists(&[]).retention_window();
         let mut engine = TestEngine::dummy_with_lists(&[1_000, floor - 1, floor, TIP]);
+        let dropped = QuorumHash::from_byte_array([1; 32]);
+        let kept = QuorumHash::from_byte_array([2; 32]);
+        for (height, hash) in [(1_000, dropped), (floor, kept)] {
+            insert_quorum(&mut engine, height, quorum_entry(hash, 1));
+            engine.set_quorum_status(PLATFORM_TYPE, hash, LLMQEntryVerificationStatus::Verified);
+        }
 
         extend(&mut engine, TIP, TIP + 1).await;
 
         assert_eq!(heights(&engine), vec![floor, TIP, TIP + 1]);
+        assert_eq!(
+            engine.quorum_statuses().keys().collect::<Vec<_>>(),
+            vec![&(PLATFORM_TYPE, kept)]
+        );
     }
 
     /// Once the header chain follows another branch at `fork`, nothing built on
