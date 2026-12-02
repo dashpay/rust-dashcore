@@ -235,15 +235,20 @@ def check_crates(args):
     for crate in group_crates(groups, list(groups)):
         github_group_start(f"Checking {crate}")
         try:
-            cmd = ["cargo", "check", "-p", crate, "--all-features"]
-            results = [subprocess.run(cmd).returncode, subprocess.run([*cmd, "--all-targets"]).returncode]
-            if any(results):
+            # A list, not a generator, so a failed first check doesn't skip the second
+            if any([subprocess.run(cmd).returncode for cmd in check_commands(crate)]):
                 failed.append(crate)
                 github_error(f"{crate} does not compile on its own. Is a feature of a dependency missing?")
         finally:
             github_group_end()
 
     return 1 if failed else 0
+
+
+def check_commands(crate):
+    """Return the cargo commands that check the crate on its own."""
+    cmd = ["cargo", "check", "-p", crate, "--all-features"]
+    return [cmd, [*cmd, "--all-targets"]]
 
 
 def main():

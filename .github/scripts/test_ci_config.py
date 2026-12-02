@@ -1,6 +1,6 @@
 import unittest
 
-from ci_config import group_crates, test_commands
+from ci_config import check_commands, group_crates, test_commands
 
 GROUPS = {"core": ["dashcore", "dash-network"], "wallet": ["key-wallet", "key-wallet-manager"], "empty": None}
 
@@ -29,6 +29,12 @@ class TestCommandsTest(unittest.TestCase):
         self.assertEqual([cmd for _, cmd in test_commands(["dashcore", "key-wallet-manager"], coverage=True)], [
             ["cargo", "llvm-cov", "--no-report", "-p", "dashcore", "-p", "key-wallet-manager", "--all-features",
              "--no-fail-fast"],
+        ])
+
+    def test_check_commands_cover_library_alone_and_all_targets(self):
+        self.assertEqual(check_commands("key-wallet"), [
+            ["cargo", "check", "-p", "key-wallet", "--all-features"],
+            ["cargo", "check", "-p", "key-wallet", "--all-features", "--all-targets"],
         ])
 
 
