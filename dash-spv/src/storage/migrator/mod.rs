@@ -272,18 +272,10 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let storage_path = temp_dir.path().to_path_buf();
         let folder = storage_path.join("filter_headers");
-        let first_segment = folder.join(FilterHeader::segment_file_name(0));
         StorageMigrator::migrate(&storage_path).await.unwrap();
 
         let items = FilterHeader::dummy_batch(0..FilterHeader::ITEMS_PER_SEGMENT + 10);
-        let mut cache = SegmentCache::<FilterHeader>::load_or_new(&folder).await.unwrap();
-        cache.store_items_at_height(&items[..100], 0).await.unwrap();
-        cache.persist(&folder).await;
-        let stale_first_segment = fs::read(&first_segment).unwrap();
-        cache.store_items_at_height(&items[100..], 100).await.unwrap();
-        cache.persist(&folder).await;
-        drop(cache);
-        fs::write(&first_segment, stale_first_segment).unwrap();
+        SegmentCache::<FilterHeader>::store_with_stale_first_segment(&folder, &items).await;
 
         StorageMigrator::migrate(&storage_path).await.unwrap();
 

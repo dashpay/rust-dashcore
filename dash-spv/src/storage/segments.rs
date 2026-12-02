@@ -720,6 +720,22 @@ impl<I: Persistable> Segment<I> {
 }
 
 #[cfg(test)]
+impl<I: Persistable> SegmentCache<I> {
+    /// Stores `items` in `dir` and puts back the first segment as it was after the first 100,
+    /// as a kill after segment 1 reached disk but before segment 0 was rewritten leaves it.
+    pub async fn store_with_stale_first_segment(dir: &Path, items: &[I]) {
+        let first_segment = dir.join(I::segment_file_name(0));
+        let mut cache = Self::load_or_new(dir).await.unwrap();
+        cache.store_items_at_height(&items[..100], 0).await.unwrap();
+        cache.persist(dir).await;
+        let stale_first_segment = fs::read(&first_segment).unwrap();
+        cache.store_items_at_height(&items[100..], 100).await.unwrap();
+        cache.persist(dir).await;
+        fs::write(&first_segment, stale_first_segment).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::fs;
 
@@ -1265,19 +1281,7 @@ mod tests {
     /// Stores `items` across two segments, then puts back a stale copy of segment 0.
     async fn check_no_gaps_rejects_stale_segment_hole<I: Persistable>(items: &[I]) {
         let tmp_dir = TempDir::new().unwrap();
-        let first_segment = tmp_dir.path().join(I::segment_file_name(0));
-
-        let mut cache = SegmentCache::<I>::load_or_new(tmp_dir.path()).await.unwrap();
-        cache.store_items_at_height(&items[..100], 0).await.unwrap();
-        cache.persist(tmp_dir.path()).await;
-        let stale_first_segment = fs::read(&first_segment).unwrap();
-
-        cache.store_items_at_height(&items[100..], 100).await.unwrap();
-        cache.persist(tmp_dir.path()).await;
-        drop(cache);
-
-        // A kill after segment 1 reached disk but before segment 0 was rewritten.
-        fs::write(&first_segment, stale_first_segment).unwrap();
+        SegmentCache::<I>::store_with_stale_first_segment(tmp_dir.path(), items).await;
 
         let mut cache = SegmentCache::<I>::load_or_new(tmp_dir.path()).await.unwrap();
         let result = cache.check_no_gaps().await;
