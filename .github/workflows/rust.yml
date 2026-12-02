@@ -76,12 +76,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - uses: taiki-e/install-action@v2.90.8
         with:
           tool: just
       - run: pip install pyyaml
       - name: Verify group config and hardcoded matrix
         run: just gha::verify-groups
+      - name: Check each tested crate compiles on its own
+        run: just gha::check-crates
 
   test-scripts:
     name: Test Workflow Scripts
@@ -93,6 +98,7 @@ jobs:
       - uses: taiki-e/install-action@v2.90.8
         with:
           tool: just
+      - run: pip install pyyaml
       - name: Test the workflow scripts
         run: just gha::test-scripts
 
