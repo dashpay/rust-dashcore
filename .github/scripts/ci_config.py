@@ -225,7 +225,8 @@ def check_crates(args):
 
     The tests build the crates of a group together, so a crate can lean on a
     feature that another crate of its group enables in a shared dependency.
-    It does not cover doc tests.
+    The test targets add the features of the crate's own dev-dependencies, so
+    the library and bins are also checked without them. Doc tests are not covered.
     """
     config = load_yaml(args.groups_file)
     groups = config.get("groups", {})
@@ -234,8 +235,9 @@ def check_crates(args):
     for crate in group_crates(groups, list(groups)):
         github_group_start(f"Checking {crate}")
         try:
-            cmd = ["cargo", "check", "-p", crate, "--all-features", "--all-targets"]
-            if subprocess.run(cmd).returncode != 0:
+            cmd = ["cargo", "check", "-p", crate, "--all-features"]
+            results = [subprocess.run(cmd).returncode, subprocess.run([*cmd, "--all-targets"]).returncode]
+            if any(results):
                 failed.append(crate)
                 github_error(f"{crate} does not compile on its own. Is a feature of a dependency missing?")
         finally:
