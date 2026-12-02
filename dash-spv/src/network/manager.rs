@@ -3626,9 +3626,9 @@ mod tests {
     /// `rate` bytes/s. Peer 3 is filled to its cap shortly before `request` is due a copy if
     /// `full`. Returns the peer the second copy of `request` goes to, 0 if none.
     #[test_case(256, 0, false, get_block(BlockHash::dummy(2)) => 3; "a peer answering next to nothing gets no copy")]
-    #[test_case(64 << 10, 32 << 10, false, get_block(BlockHash::dummy(2)) => 1; "a peer still delivering gets it")]
-    #[test_case(256, 0, true, get_block(BlockHash::dummy(2)) => 0; "a peer answering next to nothing gets no copy while the delivering one is full")]
     #[test_case(256, 0, false, get_cfilters(5) => 3; "so it does for a filter batch")]
+    #[test_case(64 << 10, 32 << 10, false, get_block(BlockHash::dummy(2)) => 1; "a peer still delivering gets it")]
+    #[test_case(256, 0, true, get_block(BlockHash::dummy(2)) => 1; "a peer answering next to nothing gets the copy while the delivering one is full")]
     #[tokio::test(start_paused = true)]
     async fn a_hedge_skips_a_stalled_peer(
         rate: u64,
