@@ -203,6 +203,9 @@ def test_commands(crates, coverage):
     One cargo run builds a shared crate once. Separate runs enable different
     features in it, so each run would compile it again.
     """
+    # Without any `-p`, cargo would test the whole workspace
+    if not crates:
+        return []
     packages = [arg for crate in crates for arg in ("-p", crate)]
     tool = ["llvm-cov", "--no-report"] if coverage else ["test"]
     commands = [
