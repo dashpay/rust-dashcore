@@ -467,9 +467,9 @@ mod prune_tests {
     }
 
     /// Once the header chain follows another branch at `fork`, nothing built on
-    /// the dropped blocks may answer for them: the lists above the fork go, and
-    /// so does a rotated cycle whose base left the chain or whose commitments
-    /// could have been mined above the fork.
+    /// the dropped blocks may answer for them: the lists above the fork go with
+    /// the statuses of quorums only they held, and so does a rotated cycle whose
+    /// base left the chain or whose commitments could have been mined above the fork.
     #[test_case(TIP - 1, true; "keeps a coinbase below the fork")]
     #[test_case(TIP, true; "keeps a coinbase at the fork")]
     #[test_case(TIP + 1, false; "drops a coinbase above the fork")]
@@ -492,6 +492,12 @@ mod prune_tests {
             engine.forget_block(&BlockHash::dummy(height));
         }
         engine.latest_coinbase = Some(CoinbasePayload::dummy(coinbase_height));
+        let dropped = QuorumHash::from_byte_array([1; 32]);
+        let kept = QuorumHash::from_byte_array([2; 32]);
+        for (height, hash) in [(fork + 1, dropped), (fork, kept)] {
+            insert_quorum(&mut engine, height, quorum_entry(hash, 1));
+            engine.set_quorum_status(PLATFORM_TYPE, hash, LLMQEntryVerificationStatus::Verified);
+        }
 
         engine.truncate_above(fork).await;
 
@@ -501,6 +507,10 @@ mod prune_tests {
         assert_eq!(
             engine.rotated_quorums_per_cycle.keys().collect::<Vec<_>>(),
             vec![&BlockHash::dummy(mined_below)]
+        );
+        assert_eq!(
+            engine.quorum_statuses().keys().collect::<Vec<_>>(),
+            vec![&(PLATFORM_TYPE, kept)]
         );
     }
 
