@@ -21,7 +21,10 @@ pub use dashcore_rpc::test_utils::{
 pub use event_handler::TestEventHandler;
 pub use header_storage::MockHeaderStorage;
 pub use metadata_storage::FailingMetadataStorage;
-pub use network::{test_socket_address, MockNetworkManager};
+pub use network::{
+    get_block, get_cfheaders, get_cfilter_range, get_cfilters, test_socket_address,
+    MockNetworkManager,
+};
 pub use wallet::{
     create_test_wallet, default_test_account_options, init_test_logging,
     next_unused_receive_address,
