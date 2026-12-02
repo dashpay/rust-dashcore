@@ -37,7 +37,8 @@ export RUSTFLAGS="${RUSTFLAGS:-} -C lto=no --cfg=hashes_fuzz"
 # Testing
 # honggfuzz's build script fails unless `cargo-hfuzz` has the version of the locked library
 [ -f "$REPO_DIR/Cargo.lock" ] || cargo generate-lockfile
-honggfuzzVersion=$(cargo pkgid honggfuzz | sed 's/.*[#@]//')
+honggfuzzVersion=$(cargo pkgid honggfuzz)
+honggfuzzVersion=${honggfuzzVersion##*[#@]}
 cargo install --force honggfuzz --version "$honggfuzzVersion" --no-default-features
 for targetFile in $targetFiles; do
   targetName=$(targetFileToName "$targetFile")
