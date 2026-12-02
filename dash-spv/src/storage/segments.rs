@@ -1,6 +1,7 @@
 //! Segment management and persistence for items implementing the Persistable trait.
 
 use std::{
+    any,
     collections::{HashMap, HashSet},
     fs,
     ops::Range,
@@ -196,7 +197,7 @@ impl<I: Persistable> SegmentCache<I> {
         if self.segments.contains_key(segment_id) {
             tracing::trace!(
                 "SegmentCache<{}>: segment {segment_id} cache hit",
-                std::any::type_name::<I>()
+                any::type_name::<I>()
             );
             let segment =
                 self.segments.get_mut(segment_id).expect("We already checked that it exists");
@@ -219,7 +220,7 @@ impl<I: Persistable> SegmentCache<I> {
         if segment.state == SegmentState::Clean {
             tracing::trace!(
                 "SegmentCache<{}>: segment {segment_id} cache miss",
-                std::any::type_name::<I>()
+                any::type_name::<I>()
             );
         }
 
@@ -461,7 +462,7 @@ impl<I: Persistable> SegmentCache<I> {
             {
                 return Err(StorageError::Corruption(format!(
                     "SegmentCache<{}>: no item at height {} below the tip {tip}",
-                    std::any::type_name::<I>(),
+                    any::type_name::<I>(),
                     first_height + (from + offset) as u32
                 )));
             }
