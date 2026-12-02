@@ -1610,7 +1610,7 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
+    use crate::test_utils::{get_block, get_cfilters, get_headers, test_socket_address};
     use dashcore::consensus::encode::{self, serialize};
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
@@ -1633,17 +1633,6 @@ mod tests {
 
     fn block(n: u32) -> Inventory {
         Inventory::Block(BlockHash::dummy(n))
-    }
-
-    fn get_block(n: u32) -> NetworkMessage {
-        NetworkMessage::GetData(vec![block(n)])
-    }
-
-    fn get_headers() -> NetworkMessage {
-        NetworkMessage::GetHeaders(GetHeadersMessage::new(
-            vec![BlockHash::dummy(2)],
-            BlockHash::dummy(0),
-        ))
     }
 
     fn conn(addr: u8, n: u64) -> PeerId {
@@ -3594,15 +3583,15 @@ mod tests {
     /// then owes a header reply and peer 2 a block, and they stream `phases`. After the first
     /// `queued_after` phases, peer 2 is filled to its cap if `full` and `request` is queued.
     /// Returns the peer that receives `request`, 0 while it stays queued.
-    #[test_case(&[(8, [256, 16 << 10])], 1, false, get_block(2) => 2; "a peer owing replies that delivers next to nothing ranks last")]
-    #[test_case(&[(8, [256, 16 << 10])], 1, false, get_headers() => 2; "so it does for a header request")]
-    #[test_case(&[(7, [256, 16 << 10])], 1, false, get_block(2) => 1; "a reply in the making for less than the hedge delay keeps its rank")]
-    #[test_case(&[(40, [16 << 10, 16 << 10])], 1, false, get_block(2) => 1; "a reply streaming in slowly keeps its rank")]
-    #[test_case(&[(8, [256, 256])], 1, false, get_block(2) => 1; "a stalled peer is still picked when every peer stalled")]
-    #[test_case(&[(8, [256, 16 << 10])], 1, true, get_block(2) => 0; "a stalled peer gets nothing while the delivering one is full")]
-    #[test_case(&[(8, [256, 16 << 10]), (8, [256, 0])], 1, true, get_block(2) => 1; "a stalled peer gets the request once the full one stalls too")]
-    #[test_case(&[(8, [0, 0]), (1, [0, 16 << 10])], 2, false, get_block(2) => 2; "a peer still silent once our link delivers again ranks last")]
-    #[test_case(&[(1, [0, 16 << 10]), (3, [0, 0]), (1, [0, 16 << 10]), (3, [0, 0])], 4, false, get_block(2) => 2; "a silent peer ranks last beside one delivering in bursts")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, false, get_block(BlockHash::dummy(2)) => 2; "a peer owing replies that delivers next to nothing ranks last")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, false, get_headers(2) => 2; "so it does for a header request")]
+    #[test_case(&[(7, [256, 16 << 10])], 1, false, get_block(BlockHash::dummy(2)) => 1; "a reply in the making for less than the hedge delay keeps its rank")]
+    #[test_case(&[(40, [16 << 10, 16 << 10])], 1, false, get_block(BlockHash::dummy(2)) => 1; "a reply streaming in slowly keeps its rank")]
+    #[test_case(&[(8, [256, 256])], 1, false, get_block(BlockHash::dummy(2)) => 1; "a stalled peer is still picked when every peer stalled")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, true, get_block(BlockHash::dummy(2)) => 0; "a stalled peer gets nothing while the delivering one is full")]
+    #[test_case(&[(8, [256, 16 << 10]), (8, [256, 0])], 1, true, get_block(BlockHash::dummy(2)) => 1; "a stalled peer gets the request once the full one stalls too")]
+    #[test_case(&[(8, [0, 0]), (1, [0, 16 << 10])], 2, false, get_block(BlockHash::dummy(2)) => 2; "a peer still silent once our link delivers again ranks last")]
+    #[test_case(&[(1, [0, 16 << 10]), (3, [0, 0]), (1, [0, 16 << 10]), (3, [0, 0])], 4, false, get_block(BlockHash::dummy(2)) => 2; "a silent peer ranks last beside one delivering in bursts")]
     #[tokio::test(start_paused = true)]
     async fn a_stalled_peer_gets_no_new_requests(
         phases: &[(u32, [u64; 2])],
@@ -3613,7 +3602,7 @@ mod tests {
         let net = broker().await;
         let mut feeders = drained_peers(&net, &[256 << 10, 16 << 10]).await;
         let locator = GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0));
-        let owed = [NetworkMessage::GetHeaders2(locator), get_block(1)];
+        let owed = [NetworkMessage::GetHeaders2(locator), get_block(BlockHash::dummy(1))];
         for (feeder, msg) in feeders.iter().zip(&owed) {
             feeder.handle.send(msg).await.expect("loopback send");
         }
@@ -3624,7 +3613,7 @@ mod tests {
         let delivering = &feeders[1].handle;
         let mut n = 3;
         while full && delivering.in_flight_bytes() < delivering.cap() {
-            delivering.send(&get_block(n)).await.expect("loopback send");
+            delivering.send(&get_block(BlockHash::dummy(n))).await.expect("loopback send");
             n += 1;
         }
         net.enqueue(0, request.clone()).await;
@@ -3648,7 +3637,7 @@ mod tests {
         }
         feeders.iter_mut().zip([rate, 0, 0]).for_each(|(f, rate)| f.rate = rate);
         let frame = filter_frame(filter);
-        let request = get_block(2);
+        let request = get_block(BlockHash::dummy(2));
         // Peer 1 may stall in the first 8 ticks, the block is due a copy 8 ticks after it is sent.
         for tick in 0..20 {
             if tick == 8 {
@@ -3658,7 +3647,7 @@ mod tests {
             let delivering = &feeders[2].handle;
             let mut n = 3;
             while full && tick == 14 && delivering.in_flight_bytes() < delivering.cap() {
-                delivering.send(&get_block(n)).await.expect("loopback send");
+                delivering.send(&get_block(BlockHash::dummy(n))).await.expect("loopback send");
                 n += 1;
             }
             for feeder in feeders.iter_mut() {
