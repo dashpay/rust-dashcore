@@ -1477,7 +1477,7 @@ mod tests {
 
     /// Store `count` headers starting at `anchor`, so `get_start_height`
     /// reports `anchor`. That is the value the scan floor is read from.
-    async fn anchor_headers_at(
+    pub(super) async fn anchor_headers_at(
         storage: &Arc<RwLock<PersistentBlockHeaderStorage>>,
         anchor: u32,
         count: u32,
