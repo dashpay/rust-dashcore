@@ -12,6 +12,7 @@ use dashcore::ScriptBuf;
 
 use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
+use super::lookback::Lookbacks;
 use super::pipeline::FiltersPipeline;
 use crate::error::SyncResult;
 use crate::network::{NetworkManager, RequestKey};
@@ -32,7 +33,7 @@ const MATCH_CHUNK: usize = 256;
 
 /// Matches `filters` against the scripts and elements on tokio tasks, one shard of the
 /// map per runtime worker, so a 5000-filter batch is not matched on one core.
-async fn match_filters(
+pub(super) async fn match_filters(
     filters: &Arc<HashMap<FilterMatchKey, BlockFilter>>,
     scripts: Vec<ScriptBuf>,
     elements: Vec<Vec<u8>>,
@@ -185,6 +186,8 @@ pub struct FiltersManager<
     /// Lowest height to sync down to, whatever a wallet's birth height: the
     /// explicit start height, or else the network's HD sync floor.
     sync_floor: u32,
+    /// Matches what wallets start watching against the committed filters below.
+    pub(super) lookbacks: Lookbacks,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -212,7 +215,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         initial_progress.update_target_height(target_height);
         initial_progress.update_filter_header_tip_height(filter_header_tip);
 
-        Ok(Self {
+        let mut manager = Self {
             progress: initial_progress,
             header_storage,
             filter_header_storage,
@@ -226,7 +229,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
-        })
+            lookbacks: Lookbacks::default(),
+        };
+        manager.reset_lookbacks().await;
+        Ok(manager)
     }
 
     /// Returns true if there is no in-flight processing state.
@@ -279,7 +285,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         self.filter_pipeline = FiltersPipeline::new();
     }
 
-    async fn load_filters(
+    pub(super) async fn load_filters(
         &self,
         start_height: u32,
         end_height: u32,
@@ -669,9 +675,11 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         // This handles both initial sync (Syncing → Synced transition) and incremental
         // updates (already Synced, signal BlocksManager that no more blocks are coming).
         if self.active_batches.is_empty()
+            && !self.tracker.has_in_flight()
             && matches!(self.state(), SyncState::Syncing | SyncState::Synced)
             && self.progress.committed_height() >= self.progress.filter_header_tip_height()
             && self.progress.committed_height() >= self.progress.target_height()
+            && self.rescan_from().await.is_none()
         {
             // Blocks applied after the last commit leave processed records that
             // no commit will prune.
@@ -769,9 +777,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 }
             }
             // Drop processed-wallet records for the committed range. Below the
-            // new committed_height a new wallet can only get here via the
-            // `tick` rescan trigger, which already wipes the map via
-            // `reset_for_rescan`, so older entries can never be consulted.
+            // new committed_height no scan consults them.
             self.tracker.prune_at_or_below(end);
             self.processing_height = end + 1;
 
@@ -1240,7 +1246,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
     /// Requests the matched blocks for their wallets. They count against the batch at
     /// `batch_start`, if one is active.
-    fn request_blocks(
+    pub(super) fn request_blocks(
         &mut self,
         batch_start: u32,
         block_to_wallets: BTreeMap<FilterMatchKey, BTreeSet<WalletId>>,
@@ -4203,10 +4209,12 @@ mod tests {
 
     /// When every managed wallet is at or beyond `committed_height`, the rescan
     /// trigger must not fire even though the aggregate `synced_height` could
-    /// otherwise look stale.
+    /// otherwise look stale. A tick at rest builds no list of the wallet's scripts,
+    /// so its cost does not grow with the wallet. A new address costs one list.
     #[tokio::test]
     async fn test_tick_does_not_rescan_when_no_wallets_behind() {
         let mut manager = create_test_manager().await;
+        let listings = manager.wallet.read().await.script_listings();
 
         // Wallet at synced_height=200, manager committed at 100 → no wallets behind.
         manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200);
@@ -4219,12 +4227,18 @@ mod tests {
 
         let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
 
-        let events = manager.tick(&requests).await.unwrap();
+        for _ in 0..3 {
+            assert!(manager.tick(&requests).await.unwrap().is_empty());
+        }
 
-        assert!(events.is_empty());
         assert_eq!(manager.progress.committed_height(), 100);
         assert_eq!(manager.state(), SyncState::Synced);
         assert!(manager.active_batches.is_empty());
+        assert_eq!(manager.wallet.read().await.script_listings(), listings);
+        let address = Address::dummy(Network::Regtest, 1);
+        manager.wallet.write().await.set_addresses(vec![address]);
+        assert!(manager.tick(&requests).await.unwrap().is_empty());
+        assert_eq!(manager.wallet.read().await.script_listings(), listings + 1);
 
         // A wallet below the anchor is "behind" by the raw comparison, yet
         // needs nothing that any scan could reach. Restarting for it is what
