@@ -9,10 +9,22 @@ mod network;
 mod types;
 mod wallet;
 
+use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 /// Default timeout for sync operations in integration tests.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Flips a bit of the file at `path`, so reading it fails its checksum, and returns its
+/// original bytes.
+pub fn corrupt_file(path: &Path) -> Vec<u8> {
+    let original = fs::read(path).unwrap();
+    let mut corrupted = original.clone();
+    corrupted[0] ^= 1;
+    fs::write(path, corrupted).unwrap();
+    original
+}
 
 pub use dashcore_rpc::test_utils::{
     retain_test_dir, ControllerInfo, DashCoreNode, DashdTestContext, MasternodeInfo,
@@ -21,7 +33,10 @@ pub use dashcore_rpc::test_utils::{
 pub use event_handler::TestEventHandler;
 pub use header_storage::MockHeaderStorage;
 pub use metadata_storage::FailingMetadataStorage;
-pub use network::{test_socket_address, MockNetworkManager};
+pub use network::{
+    get_block, get_cfheaders, get_cfilter_range, get_cfilters, test_socket_address,
+    MockNetworkManager,
+};
 pub use wallet::{
     create_test_wallet, default_test_account_options, init_test_logging,
     next_unused_receive_address,

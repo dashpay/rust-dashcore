@@ -6,7 +6,7 @@
 use crate::managed_account::reservation::{ReservationSet, ReservationToken};
 use crate::managed_account::ManagedCoreFundsAccount;
 use crate::wallet::managed_wallet_info::coin_selection::{
-    CoinSelector, SelectionStrategy, CHANGE_OUTPUT_SIZE, TX_OUTPUT_SIZE,
+    CoinSelector, SelectionStrategy, CHANGE_OUTPUT_SIZE, TX_INPUT_SIZE, TX_OUTPUT_SIZE,
 };
 use crate::wallet::managed_wallet_info::fee::FeeRate;
 use crate::{Account, DerivationPath, Signer, Utxo, Wallet};
@@ -25,6 +25,10 @@ use std::collections::HashSet;
 /// A transaction with more inputs would exceed the relay standard-size cap (~100 KB at ~148
 /// bytes/signed input) and be rejected by the network
 const MAX_STANDARD_TX_INPUTS: usize = 500;
+/// Most inputs Dash Core relays in an asset lock (`MAX_STANDARD_ASSET_LOCK_INPUTS`).
+pub const MAX_STANDARD_ASSET_LOCK_INPUTS: usize = 100;
+/// Largest asset lock in bytes that Dash Core relays.
+pub const MAX_STANDARD_ASSET_LOCK_SIZE: usize = 20_480;
 /// Relay-policy limit for OP_RETURN payloads, matching Dash Core's `-datacarriersize` default.
 /// Public so callers can reject an over-long payload before handing over a builder
 /// `add_op_return` would consume.
@@ -575,6 +579,14 @@ impl TransactionBuilder {
             self.inputs.retain(|utxo| utxo.is_confirmed || utxo.is_instantlocked);
         }
 
+        let is_asset_lock =
+            matches!(self.special_payload, Some(TransactionPayload::AssetLockPayloadType(_)));
+        let max_inputs = if is_asset_lock {
+            MAX_STANDARD_ASSET_LOCK_INPUTS
+        } else {
+            MAX_STANDARD_TX_INPUTS
+        };
+
         if !self.funding.is_empty() {
             // Every UTXO a funding account offers is unreserved, but a seeded
             // one need not be: `add_inputs` consults neither the reservation
@@ -610,11 +622,22 @@ impl TransactionBuilder {
 
         let mut selected_inputs = selection.selected;
 
-        if selected_inputs.len() > MAX_STANDARD_TX_INPUTS {
+        if selected_inputs.len() > max_inputs {
             return Err(BuilderError::TooManyInputs {
                 count: selected_inputs.len(),
-                max: MAX_STANDARD_TX_INPUTS,
+                max: max_inputs,
             });
+        }
+
+        if is_asset_lock {
+            // `TX_INPUT_SIZE` bounds a signed P2PKH input, so this bounds the signed size.
+            let size = self.calculate_base_size() + selected_inputs.len() * TX_INPUT_SIZE;
+            if size > MAX_STANDARD_ASSET_LOCK_SIZE {
+                return Err(BuilderError::TransactionTooLarge {
+                    size,
+                    max: MAX_STANDARD_ASSET_LOCK_SIZE,
+                });
+            }
         }
 
         let total_input: u64 = selected_inputs.iter().map(|u| u.value()).sum();
@@ -660,8 +683,6 @@ impl TransactionBuilder {
             //
             // An asset lock is the exception: ITS single output IS an OP_RETURN (the burn
             // mirroring the payload credits), so it stays the value carrier.
-            let is_asset_lock =
-                matches!(self.special_payload, Some(TransactionPayload::AssetLockPayloadType(_)));
             if !is_asset_lock
                 && tx_outputs.iter().any(|out| out.script_pubkey.is_op_return() && out.value != 0)
             {
@@ -1107,9 +1128,16 @@ pub enum BuilderError {
     CoinSelection(crate::wallet::managed_wallet_info::coin_selection::SelectionError),
     /// Signing was attempted with a watch-only wallet
     WatchOnlyWallet,
-    /// More inputs than fit in a single standard transaction
+    /// More inputs than fit in a single standard transaction.
+    /// The selection strategy may not suit the coins: another one, such as
+    /// `LargestFirst`, can fund the same amount with fewer inputs.
     TooManyInputs {
         count: usize,
+        max: usize,
+    },
+    /// The transaction would be larger than Dash Core relays.
+    TransactionTooLarge {
+        size: usize,
         max: usize,
     },
     /// OP_RETURN payload exceeds the standard relay-policy size.
@@ -1147,6 +1175,12 @@ impl fmt::Display for BuilderError {
             } => {
                 write!(f, "Too many inputs for a standard transaction: {count} (max {max})")
             }
+            Self::TransactionTooLarge {
+                size,
+                max,
+            } => {
+                write!(f, "Transaction too large to relay: {size} bytes (max {max})")
+            }
             Self::OpReturnDataTooLarge {
                 len,
                 max,
@@ -1168,6 +1202,7 @@ impl std::error::Error for BuilderError {}
 mod tests {
     use super::*;
     use crate::test_utils::TestWalletContext;
+    use crate::ChildIndex;
     use crate::Network;
     use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
     use dashcore::consensus::serialize;
@@ -1976,8 +2011,13 @@ mod tests {
     #[test]
     fn set_funding_skips_reserved_utxos() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let reserved = Utxo::dummy(0x01, 100_000, 100, false, true);
@@ -2009,8 +2049,13 @@ mod tests {
     #[test]
     fn reservation_only_funding_contributes_no_candidates() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let seeded = Utxo::dummy(0x01, 500_000, 100, false, true);
@@ -2041,8 +2086,13 @@ mod tests {
     #[test]
     fn plain_funding_also_drops_a_seeded_input_the_account_has_reserved() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let free = Utxo::dummy(0x01, 500_000, 100, false, true);
@@ -2073,8 +2123,13 @@ mod tests {
     #[test]
     fn reservation_only_funding_drops_a_seeded_input_it_has_reserved() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         // Both orders: seeding before the funding call and after it — the
         // second is what a call-order-sensitive check would miss, since
@@ -2124,8 +2179,13 @@ mod tests {
     #[test]
     fn reservation_only_funding_lets_a_chunked_drain_clear_the_input_cap() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         // An account above MAX_STANDARD_TX_INPUTS, like a heavily mixed
         // CoinJoin account: 589 UTXOs was the figure from ticket 32081.
@@ -2179,8 +2239,13 @@ mod tests {
     #[test]
     fn add_funding_does_not_duplicate_a_pre_seeded_input() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let seeded = Utxo::dummy(0x01, 500_000, 100, false, true);
@@ -2226,8 +2291,13 @@ mod tests {
     #[tokio::test]
     async fn build_signed_releases_reservation_on_signing_failure() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
@@ -2254,8 +2324,13 @@ mod tests {
     #[test]
     fn build_unsigned_reserves_selected_inputs() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
@@ -2488,8 +2563,13 @@ mod tests {
         use dashcore::bls_sig_utils::BLSSignature;
 
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let a = Utxo::dummy(0x01, 600_000, 100, false, true);
@@ -2549,8 +2629,13 @@ mod tests {
     #[tokio::test]
     async fn payload_finalizer_error_releases_reservation() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
@@ -2581,8 +2666,13 @@ mod tests {
         use dashcore::bls_sig_utils::BLSSignature;
 
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
@@ -2615,8 +2705,13 @@ mod tests {
     #[tokio::test]
     async fn payload_finalizer_rejects_a_payload_that_outgrew_its_placeholder() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
@@ -2644,8 +2739,13 @@ mod tests {
     #[tokio::test]
     async fn payload_finalizer_requires_a_placeholder_payload() {
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
@@ -2678,8 +2778,13 @@ mod tests {
         use dashcore::bls_sig_utils::BLSSignature;
 
         let ctx = TestWalletContext::new_random();
-        let account =
-            ctx.wallet.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account").clone();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
 
         let mut funds = ManagedCoreFundsAccount::dummy_bip44();
         let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
