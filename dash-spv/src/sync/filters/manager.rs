@@ -12,6 +12,7 @@ use dashcore::ScriptBuf;
 
 use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
+use super::lookback::Lookbacks;
 use super::pipeline::FiltersPipeline;
 use crate::error::SyncResult;
 use crate::network::{NetworkManager, RequestKey};
@@ -32,7 +33,7 @@ const MATCH_CHUNK: usize = 256;
 
 /// Matches `filters` against the scripts and elements on tokio tasks, one shard of the
 /// map per runtime worker, so a 5000-filter batch is not matched on one core.
-async fn match_filters(
+pub(super) async fn match_filters(
     filters: &Arc<HashMap<FilterMatchKey, BlockFilter>>,
     scripts: Vec<ScriptBuf>,
     elements: Vec<Vec<u8>>,
@@ -185,6 +186,8 @@ pub struct FiltersManager<
     /// Lowest height to sync down to, whatever a wallet's birth height: the
     /// explicit start height, or else the network's HD sync floor.
     sync_floor: u32,
+    /// Matches what wallets start watching against the committed filters below.
+    pub(super) lookbacks: Lookbacks,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -212,7 +215,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         initial_progress.update_target_height(target_height);
         initial_progress.update_filter_header_tip_height(filter_header_tip);
 
-        Ok(Self {
+        let mut manager = Self {
             progress: initial_progress,
             header_storage,
             filter_header_storage,
@@ -226,7 +229,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
-        })
+            lookbacks: Lookbacks::default(),
+        };
+        manager.reset_lookbacks().await;
+        Ok(manager)
     }
 
     /// Returns true if there is no in-flight processing state.
@@ -279,7 +285,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         self.filter_pipeline = FiltersPipeline::new();
     }
 
-    async fn load_filters(
+    pub(super) async fn load_filters(
         &self,
         start_height: u32,
         end_height: u32,
@@ -442,6 +448,13 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             // Only emit FiltersSyncComplete if we've also reached the chain tip
             // This prevents premature sync complete while filter headers are still syncing
             if self.progress.committed_height() >= self.progress.target_height() {
+                // A lookback that finds a block for new scripts keeps the filters from completing.
+                // One that fails leaves them `Syncing`, so a tick retries it and completes them.
+                self.set_state(SyncState::Syncing);
+                let looked_back = self.look_back().await?;
+                if self.tracker.has_in_flight() {
+                    return Ok(looked_back);
+                }
                 self.set_state(SyncState::Synced);
                 tracing::info!("Filters already synced to {}", self.progress.target_height());
                 return Ok(vec![SyncEvent::FiltersSyncComplete {
@@ -668,11 +681,16 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         // If no active batches and all filters downloaded, emit FiltersSyncComplete.
         // This handles both initial sync (Syncing → Synced transition) and incremental
         // updates (already Synced, signal BlocksManager that no more blocks are coming).
-        if self.active_batches.is_empty()
+        let at_tip = self.active_batches.is_empty()
             && matches!(self.state(), SyncState::Syncing | SyncState::Synced)
             && self.progress.committed_height() >= self.progress.filter_header_tip_height()
             && self.progress.committed_height() >= self.progress.target_height()
-        {
+            && self.rescan_from().await.is_none();
+        if at_tip {
+            // A lookback that finds a block for new scripts keeps the filters from completing.
+            events.extend(self.look_back().await?);
+        }
+        if at_tip && !self.tracker.has_in_flight() {
             // Blocks applied after the last commit leave processed records that
             // no commit will prune.
             self.tracker.prune_at_or_below(self.progress.committed_height());
@@ -769,9 +787,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 }
             }
             // Drop processed-wallet records for the committed range. Below the
-            // new committed_height a new wallet can only get here via the
-            // `tick` rescan trigger, which already wipes the map via
-            // `reset_for_rescan`, so older entries can never be consulted.
+            // new committed_height no scan consults them.
             self.tracker.prune_at_or_below(end);
             self.processing_height = end + 1;
 
@@ -1240,7 +1256,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
     /// Requests the matched blocks for their wallets. They count against the batch at
     /// `batch_start`, if one is active.
-    fn request_blocks(
+    pub(super) fn request_blocks(
         &mut self,
         batch_start: u32,
         block_to_wallets: BTreeMap<FilterMatchKey, BTreeSet<WalletId>>,
@@ -3925,6 +3941,18 @@ mod tests {
 
         assert_eq!(manager.state(), SyncState::Synced);
         assert_eq!(manager.wallet.read().await.last_processed_height(), 100);
+
+        // A tick at rest lists none of the wallet's scripts. A new address costs one listing.
+        let listings = manager.wallet.read().await.script_listings();
+        for _ in 0..3 {
+            assert!(manager.tick(&requests).await.unwrap().is_empty());
+        }
+        assert_eq!(manager.wallet.read().await.script_listings(), listings);
+        manager.wallet.write().await.set_addresses(vec![Address::dummy(Network::Regtest, 1)]);
+        for _ in 0..2 {
+            assert!(manager.tick(&requests).await.unwrap().is_empty());
+        }
+        assert_eq!(manager.wallet.read().await.script_listings(), listings + 1);
     }
 
     /// A node that boots already synced (default `WaitForEvents` state, which
