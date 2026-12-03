@@ -1506,6 +1506,7 @@ fn spawn_pump(
                         }
                     }
                 }
+                PeerEvent::Skipped(peer, keys) => broker.refused(peer, &keys).await,
                 PeerEvent::Disconnected(peer) => {
                     addr_answered.remove(&peer);
                     let addr = peer.addr();
@@ -1558,7 +1559,7 @@ mod tests {
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
     use dashcore::network::message_filter::CFilter;
-    use dashcore::{BlockHash, Header, Network};
+    use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
     use std::sync::atomic::AtomicUsize;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -2826,8 +2827,9 @@ mod tests {
         yield_until(|| handles[1].in_flight_bytes() > 0).await;
     }
 
-    /// The only peer sends `notfound` for the first of two blocks. The block goes to the peer that
-    /// joins next, not back to the peer that refused it.
+    /// The only peer answers the second of two blocks first, or sends `notfound` for the first.
+    /// The first goes to the peer that joins next, not back to the peer that refused it.
+    #[test_case(NetworkMessage::Block(Block::dummy(2, Vec::new())); "a later block answered")]
     #[test_case(NetworkMessage::NotFound(vec![Inventory::Block(Header::dummy(1).block_hash())]); "a block not found")]
     #[tokio::test(start_paused = true)]
     async fn a_refused_block_goes_to_another_peer(refusal: NetworkMessage) {

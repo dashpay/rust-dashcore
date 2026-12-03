@@ -37,6 +37,7 @@ use tokio_util::either::Either;
 use tokio_util::sync::CancellationToken;
 
 use crate::network::bans::Ban;
+use crate::network::broker::RequestKey;
 use crate::network::costs::{as_sent, Ledger, HEADERS2_RESP_BYTES};
 use crate::network::manager::{InboundMessage, NetworkState};
 use crate::network::transport::{encrypt_message, TransportPreference, V2Decoder};
@@ -269,6 +270,8 @@ fn should_fall_back_to_v1(error: &ProtocolError) -> bool {
 #[allow(clippy::large_enum_variant)]
 pub enum PeerEvent {
     Message(PeerId, InboundMessage),
+    /// Requests the peer skipped, sent just before the message that proves it.
+    Skipped(PeerId, Vec<RequestKey>),
     Disconnected(PeerId),
 }
 
@@ -777,7 +780,12 @@ fn spawn_reader(
                     if raw.magic != magic {
                         continue;
                     }
-                    ledger.settle(&raw.payload, size).await;
+                    let skipped = ledger.settle(&raw.payload, size).await;
+                    if !skipped.is_empty()
+                        && inbound.send(PeerEvent::Skipped(addr, skipped)).is_err()
+                    {
+                        break;
+                    }
                     match raw.payload {
                         NetworkMessage::Ping(nonce) => {
                             if !reader_write(&writer, &NetworkMessage::Pong(nonce)).await {

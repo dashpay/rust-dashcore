@@ -102,7 +102,7 @@ struct OnWire {
 enum Requeue {
     /// Their connection closed.
     Lost,
-    /// Their peer did not answer in time or sent `notfound` for them.
+    /// Their peer did not answer in time, skipped them or sent `notfound`.
     Refused,
 }
 
@@ -110,7 +110,7 @@ enum Requeue {
 #[derive(Default)]
 struct Retry {
     attempts: u32,
-    /// Peers that let the request expire or sent `notfound` for it, and when.
+    /// Peers that let the request expire, skipped it or sent `notfound`, and when.
     refused: HashMap<SocketAddr, Instant>,
 }
 
@@ -268,7 +268,8 @@ impl Broker {
         self.requeue(|_, o| gone.contains(&o.peer), Requeue::Lost).await
     }
 
-    /// Retries elsewhere the requests among `keys` that `peer` carries and will not answer.
+    /// Retries elsewhere the requests among `keys` that `peer` carries and will not answer,
+    /// as it sent `notfound` for them or answered a later one first.
     pub async fn refused(&self, peer: PeerId, keys: &[RequestKey]) {
         if !keys.is_empty() {
             self.requeue(|k, o| o.peer == peer && keys.contains(k), Requeue::Refused).await;
@@ -1608,7 +1609,7 @@ mod tests {
     }
 
     enum Refusal {
-        /// The peer sent `notfound` for the request.
+        /// The peer skipped the request or sent `notfound` for it.
         Refused,
         /// The request expired at the peer after it was already retried once.
         Expired,
