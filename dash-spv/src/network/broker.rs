@@ -272,6 +272,7 @@ impl Broker {
     /// as it sent `notfound` for them or answered a later one first.
     pub(super) async fn refused(&self, peer: PeerId, keys: &[RequestKey]) {
         if !keys.is_empty() {
+            let keys: HashSet<&RequestKey> = keys.iter().collect();
             self.requeue(|k, o| o.peer == peer && keys.contains(k), Requeue::Refused).await;
         }
     }

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,7 +34,7 @@ const RESP_BYTES_BOOTSTRAP: [u64; REPLY_KINDS] = [
     1 << 20,
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Reply {
     Headers,
     Headers2,
@@ -280,6 +281,12 @@ impl Ledger {
             let (skipped, kept): (Vec<Awaited>, Vec<Awaited>) =
                 awaited.drain(..i).partition(|earlier| earlier.reply.in_order());
             awaited.splice(0..0, kept);
+            // Most replies skip nothing, and they need no set of everything still owed.
+            let owed: HashSet<Reply> = if skipped.is_empty() {
+                HashSet::new()
+            } else {
+                awaited.iter().map(|later| later.reply).collect()
+            };
             for earlier in skipped {
                 self.release(earlier.cost);
                 // Only a skipped filter batch holds bytes, those of filters streamed after it.
@@ -287,7 +294,7 @@ impl Ledger {
                 if earlier.reply.kind() == a.reply.kind() {
                     a.bytes += earlier.bytes;
                 }
-                if !awaited.iter().any(|later| later.reply == earlier.reply) {
+                if !owed.contains(&earlier.reply) {
                     keys.extend(earlier.reply.request_key());
                 }
             }
