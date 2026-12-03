@@ -337,12 +337,12 @@ impl ManagedCoreFundsAccount {
         }
 
         credit(&mut output);
-        // Reprocessing (e.g. mempool→block) rebuilds this UTXO from
-        // scratch, so carry forward flags that must not regress. An
-        // InstantSend lock is permanent for a txid (DIP-0010), so it
-        // latches monotonically. A coin lock follows the wallet's lock set, not chain context,
-        // and is kept as-is. `is_confirmed` stays freshly derived so a
-        // reorg can still downgrade it.
+        // Reprocessing (e.g. mempool→block) rebuilds this UTXO from scratch, so carry forward
+        // flags that must not regress. Only a ChainLocked conflicting spend overrides an
+        // InstantSend lock, and it kills the transaction, so a reprocessed transaction keeps its
+        // lock and the flag latches. A coin lock follows the wallet's lock set, not chain
+        // context, and is kept as-is. `is_confirmed` stays freshly derived so a reorg can still
+        // downgrade it.
         copies.extend(self.utxos.get(&outpoint).cloned());
         if !copies.is_empty() {
             output.is_instantlocked |= copies.iter().any(|copy| copy.is_instantlocked);
