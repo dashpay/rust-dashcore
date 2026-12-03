@@ -172,6 +172,31 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     .map(|quorum| (list.known_height, quorum))
             })
     }
+
+    /// Whether the lists can tell a quorum of `llmq_type` active at `height`
+    /// is absent. The nearest lists at or below and at or above `height` must
+    /// be closer than such a quorum's shortest life, or it can be mined and
+    /// retired between them unseen.
+    pub(crate) fn lists_cover_height(&self, llmq_type: LLMQType, height: CoreBlockHeight) -> bool {
+        let (Some((below, _)), Some((above, _))) = (
+            self.masternode_lists.range(..=height).next_back(),
+            self.masternode_lists.range(height..).next(),
+        ) else {
+            return false;
+        };
+        // A rotating quorum is replaced in the next cycle, a non-rotating one
+        // once each active slot has had a new one. Both can be mined late in
+        // their mining window and replaced early in the next.
+        let active_life = if llmq_type.is_rotating_quorum_type() {
+            llmq_type.dkg_interval()
+        } else {
+            llmq_type.active_window()
+        };
+        let mining = llmq_type.dkg_window_at_cycle(0);
+        let shortest_life =
+            active_life.saturating_sub(mining.mining_end.saturating_sub(mining.mining_start));
+        above - below <= shortest_life
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +210,7 @@ mod tests {
     use dashcore::sml::quorum_validation_error::QuorumValidationError;
     use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
     use dashcore::{BlockHash, Network};
+    use test_case::test_case;
 
     pub(super) const PLATFORM_TYPE: LLMQType = LLMQType::LlmqtypeDevnetPlatform;
 
@@ -273,6 +299,29 @@ mod tests {
             .quorum_entry_at_height(PLATFORM_TYPE, QuorumHash::from_byte_array([0xEE; 32]), 208)
             .is_none());
         assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, CoreBlockHeight::MAX).is_none());
+    }
+
+    /// Only heights between two lists closer than a quorum's shortest life
+    /// prove a quorum absent. A `PLATFORM_TYPE` quorum lives at least 88 blocks.
+    #[test_case(&[], 148, false; "no lists")]
+    #[test_case(&[148, 208], 147, false; "below the oldest list")]
+    #[test_case(&[148, 208], 148, true; "at the oldest list")]
+    #[test_case(&[148, 208], 160, true; "between lists")]
+    #[test_case(&[148, 208], 208, true; "at the newest list")]
+    #[test_case(&[148, 208], 209, false; "above the newest list")]
+    #[test_case(&[148, 236], 160, true; "between lists a shortest life apart")]
+    #[test_case(&[148, 237], 160, false; "between lists further apart")]
+    fn an_unknown_quorum_is_proven_absent_only_between_the_lists(
+        heights: &[u32],
+        height: u32,
+        covered: bool,
+    ) {
+        let mut engine = TestEngine::empty(Network::Mainnet);
+        for list_height in heights {
+            engine.masternode_lists.insert(*list_height, list_with_quorums(*list_height, &[]));
+        }
+
+        assert_eq!(engine.lists_cover_height(PLATFORM_TYPE, height), covered);
     }
 
     /// An `Invalid` entry is skipped, even when it is the only list holding the hash.
