@@ -537,6 +537,8 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::checkpoints::CHECKPOINT_HEADERS;
+    use crate::chain::Checkpoint;
     use crate::network::{MessageType, NetworkEvent};
     use crate::storage::{
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentMetadataStorage, StorageManager,
@@ -546,6 +548,7 @@ mod tests {
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
     use dashcore::network::message::NetworkMessage;
+    use std::iter;
     use test_case::test_case;
 
     type TestBlockHeadersManager =
@@ -607,6 +610,63 @@ mod tests {
 
         let above_genesis = checkpoints.checkpoints().filter(|cp| cp.height() > 0).count();
         assert_eq!(manager.pipeline.segment_count(), above_genesis + 1);
+    }
+
+    /// A chain past the last compiled checkpoint syncs to its tip: the open tip segment
+    /// follows the peer above the checkpoints, as on a client older than the chain.
+    #[tokio::test]
+    async fn sync_follows_the_chain_past_the_last_checkpoint() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = HashedBlockHeader::from(&Header::dummy_batch(0..1)[0]);
+        let chain: Vec<_> = iter::once(genesis.clone())
+            .chain(Header::dummy_chain(6_500, *genesis.hash()).iter().map(HashedBlockHeader::from))
+            .collect();
+        storage.store_headers(&chain[..1]).await.unwrap();
+        let checkpoints = (1..=5)
+            .map(|i| {
+                let height = i * 1_000;
+                let first = height as usize + 1 - CHECKPOINT_HEADERS;
+                Checkpoint::new(height, chain[first..=height as usize].to_vec()).unwrap()
+            })
+            .collect();
+        let checkpoints = Box::leak(Box::new(CheckpointManager::new(checkpoints)));
+        let mut manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            storage.metadata(),
+            checkpoints,
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+
+        manager.start_sync(&network).await.unwrap();
+        // Answers each request as a node does: the headers after the locator, up to the stop
+        // hash or 2000 of them.
+        while manager.state() != SyncState::Synced {
+            let sent = mock.sent_messages().await;
+            mock.clear_sent().await;
+            assert!(!sent.is_empty(), "sync stalled at {}", manager.tip().await.unwrap().height());
+            for message in sent {
+                let NetworkMessage::GetHeaders(request) = message else {
+                    continue;
+                };
+                let start = chain.iter().position(|h| *h.hash() == request.locator_hashes[0]);
+                let start = start.unwrap() + 1;
+                let stop = chain
+                    .iter()
+                    .position(|h| *h.hash() == request.stop_hash)
+                    .map_or(chain.len(), |stop| stop + 1)
+                    .min(start + 2_000);
+                manager
+                    .handle_headers_pipeline(test_socket_address(1), &chain[start..stop], &network)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        assert_eq!(manager.tip().await.unwrap().height(), 6_500);
     }
 
     #[test_case(None, 5, Some(5); "no ChainLock")]
