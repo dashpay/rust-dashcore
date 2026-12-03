@@ -2875,6 +2875,7 @@ mod tests {
         let session = net.session.lock().await.clone();
         let (refusing, mut far) =
             ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let handle = refusing.handle();
         let other = ConnectedPeer::for_test(conn(2, 0)).await;
         let other_id = other.id();
         let max_peers = net.state.max_peers;
@@ -2885,8 +2886,9 @@ mod tests {
         for n in [1, 2] {
             net.state.broker.enqueue(n, get_block(Header::dummy(n).block_hash())).await;
         }
-        let on_wire = || net.state.broker.state_of(&key).now_or_never() == Some(Some("on_wire"));
-        yield_until(on_wire).await;
+        // A request is on the wire before its ledger charge, which the skip is proved by.
+        let owed = 2 * net.state.costs.cost(&get_block(Header::dummy(1).block_hash()));
+        yield_until(|| handle.in_flight_bytes() == owed).await;
 
         let frame = serialize(&RawNetworkMessage {
             magic: Network::Regtest.magic(),
