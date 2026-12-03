@@ -402,6 +402,10 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             .unwrap_or_default()
     }
 
+    fn monitored_script_count_for(&self, wallet_id: &WalletId) -> usize {
+        self.wallet_infos.get(wallet_id).map_or(0, |info| info.monitored_script_count())
+    }
+
     fn scan_script_pubkeys_for(&self, wallet_id: &WalletId) -> Vec<ScriptBuf> {
         self.wallet_infos.get(wallet_id).map(|info| info.scan_script_pubkeys()).unwrap_or_default()
     }
@@ -1481,6 +1485,12 @@ mod tests {
             .unwrap();
         let after_wallet = manager.monitor_hash();
         assert_ne!(after_wallet, empty, "after create_wallet_from_mnemonic");
+        let scripts = |manager: &WalletManager<ManagedWalletInfo>| {
+            let count = manager.monitored_script_count_for(&wallet_id);
+            assert_eq!(count, manager.monitored_script_pubkeys_for(&wallet_id).len());
+            count
+        };
+        let created = scripts(&manager);
 
         manager.update_wallet_last_processed_height(&wallet_id, 1000);
         assert_eq!(
@@ -1498,6 +1508,11 @@ mod tests {
         assert!(!generated.is_empty());
         let after_generation = manager.monitor_hash();
         assert_ne!(after_generation, after_wallet, "generating addresses changes the hash");
+        assert_eq!(
+            scripts(&manager),
+            created + generated.len(),
+            "generating addresses adds scripts"
+        );
 
         let addr = manager.monitored_addresses()[0].clone();
         let tx = create_tx_paying_to(&addr, 0xd0);
@@ -1522,5 +1537,6 @@ mod tests {
 
         manager.remove_wallet(&wallet_id).unwrap();
         assert_eq!(manager.monitor_hash(), empty, "after remove_wallet");
+        assert_eq!(manager.monitored_script_count_for(&wallet_id), 0);
     }
 }
