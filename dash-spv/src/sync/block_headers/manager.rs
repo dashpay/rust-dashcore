@@ -28,6 +28,10 @@ use dashcore::pow::DGW_PAST_BLOCKS;
 use dashcore::{BlockHash, Network};
 use tokio::sync::RwLock;
 
+/// The most headers a `headers` reply holds. A `headers2` reply holds up to 8000, so one
+/// this long may cost a request that comes back empty.
+const FULL_HEADERS_BATCH: usize = 2000;
+
 /// Headers manager for downloading and validating block headers.
 ///
 /// This manager handles:
@@ -302,9 +306,12 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         let mut events = Vec::new();
         let ready_batches = self.pipeline.take_ready_to_store();
 
+        // A reply this full can have more headers behind it, even after the sync completed.
+        let full = headers.len() >= FULL_HEADERS_BATCH;
+
         // Draining can expose new segments at the end of the active window, so
         // refill only after next_to_store has advanced. Skip unsolicited headers.
-        if was_syncing || !tip_was_complete {
+        if was_syncing || !tip_was_complete || full {
             let sent = self.pipeline.send_pending(network).await?;
             if sent > 0 {
                 tracing::debug!("Pipeline declared {} new request(s)", sent);
@@ -316,7 +323,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
 
         // After storing unsolicited post-sync headers, mark the tip complete so the next header goes through
         // the clean reset path. Don't mark complete during active catch-up.
-        if !was_syncing && tip_was_complete && !events.is_empty() {
+        if !was_syncing && tip_was_complete && !events.is_empty() && !full {
             self.pipeline.mark_tip_complete();
         }
 
@@ -954,8 +961,15 @@ mod tests {
         assert_eq!(manager.pipeline.segment_count(), 0);
     }
 
+    /// A post-sync batch is stored without a follow-up request, unless it is full: then the
+    /// peer can have more, as a new peer far ahead of a synced client does.
+    #[test_case(2, false; "partial batch")]
+    #[test_case(FULL_HEADERS_BATCH, true; "full batch")]
     #[tokio::test]
-    async fn test_unsolicited_post_sync_header_batch_does_not_trigger_get_headers() {
+    async fn test_unsolicited_post_sync_header_batch_requests_more_only_when_full(
+        count: usize,
+        requests_more: bool,
+    ) {
         let mut manager = create_test_manager().await;
         let tip = manager.tip().await.unwrap();
         let tip_hash = *tip.hash();
@@ -968,7 +982,7 @@ mod tests {
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
 
-        let headers = Header::dummy_chain(2, tip_hash)
+        let headers = Header::dummy_chain(count, tip_hash)
             .into_iter()
             .map(HashedBlockHeader::from)
             .collect::<Vec<_>>();
@@ -978,21 +992,30 @@ mod tests {
             .await
             .unwrap();
 
-        // Header should have been stored
         assert_eq!(events.len(), 1);
         assert!(matches!(
             events[0],
-            SyncEvent::BlockHeadersStored {
-                tip_height: 2
-            }
+            SyncEvent::BlockHeadersStored { tip_height } if tip_height == count as u32
         ));
 
-        // No GetHeaders request should have been sent
-        assert!(mock.sent_messages().await.is_empty());
+        let requested: Vec<_> = mock
+            .sent_messages()
+            .await
+            .into_iter()
+            .filter_map(|message| match message {
+                NetworkMessage::GetHeaders(request) => Some(request.locator_hashes[0]),
+                _ => None,
+            })
+            .collect();
+        let expected = if requests_more {
+            vec![*headers.last().unwrap().hash()]
+        } else {
+            vec![]
+        };
+        assert_eq!(requested, expected);
         assert!(mock.sent_to_messages().await.is_empty());
-
-        // Tip segment marked complete again for the next unsolicited header
-        assert!(manager.pipeline.is_tip_complete());
+        // The tip segment closes for the next unsolicited header only when nothing is pending.
+        assert_eq!(manager.pipeline.is_tip_complete(), !requests_more);
     }
 
     #[tokio::test]
