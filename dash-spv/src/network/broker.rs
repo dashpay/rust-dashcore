@@ -270,7 +270,7 @@ impl Broker {
 
     /// Retries elsewhere the requests among `keys` that `peer` carries and will not answer,
     /// as it sent `notfound` for them or answered a later one first.
-    pub async fn refused(&self, peer: PeerId, keys: &[RequestKey]) {
+    pub(super) async fn refused(&self, peer: PeerId, keys: &[RequestKey]) {
         if !keys.is_empty() {
             self.requeue(|k, o| o.peer == peer && keys.contains(k), Requeue::Refused).await;
         }
