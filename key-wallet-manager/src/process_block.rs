@@ -705,6 +705,22 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
             }
         }
 
+        // A block at or below the checkpoint that changes the wallet voids it, since the
+        // blocks above were matched without it. Lowered before the events, so a host saving
+        // the wallet from them resumes below this block.
+        for wallet_id in wallets {
+            let Some(info) = self.wallet_infos.get_mut(wallet_id) else {
+                continue;
+            };
+            let changed = per_wallet_inserted.get(wallet_id).is_some_and(|r| !r.is_empty())
+                || per_wallet_updated.get(wallet_id).is_some_and(|r| !r.is_empty())
+                || per_wallet_derived.get(wallet_id).is_some_and(|d| !d.is_empty())
+                || per_wallet_locked.get(wallet_id).is_some_and(|l| !l.is_empty());
+            if changed && height <= info.synced_height() {
+                info.rewind_synced_height(height.saturating_sub(1));
+            }
+        }
+
         for wallet_id in wallets {
             let Some(info) = self.wallet_infos.get(wallet_id) else {
                 continue;
@@ -1261,7 +1277,8 @@ mod tests {
     /// The block after `extending`'s spends the held output of `late` and its far one.
     /// After a checkpoint prunes the observed spends and the account is reloaded through
     /// serde, which rebuilds its spent marks from the records finality kept, delivering
-    /// `late`'s block and the spender again must leave both coins spent.
+    /// `late`'s block and the spender again must leave both coins spent. A delivery that
+    /// changes the wallet lowers the checkpoint below its block, without an event.
     #[tokio::test]
     async fn test_rescan_after_an_account_reload_keeps_late_outputs_spent() {
         let (mut manager, wallet_id, _) = setup_manager_with_wallet();
@@ -1292,6 +1309,8 @@ mod tests {
         let config = bincode::config::standard();
         let bytes = bincode::serde::encode_to_vec(&*account, config).expect("encodes");
         *account = bincode::serde::decode_from_slice(&bytes, config).expect("decodes").0;
+        let generation = manager.wallet_account_generation(&wallet_id);
+        let mut rx = manager.subscribe_events();
         manager.process_block_for_wallets(&funding, funding.block_hash(), HEIGHT, &wallets).await;
         // Kept records rebuild the spender's marks on reload, so only pruned
         // ones leave the far coin credited until its spender comes again.
@@ -1301,6 +1320,15 @@ mod tests {
             BTreeSet::from([1])
         };
         assert_eq!(held_vouts(&manager, &wallet_id, &late.txid()), credited);
+        let synced = manager.wallet_synced_height(&wallet_id);
+        assert_eq!(
+            (synced, manager.wallet_account_generation(&wallet_id)),
+            (HEIGHT - 1, generation + 1)
+        );
+        let advanced = drain_events(&mut rx)
+            .into_iter()
+            .any(|event| matches!(event, WalletEvent::SyncHeightAdvanced { .. }));
+        assert!(!advanced);
         manager.process_block_for_wallets(&spends, spends.block_hash(), HEIGHT + 2, &wallets).await;
 
         let late_coins = held_vouts(&manager, &wallet_id, &late.txid());

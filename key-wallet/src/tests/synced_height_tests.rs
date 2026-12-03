@@ -18,6 +18,8 @@ fn update_synced_height_bumps_the_generation_only_when_it_rewinds(height: u32, b
 
     assert_eq!(ctx.managed_wallet.synced_height(), height);
     assert_eq!(ctx.managed_wallet.account_generation(), before + u64::from(bumps));
+    ctx.managed_wallet.rewind_synced_height(height + 1);
+    assert_eq!(ctx.managed_wallet.synced_height(), height, "a rewind never raises the height");
 }
 
 #[test_case(50, 50, true; "below the checkpoint")]
