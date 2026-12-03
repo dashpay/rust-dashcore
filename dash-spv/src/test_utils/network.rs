@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use dashcore::network::message::NetworkMessage;
+use dashcore::network::message_blockdata::Inventory;
+use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
+use dashcore::BlockHash;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, Mutex, RwLock};
 
@@ -17,6 +20,34 @@ use crate::network::{
 pub fn test_socket_address(id: u8) -> SocketAddr {
     use std::net::{IpAddr, Ipv4Addr};
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 40000 + id as u16)
+}
+
+/// Returns a `getcfilters` for the single block at height `start`, `BlockHash::dummy(start)`.
+pub fn get_cfilters(start: u32) -> NetworkMessage {
+    get_cfilter_range(start, start)
+}
+
+/// Returns a `getcfilters` from height `start` up to the block `BlockHash::dummy(stop)`.
+pub fn get_cfilter_range(start: u32, stop: u32) -> NetworkMessage {
+    NetworkMessage::GetCFilters(GetCFilters {
+        filter_type: 0,
+        start_height: start,
+        stop_hash: BlockHash::dummy(stop),
+    })
+}
+
+/// Returns a `getcfheaders` from height 0 up to the block `BlockHash::dummy(stop)`.
+pub fn get_cfheaders(stop: u32) -> NetworkMessage {
+    NetworkMessage::GetCFHeaders(GetCFHeaders {
+        filter_type: 0,
+        start_height: 0,
+        stop_hash: BlockHash::dummy(stop),
+    })
+}
+
+/// Returns a `getdata` for the block `hash`.
+pub fn get_block(hash: BlockHash) -> NetworkMessage {
+    NetworkMessage::GetData(vec![Inventory::Block(hash)])
 }
 
 struct Subscriber {
@@ -198,16 +229,6 @@ impl NetworkManager for MockNetworkManager {
 mod tests {
     use super::*;
     use crate::network::SendRequest;
-    use dashcore::network::message_filter::GetCFilters;
-    use dashcore::BlockHash;
-
-    fn get_cfilters(start: u32) -> NetworkMessage {
-        NetworkMessage::GetCFilters(GetCFilters {
-            filter_type: 0,
-            start_height: start,
-            stop_hash: BlockHash::dummy(start),
-        })
-    }
 
     #[tokio::test]
     async fn a_request_already_in_play_is_dropped() {

@@ -769,9 +769,8 @@ impl MsgQueue {
 mod tests {
     use super::*;
     use crate::network::peer::ConnectedPeer;
-    use crate::test_utils::test_socket_address;
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::network::message_blockdata::GetHeadersMessage;
-    use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
     use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::Txid;
     use futures::FutureExt;
@@ -787,22 +786,6 @@ mod tests {
         ))
     }
 
-    fn get_cfilters(start: u32) -> NetworkMessage {
-        NetworkMessage::GetCFilters(GetCFilters {
-            filter_type: 0,
-            start_height: start,
-            stop_hash: BlockHash::dummy(start),
-        })
-    }
-
-    fn get_cfheaders(stop: u32) -> NetworkMessage {
-        NetworkMessage::GetCFHeaders(GetCFHeaders {
-            filter_type: 0,
-            start_height: 0,
-            stop_hash: BlockHash::dummy(stop),
-        })
-    }
-
     /// Requests the diff from block `base` to block 4.
     fn get_mnlistdiff(base: u32) -> NetworkMessage {
         NetworkMessage::GetMnListD(GetMnListDiff {
@@ -813,10 +796,6 @@ mod tests {
 
     fn block(n: u32) -> Inventory {
         Inventory::Block(BlockHash::dummy(n))
-    }
-
-    fn get_block(n: u32) -> NetworkMessage {
-        NetworkMessage::GetData(vec![block(n)])
     }
 
     async fn hedge_for(
@@ -969,11 +948,11 @@ mod tests {
         };
 
         for n in [11, 12] {
-            broker.enqueue(n, get_block(n)).await;
+            broker.enqueue(n, get_block(BlockHash::dummy(n))).await;
         }
         assert_eq!(broker.route(slow, &costs).await, 2);
         tokio::time::advance(HEDGE_AFTER).await;
-        broker.enqueue(10, get_block(10)).await;
+        broker.enqueue(10, get_block(BlockHash::dummy(10))).await;
         assert_eq!(broker.route(slow, &costs).await, 1);
         assert_eq!(broker.hedge(&peers).await, None, "the lowest block has not waited long enough");
 
@@ -1152,11 +1131,11 @@ mod tests {
     #[test_case(get_cfilters(0), [false; 2], [0, 1], false => true; "a filter batch to a fast peer not measured yet")]
     #[test_case(get_cfilters(0), [true, false], [1, 0], false => false; "a filter batch to a busy measured peer over an idle one not measured yet")]
     #[test_case(get_cfilters(0), [true, false], [1, 0], true => false; "a filter batch to a measured peer at its cap")]
-    #[test_case(get_block(0), [true; 2], [0, 1], false => true; "a block to a fast peer with a short queue")]
-    #[test_case(get_block(0), [true; 2], [0, 20], false => false; "a block to an idle slow peer")]
-    #[test_case(get_block(0), [false; 2], [0, 1], false => true; "a block to a fast peer not measured yet")]
-    #[test_case(get_block(0), [true, false], [1, 0], false => false; "a block to a busy measured peer over an idle one not measured yet")]
-    #[test_case(get_block(0), [true, false], [1, 0], true => true; "a block past a measured peer at its cap")]
+    #[test_case(get_block(BlockHash::dummy(0)), [true; 2], [0, 1], false => true; "a block to a fast peer with a short queue")]
+    #[test_case(get_block(BlockHash::dummy(0)), [true; 2], [0, 20], false => false; "a block to an idle slow peer")]
+    #[test_case(get_block(BlockHash::dummy(0)), [false; 2], [0, 1], false => true; "a block to a fast peer not measured yet")]
+    #[test_case(get_block(BlockHash::dummy(0)), [true, false], [1, 0], false => false; "a block to a busy measured peer over an idle one not measured yet")]
+    #[test_case(get_block(BlockHash::dummy(0)), [true, false], [1, 0], true => true; "a block past a measured peer at its cap")]
     #[tokio::test(start_paused = true)]
     async fn a_hedge_goes_to_the_peer_that_finishes_first(
         request: NetworkMessage,
@@ -1198,7 +1177,7 @@ mod tests {
     /// waits for twice that rather than for `HEDGE_OVERDUE`. A later request and a drop in its
     /// rate change nothing.
     #[test_case(get_cfilters(1000); "a filter batch")]
-    #[test_case(get_block(1); "a block")]
+    #[test_case(get_block(BlockHash::dummy(1)); "a block")]
     #[tokio::test(start_paused = true)]
     async fn a_request_queued_at_a_steady_peer_is_hedged_only_past_twice_its_queue(
         request: NetworkMessage,
@@ -1272,7 +1251,7 @@ mod tests {
 
     /// `frozen` keeps the rate it had, so ranking prefers it to `busy`, which has none yet.
     #[test_case(get_cfilters(0), Some(0); "a filter batch is hedged again")]
-    #[test_case(get_block(0), None; "a block is hedged once")]
+    #[test_case(get_block(BlockHash::dummy(0)), None; "a block is hedged once")]
     #[tokio::test(start_paused = true)]
     async fn a_hedge_asks_no_silent_peer(request: NetworkMessage, again: Option<u32>) {
         let broker = Broker::new();
@@ -1353,9 +1332,9 @@ mod tests {
     #[test_case(get_cfilters(0), false, HEDGE_AFTER => Some(0); "a batch at a silent peer")]
     #[test_case(get_cfilters(0), true, HEDGE_OVERDUE - HEDGE_AFTER => None; "a batch at a peer still delivering, short of the deadline")]
     #[test_case(get_cfilters(0), true, HEDGE_OVERDUE => Some(0); "a batch at a peer still delivering, past the deadline")]
-    #[test_case(get_block(0), false, HEDGE_AFTER => Some(0); "a block at a silent peer")]
-    #[test_case(get_block(0), true, HEDGE_OVERDUE - HEDGE_AFTER => None; "a block at a peer still delivering, short of the deadline")]
-    #[test_case(get_block(0), true, HEDGE_OVERDUE => Some(0); "a block at a peer still delivering, past the deadline")]
+    #[test_case(get_block(BlockHash::dummy(0)), false, HEDGE_AFTER => Some(0); "a block at a silent peer")]
+    #[test_case(get_block(BlockHash::dummy(0)), true, HEDGE_OVERDUE - HEDGE_AFTER => None; "a block at a peer still delivering, short of the deadline")]
+    #[test_case(get_block(BlockHash::dummy(0)), true, HEDGE_OVERDUE => Some(0); "a block at a peer still delivering, past the deadline")]
     #[tokio::test(start_paused = true)]
     async fn hedge_asks_another_peer_only_for_a_request_stuck_at_a_silent_or_slow_one(
         request: NetworkMessage,
@@ -1435,8 +1414,8 @@ mod tests {
     #[test_case(get_headers(1), 100 << 10, 0, 1 << 20 => "fast"; "a peer still being measured is timed by its last two seconds")]
     #[test_case(get_headers(1), 0, 1 << 20, 0 => "fast"; "a busy peer that delivered nothing yet goes last")]
     #[test_case(get_headers(1), 0, 0, 0 => "slow"; "the cap ratio while no peer has a rate")]
-    #[test_case(get_block(1), 100 << 10, 1 << 20, 0 => "fast"; "a block request goes to the shortest queue")]
-    #[test_case(get_block(1), 100 << 10, 0, 1 << 20 => "fast"; "a block request times a peer by its last two seconds")]
+    #[test_case(get_block(BlockHash::dummy(1)), 100 << 10, 1 << 20, 0 => "fast"; "a block request goes to the shortest queue")]
+    #[test_case(get_block(BlockHash::dummy(1)), 100 << 10, 0, 1 << 20 => "fast"; "a block request times a peer by its last two seconds")]
     #[test_case(get_cfilters(0), 100 << 10, 1 << 20, 0 => "slow"; "bulk requests keep the cap ratio")]
     #[tokio::test]
     async fn route_picks_the_peer_by_class(

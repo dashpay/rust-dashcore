@@ -226,11 +226,10 @@ mod tests {
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentBlockStorage, StorageManager,
     };
     use crate::sync::{ManagerIdentifier, SyncEvent, SyncManagerProgress};
-    use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use crate::test_utils::{get_block, test_socket_address, MockNetworkManager};
     use crate::types::HashedBlock;
 
     use dashcore::network::message::NetworkMessage;
-    use dashcore::network::message_blockdata::Inventory;
     use dashcore::{Address, Block, BlockHash, Network};
     use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
     use key_wallet_manager::FilterMatchKey;
@@ -279,10 +278,6 @@ mod tests {
         }
     }
 
-    fn getdata(hash: BlockHash) -> NetworkMessage {
-        NetworkMessage::GetData(vec![Inventory::Block(hash)])
-    }
-
     #[tokio::test]
     async fn test_blocks_manager_handle_blocks_needed_event() {
         let mut manager = create_test_manager().await;
@@ -298,12 +293,12 @@ mod tests {
         // Should queue the block
         assert_eq!(manager.state(), SyncState::Syncing);
         assert!(events.is_empty());
-        assert_eq!(mock.sent_messages().await, vec![getdata(block_hash)]);
+        assert_eq!(mock.sent_messages().await, vec![get_block(block_hash)]);
 
         // The first key is not released yet, as for a block that arrived but is not handled.
         let other_hash = BlockHash::dummy(1);
         manager.handle_sync_event(&blocks_needed(101, other_hash), &network).await.unwrap();
-        assert_eq!(mock.sent_messages().await, vec![getdata(block_hash), getdata(other_hash)]);
+        assert_eq!(mock.sent_messages().await, vec![get_block(block_hash), get_block(other_hash)]);
     }
 
     #[tokio::test]
@@ -315,14 +310,14 @@ mod tests {
         let invalid = Block::dummy(100, vec![]);
         let hash = invalid.block_hash();
         manager.handle_sync_event(&blocks_needed(100, hash), &network).await.unwrap();
-        assert_eq!(mock.sent_messages().await, vec![getdata(hash)]);
+        assert_eq!(mock.sent_messages().await, vec![get_block(hash)]);
 
         let peer = test_socket_address(1);
         let result =
             manager.handle_message(peer, NetworkMessage::Block(invalid).into(), &network).await;
         assert!(result.is_err(), "{result:?}");
         assert_eq!(mock.banned_peers().await, vec![peer]);
-        assert_eq!(mock.sent_messages().await, vec![getdata(hash), getdata(hash)]);
+        assert_eq!(mock.sent_messages().await, vec![get_block(hash), get_block(hash)]);
     }
 
     /// `process_buffered_blocks` must call `process_block_for_wallets` with
