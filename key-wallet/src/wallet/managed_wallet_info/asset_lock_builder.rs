@@ -832,7 +832,7 @@ mod tests {
             .build_asset_lock(
                 &wallet,
                 &[AccountTypePreference::BIP44],
-                0,
+                ChildIndex::ZERO,
                 test_credit_outputs(credits),
                 1000,
                 drain,
