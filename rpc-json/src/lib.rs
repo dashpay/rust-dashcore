@@ -28,7 +28,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 
 use dashcore::address;
-use dashcore::address::NetworkUnchecked;
+use dashcore::address::{NetworkUnchecked, Payload};
 use dashcore::block::Version;
 use dashcore::consensus::encode;
 use dashcore::hashes::{hash_newtype, sha256, sha256d};
@@ -2288,7 +2288,7 @@ struct DMNStateIntermediate {
 impl TryFrom<DMNStateIntermediate> for DMNState {
     type Error = encode::Error;
 
-    #[allow(deprecated)]
+    #[expect(deprecated, reason = "fills the deprecated legacy platform port fields")]
     fn try_from(state: DMNStateIntermediate) -> Result<Self, Self::Error> {
         let (payout_address, decoded_script) = match state.payout_address {
             Some(HashOrString::String(address)) => {
@@ -2436,24 +2436,8 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
             addresses,
         } = value;
 
-        let owner_address = owner_address
-            .map(|address| {
-                let address = Address::from_str(address.as_str())?;
-                address.payload_to_vec().try_into().map_err(|_| encode::Error::InvalidVectorSize {
-                    expected: 20,
-                    actual: address.payload_to_vec().len(),
-                })
-            })
-            .transpose()?;
-        let voting_address = voting_address
-            .map(|address| {
-                let address = Address::from_str(address.as_str())?;
-                address.payload_to_vec().try_into().map_err(|_| encode::Error::InvalidVectorSize {
-                    expected: 20,
-                    actual: address.payload_to_vec().len(),
-                })
-            })
-            .transpose()?;
+        let owner_address = owner_address.as_deref().map(decode_address_hash).transpose()?;
+        let voting_address = voting_address.as_deref().map(decode_address_hash).transpose()?;
         let (payout_address, payout_script) =
             payout_address.as_deref().map(decode_legacy_payout).transpose()?.unzip();
         // Core prints no field when it empties the operator payout. An empty string reads as
@@ -2473,17 +2457,8 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
             })
             .transpose()?;
 
-        let platform_node_id = platform_node_id
-            .map(|address| {
-                let address = hex_conservative::decode_to_vec(&address)
-                    .map_err(|_| encode::Error::ParseFailed("invalid hex in platform node id"))?;
-                let len = address.len();
-                address.try_into().map_err(|_| encode::Error::InvalidVectorSize {
-                    expected: 20,
-                    actual: len,
-                })
-            })
-            .transpose()?;
+        let platform_node_id =
+            platform_node_id.as_deref().map(decode_platform_node_id).transpose()?;
 
         Ok(DMNStateDiff {
             service,
@@ -3579,25 +3554,35 @@ impl HashOrString {
     fn into_address_hash(self) -> Result<[u8; 20], encode::Error> {
         match self {
             Self::Hash(hash) => Ok(hash),
-            Self::String(address) => address_payload_hash(Address::from_str(&address)?.payload())
-                .ok_or(encode::Error::ParseFailed("unsupported address type")),
+            Self::String(address) => decode_address_hash(&address),
         }
     }
 
     fn into_hex_hash(self) -> Result<[u8; 20], encode::Error> {
         match self {
             Self::Hash(hash) => Ok(hash),
-            Self::String(hex) => {
-                let bytes = hex_conservative::decode_to_vec(&hex)
-                    .map_err(|_| encode::Error::ParseFailed("invalid hex in platform node id"))?;
-                let actual = bytes.len();
-                bytes.try_into().map_err(|_| encode::Error::InvalidVectorSize {
-                    expected: 20,
-                    actual,
-                })
-            }
+            Self::String(hex) => decode_platform_node_id(&hex),
         }
     }
+}
+
+fn decode_address_hash(address: &str) -> Result<[u8; 20], encode::Error> {
+    let bytes = Address::from_str(address)?.payload_to_vec();
+    let actual = bytes.len();
+    bytes.try_into().map_err(|_| encode::Error::InvalidVectorSize {
+        expected: 20,
+        actual,
+    })
+}
+
+fn decode_platform_node_id(hex: &str) -> Result<[u8; 20], encode::Error> {
+    let bytes = hex_conservative::decode_to_vec(hex)
+        .map_err(|_| encode::Error::ParseFailed("invalid hex in platform node id"))?;
+    let actual = bytes.len();
+    bytes.try_into().map_err(|_| encode::Error::InvalidVectorSize {
+        expected: 20,
+        actual,
+    })
 }
 
 fn deserialize_address_or_hash<'de, D>(deserializer: D) -> Result<[u8; 20], D::Error>
@@ -3607,10 +3592,10 @@ where
     HashOrString::deserialize(deserializer)?.into_address_hash().map_err(D::Error::custom)
 }
 
-fn address_payload_hash(payload: &address::Payload) -> Option<[u8; 20]> {
+fn address_payload_hash(payload: &Payload) -> Option<[u8; 20]> {
     match payload {
-        address::Payload::PubkeyHash(hash) => Some(*hash.as_ref()),
-        address::Payload::ScriptHash(hash) => Some(*hash.as_ref()),
+        Payload::PubkeyHash(hash) => Some(*hash.as_ref()),
+        Payload::ScriptHash(hash) => Some(*hash.as_ref()),
         _ => None,
     }
 }
@@ -3624,7 +3609,7 @@ fn decode_legacy_payout(address: &str) -> Result<([u8; 20], ScriptBuf), encode::
 }
 
 fn legacy_payout_hash(script: &Script) -> Option<[u8; 20]> {
-    address_payload_hash(&address::Payload::from_script(script).ok()?)
+    address_payload_hash(&Payload::from_script(script).ok()?)
 }
 
 fn deserialize_address_optional<'de, D>(deserializer: D) -> Result<Option<[u8; 20]>, D::Error>
