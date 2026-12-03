@@ -104,6 +104,10 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     /// Get cached scriptPubKeys for every monitored address.
     fn monitored_script_pubkeys(&self) -> Vec<ScriptBuf>;
 
+    /// Returns how many scripts [`Self::monitored_script_pubkeys`] returns. It grows
+    /// whenever the wallet starts watching an address. Polled often, so it must build no script.
+    fn monitored_script_count(&self) -> usize;
+
     /// Get the scriptPubKeys worth matching in a forward compact-filter scan.
     ///
     /// Returns the full monitored set, CoinJoin addresses included, however
@@ -435,6 +439,15 @@ impl WalletInfoInterface for ManagedWalletInfo {
             scripts.extend(account.all_script_pubkeys());
         }
         scripts
+    }
+
+    fn monitored_script_count(&self) -> usize {
+        self.accounts
+            .all_accounts()
+            .into_iter()
+            .flat_map(|account| account.managed_account_type().address_pools())
+            .map(|pool| pool.addresses().len())
+            .sum()
     }
 
     fn monitored_filter_elements(&self) -> Vec<Vec<u8>> {
