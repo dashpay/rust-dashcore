@@ -38,7 +38,7 @@ async fn test_sync_follows_reorg() {
     let miner_address = node.get_new_address();
     let funding_amount = 500_000_000;
     let address = next_unused_receive_address(&wallet, &wallet_id).await;
-    node.send_to_address(&address, Amount::from_sat(funding_amount));
+    let funding_txid = node.send_to_address(&address, Amount::from_sat(funding_amount));
     node.generate_blocks(1, &miner_address);
     let fork_height = ctx.dashd.initial_height + 1;
     wait_for_sync(&mut client_handle.progress_receiver, fork_height).await;
@@ -112,6 +112,12 @@ async fn test_sync_follows_reorg() {
     assert_eq!(balance.confirmed(), funding_amount);
     assert_eq!(count_wallet_transactions(&wallet, &wallet_id).await, 1);
 
+    let funding_outpoint = spend
+        .input
+        .iter()
+        .map(|input| input.previous_output)
+        .find(|outpoint| outpoint.txid == funding_txid)
+        .expect("the spend takes the funding output");
     let mut truncations = Vec::new();
     while let Ok(event) = events.try_recv() {
         if let WalletEvent::ChainTruncated {
@@ -129,10 +135,9 @@ async fn test_sync_follows_reorg() {
             ));
         }
     }
-    // Without a ChainLock the fork drops the chain down to genesis, funding included.
     assert_eq!(
         truncations,
-        vec![(0, 3, true, vec![])],
+        vec![(fork_height, 2, true, vec![funding_outpoint])],
         "the persister is told what to drop and what to restore"
     );
 

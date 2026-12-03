@@ -360,9 +360,9 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         Ok(events)
     }
 
-    /// Height to drop the stored chain to when `headers` do not extend its tip: the
-    /// best ChainLock, or the newest checkpoint the tip reaches without one. Those blocks
-    /// are final, so a branch off below them is not followed.
+    /// Height where `headers` branch off the stored chain below its tip, if they
+    /// do. A branch off below the best ChainLock, or below the newest checkpoint
+    /// the stored chain reaches, is not followed: the blocks they fix are final.
     async fn fork_height(&self, headers: &[HashedBlockHeader]) -> SyncResult<Option<u32>> {
         let storage = self.header_storage.read().await;
         let Some(tip) = storage.get_tip_height().await.filter(|&tip| tip > 0) else {
@@ -397,7 +397,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
                 );
                 return Ok(None);
             }
-            return Ok(Some(final_height));
+            return Ok(Some(parent));
         }
 
         Ok(None)
@@ -598,10 +598,10 @@ mod tests {
         .expect("Failed to create BlockHeadersManager")
     }
 
-    #[test_case(None, 5, Some(0); "no ChainLock")]
+    #[test_case(None, 5, Some(5); "no ChainLock")]
     #[test_case(Some(6), 5, None; "below the ChainLock")]
     #[test_case(Some(5), 5, Some(5); "at the ChainLock")]
-    #[test_case(Some(3), 5, Some(3); "above the ChainLock")]
+    #[test_case(Some(3), 5, Some(5); "above the ChainLock")]
     #[tokio::test]
     async fn a_branch_off_below_the_best_chain_lock_is_no_fork(
         chain_locked: Option<u32>,
@@ -643,7 +643,7 @@ mod tests {
     /// or no fork could ever be followed before the chain reached it.
     #[test_case(49_999, None; "below the checkpoint")]
     #[test_case(50_000, Some(50_000); "at the checkpoint")]
-    #[test_case(50_001, Some(50_000); "above the checkpoint")]
+    #[test_case(50_001, Some(50_001); "above the checkpoint")]
     #[tokio::test]
     async fn a_branch_off_below_the_newest_reached_checkpoint_is_no_fork(
         branch_off: u32,
