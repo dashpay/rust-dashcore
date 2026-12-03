@@ -410,7 +410,7 @@ impl Broker {
         // Popped but unsent goes back: its key is registered, so a dropped message
         // would stall its pipeline.
         let mut unsent: Vec<(u32, NetworkMessage)> = Vec::new();
-        let mut on_wire: Vec<(u32, NetworkMessage, PeerHandle, Instant, Duration)> = Vec::new();
+        let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Duration)> = Vec::new();
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
             // `peers` can be a snapshot taken before the timeout monitor closed one of them.
@@ -424,42 +424,38 @@ impl Broker {
                 }
                 break;
             };
+            // Recorded before the write, so a reply that proves it skipped finds it on the wire.
+            let tracked = self.put_on_wire(&msg, height, peer.id()).await;
             if peer.send(&msg).await.is_ok() {
                 sent += 1;
                 // Before the next send, which queues behind this request.
                 let overdue_after = overdue_after(peer);
-                on_wire.push((height, msg, peer.clone(), Instant::now(), overdue_after));
+                on_wire.push((msg, peer.id(), Instant::now(), overdue_after));
             } else {
                 tracing::warn!(target: "dash_spv::network", "router: send to {} failed", peer.addr());
-                unsent.push((height, msg));
+                // The failed write closed the connection, whose loss requeues what it carried.
+                if !tracked {
+                    unsent.push((height, msg));
+                }
             }
         }
         unsent.extend(msgs);
         self.queue.push_front_all(unsent).await;
 
+        // Timed from the end of its write and silent from the end of the pass, not from
+        // a later write held up behind it.
         if !on_wire.is_empty() {
+            let now = Instant::now();
             let mut reqs = self.requests.lock().await;
-            for (height, msg, peer, sent_at, overdue_after) in on_wire {
+            for (msg, peer, sent_at, overdue_after) in on_wire {
                 for key in request_keys(&msg) {
-                    if let Some(slot) = reqs.get_mut(&key) {
-                        let mut retry = match slot {
-                            ReqState::Queued(retry) => mem::take(retry),
-                            ReqState::OnWire(o) => mem::take(&mut o.retry),
-                            // The reply to a requeued request can arrive while it is resent.
-                            ReqState::Arrived => continue,
-                        };
-                        retry.attempts += 1;
-                        *slot = ReqState::OnWire(Box::new(OnWire {
-                            peer: peer.id(),
-                            msg: msg.clone(),
-                            height,
-                            last_progress: Instant::now(),
-                            last_answer: Instant::now(),
-                            sent: sent_at,
-                            overdue_after,
-                            hedges: Vec::new(),
-                            retry,
-                        }));
+                    if let Some(ReqState::OnWire(o)) = reqs.get_mut(&key) {
+                        if o.peer == peer {
+                            o.sent = sent_at;
+                            o.overdue_after = overdue_after;
+                            o.last_progress = now;
+                            o.last_answer = now;
+                        }
                     }
                 }
             }
@@ -475,6 +471,36 @@ impl Broker {
             );
         }
         sent
+    }
+
+    /// Puts the registered requests of `msg` on the wire at `peer`. Returns whether it had any.
+    async fn put_on_wire(&self, msg: &NetworkMessage, height: u32, peer: PeerId) -> bool {
+        let mut tracked = false;
+        let mut reqs = self.requests.lock().await;
+        for key in request_keys(msg) {
+            if let Some(slot) = reqs.get_mut(&key) {
+                let mut retry = match slot {
+                    ReqState::Queued(retry) => mem::take(retry),
+                    ReqState::OnWire(o) => mem::take(&mut o.retry),
+                    // The reply to a requeued request can arrive before it is resent.
+                    ReqState::Arrived => continue,
+                };
+                retry.attempts += 1;
+                *slot = ReqState::OnWire(Box::new(OnWire {
+                    peer,
+                    msg: msg.clone(),
+                    height,
+                    last_progress: Instant::now(),
+                    last_answer: Instant::now(),
+                    sent: Instant::now(),
+                    overdue_after: HEDGE_OVERDUE,
+                    hedges: Vec::new(),
+                    retry,
+                }));
+                tracked = true;
+            }
+        }
+        tracked
     }
 
     /// Whether a queued message would go out now: a peer with room does not refuse it.
@@ -1694,6 +1720,40 @@ mod tests {
         time::advance(REFUSAL_HELD).await;
         assert_eq!(broker.route(&both[..1], &costs).await, 1, "a lone peer is asked again");
         assert_eq!(broker.carrier_of(&key).await, Some(first.id()));
+    }
+
+    /// The carrier answers a later block while the router still writes to the other peer, which
+    /// proves it skipped the first block before the routing pass ends. The first block is
+    /// retried, not left on the wire at the carrier.
+    #[tokio::test(start_paused = true)]
+    async fn a_skip_proved_during_the_routing_pass_is_retried() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let carrier = ConnectedPeer::for_test(conn(1, 0)).await;
+        let held = ConnectedPeer::for_test(conn(2, 0)).await;
+        let peers = [carrier.handle(), held.handle()];
+        let cost = costs.cost(&get_block(BlockHash::dummy(0)));
+        broker.enqueue(0, get_block(BlockHash::dummy(0))).await;
+        assert_eq!(broker.route(&peers[1..], &costs).await, 1);
+        // The carrier fills up with the first two blocks, the third goes to the other peer.
+        carrier.set_cap(2 * cost);
+        held.set_cap(cost * 3 / 2);
+        for n in 1..=3 {
+            broker.enqueue(n, get_block(BlockHash::dummy(n))).await;
+        }
+
+        let writes = peers[1].hold_writes().await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the write to the other peer is held");
+        let skipped = RequestKey::Block(BlockHash::dummy(1));
+        broker.refused(carrier.id(), slice::from_ref(&skipped)).await;
+        drop(writes);
+        assert_eq!(route.await, 3);
+        assert_eq!(broker.state_of(&skipped).await, Some("queued"));
+        assert_eq!(
+            broker.carrier_of(&RequestKey::Block(BlockHash::dummy(2))).await,
+            Some(carrier.id())
+        );
     }
 
     /// The refused batch costs more than the room the peer has left, so it must not use up the
