@@ -739,7 +739,7 @@ impl<I: Persistable> Segment<I> {
 impl<I: Persistable> SegmentCache<I> {
     /// Stores `items` in `dir` and puts back the first segment as it was after the first 100,
     /// as a kill after segment 1 reached disk but before segment 0 was rewritten leaves it.
-    pub async fn store_with_stale_first_segment(dir: &Path, items: &[I]) {
+    pub(super) async fn store_with_stale_first_segment(dir: &Path, items: &[I]) {
         let first_segment = dir.join(I::segment_file_name(0));
         let mut cache = Self::load_or_new(dir).await.unwrap();
         cache.store_items_at_height(&items[..100], 0).await.unwrap();
