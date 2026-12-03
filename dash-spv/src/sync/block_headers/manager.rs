@@ -552,7 +552,7 @@ mod tests {
         BlockHeadersManager<PersistentBlockHeaderStorage, PersistentMetadataStorage>;
 
     fn create_test_checkpoint_manager() -> &'static CheckpointManager {
-        CheckpointManager::for_network(dashcore::Network::Testnet)
+        CheckpointManager::for_network(Network::Regtest)
     }
 
     async fn create_test_manager() -> TestBlockHeadersManager {
@@ -580,6 +580,33 @@ mod tests {
         )
         .await
         .expect("Failed to create BlockHeadersManager")
+    }
+
+    /// No peer height limits the checkpoints a sync checks: with no peer reported, every
+    /// checkpoint above the tip still ends a segment.
+    #[tokio::test]
+    async fn sync_checks_every_checkpoint_whatever_the_peers_report() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = Header::dummy_batch(0..1);
+        storage
+            .store_headers(&genesis.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
+            .await
+            .unwrap();
+        let checkpoints = CheckpointManager::for_network(Network::Testnet);
+        let mut manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            storage.metadata(),
+            checkpoints,
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        manager.start_sync(&network).await.unwrap();
+
+        let above_genesis = checkpoints.checkpoints().filter(|cp| cp.height() > 0).count();
+        assert_eq!(manager.pipeline.segment_count(), above_genesis + 1);
     }
 
     #[test_case(None, 5, Some(5); "no ChainLock")]
@@ -641,7 +668,7 @@ mod tests {
         let manager = BlockHeadersManager::new(
             storage.block_headers(),
             storage.metadata(),
-            create_test_checkpoint_manager(),
+            CheckpointManager::for_network(Network::Testnet),
             Network::Regtest,
         )
         .await
@@ -680,7 +707,7 @@ mod tests {
         )
         .await
         .unwrap();
-        manager.pipeline.init(4, *chain[4].hash(), 4);
+        manager.pipeline.init(4, *chain[4].hash());
         manager.progress.set_state(SyncState::Synced);
 
         let parent_hash = *chain[parent].hash();
@@ -723,7 +750,7 @@ mod tests {
     async fn create_synced_manager() -> TestBlockHeadersManager {
         let mut manager = create_test_manager().await;
         let tip = manager.tip().await.unwrap();
-        manager.pipeline.init(tip.height(), *tip.hash(), tip.height());
+        manager.pipeline.init(tip.height(), *tip.hash());
         manager.progress.set_state(SyncState::Synced);
         manager
     }
@@ -746,7 +773,7 @@ mod tests {
         let tip = manager.tip().await.unwrap();
         let start_height = tip.height();
 
-        manager.pipeline.init(start_height, *tip.hash(), start_height + 2);
+        manager.pipeline.init(start_height, *tip.hash());
         manager.progress.set_state(SyncState::Syncing);
 
         let mock = Arc::new(MockNetworkManager::new());
@@ -824,7 +851,7 @@ mod tests {
         .await
         .unwrap();
         let tip = manager.tip().await.unwrap();
-        manager.pipeline.init(tip.height(), *tip.hash(), tip.height() + 2);
+        manager.pipeline.init(tip.height(), *tip.hash());
 
         // Headers below that join neither the anchor nor the stored ones.
         let below: Vec<HashedBlockHeader> = Header::dummy_chain(1, BlockHash::dummy(2))
@@ -872,7 +899,7 @@ mod tests {
         )
         .await
         .unwrap();
-        manager.pipeline.init(129, *chain[129].hash(), 129);
+        manager.pipeline.init(129, *chain[129].hash());
         manager.floor = Some(30);
 
         manager.extend_down().await.unwrap();
@@ -985,7 +1012,7 @@ mod tests {
         let tip_hash = *tip.hash();
 
         // Simulate completed sync: pipeline initialized with tip segment marked complete
-        manager.pipeline.init(0, tip_hash, 0);
+        manager.pipeline.init(0, tip_hash);
         manager.pipeline.mark_tip_complete();
         manager.progress.set_state(SyncState::Synced);
 
