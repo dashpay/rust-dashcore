@@ -8,6 +8,7 @@ use dashcore::prelude::CoreBlockHeight;
 use dashcore::{Address, Block, OutPoint, ScriptBuf, Transaction, Txid};
 use key_wallet::transaction_checking::TransactionContext;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
 
@@ -45,6 +46,8 @@ pub struct MockWallet {
     reapply_heights: BTreeMap<u32, BTreeSet<u32>>,
     /// Addresses the wallet derives the first time it processes each height.
     derived_addresses: BTreeMap<u32, Vec<Address>>,
+    /// How often `monitored_script_pubkeys_for` built the script list.
+    script_listings: AtomicUsize,
 }
 
 impl Default for MockWallet {
@@ -73,7 +76,13 @@ impl MockWallet {
             processed_instant_locks: Arc::new(Mutex::new(Vec::new())),
             reapply_heights: BTreeMap::new(),
             derived_addresses: BTreeMap::new(),
+            script_listings: AtomicUsize::new(0),
         }
+    }
+
+    /// Returns how often the wallet built the list of scripts it monitors.
+    pub fn script_listings(&self) -> usize {
+        self.script_listings.load(Ordering::Relaxed)
     }
 
     pub fn set_reapply_heights(&mut self, height: u32, heights: BTreeSet<u32>) {
@@ -212,10 +221,19 @@ impl WalletInterface for MockWallet {
     }
 
     fn monitored_script_pubkeys_for(&self, wallet_id: &WalletId) -> Vec<ScriptBuf> {
+        self.script_listings.fetch_add(1, Ordering::Relaxed);
         if wallet_id == &self.wallet_id {
             self.addresses.iter().map(|a| a.script_pubkey()).collect()
         } else {
             Vec::new()
+        }
+    }
+
+    fn monitored_script_count_for(&self, wallet_id: &WalletId) -> usize {
+        if wallet_id == &self.wallet_id {
+            self.addresses.len()
+        } else {
+            0
         }
     }
 
