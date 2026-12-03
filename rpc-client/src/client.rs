@@ -1442,7 +1442,7 @@ pub trait RpcApi: Sized {
         protx_hash: &ProTxHash,
         block_hash: Option<&BlockHash>,
     ) -> Result<json::ProTxInfo> {
-        let mut args = ["info".into(), into_json(protx_hash.to_hex())?, opt_into_json(block_hash)?];
+        let mut args = ["info".into(), into_json(protx_hash)?, opt_into_json(block_hash)?];
 
         self.call::<json::ProTxInfo>("protx", handle_defaults(&mut args, &[null()]))
     }
@@ -1659,6 +1659,11 @@ pub trait RpcApi: Sized {
     /// Returns masternode sync status
     fn mnsync_status(&self) -> Result<json::MnSyncStatus> {
         self.call::<json::MnSyncStatus>("mnsync", &["status".into()])
+    }
+
+    /// Switches masternode sync to its next asset and returns dashd's status message.
+    fn mnsync_next(&self) -> Result<String> {
+        self.call::<String>("mnsync", &["next".into()])
     }
 }
 

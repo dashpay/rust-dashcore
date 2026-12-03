@@ -32,9 +32,16 @@ doc:
     cargo doc --workspace --all-features --no-deps
 
 # `rust-toolchain.toml` overrides rustup's default, so name the toolchain
-# Check that the workspace compiles on the MSRV
-msrv:
+[private]
+msrv-toolchain:
     rustup toolchain install {{ rust_version }} --profile minimal
+
+# Resolve `Cargo.lock` on the MSRV, as a clean checkout there would
+msrv-lock: msrv-toolchain
+    cargo +{{ rust_version }} generate-lockfile
+
+# Check that the workspace compiles on the MSRV
+msrv: msrv-toolchain
     cargo +{{ rust_version }} check --workspace --all-features
 
 # Audit dependencies with cargo-deny

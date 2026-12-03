@@ -30,12 +30,12 @@ use super::fs_helpers::{copy_dir, copy_to_retain_dir};
 const PORT_RANGE_BASE: u16 = 20000;
 /// Ports handed out per test process before wrapping into a neighbour's lane.
 ///
-/// Sized for the heaviest target: `dashd_masternode` runs 3 controller-only
-/// tests (2 ports each) plus 7 full-network ones (controller + 4 masternodes at
-/// 2 ports apiece), so ~76 ports in one process.
-const PORT_LANE_WIDTH: u16 = 100;
+/// `dashd_sync` and `dashd_masternode` each hand out about 120 ports per run. Parallel runs
+/// start with neighbouring PIDs, so a process that outgrows its lane takes ports its
+/// neighbour is about to bind.
+const PORT_LANE_WIDTH: u16 = 200;
 /// Number of lanes carved out of the range
-const PORT_LANE_COUNT: u16 = 120;
+const PORT_LANE_COUNT: u16 = 63;
 
 const _: () = assert!(
     PORT_RANGE_BASE as u32 + PORT_LANE_WIDTH as u32 * PORT_LANE_COUNT as u32 <= 32768,

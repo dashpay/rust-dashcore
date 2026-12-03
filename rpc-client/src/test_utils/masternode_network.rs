@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::RpcApi;
+use crate::json::MasternodeState;
 use dashcore::BlockHash;
 use dashcore::sml::llmq_type::LLMQType;
 use serde::Deserialize;
@@ -267,6 +268,7 @@ impl MasternodeTestContext {
         };
         ctx.wait_for_sync();
         ctx.wait_for_masternodes_ready().await;
+        ctx.force_finish_mnsync();
 
         info!("Network ready: controller at height {}, mocktime={}", expected_height, mocktime);
 
@@ -327,8 +329,8 @@ impl MasternodeTestContext {
         for (mn, mn_info) in self.masternodes.iter().zip(&self.metadata.masternodes) {
             let client = mn.rpc_client_for_wallet("");
             loop {
-                let status: Result<Value, _> = client.call("masternode", &["status".into()]);
-                if status.as_ref().is_ok_and(|s| s["state"] == "READY") {
+                let status = client.get_masternode_status();
+                if status.as_ref().is_ok_and(|s| s.state == MasternodeState::MasternodeReady) {
                     break;
                 }
                 assert!(
@@ -340,6 +342,39 @@ impl MasternodeTestContext {
                 );
                 time::sleep(Duration::from_millis(100)).await;
             }
+        }
+    }
+
+    /// Switches every node's masternode sync to finished, as Dash Core's functional tests do.
+    ///
+    /// Masternodes sign ChainLocks only after the blockchain sync step. dashd ends that step
+    /// only after a quiet period without new blocks, and the tests mine too often for one.
+    fn force_finish_mnsync(&self) {
+        // `BLOCKCHAIN` and `GOVERNANCE` are the only steps before `FINISHED`.
+        const MAX_SWITCHES: usize = 2;
+        for node in iter::once(&self.controller).chain(&self.masternodes) {
+            let client = node.rpc_client_for_wallet("");
+            let read_status = || {
+                client.mnsync_status().unwrap_or_else(|e| {
+                    panic!("mnsync status failed on {}: {}", node.datadir().display(), e)
+                })
+            };
+            let mut status = read_status();
+            for _ in 0..MAX_SWITCHES {
+                if status.is_synced {
+                    break;
+                }
+                if let Err(e) = client.mnsync_next() {
+                    panic!("mnsync next failed on {}: {}", node.datadir().display(), e);
+                }
+                status = read_status();
+            }
+            assert!(
+                status.is_synced,
+                "{} masternode sync not finished, last status: {:?}",
+                node.datadir().display(),
+                status
+            );
         }
     }
 
@@ -1076,6 +1111,8 @@ impl MasternodeTestContext {
                     .expect("getblock height");
                 info!("ChainLock found at height {}", height);
                 last_chainlocked_height = Some(height);
+            } else {
+                warn!("ChainLock for {} not received within {}s", block_hash, timeout_secs);
             }
         }
 

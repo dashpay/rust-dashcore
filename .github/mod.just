@@ -23,6 +23,11 @@ verify:
 verify-groups:
     {{ python }} .github/scripts/ci_config.py verify-groups
 
-# Test the release script
-test-release:
+# The test groups build their crates together, which can hide a missing feature
+# Check that each tested crate compiles on its own
+check-crates:
+    {{ python }} .github/scripts/ci_config.py check-crates
+
+# Test the workflow scripts
+test-scripts:
     {{ python }} -m unittest discover -s .github/scripts -p 'test_*.py'

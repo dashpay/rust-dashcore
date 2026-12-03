@@ -281,7 +281,7 @@ pub struct PeerHandle {
     /// Response bytes this peer can have in flight, sized by the controller from the rate
     /// it serves at.
     cap: Arc<AtomicU64>,
-    /// Bytes/s this peer serves while bandwidth bound, 0 until measured.
+    /// Bytes/s this peer serves while serving all it can, 0 until measured.
     serving_rate: Arc<AtomicU64>,
     /// Bytes/s this peer served over its last two seconds of serving all it could, 0 before.
     /// A rough stand-in for `serving_rate` while that is still being measured.
@@ -310,6 +310,10 @@ impl PeerHandle {
 
     pub fn in_flight_bytes(&self) -> u64 {
         self.ledger.in_flight_bytes()
+    }
+
+    pub(super) fn expected_cost(&self, msg: &NetworkMessage) -> u64 {
+        self.ledger.expected_cost(msg)
     }
 
     pub(super) async fn silent_for(&self) -> Duration {
