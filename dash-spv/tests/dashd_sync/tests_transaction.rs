@@ -8,7 +8,8 @@ use tokio::sync::RwLock;
 
 use super::helpers::{
     assert_synced_only_at, build_and_sign, count_wallet_transactions, get_spendable_balance,
-    wait_for_mempool_tx, wait_for_sync, wait_for_wallet_synced, EMPTY_MNEMONIC, SECONDARY_MNEMONIC,
+    wait_for_mempool_tx, wait_for_sync, wait_for_wallet_event, wait_for_wallet_synced,
+    EMPTY_MNEMONIC, SECONDARY_MNEMONIC,
 };
 use super::setup::{create_and_start_client, ClientHandle, TestContext};
 use dash_spv::test_utils::{create_test_wallet, default_test_account_options, TestChain};
@@ -25,8 +26,9 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::ManagedAccountType;
-use key_wallet_manager::WalletManager;
+use key_wallet_manager::{WalletEvent, WalletManager};
 use std::collections::BTreeSet;
+use test_case::test_case;
 
 /// Verify incremental sync works by generating blocks after initial sync.
 ///
@@ -331,8 +333,10 @@ async fn test_burst_payment_beyond_gap_window_synced_from_scratch() {
 /// A payment to a script watched only after its filter was committed is found, and the client
 /// reports synced only once the rescan from its block is done. The block pays index 1 and
 /// `2 * gap`, which the wallet watches only after a mempool payment to index `gap`.
+#[test_case(false ; "running")]
+#[test_case(true ; "restarted from the rewound height")]
 #[tokio::test]
-async fn test_payment_below_committed_filters() {
+async fn test_payment_below_committed_filters(restart: bool) {
     let Some(ctx) = mining_context().await else {
         return;
     };
@@ -357,6 +361,20 @@ async fn test_payment_below_committed_filters() {
     while client_handle.sync_event_receiver.try_recv().is_ok() {}
 
     node.send_to_address(&addresses[gap], per_output);
+    if restart {
+        // The host saved the wallet when the rewind was reported, at the rewound height.
+        wait_for_wallet_event(&mut client_handle.wallet_event_receiver, |event| {
+            matches!(event, WalletEvent::SyncHeightRewound { height, .. } if *height == tip - 1)
+        })
+        .await;
+        let mut saved =
+            wallet.read().await.get_wallet_info(&wallet_id).expect("wallet info").clone();
+        saved.rewind_synced_height(tip - 1);
+        client_handle.stop().await;
+        drop(client_handle);
+        *wallet.write().await.get_wallet_info_mut(&wallet_id).expect("wallet info") = saved;
+        client_handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
+    }
     let found = (tip, 3 * per_output.to_sat());
     assert_synced_only_at(&mut client_handle, &wallet, &wallet_id, found).await;
     client_handle.stop().await;

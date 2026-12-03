@@ -440,8 +440,13 @@ async fn test_block_confirming_known_mempool_tx_emits_updated_record() {
     assert_eq!(manager.wallet_synced_height(&wallet_id), 199);
 
     let events = drain_events(&mut rx);
-    assert_eq!(events.len(), 1, "one BlockProcessed expected, got {:?}", events);
-    match &events[0] {
+    assert_eq!(events.len(), 2, "the rewind, then BlockProcessed, got {:?}", events);
+    let rewound = matches!(
+        events[0],
+        WalletEvent::SyncHeightRewound { wallet_id: id, height: 199 } if id == wallet_id
+    );
+    assert!(rewound, "the rewind comes first, got {:?}", events[0]);
+    match &events[1] {
         WalletEvent::BlockProcessed {
             wallet_id: wid,
             height,
@@ -1231,6 +1236,8 @@ async fn test_block_processed_carries_matured_coinbase_record() {
         .await;
 
     let events = drain_events(&mut rx);
+    let rewound = events.iter().any(|e| matches!(e, WalletEvent::SyncHeightRewound { .. }));
+    assert!(!rewound, "a maturing coin alone reports no rewind");
     let block_event = events
         .iter()
         .find(|e| matches!(e, WalletEvent::BlockProcessed { matured, .. } if !matured.is_empty()))
@@ -1669,8 +1676,13 @@ async fn test_block_processed_names_a_lock_that_changes_nothing_else() {
     assert_eq!(manager.wallet_synced_height(&wallet_id), 100, "the lock alone lowers it");
 
     let events = drain_events(&mut rx);
-    assert_eq!(events.len(), 1, "one BlockProcessed expected, got {:?}", events);
-    match &events[0] {
+    assert_eq!(events.len(), 2, "the rewind, then BlockProcessed, got {:?}", events);
+    let rewound = matches!(
+        events[0],
+        WalletEvent::SyncHeightRewound { wallet_id: id, height: 100 } if id == wallet_id
+    );
+    assert!(rewound, "the rewind comes first, got {:?}", events[0]);
+    match &events[1] {
         WalletEvent::BlockProcessed {
             inserted,
             updated,

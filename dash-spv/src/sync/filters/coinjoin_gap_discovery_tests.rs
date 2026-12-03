@@ -66,7 +66,7 @@ use key_wallet::wallet::managed_wallet_info::managed_account_operations::Managed
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::ChildIndex;
 use key_wallet_manager::test_utils::{coinjoin_external_addresses, external_addresses};
-use key_wallet_manager::WalletManager;
+use key_wallet_manager::{WalletEvent, WalletManager};
 use std::ops::Range;
 use std::slice;
 use test_case::test_case;
@@ -824,7 +824,20 @@ async fn a_late_block_is_corrected_by_the_rescan_from_it(
     assert!(needed(&events).contains_key(&x));
     assert_eq!(rig.manager.state(), SyncState::Syncing);
     if crash {
+        // The host saved the wallet from its events, at the last height they reported.
+        let mut host = rig.wallet.read().await.subscribe_events();
         rig.process(a, &x).await;
+        let mut saved = tip - 1;
+        while let Ok(event) = host.try_recv() {
+            if let WalletEvent::SyncHeightRewound {
+                height,
+                ..
+            } = event
+            {
+                saved = height;
+            }
+        }
+        rig.wallet.write().await.update_wallet_synced_height(&a, saved);
         events = rig.restart().await;
     }
     let passes = rig.drive(events).await;

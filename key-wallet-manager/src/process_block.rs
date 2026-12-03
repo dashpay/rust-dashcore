@@ -706,8 +706,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         }
 
         // A block at or below the checkpoint that changes the wallet voids it, since the
-        // blocks above were matched without it. Lowered before the events, so a host saving
-        // the wallet from them resumes below this block.
+        // blocks above were matched without it. Lowered and reported before the block's
+        // events, so a host saving the wallet from them resumes below this block.
         for wallet_id in wallets {
             let Some(info) = self.wallet_infos.get_mut(wallet_id) else {
                 continue;
@@ -716,9 +716,15 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
                 || per_wallet_updated.get(wallet_id).is_some_and(|r| !r.is_empty())
                 || per_wallet_derived.get(wallet_id).is_some_and(|d| !d.is_empty())
                 || per_wallet_locked.get(wallet_id).is_some_and(|l| !l.is_empty());
-            if changed && height <= info.synced_height() {
-                info.rewind_synced_height(height.saturating_sub(1));
+            if !changed || height > info.synced_height() {
+                continue;
             }
+            let rewound = height.saturating_sub(1);
+            info.rewind_synced_height(rewound);
+            self.emit_event(WalletEvent::SyncHeightRewound {
+                wallet_id: *wallet_id,
+                height: rewound,
+            });
         }
 
         for wallet_id in wallets {
@@ -1278,7 +1284,7 @@ mod tests {
     /// After a checkpoint prunes the observed spends and the account is reloaded through
     /// serde, which rebuilds its spent marks from the records finality kept, delivering
     /// `late`'s block and the spender again must leave both coins spent. A delivery that
-    /// changes the wallet lowers the checkpoint below its block, without an event.
+    /// changes the wallet lowers the checkpoint below its block and reports it first.
     #[tokio::test]
     async fn test_rescan_after_an_account_reload_keeps_late_outputs_spent() {
         let (mut manager, wallet_id, _) = setup_manager_with_wallet();
@@ -1325,10 +1331,16 @@ mod tests {
             (synced, manager.wallet_account_generation(&wallet_id)),
             (HEIGHT - 1, generation + 1)
         );
-        let advanced = drain_events(&mut rx)
-            .into_iter()
-            .any(|event| matches!(event, WalletEvent::SyncHeightAdvanced { .. }));
-        assert!(!advanced);
+        let events = drain_events(&mut rx);
+        let rewound = events.iter().position(|event| {
+            matches!(event, WalletEvent::SyncHeightRewound { height, .. } if *height == HEIGHT - 1)
+        });
+        let processed =
+            events.iter().position(|event| matches!(event, WalletEvent::BlockProcessed { .. }));
+        assert!(rewound.is_some() && rewound < processed, "events {events:?}");
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, WalletEvent::SyncHeightAdvanced { .. })));
         manager.process_block_for_wallets(&spends, spends.block_hash(), HEIGHT + 2, &wallets).await;
 
         let late_coins = held_vouts(&manager, &wallet_id, &late.txid());
