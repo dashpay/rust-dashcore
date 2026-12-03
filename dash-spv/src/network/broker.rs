@@ -477,6 +477,16 @@ impl Broker {
         sent
     }
 
+    /// Whether a queued message would go out now: a peer with room does not refuse it.
+    pub(super) async fn has_routable(&self, peers: &[PeerHandle]) -> bool {
+        let with_room: Vec<&PeerHandle> = peers.iter().filter(|p| has_room(p)).collect();
+        if with_room.is_empty() {
+            return false;
+        }
+        let refusers = refusers(&*self.requests.lock().await, peers);
+        self.queue.any(|msg| with_room.iter().any(|p| !refuses(&refusers, p, msg))).await
+    }
+
     /// Endgame: asks a second peer for the lowest block on the wire once it is
     /// [`OnWire::overdue`], and returns its height. Blocks are processed in height
     /// order, so only the lowest one holds up progress and a second copy of any other is wasted.
@@ -787,6 +797,16 @@ impl MsgQueue {
             MsgClass::CfHeaders => &self.cfheaders,
             MsgClass::Headers => &self.headers,
         }
+    }
+
+    /// Whether a queued message satisfies `matches`.
+    async fn any(&self, matches: impl Fn(&NetworkMessage) -> bool) -> bool {
+        for class in DRAIN_PRIORITY {
+            if self.queue(class).lock().await.values().any(&matches) {
+                return true;
+            }
+        }
+        false
     }
 
     async fn lowest_height(&self, class: MsgClass) -> Option<u32> {
