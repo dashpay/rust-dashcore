@@ -1554,7 +1554,7 @@ fn spawn_pump(
 mod tests {
     use super::*;
     use crate::client::ClientConfig;
-    use crate::network::peer::build_version;
+    use crate::network::peer::{build_version, WRITE_TIMEOUT};
     use crate::test_utils::{get_block, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
@@ -2897,6 +2897,38 @@ mod tests {
         yield_until(queued).await;
         assert!(matches!(admit(other).await, Admission::Joined));
         // The new peer sends nothing that wakes the router early.
+        time::advance(STALL_CHECK).await;
+        let moved = || net.state.broker.carrier_of(&key).now_or_never() == Some(Some(other_id));
+        yield_until(moved).await;
+    }
+
+    /// A write that times out closes the connection. The block it carried is not put back by
+    /// the router but by the loss of the connection, and goes to the peer that joins next.
+    #[tokio::test(start_paused = true)]
+    async fn a_block_whose_write_failed_goes_to_another_peer() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (stuck, _far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let handle = stuck.handle();
+        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        let other_id = other.id();
+        let max_peers = net.state.max_peers;
+        let admit =
+            |peer| net.state.connected.admit(peer, &session, &net.state.bans, max_peers, None);
+        assert!(matches!(admit(stuck).await, Admission::Joined));
+        let key = RequestKey::Block(Header::dummy(1).block_hash());
+
+        let writes = handle.hold_writes().await;
+        net.state.broker.enqueue(1, get_block(Header::dummy(1).block_hash())).await;
+        let on_wire = || net.state.broker.state_of(&key).now_or_never() == Some(Some("on_wire"));
+        yield_until(on_wire).await;
+        time::advance(WRITE_TIMEOUT).await;
+        yield_until(|| handle.is_closed()).await;
+        drop(writes);
+        let queued = || net.state.broker.state_of(&key).now_or_never() == Some(Some("queued"));
+        yield_until(queued).await;
+
+        assert!(matches!(admit(other).await, Admission::Joined));
         time::advance(STALL_CHECK).await;
         let moved = || net.state.broker.carrier_of(&key).now_or_never() == Some(Some(other_id));
         yield_until(moved).await;
