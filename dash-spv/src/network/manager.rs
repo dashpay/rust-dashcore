@@ -751,7 +751,9 @@ fn spawn_hedger(state: Arc<NetworkState>, shutdown: CancellationToken) -> JoinHa
             if handles.is_empty() {
                 continue;
             }
-            if broker.len() == 0 {
+            // Queued work the peers would take gets their room first. Work every peer with room
+            // refused waits for its refusals to lapse and must not hold up the endgame.
+            if !broker.has_routable(&handles).await {
                 if let Some(height) = broker.hedge(&handles).await {
                     tracing::debug!(target: "dash_spv::network", "endgame: hedged block {}", height);
                 }
@@ -1561,6 +1563,7 @@ mod tests {
     use dashcore::network::message_filter::CFilter;
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
+    use std::slice;
     use std::sync::atomic::AtomicUsize;
     use std::time::{SystemTime, UNIX_EPOCH};
     use test_case::test_case;
@@ -2825,6 +2828,41 @@ mod tests {
         assert_eq!(handles[1].in_flight_bytes(), 0);
         drop(writes);
         yield_until(|| handles[1].in_flight_bytes() > 0).await;
+    }
+
+    /// Both addresses refused a filter batch, so it waits in the queue. The block overdue at the
+    /// silent peer is still hedged to the other address, reconnected with nothing owed.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_every_peer_refused_holds_up_no_block_hedge() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (broker, costs) = (&net.state.broker, &net.state.costs);
+        let silent = ConnectedPeer::for_test(conn(1, 0)).await;
+        let gone = ConnectedPeer::for_test(conn(2, 0)).await;
+        let reconnected = ConnectedPeer::for_test(conn(2, 1)).await;
+        let handles = [silent.handle(), reconnected.handle()];
+        let batch = RequestKey::CFilters(BlockHash::dummy(0));
+        broker.enqueue(0, get_cfilters(0)).await;
+        for peer in [silent.handle(), gone.handle()] {
+            assert_eq!(broker.route(slice::from_ref(&peer), costs).await, 1);
+            broker.refused(peer.id(), slice::from_ref(&batch)).await;
+        }
+        let key = RequestKey::Block(BlockHash::dummy(1));
+        broker.enqueue(1, get_block(BlockHash::dummy(1))).await;
+        assert_eq!(broker.route(&handles[..1], costs).await, 1, "only the block goes out");
+        for peer in [silent, reconnected] {
+            let admitted = net
+                .state
+                .connected
+                .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+                .await;
+            assert!(matches!(admitted, Admission::Joined));
+        }
+
+        advance_silent(3).await;
+        assert_eq!(broker.carrier_of(&key).await, Some(handles[0].id()), "the block is kept");
+        assert_eq!(broker.state_of(&batch).await, Some("queued"));
+        assert!(handles[1].in_flight_bytes() > 0, "the overdue block is hedged");
     }
 
     /// The only peer answers the second of two blocks first, or sends `notfound` for the first.
