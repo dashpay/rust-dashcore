@@ -14,7 +14,7 @@ use super::helpers::{
     get_spendable_balance, is_progress_event, wait_for_sync, wait_for_sync_complete,
     wait_for_wallet_synced, PeerTracker,
 };
-use dash_spv::test_utils::SYNC_TIMEOUT;
+use dash_spv::test_utils::{corrupt_file, SYNC_TIMEOUT};
 
 use super::setup::{create_and_start_client, TestContext};
 use dash_spv::test_utils::{create_test_wallet, default_test_account_options, TestChain};
@@ -278,10 +278,10 @@ async fn test_clear_storage_stops_running_client() {
 }
 
 /// Verify a storage file corrupted or lost while the client is stopped is wiped and synced again.
-#[test_case("block_headers/segment_000000.dat", corrupt; "block headers")]
-#[test_case("filter_headers/segment_000000.dat", corrupt; "filter headers")]
-#[test_case("filters/segment_000000.dat", corrupt; "filters")]
-#[test_case("blocks/segment_000000.dat", corrupt; "blocks")]
+#[test_case("block_headers/segment_000000.dat", corrupt_file; "block headers")]
+#[test_case("filter_headers/segment_000000.dat", corrupt_file; "filter headers")]
+#[test_case("filters/segment_000000.dat", corrupt_file; "filters")]
+#[test_case("blocks/segment_000000.dat", corrupt_file; "blocks")]
 #[test_case("block_headers/segment_000001.dat", remove; "block header gap")]
 #[tokio::test]
 async fn test_restart_corruption_resyncs(file: &str, damage: fn(&Path) -> Vec<u8>) {
@@ -320,7 +320,7 @@ async fn test_runtime_corruption_resyncs(file: &str) {
     wait_for_sync(&mut client_handle.progress_receiver, height).await;
 
     let path = ctx.client_config.storage_path.join(file);
-    let original = corrupt(&path);
+    let original = corrupt_file(&path);
 
     // Adding the wallet again rescans the chain from genesis, so the client reads the corrupted file.
     {
@@ -349,15 +349,6 @@ async fn test_runtime_corruption_resyncs(file: &str) {
     client_handle.stop().await;
     ctx.assert_synced(&client_handle.client.progress().await).await;
     assert_eq!(fs::read(&path).unwrap(), original, "Corrupted file not synced again");
-}
-
-/// Flips a bit of the file at `path` and returns its original bytes.
-fn corrupt(path: &Path) -> Vec<u8> {
-    let original = fs::read(path).unwrap();
-    let mut corrupted = original.clone();
-    corrupted[0] ^= 1;
-    fs::write(path, corrupted).unwrap();
-    original
 }
 
 /// Deletes the file at `path` and returns its original bytes.
