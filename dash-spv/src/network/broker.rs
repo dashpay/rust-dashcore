@@ -42,6 +42,16 @@ pub enum RequestKey {
     Block(BlockHash),
 }
 
+/// Returns the keys of the blocks among `inv`, the only inventory requests that are keyed.
+pub(super) fn inventory_keys(inv: &[Inventory]) -> Vec<RequestKey> {
+    inv.iter()
+        .filter_map(|i| match i {
+            Inventory::Block(h) => Some(RequestKey::Block(*h)),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn request_keys(msg: &NetworkMessage) -> Vec<RequestKey> {
     match msg {
         NetworkMessage::GetHeaders(m) | NetworkMessage::GetHeaders2(m) => {
@@ -50,13 +60,7 @@ pub fn request_keys(msg: &NetworkMessage) -> Vec<RequestKey> {
         NetworkMessage::GetCFHeaders(m) => vec![RequestKey::CfHeaders(m.stop_hash)],
         NetworkMessage::GetCFilters(m) => vec![RequestKey::CFilters(m.stop_hash)],
         NetworkMessage::GetMnListD(m) => vec![RequestKey::MnListDiff(m.block_hash)],
-        NetworkMessage::GetData(inv) => inv
-            .iter()
-            .filter_map(|i| match i {
-                Inventory::Block(h) => Some(RequestKey::Block(*h)),
-                _ => None,
-            })
-            .collect(),
+        NetworkMessage::GetData(inv) => inventory_keys(inv),
         _ => Vec::new(),
     }
 }
@@ -221,14 +225,8 @@ impl Broker {
         self.requeue(|_, o| gone.contains(&o.peer)).await
     }
 
-    pub async fn not_found(&self, peer: PeerId, inv: &[Inventory]) {
-        let keys: HashSet<RequestKey> = inv
-            .iter()
-            .filter_map(|i| match i {
-                Inventory::Block(hash) => Some(RequestKey::Block(*hash)),
-                _ => None,
-            })
-            .collect();
+    /// Retries the requests among `keys` that `peer` carries and will not answer.
+    pub async fn refused(&self, peer: PeerId, keys: &[RequestKey]) {
         if !keys.is_empty() {
             self.requeue(|k, o| o.peer == peer && keys.contains(k)).await;
         }
