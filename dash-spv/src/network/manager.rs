@@ -1552,13 +1552,13 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::build_version;
-    use crate::test_utils::{get_cfilters, test_socket_address};
+    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
     use dashcore::network::message_filter::CFilter;
-    use dashcore::{BlockHash, Network};
+    use dashcore::{BlockHash, Header, Network};
     use futures::{poll, FutureExt};
     use std::sync::atomic::AtomicUsize;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -2824,6 +2824,42 @@ mod tests {
         assert_eq!(handles[1].in_flight_bytes(), 0);
         drop(writes);
         yield_until(|| handles[1].in_flight_bytes() > 0).await;
+    }
+
+    /// The only peer sends `notfound` for the first of two blocks. The block goes to the peer that
+    /// joins next, not back to the peer that refused it.
+    #[test_case(NetworkMessage::NotFound(vec![Inventory::Block(Header::dummy(1).block_hash())]); "a block not found")]
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_block_goes_to_another_peer(refusal: NetworkMessage) {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (refusing, mut far) =
+            ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        let other_id = other.id();
+        let max_peers = net.state.max_peers;
+        let admit =
+            |peer| net.state.connected.admit(peer, &session, &net.state.bans, max_peers, None);
+        assert!(matches!(admit(refusing).await, Admission::Joined));
+        let key = RequestKey::Block(Header::dummy(1).block_hash());
+        for n in [1, 2] {
+            net.state.broker.enqueue(n, get_block(Header::dummy(n).block_hash())).await;
+        }
+        let on_wire = || net.state.broker.state_of(&key).now_or_never() == Some(Some("on_wire"));
+        yield_until(on_wire).await;
+
+        let frame = serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload: refusal,
+        });
+        deliver(&net, conn(1, 0), &mut far, &frame).await;
+        let queued = || net.state.broker.state_of(&key).now_or_never() == Some(Some("queued"));
+        yield_until(queued).await;
+        assert!(matches!(admit(other).await, Admission::Joined));
+        // The new peer sends nothing that wakes the router early.
+        time::advance(STALL_CHECK).await;
+        let moved = || net.state.broker.carrier_of(&key).now_or_never() == Some(Some(other_id));
+        yield_until(moved).await;
     }
 
     /// Two silent peers owe four filter batches. The peer that joins idle is asked for more
