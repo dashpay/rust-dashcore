@@ -75,7 +75,7 @@ const LINK_STALL_TIMEOUTS: u32 = 6;
 
 use crate::error::{NetworkError, NetworkResult};
 use crate::network::bans::{Ban, Bans};
-use crate::network::broker::{Broker, RequestKey, ANSWER_TIMEOUTS};
+use crate::network::broker::{inventory_keys, Broker, RequestKey, ANSWER_TIMEOUTS};
 use crate::network::peer_set::{Admission, PeerSet};
 use crate::network::NetworkManager;
 use crate::network::TransportPreference;
@@ -1375,7 +1375,7 @@ fn spawn_pump(
                     total_recv += 1;
 
                     if let NetworkMessage::NotFound(inv) = &*msg {
-                        broker.not_found(peer, inv).await;
+                        broker.refused(peer, &inventory_keys(inv)).await;
                     }
 
                     // A request is settled on arrival, not when its manager gets to it: blocks
