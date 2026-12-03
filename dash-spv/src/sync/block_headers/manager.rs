@@ -23,14 +23,11 @@ use crate::types::HashedBlockHeader;
 use crate::validation::{BlockHeaderValidator, Validator};
 use dashcore::block::Header;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
+use dashcore::network::message::MAX_HEADERS_RESULTS;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::pow::DGW_PAST_BLOCKS;
 use dashcore::{BlockHash, Network};
 use tokio::sync::RwLock;
-
-/// The most headers a `headers` reply holds. A `headers2` reply holds up to 8000, so one
-/// this long may cost a request that comes back empty.
-const FULL_HEADERS_BATCH: usize = 2000;
 
 /// Headers manager for downloading and validating block headers.
 ///
@@ -307,7 +304,8 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         let ready_batches = self.pipeline.take_ready_to_store();
 
         // A reply this full can have more headers behind it, even after the sync completed.
-        let full = headers.len() >= FULL_HEADERS_BATCH;
+        // A `headers2` reply holds up to 8000, so one this long may cost an empty request.
+        let full = headers.len() >= MAX_HEADERS_RESULTS;
 
         // Draining can expose new segments at the end of the active window, so
         // refill only after next_to_store has advanced. Skip unsolicited headers.
@@ -964,7 +962,7 @@ mod tests {
     /// A post-sync batch is stored without a follow-up request, unless it is full: then the
     /// peer can have more, as a new peer far ahead of a synced client does.
     #[test_case(2, false; "partial batch")]
-    #[test_case(FULL_HEADERS_BATCH, true; "full batch")]
+    #[test_case(MAX_HEADERS_RESULTS, true; "full batch")]
     #[tokio::test]
     async fn test_unsolicited_post_sync_header_batch_requests_more_only_when_full(
         count: usize,

@@ -799,7 +799,7 @@ impl Encodable for RawNetworkMessage {
 
 /// Maximum number of headers Core sends in one `headers` message
 /// (`MAX_HEADERS_UNCOMPRESSED_RESULT`).
-const MAX_HEADERS_RESULTS: usize = 2000;
+pub const MAX_HEADERS_RESULTS: usize = 2000;
 
 struct HeaderDeserializationWrapper(Vec<block::Header>);
 
