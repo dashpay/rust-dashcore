@@ -796,11 +796,13 @@ impl<W: WalletInterface> MempoolManager<W> {
         }
     }
 
-    /// Clear all peer state, pending requests, and pending IS locks.
+    /// Clears all peer state and pending requests.
+    ///
+    /// Parked IS locks stay. They are verified, and the InstantSend manager ignores a lock it
+    /// already validated, so a peer announcing it again would not bring it back.
     pub(super) fn clear_pending(&mut self) {
         self.pending_requests.clear();
         self.peers.clear();
-        self.pending_is_locks.clear();
     }
 
     /// Remove pending requests that have timed out without receiving a response.
@@ -857,7 +859,7 @@ mod tests {
     use key_wallet::transaction_checking::TransactionContext;
     use key_wallet_manager::test_utils::MockWallet;
 
-    use crate::sync::SyncState;
+    use crate::sync::{SyncManager, SyncState};
     use crate::test_utils::{test_socket_address, MockNetworkManager};
 
     fn dummy_instant_lock(txid: Txid) -> InstantLock {
@@ -1477,14 +1479,11 @@ mod tests {
         manager
             .peers
             .insert(test_socket_address(1), Some(VecDeque::from([Txid::from_byte_array([2; 32])])));
-        let txid3 = Txid::from_byte_array([3; 32]);
-        manager.pending_is_locks.insert(txid3, (dummy_instant_lock(txid3), Instant::now()));
 
         manager.clear_pending();
 
         assert!(manager.pending_requests.is_empty());
         assert!(manager.peers.is_empty());
-        assert!(manager.pending_is_locks.is_empty());
     }
 
     #[tokio::test]
@@ -1528,6 +1527,10 @@ mod tests {
 
         // IS lock arrives before the transaction (with a distinct cyclehash)
         manager.process_instant_send(rich_instant_lock(txid)).await;
+        assert!(manager.pending_is_locks.contains_key(&txid));
+
+        // Losing all peers keeps the parked lock
+        manager.on_disconnect();
         assert!(manager.pending_is_locks.contains_key(&txid));
 
         // Transaction arrives
