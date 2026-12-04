@@ -234,7 +234,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                 continue;
             };
 
-            if self.seen_txids.get(txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
+            if self.seen_recently(txid)
                 || self.pending_requests.contains_key(txid)
                 || self.is_queued(txid)
                 || self.transactions.contains_key(txid)
@@ -459,11 +459,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             // records every download, and at this point it can only hold a txid some peer sent
             // us — our own copy is inserted after `start_broadcast` runs, and a second local
             // dispatch never reaches here (`broadcasts` short-circuits it).
-            None => self
-                .seen_txids
-                .get(txid)
-                .is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
-                .then_some("already received from a peer"),
+            None => self.seen_recently(txid).then_some("already received from a peer"),
         }
     }
 
@@ -625,6 +621,16 @@ impl<W: WalletInterface> MempoolManager<W> {
             tx.is_instant_send = true;
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
+        } else if !self.pending_is_locks.contains_key(&txid)
+            && self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
+            && self.seen_recently(&txid)
+        {
+            tracing::debug!(
+                "Pending IS locks at capacity ({}), not parking the lock of irrelevant tx {}",
+                MAX_PENDING_IS_LOCKS,
+                txid
+            );
+            None
         } else {
             if !self.pending_is_locks.contains_key(&txid)
                 && self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
@@ -652,17 +658,18 @@ impl<W: WalletInterface> MempoolManager<W> {
         events
     }
 
-    /// Returns the parked lock to drop when the buffer is full. During mempool spam it fills
-    /// with locks of transactions already received and judged irrelevant, which no download
-    /// will claim, so the oldest of those goes first. Otherwise the oldest lock goes, since a
-    /// fresh lock is the one most likely to meet its transaction soon.
+    /// Whether `txid` was received within `SEEN_TXID_EXPIRY`. Such a transaction is not
+    /// downloaded again, so if it is not in `transactions` the wallet judged it irrelevant.
+    fn seen_recently(&self, txid: &Txid) -> bool {
+        self.seen_txids.get(txid).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
+    }
+
+    /// Returns the parked lock to drop when the buffer is full: the oldest lock of a recently
+    /// seen transaction, else the oldest lock. A fresh lock is the most likely to be claimed.
     fn pending_is_lock_to_evict(&self) -> Option<Txid> {
-        let relevant_or_unseen = |txid: &Txid| {
-            !self.seen_txids.get(txid).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
-        };
         self.pending_is_locks
             .iter()
-            .min_by_key(|(txid, (_, inserted_at))| (relevant_or_unseen(txid), *inserted_at))
+            .min_by_key(|(txid, (_, inserted_at))| (!self.seen_recently(txid), *inserted_at))
             .map(|(txid, _)| *txid)
     }
 
@@ -1662,7 +1669,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pending_is_locks_evict_the_oldest_without_irrelevant_ones() {
-        let (mut manager, _requests, _rx) = create_test_manager();
+        let (mut manager, requests, _rx) = create_test_manager();
         let txid_for = |i: u32| {
             Transaction {
                 lock_time: i,
@@ -1677,6 +1684,19 @@ mod tests {
         }
         assert!(!manager.pending_is_locks.contains_key(&txid_for(0)));
         assert!(manager.pending_is_locks.contains_key(&txid_for(MAX_PENDING_IS_LOCKS as u32)));
+        assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
+
+        // At capacity, the lock of a transaction already judged irrelevant is not parked and
+        // evicts nothing.
+        let irrelevant = Transaction {
+            lock_time: u32::MAX,
+            ..test_transaction(4)
+        };
+        let irrelevant_txid = irrelevant.txid();
+        manager.handle_tx(irrelevant, test_socket_address(1), &requests).await.unwrap();
+        manager.process_instant_send(dummy_instant_lock(irrelevant_txid)).await;
+        assert!(!manager.pending_is_locks.contains_key(&irrelevant_txid));
+        assert!(manager.pending_is_locks.contains_key(&txid_for(1)));
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
     }
 
