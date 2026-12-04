@@ -93,27 +93,38 @@ fn test_account_management() {
     assert!(info.accounts().standard_bip44_accounts.contains_key(&ChildIndex::new_const(1)));
     assert!(manager.wallet_account_generation(&wallet_id) > generation_before);
 
-    let platform_account = ChildIndex::new_const(1);
+    // Platform payment accounts register from the wallet and from an xpub, without a rescan.
+    let generation_before = manager.wallet_account_generation(&wallet_id);
     let key_class = ChildIndex::ZERO;
+    let from_wallet = ChildIndex::new_const(1);
     manager
         .create_account(
             &wallet_id,
             AccountType::PlatformPayment {
-                account: platform_account,
+                account: from_wallet,
                 key_class,
             },
             None,
         )
         .unwrap();
-    let info = manager.get_wallet_info(&wallet_id).unwrap();
-    assert!(info.has_platform_payment_account(platform_account, key_class));
+    let xpub = manager.get_wallet(&wallet_id).unwrap().accounts.all_accounts()[0].account_xpub;
+    let from_xpub_index = ChildIndex::new_const(2);
+    let from_xpub = AccountType::PlatformPayment {
+        account: from_xpub_index,
+        key_class,
+    };
+    let info = manager.get_wallet_info_mut(&wallet_id).unwrap();
+    info.add_managed_account_from_xpub(from_xpub, xpub).unwrap();
+    assert!(info.add_managed_account_from_xpub(from_xpub, xpub).is_err());
+    assert!(info.has_platform_payment_account(from_wallet, key_class));
+    assert!(info.has_platform_payment_account(from_xpub_index, key_class));
+    assert_eq!(manager.wallet_account_generation(&wallet_id), generation_before);
 
     // An account the info already manages cannot be registered, so the wallet must stay as it was.
     let taken = AccountType::Standard {
         index: ChildIndex::new_const(2),
         standard_account_type: StandardAccountType::BIP44Account,
     };
-    let xpub = manager.get_wallet(&wallet_id).unwrap().accounts.all_accounts()[0].account_xpub;
     manager
         .get_wallet_info_mut(&wallet_id)
         .unwrap()
