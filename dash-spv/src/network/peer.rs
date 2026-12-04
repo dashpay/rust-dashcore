@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 use crate::network::bans::Ban;
 use crate::network::costs::{as_sent, Ledger, HEADERS2_RESP_BYTES};
 use crate::network::manager::{InboundMessage, NetworkState};
-use crate::network::transport::{encrypt_message, TransportPreference, V2Decoder};
+use crate::network::transport::{encrypt_message, Frame, TransportPreference, V2Decoder};
 use crate::{error::NetworkResult, NetworkError};
 
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(0);
@@ -123,15 +123,20 @@ enum SizedCodec {
 }
 
 impl Decoder for SizedCodec {
-    type Item = (RawNetworkMessage, u64);
+    type Item = Frame;
     type Error = encode::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         match self {
             SizedCodec::V1 => {
                 let before = src.len();
-                let raw = RawNetworkMessageCodec.decode(src)?;
-                Ok(raw.map(|raw| (raw, (before - src.len()) as u64)))
+                match RawNetworkMessageCodec.decode(src) {
+                    Ok(raw) => Ok(raw.map(|raw| Frame::Message(raw, (before - src.len()) as u64))),
+                    // The codec consumes a whole frame that fails to decode, so the stream is
+                    // still in sync.
+                    Err(e) if src.len() < before => Ok(Some(Frame::Skipped(e))),
+                    Err(e) => Err(e),
+                }
             }
             SizedCodec::V2(decoder) => decoder.decode(src),
         }
@@ -145,7 +150,7 @@ struct TrackedCodec {
 }
 
 impl Decoder for TrackedCodec {
-    type Item = (RawNetworkMessage, u64);
+    type Item = Frame;
     type Error = encode::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
@@ -620,7 +625,8 @@ impl DisconnectedPeer {
                 Err(_) => return Err(NetworkError::Timeout),
                 Ok(None) => return Err(NetworkError::PeerDisconnected),
                 Ok(Some(Err(e))) => return Err(e.into()),
-                Ok(Some(Ok((raw, _)))) => raw,
+                Ok(Some(Ok(Frame::Skipped(_)))) => continue,
+                Ok(Some(Ok(Frame::Message(raw, _)))) => raw,
             };
             if raw.magic != magic {
                 return Err(NetworkError::ProtocolError("wrong network magic".into()));
@@ -674,9 +680,10 @@ impl DisconnectedPeer {
         let ping_sent = tokio::time::Instant::now();
         if handshake_send(&mut writer, NetworkMessage::Ping(ping_nonce)).await.is_ok() {
             let deadline = ping_sent + HANDSHAKE_TIMEOUT;
-            while let Ok(Some(Ok((raw, _)))) =
-                tokio::time::timeout_at(deadline, reader.next()).await
-            {
+            while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, reader.next()).await {
+                let Frame::Message(raw, _) = frame else {
+                    continue;
+                };
                 if raw.magic != magic {
                     continue;
                 }
@@ -766,14 +773,21 @@ fn spawn_reader(
             last_seen = tokio::time::Instant::now();
             match next {
                 None => break,
+                // Our decoder can be the one at fault, so a stream it cannot resync costs the
+                // connection but no ban. Dash Core only logs a message it cannot parse.
                 Some(Err(e)) => {
                     tracing::error!("NETWORK: reader {} stopped: {}", addr, e);
-                    if !matches!(e, encode::Error::Io(_)) {
-                        state.bans.ban(addr.addr(), Ban::Misbehaved).await;
-                    }
                     break;
                 }
-                Some(Ok((raw, size))) => {
+                Some(Ok(Frame::Skipped(e))) => {
+                    tracing::warn!(
+                        target: "dash_spv::network",
+                        "skipped a message from {} that failed to decode: {}",
+                        addr,
+                        e
+                    );
+                }
+                Some(Ok(Frame::Message(raw, size))) => {
                     if raw.magic != magic {
                         continue;
                     }
