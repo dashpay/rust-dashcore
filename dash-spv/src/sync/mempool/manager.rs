@@ -650,8 +650,8 @@ impl<W: WalletInterface> MempoolManager<W> {
 
     /// Removes the pending IS lock delivered longest ago.
     ///
-    /// Dropping the new lock instead would lose it for good, because the InstantSend
-    /// manager never passes on a lock it already validated again.
+    /// Dropping the new lock instead would lose it, because the InstantSend manager
+    /// ignores a repeat of a lock it validated for up to an hour.
     fn evict_oldest_pending_is_lock(&mut self) {
         let oldest = self
             .pending_is_locks
@@ -820,8 +820,8 @@ impl<W: WalletInterface> MempoolManager<W> {
 
     /// Clears all peer state and pending requests.
     ///
-    /// Parked IS locks stay. They are verified, and the InstantSend manager ignores a lock it
-    /// already validated, so a peer announcing it again would not bring it back.
+    /// Parked IS locks stay. The InstantSend manager ignores a repeat of a lock it validated
+    /// for up to an hour, so a peer announcing it again would not bring it back.
     pub(super) fn clear_pending(&mut self) {
         self.pending_requests.clear();
         self.peers.clear();
