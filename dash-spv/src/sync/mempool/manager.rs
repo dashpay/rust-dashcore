@@ -2594,13 +2594,12 @@ mod tests {
     #[tokio::test]
     async fn test_instant_lock_of_echo_accepted_broadcast_is_logged() {
         let (mut manager, requests, _rx) = create_test_manager();
-        let holdout = test_socket_address(2);
+        manager.activate_peer(test_socket_address(1), &requests).await.unwrap();
+        manager.activate_peer(test_socket_address(2), &requests).await.unwrap();
         let tx = test_transaction(36);
         let txid = tx.txid();
-        let mut state = TxBroadcastState::new(tx, Instant::now());
-        state.sent_to.insert(test_socket_address(1));
-        state.holdout.insert(holdout);
-        manager.broadcasts.insert(txid, state);
+        manager.handle_tx(tx, LOCAL_SENTINEL, &requests).await.unwrap();
+        let holdout = *manager.broadcasts[&txid].holdout.iter().next().unwrap();
         manager.handle_inv(&[Inventory::Transaction(txid)], holdout, &requests).await.unwrap();
         assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Accepted);
 
@@ -2612,10 +2611,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_broadcast_confirmed_without_instant_lock_is_logged() {
-        let (mut manager, _requests, _rx) = create_test_manager();
+        let (mut manager, requests, _rx) = create_test_manager();
+        manager.activate_peer(test_socket_address(1), &requests).await.unwrap();
         let tx = test_transaction(37);
         let txid = tx.txid();
-        manager.broadcasts.insert(txid, TxBroadcastState::new(tx, Instant::now()));
+        manager.handle_tx(tx, LOCAL_SENTINEL, &requests).await.unwrap();
+        assert!(manager.broadcasts.contains_key(&txid));
 
         let logs = LogCapture::start();
         manager.remove_confirmed(&[txid]);
