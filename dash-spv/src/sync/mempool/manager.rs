@@ -1556,15 +1556,6 @@ mod tests {
         manager.on_disconnect();
         assert!(manager.pending_is_locks.contains_key(&txid));
 
-        // A re-delivered lock survives a prune of everything parked before `between`. A pause
-        // before the prune only lengthens the cutoff. Only a stall of over 100 ms inside the
-        // synchronous `prune_expired` call could flip it.
-        let between = Instant::now();
-        time::sleep(Duration::from_millis(100)).await;
-        manager.process_instant_send(rich_instant_lock(txid)).await;
-        manager.prune_expired(between.elapsed());
-        assert!(manager.pending_is_locks.contains_key(&txid));
-
         // Transaction arrives
         manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
 
@@ -1633,10 +1624,12 @@ mod tests {
                 Txid::from_byte_array(bytes)
             })
             .collect();
-        manager.process_instant_send(dummy_instant_lock(txids[0])).await;
-        // Keeps the first lock strictly older than the rest on coarse clocks.
-        time::sleep(Duration::from_millis(2)).await;
-        for txid in &txids[1..] {
+        // Parks the first two locks strictly before the rest, in order, on coarse clocks.
+        for txid in &txids[..2] {
+            manager.process_instant_send(dummy_instant_lock(*txid)).await;
+            time::sleep(Duration::from_millis(2)).await;
+        }
+        for txid in &txids[2..] {
             manager.process_instant_send(dummy_instant_lock(*txid)).await;
         }
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
@@ -1648,9 +1641,17 @@ mod tests {
         assert!(txids[1..].iter().all(|txid| manager.pending_is_locks.contains_key(txid)));
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
 
-        // A lock announced again while parked evicts nothing.
-        manager.process_instant_send(dummy_instant_lock(overflow_txid)).await;
+        // Re-delivering the now oldest lock evicts nothing and makes it the newest.
+        time::sleep(Duration::from_millis(2)).await;
+        manager.process_instant_send(dummy_instant_lock(txids[1])).await;
         assert!(txids[1..].iter().all(|txid| manager.pending_is_locks.contains_key(txid)));
+        assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
+
+        let second_overflow_txid = Txid::from_byte_array([0xfe; 32]);
+        manager.process_instant_send(dummy_instant_lock(second_overflow_txid)).await;
+        assert!(manager.pending_is_locks.contains_key(&second_overflow_txid));
+        assert!(manager.pending_is_locks.contains_key(&txids[1]));
+        assert!(manager.pending_is_locks.contains_key(&overflow_txid));
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
     }
 
