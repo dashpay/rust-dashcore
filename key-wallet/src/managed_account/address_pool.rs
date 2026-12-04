@@ -1236,15 +1236,37 @@ mod tests {
         ]
     }
 
+    /// A pool with one address reserved at 100, as written before decoding validated the pool.
+    #[cfg(feature = "bincode")]
+    const PREVIOUS_POOL_JSON: &str = r#"{"base_path":"m/0","pool_type":"External","gap_limit":1,"network":"testnet","addresses":{"0":{"address":"yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt","public_key":{"ECDSA":[2,167,69,19,149,115,83,105,242,236,223,200,41,192,247,116,232,142,241,48,61,254,91,47,4,219,170,179,10,83,93,253,214]},"index":0,"path":"m/0/0","state":{"Reserved":{"at":100}}}},"address_index":{"yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt":0},"script_pubkey_index":{"76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac":0}}"#;
+    /// The same pool in bincode with the standard config.
+    #[cfg(feature = "bincode")]
+    const PREVIOUS_POOL_BINCODE: &str = "0100000001010100227952643446685866564748587073755a58504e6b4d7266443947566a3436706e6a7401002102a7451395735369f2ecdfc829c0f774e88ef1303dfe5b2f04dbaab30a535dfdd6000200000000016401227952643446685866564748587073755a58504e6b4d7266443947566a3436706e6a7400011976a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac00";
+
     #[cfg(feature = "bincode")]
     #[test]
-    fn test_valid_pool_round_trips_unchanged() {
-        let pool = populated_pool();
-        let json = serde_json::to_string(&pool).unwrap();
-        let bytes = bincode::encode_to_vec(&pool, bincode::config::standard()).unwrap();
-        let from_json: AddressPool = serde_json::from_str(&json).unwrap();
+    fn test_valid_pool_keeps_previous_format() {
+        let base_path = DerivationPath::from(vec![ChildNumber::Normal(ChildIndex::ZERO)]);
+        let mut pool = AddressPool::new(
+            base_path,
+            AddressPoolType::External,
+            1,
+            Network::Testnet,
+            &test_key_source(),
+        )
+        .unwrap();
+        pool.reserve(&pool.address_at_index(0).unwrap(), 100);
+        let previous_bytes = hex_conservative::decode_to_vec(PREVIOUS_POOL_BINCODE).unwrap();
+
+        assert_eq!(serde_json::to_string(&pool).unwrap(), PREVIOUS_POOL_JSON);
+        assert_eq!(
+            bincode::encode_to_vec(&pool, bincode::config::standard()).unwrap(),
+            previous_bytes
+        );
+
+        let from_json: AddressPool = serde_json::from_str(PREVIOUS_POOL_JSON).unwrap();
         let (from_bincode, _): (AddressPool, usize) =
-            bincode::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+            bincode::decode_from_slice(&previous_bytes, bincode::config::standard()).unwrap();
 
         for restored in [from_json, from_bincode] {
             assert_eq!(restored.base_path(), pool.base_path());
