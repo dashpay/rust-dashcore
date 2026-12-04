@@ -9,6 +9,8 @@ use bincode::de::Decoder;
 use bincode::error::DecodeError;
 #[cfg(feature = "bincode")]
 use bincode_derive::{Decode, Encode};
+#[cfg(feature = "bincode")]
+use core::result;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -379,7 +381,7 @@ impl TryFrom<StoredAddressPool> for AddressPool {
 
 #[cfg(feature = "bincode")]
 impl<C> bincode::Decode<C> for AddressPool {
-    fn decode<D: Decoder<Context = C>>(decoder: &mut D) -> core::result::Result<Self, DecodeError> {
+    fn decode<D: Decoder<Context = C>>(decoder: &mut D) -> result::Result<Self, DecodeError> {
         let stored: StoredAddressPool = bincode::Decode::decode(decoder)?;
         Self::try_from(stored).map_err(|err| DecodeError::OtherString(err.to_string()))
     }
@@ -1225,7 +1227,7 @@ mod tests {
 
     /// Decodes `stored` as an `AddressPool` with serde and with bincode.
     #[cfg(feature = "bincode")]
-    fn decode_stored(stored: &StoredAddressPool) -> [core::result::Result<AddressPool, String>; 2] {
+    fn decode_stored(stored: &StoredAddressPool) -> [result::Result<AddressPool, String>; 2] {
         let json = serde_json::to_string(stored).unwrap();
         let bytes = bincode::encode_to_vec(stored, bincode::config::standard()).unwrap();
         [
