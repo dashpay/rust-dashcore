@@ -662,8 +662,8 @@ impl<W: WalletInterface> MempoolManager<W> {
         events
     }
 
-    /// Whether `txid` was received within `SEEN_TXID_EXPIRY`. Such a transaction is not
-    /// downloaded again, so if it is not in `transactions` the wallet judged it irrelevant.
+    /// Whether `txid` was received within `SEEN_TXID_EXPIRY`. Announcements of it are not
+    /// downloaded again, so if it is not in `transactions` it was irrelevant or already confirmed.
     fn seen_recently(&self, txid: &Txid) -> bool {
         self.seen_txids.get(txid).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
     }
