@@ -365,6 +365,12 @@ impl TryFrom<StoredAddressPool> for AddressPool {
                     info.address, info.index
                 )));
             }
+            if !info.address.as_unchecked().is_valid_for_network(network) {
+                return Err(Error::InvalidAddress(format!(
+                    "{} is not valid for the pool network {network}",
+                    info.address
+                )));
+            }
             pool.insert(info)?;
         }
         Ok(pool)
@@ -1299,6 +1305,10 @@ mod tests {
     #[test_case(|stored| {
         stored.addresses.get_mut(&4).unwrap().index = 3;
     }; "entry under another index")]
+    #[test_case(|stored| {
+        let info = stored.addresses.get_mut(&4).unwrap();
+        info.address = Address::new(Network::Mainnet, info.address.payload().clone());
+    }; "address for another network")]
     fn test_decode_refuses_invalid_pool(corrupt: fn(&mut StoredAddressPool)) {
         let mut stored = stored_pool(&populated_pool());
         corrupt(&mut stored);
