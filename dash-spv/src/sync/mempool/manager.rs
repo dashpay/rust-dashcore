@@ -603,7 +603,7 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// If the transaction hasn't arrived yet, remembers the lock so it
     /// can be applied when the transaction is later received via `handle_tx`.
     /// A lock for a transaction the wallet already ignored is not remembered.
-    /// At `MAX_PENDING_IS_LOCKS` the oldest remembered lock makes room for it.
+    /// At `MAX_PENDING_IS_LOCKS` the lock delivered longest ago makes room for it.
     ///
     /// An InstantSend lock is definitive acceptance: any pending or uncertain
     /// broadcast for the txid is promoted to accepted and dropped from tracking.
@@ -638,7 +638,9 @@ impl<W: WalletInterface> MempoolManager<W> {
             {
                 self.evict_oldest_pending_is_lock();
             }
-            self.pending_is_locks.entry(txid).or_insert((instant_lock, Instant::now()));
+            // A re-delivered lock gets a fresh time, so it stays parked longer than
+            // the InstantSend manager blocks a repeat of it.
+            self.pending_is_locks.insert(txid, (instant_lock, Instant::now()));
             tracing::debug!("IS lock arrived before tx {}, remembering for later", txid);
             None
         };
@@ -651,7 +653,7 @@ impl<W: WalletInterface> MempoolManager<W> {
         events
     }
 
-    /// Removes the pending IS lock that was parked first.
+    /// Removes the pending IS lock delivered longest ago.
     ///
     /// Dropping the new lock instead would lose it for good, because the InstantSend
     /// manager never passes on a lock it already validated again.
@@ -1559,6 +1561,12 @@ mod tests {
         manager.on_disconnect();
         assert!(manager.pending_is_locks.contains_key(&txid));
 
+        // A re-delivered lock survives a prune that its first park time would not
+        time::sleep(Duration::from_millis(200)).await;
+        manager.process_instant_send(rich_instant_lock(txid)).await;
+        manager.prune_expired(Duration::from_millis(100));
+        assert!(manager.pending_is_locks.contains_key(&txid));
+
         // Transaction arrives
         manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
 
@@ -1623,14 +1631,11 @@ mod tests {
             })
             .collect();
         manager.process_instant_send(dummy_instant_lock(txids[0])).await;
-        // The sleeps keep each step strictly later than the one before on coarse clocks.
+        // Keeps the first lock strictly older than the rest on coarse clocks.
         time::sleep(Duration::from_millis(2)).await;
         for txid in &txids[1..] {
             manager.process_instant_send(dummy_instant_lock(*txid)).await;
         }
-        // Announcing the first lock again keeps it the oldest.
-        time::sleep(Duration::from_millis(2)).await;
-        manager.process_instant_send(dummy_instant_lock(txids[0])).await;
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
 
         let overflow_txid = Txid::from_byte_array([0xff; 32]);
