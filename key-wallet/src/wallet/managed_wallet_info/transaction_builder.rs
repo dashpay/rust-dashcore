@@ -1168,7 +1168,8 @@ pub enum BuilderError {
         count: usize,
         max: usize,
     },
-    /// An OP_RETURN output was added to an asset lock, whose only output is its burn.
+    /// The caller added an OP_RETURN output to an asset lock. Its burn is the only OP_RETURN
+    /// output an asset lock may carry.
     OpReturnOnAssetLock,
 }
 
@@ -1220,7 +1221,7 @@ impl fmt::Display for BuilderError {
                 write!(f, "Too many OP_RETURN outputs to relay: {count} (max {max})")
             }
             Self::OpReturnOnAssetLock => {
-                write!(f, "An asset lock cannot carry an OP_RETURN output")
+                write!(f, "An asset lock cannot carry an OP_RETURN output besides its burn")
             }
         }
     }
