@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 use tokio::process::Child;
 #[cfg(unix)]
 use tokio::process::Command;
@@ -155,6 +156,8 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 /// How long dashd gets to shut down after RPC `stop` before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often a dropped node checks whether its killed dashd has exited.
+const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(10);
 /// Launches a node's first start may take when dashd can't bind one of its ports.
 const MAX_START_ATTEMPTS: usize = 3;
 /// Lines of debug.log quoted when dashd fails to start.
@@ -827,12 +830,26 @@ impl DashCoreNode {
 
 impl Drop for DashCoreNode {
     fn drop(&mut self) {
-        if let Some(mut process) = self.process.take() {
+        if let Some(process) = self.process.take() {
             tracing::info!("Stopping dashd process in Drop...");
-            if let Err(e) = process.start_kill() {
-                tracing::warn!("Failed to kill dashd process: {}", e);
-            }
+            kill_and_wait(process);
         }
+    }
+}
+
+/// Kills dashd and blocks until it has exited, for at most [`STOP_TIMEOUT`]. The node's owner
+/// removes the datadir next, and a removal racing a live dashd fails and leaves the folder behind.
+fn kill_and_wait(mut process: Child) {
+    if let Err(e) = process.start_kill() {
+        tracing::warn!("Failed to kill dashd process: {}", e);
+    }
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while matches!(process.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            tracing::warn!("dashd did not exit within {:?} of being killed", STOP_TIMEOUT);
+            return;
+        }
+        thread::sleep(EXIT_CHECK_INTERVAL);
     }
 }
 
@@ -873,6 +890,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read};
     use std::net::TcpListener;
+    use std::process;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::thread;
@@ -957,6 +975,24 @@ mod tests {
     const P2P_BIND_ERROR: &str = "2026-11-01T11:27:02Z [net:error] Unable to bind to 127.0.0.1:23411 on this computer. Dash Core is probably already running.\n";
     const ONION_BIND_ERROR: &str = "2026-11-01T11:27:02Z [net:error] Unable to bind to 127.0.0.1:19896 on this computer. Dash Core is probably already running.\n";
     const RPC_BIND_ERROR: &str = "2026-11-01T11:29:02Z Binding RPC on address 127.0.0.1 port 23414 failed.\n2026-11-01T11:29:02Z Unable to bind any endpoint for RPC server\n";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_and_wait_returns_once_the_process_is_gone() {
+        let child = Command::new("sleep").arg("600").spawn().unwrap();
+        let pid = child.id().unwrap().to_string();
+
+        kill_and_wait(child);
+
+        // `ps` lists a process until it is reaped, zombies included.
+        let ps = process::Command::new("ps").args(["-p", &pid]).output().unwrap();
+        assert!(
+            !ps.status.success(),
+            "{} is still listed:\n{}",
+            pid,
+            String::from_utf8_lossy(&ps.stdout)
+        );
+    }
 
     #[test]
     fn bind_failures_are_read_for_the_node_s_own_ports() {
