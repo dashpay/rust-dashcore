@@ -90,6 +90,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const V2_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(120);
+/// How many undecodable messages one connection may send before it is kicked. An honest peer
+/// sends few, such as one message type we cannot parse, so this many is a flood.
+pub(super) const MAX_SKIPPED_FRAMES: u32 = 100;
 /// A new peer's in-flight byte cap until the controller has measured it.
 pub const INITIAL_CAP_BYTES: u64 = 2 * HEADERS2_RESP_BYTES;
 
@@ -758,6 +761,7 @@ fn spawn_reader(
             tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
         let mut last_ping = None;
         let mut last_seen = tokio::time::Instant::now();
+        let mut skipped = 0;
         loop {
             let next = tokio::select! {
                 _ = shutdown.cancelled() => break,
@@ -784,12 +788,32 @@ fn spawn_reader(
                     break;
                 }
                 Some(Ok(Frame::Skipped(e))) => {
-                    tracing::warn!(
-                        target: "dash_spv::network",
-                        "skipped a message from {} that failed to decode: {}",
-                        addr,
-                        e
-                    );
+                    skipped += 1;
+                    if skipped == 1 {
+                        tracing::warn!(
+                            target: "dash_spv::network",
+                            "skipped a message from {} that failed to decode: {}",
+                            addr,
+                            e
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "dash_spv::network",
+                            "skipped a message from {} that failed to decode: {}",
+                            addr,
+                            e
+                        );
+                    }
+                    if skipped == MAX_SKIPPED_FRAMES {
+                        tracing::warn!(
+                            target: "dash_spv::network",
+                            "kicking {} after {} messages that failed to decode",
+                            addr,
+                            skipped
+                        );
+                        state.bans.ban(addr.addr(), Ban::Kicked).await;
+                        break;
+                    }
                 }
                 Some(Ok(Frame::Message(raw, size))) => {
                     if raw.magic != magic {
