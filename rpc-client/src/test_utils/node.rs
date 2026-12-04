@@ -829,27 +829,25 @@ impl DashCoreNode {
 }
 
 impl Drop for DashCoreNode {
+    /// Kills dashd and blocks until it has exited, for at most [`STOP_TIMEOUT`]. The node's owner
+    /// removes the datadir next, and a removal racing a live dashd fails and leaves the folder
+    /// behind.
     fn drop(&mut self) {
-        if let Some(process) = self.process.take() {
-            tracing::info!("Stopping dashd process in Drop...");
-            kill_and_wait(process);
-        }
-    }
-}
-
-/// Kills dashd and blocks until it has exited, for at most [`STOP_TIMEOUT`]. The node's owner
-/// removes the datadir next, and a removal racing a live dashd fails and leaves the folder behind.
-fn kill_and_wait(mut process: Child) {
-    if let Err(e) = process.start_kill() {
-        tracing::warn!("Failed to kill dashd process: {}", e);
-    }
-    let deadline = Instant::now() + STOP_TIMEOUT;
-    while matches!(process.try_wait(), Ok(None)) {
-        if Instant::now() >= deadline {
-            tracing::warn!("dashd did not exit within {:?} of being killed", STOP_TIMEOUT);
+        let Some(mut process) = self.process.take() else {
             return;
+        };
+        tracing::info!("Stopping dashd process in Drop...");
+        if let Err(e) = process.start_kill() {
+            tracing::warn!("Failed to kill dashd process: {}", e);
         }
-        thread::sleep(EXIT_CHECK_INTERVAL);
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        while matches!(process.try_wait(), Ok(None)) {
+            if Instant::now() >= deadline {
+                tracing::warn!("dashd did not exit within {:?} of being killed", STOP_TIMEOUT);
+                return;
+            }
+            thread::sleep(EXIT_CHECK_INTERVAL);
+        }
     }
 }
 
@@ -978,11 +976,20 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn kill_and_wait_returns_once_the_process_is_gone() {
+    async fn drop_returns_once_dashd_is_gone() {
         let child = Command::new("sleep").arg("600").spawn().unwrap();
         let pid = child.id().unwrap().to_string();
+        let mut node = DashCoreNode::with_config(DashCoreConfig {
+            dashd_path: PathBuf::new(),
+            datadir: PathBuf::new(),
+            wallet: String::new(),
+            p2p_port: 0,
+            rpc_port: 0,
+            extra_args: Vec::new(),
+        });
+        node.process = Some(child);
 
-        kill_and_wait(child);
+        drop(node);
 
         // `ps` lists a process until it is reaped, zombies included.
         let ps = process::Command::new("ps").args(["-p", &pid]).output().unwrap();
