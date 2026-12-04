@@ -650,19 +650,29 @@ async fn anchor_at_checkpoint(config: &ClientConfig, node: &DashCoreNode, height
     storage.stop().await;
 }
 
+/// When to mine a block, relative to the header sync below the anchor.
+#[derive(Clone, Copy, PartialEq)]
+enum Mine {
+    Never,
+    DuringBackfill,
+    /// The peer's last header reply stopped below the anchor, so it announces the block by `inv`.
+    AfterBackfill,
+}
+
 /// A wallet born at genesis, added after the client anchored on a checkpoint
 /// above it synced one born at the tip, gets its full history, optionally
-/// across a restart and a block mined meanwhile.
-#[test_case(false, false ; "at runtime")]
-#[test_case(false, true ; "at runtime mining")]
-#[test_case(true, false ; "across restart")]
-#[test_case(true, true ; "across restart mining")]
+/// across a restart and with a block mined during or after the sync below.
+#[test_case(false, Mine::Never ; "at runtime")]
+#[test_case(false, Mine::DuringBackfill ; "at runtime mining")]
+#[test_case(false, Mine::AfterBackfill ; "at runtime mining after backfill")]
+#[test_case(true, Mine::Never ; "across restart")]
+#[test_case(true, Mine::DuringBackfill ; "across restart mining")]
 #[tokio::test]
-async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
+async fn test_wallet_added_below_synced_wallet(restart: bool, mine: Mine) {
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
-    if mine && !ctx.dashd.supports_mining {
+    if mine != Mine::Never && !ctx.dashd.supports_mining {
         return;
     }
     let height = ctx.dashd.initial_height;
@@ -689,8 +699,11 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
         handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
     }
 
-    let tip = height + mine as u32;
-    if mine {
+    if mine == Mine::AfterBackfill {
+        wait_for_wallet_synced(&wallet, &history_id, height).await;
+    }
+    let tip = height + (mine != Mine::Never) as u32;
+    if mine != Mine::Never {
         let miner = ctx.dashd.node.get_new_address_from_wallet("default");
         ctx.dashd.node.generate_blocks(1, &miner);
     }

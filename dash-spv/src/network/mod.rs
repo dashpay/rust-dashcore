@@ -84,6 +84,8 @@ impl Request for BlockRequest {
 pub struct HeadersRequest {
     pub height: u32,
     pub locator: BlockHash,
+    /// Last header wanted. `None` asks for headers up to the peer's tip.
+    pub stop_hash: Option<BlockHash>,
 }
 
 impl Request for HeadersRequest {
@@ -93,7 +95,7 @@ impl Request for HeadersRequest {
     fn into_message(self) -> NetworkMessage {
         NetworkMessage::GetHeaders(GetHeadersMessage::new(
             vec![self.locator],
-            BlockHash::all_zeros(),
+            self.stop_hash.unwrap_or_else(BlockHash::all_zeros),
         ))
     }
 }
