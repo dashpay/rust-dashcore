@@ -435,7 +435,9 @@ impl Broker {
             } else {
                 tracing::warn!(target: "dash_spv::network", "router: send to {} failed", peer.addr());
                 // The failed write closed the connection, whose loss requeues what it carried.
-                if !tracked {
+                if tracked {
+                    self.unsent_attempt(&msg, peer.id()).await;
+                } else {
                     unsent.push((height, msg));
                 }
             }
@@ -502,6 +504,20 @@ impl Broker {
             }
         }
         tracked
+    }
+
+    /// Takes back the attempt [`Broker::put_on_wire`] counted for `msg` at `peer`, as its write
+    /// failed. The loss of the connection may have requeued it already.
+    async fn unsent_attempt(&self, msg: &NetworkMessage, peer: PeerId) {
+        let mut reqs = self.requests.lock().await;
+        for key in request_keys(msg) {
+            let retry = match reqs.get_mut(&key) {
+                Some(ReqState::OnWire(o)) if o.peer == peer => &mut o.retry,
+                Some(ReqState::Queued(retry)) => retry,
+                _ => continue,
+            };
+            retry.attempts = retry.attempts.saturating_sub(1);
+        }
     }
 
     /// Whether a queued message would go out now: a peer with room does not refuse it.
@@ -916,7 +932,7 @@ impl MsgQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::peer::ConnectedPeer;
+    use crate::network::peer::{ConnectedPeer, WRITE_TIMEOUT};
     use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_sml::GetMnListDiff;
@@ -1755,6 +1771,38 @@ mod tests {
             broker.carrier_of(&RequestKey::Block(BlockHash::dummy(2))).await,
             Some(carrier.id())
         );
+    }
+
+    /// A write that times out never reached its peer, so it spends no attempt: the next peer
+    /// the request stalls at is still blamed. `lost_first` requeues it before the write fails.
+    #[test_case(false; "lost after the write failed")]
+    #[test_case(true; "lost while it is written")]
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_write_spends_no_attempt(lost_first: bool) {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let stuck = ConnectedPeer::for_test(conn(1, 0)).await.handle();
+        let other = ConnectedPeer::for_test(conn(2, 0)).await.handle();
+        let gone = HashSet::from([stuck.id()]);
+        broker.enqueue(0, get_block(BlockHash::dummy(0))).await;
+
+        let writes = stuck.hold_writes().await;
+        let mut route = pin!(broker.route(slice::from_ref(&stuck), &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the write is held");
+        if lost_first {
+            assert_eq!(broker.requeue_from(&gone).await, 1);
+        }
+        time::advance(WRITE_TIMEOUT).await;
+        assert_eq!(route.await, 0);
+        drop(writes);
+        if !lost_first {
+            assert_eq!(broker.requeue_from(&gone).await, 1);
+        }
+
+        assert_eq!(broker.route(slice::from_ref(&other), &costs).await, 1);
+        time::advance(Duration::from_millis(1)).await;
+        let culprits = broker.expire(|_| Duration::ZERO).await;
+        assert!(culprits.contains_key(&other.id()), "the peer it stalls at is blamed");
     }
 
     /// The refused batch costs more than the room the peer has left, so it must not use up the
