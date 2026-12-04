@@ -602,6 +602,7 @@ impl<W: WalletInterface> MempoolManager<W> {
     ///
     /// If the transaction hasn't arrived yet, remembers the lock so it
     /// can be applied when the transaction is later received via `handle_tx`.
+    /// A lock for a transaction the wallet already ignored is not remembered.
     /// At `MAX_PENDING_IS_LOCKS` the oldest remembered lock makes room for it.
     ///
     /// An InstantSend lock is definitive acceptance: any pending or uncertain
@@ -627,6 +628,10 @@ impl<W: WalletInterface> MempoolManager<W> {
             tx.is_instant_send = true;
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
+        } else if self.recently_downloaded(&txid) {
+            // It was downloaded and not kept, and `handle_inv` will not fetch it again.
+            tracing::debug!("IS lock for already ignored tx {}, not remembering it", txid);
+            None
         } else {
             if self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
                 && !self.pending_is_locks.contains_key(&txid)
@@ -1600,6 +1605,10 @@ mod tests {
 
         // Irrelevant tx should not be stored
         assert!(!manager.transactions.contains_key(&txid));
+
+        // A lock arriving after the ignored transaction is not parked
+        manager.process_instant_send(dummy_instant_lock(txid)).await;
+        assert!(manager.pending_is_locks.is_empty());
     }
 
     #[tokio::test]
