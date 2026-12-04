@@ -1684,16 +1684,14 @@ mod tests {
                 "../../dash/tests/data/test_DML_diffs/block_container_2240504.dat"
             )),
         );
-        let diff: MnListDiff = deserialize(include_bytes!(
-            "../../dash/tests/data/test_DML_diffs/mn_list_diff_0_2227096.bin"
-        ))
-        .expect("expected to deserialize");
-        engine.masternode_lists.insert(
-            2227096,
-            MasternodeList::from_diff(diff, 2227096, Network::Mainnet).expect("first list"),
-        );
-
         let mut mn_list_diffs = fixture_diffs();
+        mn_list_diffs.insert(
+            (0, 2227096),
+            deserialize(include_bytes!(
+                "../../dash/tests/data/test_DML_diffs/mn_list_diff_0_2227096.bin"
+            ))
+            .expect("expected to deserialize"),
+        );
         let qr_info: QRInfo = decode_fixture(include_bytes!(
             "../../dash/tests/data/test_DML_diffs/qrinfo_2240504.dat"
         ));
