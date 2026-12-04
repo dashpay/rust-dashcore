@@ -2574,27 +2574,14 @@ mod tests {
     #[test_case(SelectionStrategy::SmallestFirst, false, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "send with two memos")]
     #[test_case(SelectionStrategy::All, true, 1 => BuilderError::OpReturnOnAssetLock; "asset lock drain with a memo")]
     #[test_case(SelectionStrategy::SmallestFirst, true, 1 => BuilderError::OpReturnOnAssetLock; "asset lock with a memo")]
-    fn test_unrelayable_op_return_build_reserves_nothing(
+    fn test_unrelayable_op_return_build_refused_before_coin_selection(
         strategy: SelectionStrategy,
         asset_lock: bool,
         memos: u8,
     ) -> BuilderError {
-        let ctx = TestWalletContext::new_random();
-        let account = ctx
-            .wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&ChildIndex::ZERO)
-            .expect("BIP44 account")
-            .clone();
-        let mut funds = ManagedCoreFundsAccount::dummy_bip44();
-        let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
-        funds.utxos.insert(utxo.outpoint, utxo);
-
-        let mut builder = TransactionBuilder::new()
-            .set_current_height(200)
-            .add_funding(&mut funds, &account)
-            .set_selection_strategy(strategy);
+        // No inputs, so coin selection would fail: the expected error proves the guard runs first.
+        let mut builder =
+            TransactionBuilder::new().set_current_height(200).set_selection_strategy(strategy);
         if asset_lock {
             builder = builder.set_special_payload(TransactionPayload::AssetLockPayloadType(
                 AssetLockPayload {
@@ -2612,9 +2599,7 @@ mod tests {
             builder = builder.add_op_return(&[memo]).expect("memo within the ceiling");
         }
 
-        let error = builder.build_unsigned_reserved().expect_err("unrelayable build");
-        assert!(funds.reservations().reserved(200).is_empty());
-        error
+        builder.build_unsigned_reserved().expect_err("unrelayable build")
     }
 
     /// Placeholder ProUpServTx payload with every selection-dependent field
