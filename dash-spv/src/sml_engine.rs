@@ -645,10 +645,12 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         &mut self,
         work_height: CoreBlockHeight,
         snapshots: &BTreeMap<BlockHash, QuorumSnapshot>,
+        rotation_quorum_type: LLMQType,
     ) -> StorageResult<()> {
-        let isd_type = self.network.isd_llmq_type();
-        let Some(quorums_of_type) =
-            self.masternode_lists.get(&work_height).and_then(|list| list.quorums.get(&isd_type))
+        let Some(quorums_of_type) = self
+            .masternode_lists
+            .get(&work_height)
+            .and_then(|list| list.quorums.get(&rotation_quorum_type))
         else {
             return Ok(());
         };
@@ -657,7 +659,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         else {
             return Ok(());
         };
-        if self.is_cycle_fully_verified(&cycle_hash) {
+        if self.is_cycle_fully_verified(&cycle_hash, rotation_quorum_type) {
             return Ok(());
         }
         let mut entries = Vec::with_capacity(quorums_of_type.len());
@@ -683,9 +685,13 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             return Ok(());
         }
         for entry in &entries {
-            self.set_quorum_status(isd_type, entry.quorum_entry.quorum_hash, &entry.verified);
+            self.set_quorum_status(
+                rotation_quorum_type,
+                entry.quorum_entry.quorum_hash,
+                &entry.verified,
+            );
         }
-        match self.store_cycle_if_fully_verified(cycle_hash, entries, isd_type).await {
+        match self.store_cycle_if_fully_verified(cycle_hash, entries, rotation_quorum_type).await {
             Err(FeedError::HeaderStorage(e)) => return Err(e),
             Err(FeedError::Refused(e)) => {
                 tracing::warn!("Previous cycle {cycle_hash} could not be stored: {e}")
@@ -695,14 +701,17 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         Ok(())
     }
 
-    /// `true` when the stored cycle has a `Verified` quorum of the configured type for
+    /// `true` when the stored cycle has a `Verified` quorum of `rotation_quorum_type` for
     /// every active slot. A partial or foreign-type cycle stays open so a later QRInfo
     /// can complete it.
-    fn is_cycle_fully_verified(&self, cycle_hash: &BlockHash) -> bool {
-        let isd_type = self.network.isd_llmq_type();
+    fn is_cycle_fully_verified(
+        &self,
+        cycle_hash: &BlockHash,
+        rotation_quorum_type: LLMQType,
+    ) -> bool {
         self.rotated_quorums_per_cycle
             .get(cycle_hash)
-            .is_some_and(|existing| fills_every_slot(existing, isd_type))
+            .is_some_and(|existing| fills_every_slot(existing, rotation_quorum_type))
     }
 
     /// Keeps the restored cycles whose quorums are all `Verified` and held by
@@ -732,7 +741,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         qualified_last_commitment_per_index: Vec<QualifiedQuorumEntry>,
         rotation_quorum_type: LLMQType,
     ) -> Result<Option<CoreBlockHeight>, FeedError<QuorumValidationError>> {
-        if self.is_cycle_fully_verified(&cycle_key) {
+        if self.is_cycle_fully_verified(&cycle_key, rotation_quorum_type) {
             return Ok(None);
         }
         let Some(height) = self.height_of(&cycle_key).await? else {
@@ -926,7 +935,12 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         // Only the h-4c share brings the oldest quarters of the list at h.
         if can_verify_previous {
             if let Some(h_height) = self.height_of(&h_block_hash).await? {
-                self.validate_and_store_previous_cycle_quorums(h_height, &snapshots).await?;
+                self.validate_and_store_previous_cycle_quorums(
+                    h_height,
+                    &snapshots,
+                    rotation_quorum_type,
+                )
+                .await?;
             }
         }
 
@@ -983,8 +997,9 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             None => None,
         };
 
-        let complete_cycle_height =
-            cycle.filter(|(key, _)| self.is_cycle_fully_verified(key)).map(|(_, height)| height);
+        let complete_cycle_height = cycle
+            .filter(|(key, _)| self.is_cycle_fully_verified(key, rotation_quorum_type))
+            .map(|(_, height)| height);
         self.verify_listed_quorums().await;
         Ok(QRInfoFeedResult {
             rotated_quorum_count,
@@ -1468,6 +1483,7 @@ mod tests {
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
     use dashcore::consensus::deserialize;
     use dashcore::hash_types::QuorumVVecHash;
+    use dashcore::network::constants::NetworkExt;
     use dashcore::network::message_qrinfo::QRInfo;
     use dashcore::network::message_sml::{MnListDiff, QuorumCLSigObject};
     use dashcore::prelude::CoreBlockHeight;
@@ -1549,6 +1565,30 @@ mod tests {
         );
     }
 
+    /// A devnet that was never told its type keys the previous cycle and the
+    /// complete-cycle gate by the served type too, not only the active set.
+    #[tokio::test]
+    async fn an_unconfigured_devnet_judges_both_cycles_by_the_served_type() {
+        // The mainnet fixture diffs from mainnet's genesis, which a devnet engine does not
+        // know. The all-zero hash stands for genesis on every network.
+        let genesis = Network::Mainnet.known_genesis_block_hash();
+        let from_any_genesis = |diff: &mut MnListDiff| {
+            if diff.base_block_hash == genesis {
+                diff.base_block_hash = BlockHash::all_zeros();
+            }
+        };
+        let (mut engine, qr_info) = load_qrinfo_2240504_fixture_with(Network::Devnet, |diffs| {
+            diffs.values_mut().for_each(from_any_genesis)
+        })
+        .await;
+        let result = engine.feed_qr_info(qr_info.clone()).await.expect("the fixture feeds");
+        assert_eq!(engine.rotated_quorums_per_cycle().len(), 2, "the previous cycle is stored");
+        assert!(result.complete_cycle_height.is_some());
+
+        let result = engine.feed_qr_info(qr_info).await.expect("the fixture feeds");
+        assert_eq!(result.stored_cycle_height, None, "a complete cycle is never merged into");
+    }
+
     #[test]
     fn build_cycle_quorum_map_edge_cases() {
         let ty = LLMQType::LlmqtypeTest;
@@ -1627,20 +1667,21 @@ mod tests {
     }
 
     async fn load_qrinfo_2240504_fixture() -> (TestEngine, QRInfo) {
-        load_qrinfo_2240504_fixture_with(|_| {}).await
+        load_qrinfo_2240504_fixture_with(Network::Mainnet, |_| {}).await
     }
 
     /// The 2240504 fixture's diffs before the loader applies them, by base and
     /// end height.
     type FixtureDiffs = BTreeMap<(CoreBlockHeight, CoreBlockHeight), MnListDiff>;
 
-    /// [`load_qrinfo_2240504_fixture`] with `edit` applied to the diffs it
-    /// loads before they are applied, and so before their quorums verify.
+    /// [`load_qrinfo_2240504_fixture`] on `network`, with `edit` applied to the diffs
+    /// it loads before they are applied, and so before their quorums verify.
     async fn load_qrinfo_2240504_fixture_with(
+        network: Network,
         edit: impl FnOnce(&mut FixtureDiffs),
     ) -> (TestEngine, QRInfo) {
         let mut engine = TestEngine::knowing(
-            Network::Mainnet,
+            network,
             fixture_heights(include_bytes!(
                 "../../dash/tests/data/test_DML_diffs/block_container_2240504.dat"
             )),
@@ -1869,7 +1910,7 @@ mod tests {
             );
         }
         assert!(
-            !engine.is_cycle_fully_verified(&cycle_hash),
+            !engine.is_cycle_fully_verified(&cycle_hash, engine.network.isd_llmq_type()),
             "a cycle without its own quorum at index 0 must stay open"
         );
 
@@ -3316,7 +3357,7 @@ mod tests {
         edit: fn(&mut FixtureDiffs),
         verified: bool,
     ) {
-        let (engine, _) = load_qrinfo_2240504_fixture_with(edit).await;
+        let (engine, _) = load_qrinfo_2240504_fixture_with(Network::Mainnet, edit).await;
         let status = coinbase_quorum_status(&engine);
         if verified {
             assert_eq!(status, LLMQEntryVerificationStatus::Verified);
