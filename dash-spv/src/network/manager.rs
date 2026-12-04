@@ -1558,11 +1558,13 @@ mod tests {
     use crate::test_utils::{get_block, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
-    use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
+    use dashcore::network::message::{
+        CommandString, RawNetworkMessage, RawNetworkMessageCodec, MAX_MSG_SIZE,
+    };
     use dashcore::network::message_blockdata::Inventory;
     use dashcore::network::message_filter::CFilter;
     use dashcore::{Block, BlockHash, Header, Network};
-    use futures::{poll, FutureExt};
+    use futures::{poll, Future, FutureExt};
     use std::slice;
     use std::sync::atomic::AtomicUsize;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1750,6 +1752,10 @@ mod tests {
         closed: Arc<AtomicUsize>,
         /// Whether it sends neither filters nor pongs for now.
         silent: Arc<AtomicBool>,
+        /// The messages the client sent after its version, over all connections.
+        heard: Arc<Mutex<Vec<NetworkMessage>>>,
+        /// Bytes to write to the client once a handshake is answered.
+        say: UnboundedSender<Vec<u8>>,
     }
 
     impl HandshakingPeer {
@@ -1786,6 +1792,7 @@ mod tests {
             rate: usize,
         ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+            let (say, mut said) = mpsc::unbounded_channel();
             let peer = HandshakingPeer {
                 addr: listener.local_addr().expect("bound address"),
                 go: Arc::new(Notify::new()),
@@ -1793,12 +1800,17 @@ mod tests {
                 pinged: Arc::new(AtomicUsize::new(0)),
                 closed: Arc::new(AtomicUsize::new(0)),
                 silent: Arc::new(AtomicBool::new(false)),
+                heard: Arc::default(),
+                say,
             };
             let shared = peer.clone();
             tokio::spawn(async move {
                 while let Ok((stream, client)) = listener.accept().await {
                     shared.accepted.fetch_add(1, Ordering::SeqCst);
-                    answer_handshake(stream, client, &shared, services, pong_delay, rate).await;
+                    answer_handshake(
+                        stream, client, &shared, services, pong_delay, rate, &mut said,
+                    )
+                    .await;
                     shared.closed.fetch_add(1, Ordering::SeqCst);
                 }
             });
@@ -1807,7 +1819,8 @@ mod tests {
     }
 
     /// Answers the version handshake of `client` on `stream` once `peer.go` is notified, then
-    /// its pings after `pong_delay` and its filter requests at `rate` unless `peer.silent`.
+    /// its pings after `pong_delay` and its filter requests at `rate` unless `peer.silent`,
+    /// and writes what arrives on `said`.
     async fn answer_handshake(
         stream: TcpStream,
         client: SocketAddr,
@@ -1815,6 +1828,7 @@ mod tests {
         services: ServiceFlags,
         pong_delay: Option<Duration>,
         rate: usize,
+        said: &mut UnboundedReceiver<Vec<u8>>,
     ) {
         stream.set_nodelay(true).expect("loopback nodelay");
         let (read, mut write) = stream.into_split();
@@ -1847,21 +1861,29 @@ mod tests {
                     }
                     let _ = write.write_all(&filters).await;
                 }
-                frame = frames.next() => match frame.and_then(Result::ok).map(|raw| raw.payload) {
-                    Some(NetworkMessage::Ping(nonce)) => {
-                        peer.pinged.fetch_add(1, Ordering::SeqCst);
-                        if peer.silent.load(Ordering::SeqCst) {
-                            continue;
+                Some(bytes) = said.recv() => {
+                    let _ = write.write_all(&bytes).await;
+                }
+                frame = frames.next() => {
+                    let Some(payload) = frame.and_then(Result::ok).map(|raw| raw.payload) else {
+                        break;
+                    };
+                    peer.heard.lock().await.push(payload.clone());
+                    match payload {
+                        NetworkMessage::Ping(nonce) => {
+                            peer.pinged.fetch_add(1, Ordering::SeqCst);
+                            if peer.silent.load(Ordering::SeqCst) {
+                                continue;
+                            }
+                            if let Some(delay) = pong_delay {
+                                time::sleep(delay).await;
+                                let _ = write.write_all(&framed(NetworkMessage::Pong(nonce))).await;
+                            }
                         }
-                        if let Some(delay) = pong_delay {
-                            time::sleep(delay).await;
-                            let _ = write.write_all(&framed(NetworkMessage::Pong(nonce))).await;
-                        }
+                        NetworkMessage::GetCFilters(_) => asked = true,
+                        _ => {}
                     }
-                    Some(NetworkMessage::GetCFilters(_)) => asked = true,
-                    Some(_) => {}
-                    None => break,
-                },
+                }
             }
         }
     }
@@ -2018,6 +2040,91 @@ mod tests {
 
         assert!(dialed.is_err());
         assert!(net.state.bans.banned().await.contains(&node.addr));
+    }
+
+    /// Connects to `node` over V1 and admits the peer to the set of `net`.
+    async fn joined(net: &PeerNetworkManager, node: &HandshakingPeer) -> PeerHandle {
+        node.go.notify_one();
+        let peer = DisconnectedPeer::new(node.addr, Network::Regtest)
+            .connect(net.state.clone(), CancellationToken::new())
+            .await
+            .expect("handshake");
+        let handle = peer.handle();
+        let session = net.session.lock().await.clone();
+        let admitted = net
+            .state
+            .connected
+            .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+            .await;
+        assert!(matches!(admitted, Admission::Joined));
+        handle
+    }
+
+    /// Waits up to five seconds of real time for `done`.
+    async fn eventually<F: Future<Output = bool>>(done: impl Fn() -> F) {
+        for _ in 0..500 {
+            if done().await {
+                return;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never got there");
+    }
+
+    fn regtest_frame(payload: NetworkMessage) -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload,
+        })
+    }
+
+    fn headers_with_a_transaction() -> Vec<u8> {
+        // Each header in a `headers` payload ends in a transaction count that must be zero.
+        let mut payload =
+            regtest_frame(NetworkMessage::Headers(vec![Header::dummy(1)]))[24..].to_vec();
+        payload[81] = 1;
+        regtest_frame(NetworkMessage::Unknown {
+            command: CommandString::try_from_static("headers").expect("a command"),
+            payload,
+        })
+    }
+
+    fn bad_checksum_ping() -> Vec<u8> {
+        let mut frame = regtest_frame(NetworkMessage::Ping(1));
+        frame[20] ^= 0xff;
+        frame
+    }
+
+    fn oversized_ping() -> Vec<u8> {
+        let mut frame = regtest_frame(NetworkMessage::Ping(1));
+        frame[16..20].copy_from_slice(&(MAX_MSG_SIZE as u32 + 1).to_le_bytes());
+        frame
+    }
+
+    /// A frame that fails to decode costs no ban. A whole one is skipped, so the peer answers
+    /// the ping after it and stays connected. A declared length over the limit leaves no frame
+    /// boundary to resync on, so the peer is dropped.
+    #[test_case(headers_with_a_transaction(), true; "a payload that fails to parse")]
+    #[test_case(bad_checksum_ping(), true; "a bad checksum")]
+    #[test_case(oversized_ping(), false; "a length over the limit")]
+    #[tokio::test]
+    async fn a_frame_failing_to_decode_bans_no_peer(bad: Vec<u8>, skipped: bool) {
+        let node = HandshakingPeer::listen().await;
+        let config = ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
+        let net = PeerNetworkManager::new(&config).await;
+        let _peer = joined(&net, &node).await;
+
+        let ping = regtest_frame(NetworkMessage::Ping(7));
+        node.say.send([bad, ping].concat()).expect("the peer listens");
+
+        if skipped {
+            eventually(|| async { node.heard.lock().await.contains(&NetworkMessage::Pong(7)) })
+                .await;
+            assert_eq!(net.connected_count().await, 1);
+        } else {
+            eventually(|| async { net.connected_count().await == 0 }).await;
+        }
+        assert!(net.state.bans.banned().await.is_empty());
     }
 
     /// The supervisor's candidates leave out the live peers and the banned ones before

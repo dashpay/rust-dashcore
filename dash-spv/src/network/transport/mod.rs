@@ -5,7 +5,18 @@
 
 mod v2;
 
+use dashcore::consensus::encode;
+use dashcore::network::message::RawNetworkMessage;
+
 pub(crate) use v2::{encrypt_message, V2Decoder};
+
+/// One frame read off a connection, by either transport.
+pub(crate) enum Frame {
+    /// A message and the bytes its frame took on the wire.
+    Message(RawNetworkMessage, u64),
+    /// A whole frame that failed to decode. The next frame starts right after it.
+    Skipped(encode::Error),
+}
 
 /// Transport preference for peer connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
