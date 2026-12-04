@@ -227,6 +227,7 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         // Remove oldest if at capacity
         if self.pending_instantlocks.len() >= MAX_PENDING_INSTANTLOCKS {
             let dropped = self.pending_instantlocks.remove(0);
+            self.received.remove(&dropped.hash);
             tracing::warn!(
                 "Pending InstantLocks queue at capacity ({}), dropping oldest for txid {}",
                 MAX_PENDING_INSTANTLOCKS,
@@ -386,9 +387,12 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         });
     }
 
-    /// Clears pending locks on disconnect while retaining verified cache entries.
+    /// Clears pending locks on disconnect while retaining verified cache entries. Their hashes
+    /// are forgotten too, so a peer announcing them again makes us download them again.
     pub(super) fn clear_unvalidated_on_disconnect(&mut self) {
-        self.pending_instantlocks.clear();
+        for pending in self.pending_instantlocks.drain(..) {
+            self.received.remove(&pending.hash);
+        }
         self.instantlocks.retain(|_, entry| entry.validated);
         self.progress.update_pending(0);
     }
@@ -639,6 +643,39 @@ mod tests {
         let next = [create_test_instantlock(Txid::from_byte_array([2; 32])).hash()];
         manager.handle_message(flooder, announce(&next), &network).await.unwrap();
         assert_eq!(mock.sent_messages().await, requested(&next));
+    }
+
+    /// A lock dropped while it waits for its quorum is requested again when announced.
+    #[test_case(false; "on disconnect")]
+    #[test_case(true; "by a full pending queue")]
+    #[tokio::test]
+    async fn test_discarded_pending_islock_is_requested_again(by_full_queue: bool) {
+        let mut manager = create_test_manager();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let peer = test_socket_address(1);
+        let lock = create_test_instantlock(Txid::from_byte_array([1; 32]));
+        let reply = NetworkMessage::ISLock(lock.clone()).into();
+        manager.handle_message(peer, reply, &network).await.unwrap();
+        assert_eq!(manager.pending_count(), 1);
+
+        if by_full_queue {
+            for i in 0..MAX_PENDING_INSTANTLOCKS as u32 {
+                let mut txid = [2; 32];
+                txid[..4].copy_from_slice(&i.to_le_bytes());
+                let other = create_test_instantlock(Txid::from_byte_array(txid));
+                let reply = NetworkMessage::ISLock(other).into();
+                manager.handle_message(peer, reply, &network).await.unwrap();
+            }
+        } else {
+            manager.on_disconnect();
+        }
+        assert!(manager.pending_instantlocks.iter().all(|pending| pending.hash != lock.hash()));
+
+        let announce = NetworkMessage::Inv(vec![Inventory::InstantSendLock(lock.hash())]).into();
+        manager.handle_message(peer, announce, &network).await.unwrap();
+        let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(lock.hash())]);
+        assert_eq!(mock.sent_messages().await, [request]);
     }
 
     #[test_case(|lock| lock.txid = Txid::all_zeros(); "null txid")]
