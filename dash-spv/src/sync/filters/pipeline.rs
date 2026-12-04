@@ -133,8 +133,9 @@ impl FiltersPipeline {
     }
 
     /// Declare every wanted batch to the network manager. Batches whose stop header
-    /// isn't stored yet, or whose stop height a draining reply still delivers, are skipped and
-    /// retried next tick. The network layer matches a `cfilter` to its request by stop hash only.
+    /// isn't stored yet, or that overlap a draining batch, are skipped and retried next tick.
+    /// The network layer matches a `cfilter` to its request by stop hash only, so neither reply
+    /// may deliver the other's stop.
     pub(super) async fn send_pending(
         &mut self,
         network: &Arc<dyn NetworkManager>,
@@ -147,11 +148,11 @@ impl FiltersPipeline {
         let uncached: Vec<(u32, u32)> = self
             .batch_trackers
             .iter()
-            .filter(|(start, tracker)| {
-                !self.batch_stops.contains_key(start)
-                    && !self.draining.values().any(|range| range.contains(&tracker.end_height()))
-            })
             .map(|(&start, tracker)| (start, tracker.end_height()))
+            .filter(|(start, end)| {
+                !self.batch_stops.contains_key(start)
+                    && !self.draining.values().any(|old| start <= old.end() && old.start() <= end)
+            })
             .collect();
         for (start, batch_end) in uncached {
             match storage.get_header(batch_end).await? {
