@@ -558,9 +558,9 @@ impl TransactionBuilder {
             if p.credit_outputs.is_empty() {
                 return Err(BuilderError::NoOutputs);
             }
-            // The burn output replaces the caller's outputs, so a memo would be dropped.
-            if op_return_outputs > 0 {
-                return Err(BuilderError::OpReturnOnAssetLock);
+            // The burn output replaces the caller's outputs, so they would be dropped.
+            if !self.outputs.is_empty() {
+                return Err(BuilderError::OutputsOnAssetLock);
             }
         } else if self.outputs.is_empty() && self.special_payload.is_none() {
             return Err(BuilderError::NoOutputs);
@@ -1168,9 +1168,9 @@ pub enum BuilderError {
         count: usize,
         max: usize,
     },
-    /// The caller added an OP_RETURN output to an asset lock. Its burn is the only OP_RETURN
-    /// output an asset lock may carry.
-    OpReturnOnAssetLock,
+    /// The caller added an output to an asset lock. An asset lock carries only its burn and
+    /// its change.
+    OutputsOnAssetLock,
 }
 
 impl fmt::Display for BuilderError {
@@ -1220,8 +1220,8 @@ impl fmt::Display for BuilderError {
             } => {
                 write!(f, "Too many OP_RETURN outputs to relay: {count} (max {max})")
             }
-            Self::OpReturnOnAssetLock => {
-                write!(f, "An asset lock cannot carry an OP_RETURN output besides its burn")
+            Self::OutputsOnAssetLock => {
+                write!(f, "An asset lock cannot carry outputs besides its burn and change")
             }
         }
     }
@@ -1997,7 +1997,6 @@ mod tests {
             Utxo::dummy(0, 70000, 100, false, true),
         ];
 
-        let recipient_address = Address::dummy(Network::Testnet, 0);
         let change_address = Address::dummy(Network::Testnet, 0);
 
         // Create a large special payload that affects fee calculation
@@ -2027,7 +2026,6 @@ mod tests {
             .set_fee_rate(FeeRate::normal())
             .set_change_address(change_address)
             .set_special_payload(TransactionPayload::AssetLockPayloadType(asset_lock_payload))
-            .add_output(&recipient_address, 50000)
             .add_inputs(utxos)
             .build_unsigned_reserved()
             .unwrap()
@@ -2570,13 +2568,15 @@ mod tests {
         }
     }
 
-    #[test_case(SelectionStrategy::All, false, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "drain with two memos")]
-    #[test_case(SelectionStrategy::SmallestFirst, false, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "send with two memos")]
-    #[test_case(SelectionStrategy::All, true, 1 => BuilderError::OpReturnOnAssetLock; "asset lock drain with a memo")]
-    #[test_case(SelectionStrategy::SmallestFirst, true, 1 => BuilderError::OpReturnOnAssetLock; "asset lock with a memo")]
-    fn test_unrelayable_op_return_build_refused_before_coin_selection(
+    #[test_case(SelectionStrategy::All, false, true, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "drain with two memos")]
+    #[test_case(SelectionStrategy::SmallestFirst, false, true, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "send with two memos")]
+    #[test_case(SelectionStrategy::All, true, false, 1 => BuilderError::OutputsOnAssetLock; "asset lock drain with a memo")]
+    #[test_case(SelectionStrategy::SmallestFirst, true, false, 1 => BuilderError::OutputsOnAssetLock; "asset lock with a memo")]
+    #[test_case(SelectionStrategy::SmallestFirst, true, true, 0 => BuilderError::OutputsOnAssetLock; "asset lock with a payment")]
+    fn test_invalid_outputs_refused_before_coin_selection(
         strategy: SelectionStrategy,
         asset_lock: bool,
+        payment: bool,
         memos: u8,
     ) -> BuilderError {
         // No inputs, so coin selection would fail: the expected error proves the guard runs first.
@@ -2592,14 +2592,15 @@ mod tests {
                     }],
                 },
             ));
-        } else {
+        }
+        if payment {
             builder = builder.add_output(&Address::dummy(Network::Testnet, 0), 500_000);
         }
         for memo in 0..memos {
             builder = builder.add_op_return(&[memo]).expect("memo within the ceiling");
         }
 
-        builder.build_unsigned_reserved().expect_err("unrelayable build")
+        builder.build_unsigned_reserved().expect_err("refused build")
     }
 
     /// Placeholder ProUpServTx payload with every selection-dependent field
