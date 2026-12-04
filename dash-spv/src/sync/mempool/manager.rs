@@ -2679,7 +2679,9 @@ mod tests {
             manager.prune_expired(Duration::ZERO);
 
             assert!(!manager.broadcasts.contains_key(&txid));
-            assert!(!logs.text().contains("no InstantSend lock seen"));
+            assert!(!logs
+                .text()
+                .contains(&format!("Broadcast {} dropped from tracking after", txid)));
         }
     }
 }
