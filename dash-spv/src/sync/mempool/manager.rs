@@ -234,7 +234,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                 continue;
             };
 
-            if self.seen_txids.get(txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
+            if self.recently_downloaded(txid)
                 || self.pending_requests.contains_key(txid)
                 || self.is_queued(txid)
                 || self.transactions.contains_key(txid)
@@ -459,12 +459,13 @@ impl<W: WalletInterface> MempoolManager<W> {
             // records every download, and at this point it can only hold a txid some peer sent
             // us — our own copy is inserted after `start_broadcast` runs, and a second local
             // dispatch never reaches here (`broadcasts` short-circuits it).
-            None => self
-                .seen_txids
-                .get(txid)
-                .is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
-                .then_some("already received from a peer"),
+            None => self.recently_downloaded(txid).then_some("already received from a peer"),
         }
+    }
+
+    /// Whether `txid` was downloaded within `SEEN_TXID_EXPIRY`.
+    fn recently_downloaded(&self, txid: &Txid) -> bool {
+        self.seen_txids.get(txid).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
     }
 
     /// Begin tracking a self-originated transaction and send it to the
