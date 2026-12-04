@@ -202,4 +202,24 @@ mod tests {
         assert_eq!(bans.banned().await, HashSet::from([misbehaved]));
         assert_eq!(bans.entries.lock().await.len(), 1, "an expired entry was kept");
     }
+
+    /// `banned` gives back the capacity of a burst of failed dials once it reclaims them, and
+    /// keeps enough for a few new entries.
+    #[tokio::test(start_paused = true)]
+    async fn banned_shrinks_the_table_after_a_burst() {
+        let bans = Bans::new([]);
+        for port in 0..1000 {
+            bans.ban(SocketAddr::from(([46, 224, 41, 173], port)), Ban::DialFailed).await;
+        }
+        advance(Duration::from_secs(2) + MAX_DIAL_BACKOFF).await;
+        assert!(bans.banned().await.is_empty());
+        let capacity = bans.entries.lock().await.capacity();
+        assert!(capacity < 4 * MIN_SHRINK_LEN, "the burst kept its capacity {capacity}");
+
+        for port in 0..3 {
+            bans.ban(SocketAddr::from(([46, 224, 41, 174], port)), Ban::Kicked).await;
+        }
+        assert_eq!(bans.banned().await.len(), 3);
+        assert_eq!(bans.entries.lock().await.capacity(), capacity, "a few entries reallocated");
+    }
 }
