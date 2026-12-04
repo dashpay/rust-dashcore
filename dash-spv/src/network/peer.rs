@@ -90,9 +90,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the whole BIP324 handshake, from sending our key to the peer's version packet.
 const V2_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const PING_INTERVAL: Duration = Duration::from_secs(120);
-/// How many undecodable messages one connection may send before it is kicked. An honest peer
-/// sends few, such as one message type we cannot parse, so this many is a flood.
+pub(super) const PING_INTERVAL: Duration = Duration::from_secs(120);
+/// How many undecodable messages one connection may send in one [`PING_INTERVAL`] before it is
+/// kicked. Even a message type we cannot parse comes this often only in a flood.
 pub(super) const MAX_SKIPPED_FRAMES: u32 = 100;
 /// A new peer's in-flight byte cap until the controller has measured it.
 pub const INITIAL_CAP_BYTES: u64 = 2 * HEADERS2_RESP_BYTES;
@@ -781,6 +781,7 @@ fn spawn_reader(
             let next = tokio::select! {
                 _ = shutdown.cancelled() => break,
                 _ = ping.tick() => {
+                    skipped = 0;
                     if last_ping.is_some_and(|sent| last_seen < sent) {
                         tracing::warn!("NETWORK: {} did not answer a ping in {}s", addr, PING_INTERVAL.as_secs());
                         break;
