@@ -244,7 +244,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn banned_shrinks_the_table_after_a_burst() {
         let bans = Bans::new([]);
-        // Fills all 1024 buckets, so the reclaim leaves tombstones that lower `capacity`.
+        // Fills the 1024-bucket table to its load limit, so the reclaim leaves tombstones that
+        // lower `capacity`.
         for port in 0..896 {
             bans.ban(SocketAddr::from(([46, 224, 41, 173], port)), Ban::DialFailed).await;
         }
