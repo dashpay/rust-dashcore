@@ -29,8 +29,22 @@ struct Entry {
 }
 
 impl Entry {
+    fn new(now: Instant) -> Self {
+        Self {
+            fails: 0,
+            backoff_until: now,
+            banned_until: now,
+        }
+    }
+
     fn expiry(&self) -> Instant {
         self.backoff_until.max(self.banned_until)
+    }
+
+    /// Whether the entry is `MAX_DIAL_BACKOFF` past its expiry. Until then an address that
+    /// fails again keeps its growing backoff.
+    fn is_reclaimable(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.expiry()) >= MAX_DIAL_BACKOFF
     }
 }
 
@@ -55,11 +69,10 @@ impl Bans {
         }
         let mut entries = self.entries.lock().await;
         let now = Instant::now();
-        let entry = entries.entry(addr).or_insert(Entry {
-            fails: 0,
-            backoff_until: now,
-            banned_until: now,
-        });
+        let entry = entries.entry(addr).or_insert_with(|| Entry::new(now));
+        if entry.is_reclaimable(now) {
+            *entry = Entry::new(now);
+        }
         let (until, duration) = match ban {
             Ban::DialFailed => {
                 entry.fails += 1;
@@ -106,12 +119,10 @@ impl Bans {
     }
 
     /// Returns the addresses under a ban or dial backoff, and reclaims long expired entries.
-    /// An entry stays `MAX_DIAL_BACKOFF` past its expiry, so an address that fails again soon
-    /// keeps its growing backoff.
     pub async fn banned(&self) -> HashSet<SocketAddr> {
         let now = Instant::now();
         let mut entries = self.entries.lock().await;
-        entries.retain(|_, entry| now.saturating_duration_since(entry.expiry()) < MAX_DIAL_BACKOFF);
+        entries.retain(|_, entry| !entry.is_reclaimable(now));
         // Gives back a churn peak. The slack keeps a steady table from reallocating on every read.
         let len = entries.len();
         if entries.capacity() > 4 * len.max(MIN_SHRINK_LEN) {
@@ -201,6 +212,33 @@ mod tests {
         advance(KICK_BAN + MAX_DIAL_BACKOFF).await;
         assert_eq!(bans.banned().await, HashSet::from([misbehaved]));
         assert_eq!(bans.entries.lock().await.len(), 1, "an expired entry was kept");
+    }
+
+    /// A ban recorded past the reclaim window starts the entry fresh, even before `banned`
+    /// reclaims it.
+    #[tokio::test(start_paused = true)]
+    async fn ban_past_the_reclaim_window_starts_fresh() {
+        let bans = Bans::new([]);
+        let addr: SocketAddr = "46.224.41.173:19999".parse().expect("an address");
+        for _ in 0..6 {
+            bans.ban(addr, Ban::DialFailed).await;
+        }
+        advance(2 * MAX_DIAL_BACKOFF).await;
+        bans.ban(addr, Ban::DialFailed).await;
+        advance(Duration::from_secs(1)).await;
+        assert!(bans.banned().await.contains(&addr), "the dial failure set no backoff");
+        advance(Duration::from_secs(1)).await;
+        assert!(!bans.banned().await.contains(&addr), "a stale fail count grew the backoff");
+
+        for _ in 0..6 {
+            bans.ban(addr, Ban::DialFailed).await;
+        }
+        advance(2 * MAX_DIAL_BACKOFF).await;
+        bans.ban(addr, Ban::Kicked).await;
+        advance(KICK_BAN).await;
+        bans.ban(addr, Ban::DialFailed).await;
+        advance(Duration::from_secs(2)).await;
+        assert!(!bans.banned().await.contains(&addr), "the kick kept a stale fail count");
     }
 
     /// `banned` gives back the capacity of a burst of failed dials once it reclaims them, and
