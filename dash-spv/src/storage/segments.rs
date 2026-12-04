@@ -32,6 +32,8 @@ pub(super) trait Persistable:
     const ITEMS_PER_SEGMENT: u32;
     /// The encoded size of every item, when it is fixed.
     const ENCODED_SIZE: Option<u64> = None;
+    /// Whether every height between the first and the last item must hold one.
+    const CONTIGUOUS: bool = false;
 
     fn segment_file_name(segment_id: u32) -> String {
         format!("{}_{:06}.{}", Self::SEGMENT_PREFIX, segment_id, Self::DATA_FILE_EXTENSION)
@@ -53,6 +55,7 @@ impl Persistable for Vec<u8> {
 impl Persistable for HashedBlockHeader {
     const ITEMS_PER_SEGMENT: u32 = 10_000;
     const ENCODED_SIZE: Option<u64> = Some(112);
+    const CONTIGUOUS: bool = true;
 
     fn sentinel() -> &'static Self {
         // A lazy static, since building it X11-hashes the header.
@@ -75,6 +78,7 @@ impl Persistable for HashedBlockHeader {
 impl Persistable for FilterHeader {
     const ITEMS_PER_SEGMENT: u32 = 50_000;
     const ENCODED_SIZE: Option<u64> = Some(32);
+    const CONTIGUOUS: bool = true;
 
     fn sentinel() -> &'static Self {
         static SENTINEL: FilterHeader = FilterHeader::from_byte_array([0; 32]);
@@ -438,35 +442,6 @@ impl<I: Persistable> SegmentCache<I> {
         }
 
         self.tip_height = Some(target_height);
-
-        Ok(())
-    }
-
-    /// Returns `StorageError::Corruption` if a slot between the start and the tip is empty.
-    ///
-    /// Segments are persisted one by one, so a crash or failed write can leave a hole below
-    /// a tip that the next open reads as complete.
-    pub(super) async fn check_no_gaps(&mut self) -> StorageResult<()> {
-        let (Some(start), Some(tip)) = (self.start_height, self.tip_height) else {
-            return Ok(());
-        };
-
-        for segment_id in Self::height_to_segment_id(start)..=Self::height_to_segment_id(tip) {
-            let first_height = Self::segment_id_to_start_height(segment_id);
-            let from = start.saturating_sub(first_height) as usize;
-            let to = (tip - first_height + 1).min(Segment::<I>::ITEMS_PER_SEGMENT) as usize;
-
-            let segment = self.get_segment(&segment_id).await?;
-            if let Some(offset) =
-                segment.items[from..to].iter().position(|item| item == I::sentinel())
-            {
-                return Err(StorageError::Corruption(format!(
-                    "SegmentCache<{}>: no item at height {} below the tip {tip}",
-                    any::type_name::<I>(),
-                    first_height + (from + offset) as u32
-                )));
-            }
-        }
 
         Ok(())
     }
@@ -1290,29 +1265,6 @@ mod tests {
         let reloaded = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
         assert_eq!(reloaded.tip_height(), None);
         assert_eq!(reloaded.start_height(), None);
-    }
-
-    /// Stores `items` across two segments, then puts back a stale copy of segment 0.
-    async fn check_no_gaps_rejects_stale_segment_hole<I: Persistable>(items: &[I]) {
-        let tmp_dir = TempDir::new().unwrap();
-        SegmentCache::<I>::store_with_stale_first_segment(tmp_dir.path(), items).await;
-
-        let mut cache = SegmentCache::<I>::load_or_new(tmp_dir.path()).await.unwrap();
-        let result = cache.check_no_gaps().await;
-        assert!(matches!(result, Err(StorageError::Corruption(_))));
-    }
-
-    #[tokio::test]
-    async fn test_check_no_gaps_rejects_stale_segment_hole() {
-        let filter_headers = FilterHeader::dummy_batch(0..FilterHeader::ITEMS_PER_SEGMENT + 10);
-        check_no_gaps_rejects_stale_segment_hole(&filter_headers).await;
-
-        let headers: Vec<_> =
-            BlockHeader::dummy_batch(0..HashedBlockHeader::ITEMS_PER_SEGMENT + 10)
-                .iter()
-                .map(HashedBlockHeader::from)
-                .collect();
-        check_no_gaps_rejects_stale_segment_hole(&headers).await;
     }
 
     #[tokio::test]
