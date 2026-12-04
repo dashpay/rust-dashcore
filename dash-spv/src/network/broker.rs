@@ -1237,10 +1237,9 @@ mod tests {
         assert_eq!(broker.hedge_filters(&peers[..1]).await, None, "no other peer to ask");
     }
 
-    /// Two peers owe four batches. The peer left answering is asked for them one after another
-    /// as far as its cap allows, without waiting for a copy to arrive. Bytes still arriving from
-    /// the holders leave all but the lowest batch to them, and a batch its address refused
-    /// earlier is not offered to it. Returns the copies of each round.
+    /// The peer left answering is asked for the batches two silent peers owe, one after another up
+    /// to its cap. Bytes still arriving leave all but the lowest batch to their holders, and a
+    /// batch its address refused is not offered to it. Returns the copies of each round.
     #[test_case(false, false => vec![vec![1000, 2000], vec![3000], vec![4000]]; "from silent peers")]
     #[test_case(true, false => vec![vec![1000], vec![], vec![]]; "from peers still receiving bytes")]
     #[test_case(false, true => vec![vec![2000, 3000], vec![], vec![4000]]; "but one its address refused")]

@@ -421,11 +421,9 @@ mod tests {
         assert_eq!(ledger.silent_for().await, Duration::ZERO, "it owes nothing anymore");
     }
 
-    /// The peer skipped the first request of a kind it answers in order, so the reply to the
-    /// second settles both and is sized as if nothing was skipped. A filter streamed before the
-    /// reply counts toward a filter batch only. Header requests and later requests stay charged.
-    /// Returns whether the skipped request is reported, which it is not while a later copy of it
-    /// is still owed.
+    /// The peer skipped the first request of a kind it answers in order, so the reply to the second
+    /// settles both, sized as if nothing was skipped. A streamed filter counts toward a filter
+    /// batch only. Returns whether the skip is reported: not while a later copy is owed.
     #[test_case(get_cfheaders(1), get_cfheaders(2), None, cfheaders(2), get_cfheaders(3) => true; "filter headers")]
     #[test_case(get_cfilters(1), get_cfilter_range(2, 3), Some(cfilter(2)), cfilter(3), get_cfilters(4) => true; "filters")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(3).block_hash()) => true; "blocks")]
