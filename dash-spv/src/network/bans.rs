@@ -8,6 +8,8 @@ use tokio::time::Instant;
 const MAX_DIAL_BACKOFF: Duration = Duration::from_secs(60);
 const KICK_BAN: Duration = Duration::from_secs(10 * 60);
 const MISBEHAVIOUR_BAN: Duration = Duration::from_secs(24 * 60 * 60);
+/// A shorter table is shrunk as if it held this many entries, so a few entries never reallocate it.
+const MIN_SHRINK_LEN: usize = 64;
 
 pub enum Ban {
     DialFailed,
@@ -109,6 +111,11 @@ impl Bans {
         let now = Instant::now();
         let mut entries = self.entries.lock().await;
         entries.retain(|_, entry| now.saturating_duration_since(entry.expiry()) < MAX_DIAL_BACKOFF);
+        // Gives back a churn peak. The slack keeps a steady table from reallocating on every read.
+        let len = entries.len();
+        if entries.capacity() > 4 * len.max(MIN_SHRINK_LEN) {
+            entries.shrink_to(2 * len);
+        }
         entries.iter().filter(|(_, entry)| entry.expiry() > now).map(|(addr, _)| *addr).collect()
     }
 }
