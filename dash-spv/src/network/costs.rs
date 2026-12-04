@@ -61,6 +61,22 @@ impl Reply {
         }
     }
 
+    /// The command of this reply's message.
+    fn command(&self) -> &'static str {
+        match self {
+            Reply::Headers => "headers",
+            Reply::Headers2 => "headers2",
+            Reply::CfHeaders(_) => "cfheaders",
+            Reply::CFilters(_) => "cfilter",
+            Reply::Block(_) => "block",
+            Reply::Tx(_) => "tx",
+            Reply::InstantLock(_) => "isdlock",
+            Reply::ChainLock(_) => "clsig",
+            Reply::MnListDiff(_) => "mnlistdiff",
+            Reply::QrInfo => "qrinfo",
+        }
+    }
+
     fn awaited(msg: &NetworkMessage) -> Vec<Reply> {
         match msg {
             NetworkMessage::GetHeaders(_) => vec![Reply::Headers],
@@ -260,6 +276,27 @@ impl Ledger {
                 i
             }
         };
+        self.complete(&mut awaited, i);
+    }
+
+    /// Settles the oldest reply owed for `command` with a message of `size` bytes that failed
+    /// to decode. Its hash is unknown, so the oldest owed reply of its kind is taken. A `cfilter`
+    /// is one of many replies to its request, so it only counts as an answer.
+    pub async fn settle_undecodable(&self, command: &str, size: u64) {
+        let mut awaited = self.awaited.lock().await;
+        let Some(i) = awaited.iter().position(|a| a.reply.command() == command) else {
+            return;
+        };
+        *self.last_answer.lock().await = Instant::now();
+        awaited[i].bytes += size;
+        if !matches!(awaited[i].reply, Reply::CFilters(_)) {
+            self.complete(&mut awaited, i);
+        }
+    }
+
+    /// Removes the owed reply at `i`, and the earlier ones it proves skipped, and releases
+    /// their charges.
+    fn complete(&self, awaited: &mut Vec<Awaited>, i: usize) {
         let mut a = awaited.remove(i);
         if a.reply.in_order() {
             let (skipped, kept): (Vec<Awaited>, Vec<Awaited>) =
@@ -366,6 +403,36 @@ mod tests {
 
         ledger.settle(&reply, charged).await;
         assert_eq!(ledger.in_flight_bytes(), in_flight);
+    }
+
+    /// A reply that failed to decode is an answer and settles the oldest owed reply of its
+    /// command. A `cfilter` leaves its batch owed, and a reply nothing waits for settles nothing.
+    #[test_case(get_cfheaders(1), get_cfheaders(2), "cfheaders", true; "filter headers")]
+    #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers2", true; "compressed headers")]
+    #[test_case(get_cfilters(1), get_cfilters(2), "cfilter", false; "a filter")]
+    #[test_case(get_cfheaders(1), get_cfheaders(2), "block", false; "a reply nothing waits for")]
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_reply_settles_the_oldest_owed_one(
+        first: NetworkMessage,
+        second: NetworkMessage,
+        command: &str,
+        settles: bool,
+    ) {
+        let costs = Arc::new(ResponseCosts::new());
+        let ledger = Ledger::new(costs.clone());
+        ledger.charge(&first).await;
+        ledger.charge(&second).await;
+        time::advance(Duration::from_secs(1)).await;
+
+        ledger.settle_undecodable(command, 100).await;
+        let owed = costs.cost(&second)
+            + if settles {
+                0
+            } else {
+                costs.cost(&first)
+            };
+        assert_eq!(ledger.in_flight_bytes(), owed);
+        assert_eq!(ledger.silent_for().await.is_zero(), command != "block");
     }
 
     #[tokio::test(start_paused = true)]

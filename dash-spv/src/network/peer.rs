@@ -4,11 +4,11 @@ use bip324::futures::{handshake as v2_handshake, ProtocolSessionReader};
 use bip324::io::{ProtocolError, ProtocolFailureSuggestion};
 use bip324::{Error as Bip324Error, OutboundCipher, Role};
 use dashcore::{
-    consensus::encode,
+    consensus::{encode, Decodable},
     network::{
         address::Address,
         constants::{ServiceFlags, NODE_HEADERS_COMPRESSED},
-        message::{NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec},
+        message::{CommandString, NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec},
         message_headers2::CompressionState,
         message_network::VersionMessage,
     },
@@ -17,6 +17,7 @@ use dashcore::{
 use futures::lock::Mutex;
 use rand::Rng;
 use std::net::SocketAddr;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -120,6 +121,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for CountingReader<R> {
     }
 }
 
+/// Where the command sits in a V1 message header, after the network magic.
+const V1_COMMAND: Range<usize> = 4..16;
+
 enum SizedCodec {
     V1,
     V2(V2Decoder),
@@ -133,11 +137,18 @@ impl Decoder for SizedCodec {
         match self {
             SizedCodec::V1 => {
                 let before = src.len();
+                // Copied before the codec consumes the frame, to name the command of a bad one.
+                let command = src.get(V1_COMMAND).and_then(|c| <[u8; 12]>::try_from(c).ok());
                 match RawNetworkMessageCodec.decode(src) {
                     Ok(raw) => Ok(raw.map(|raw| Frame::Message(raw, (before - src.len()) as u64))),
                     // The codec consumes a whole frame that fails to decode, so the stream is
                     // still in sync.
-                    Err(e) if src.len() < before => Ok(Some(Frame::Skipped(e))),
+                    Err(error) if src.len() < before => Ok(Some(Frame::Skipped {
+                        command: command
+                            .and_then(|c| CommandString::consensus_decode(&mut &c[..]).ok()),
+                        size: (before - src.len()) as u64,
+                        error,
+                    })),
                     Err(e) => Err(e),
                 }
             }
@@ -628,7 +639,9 @@ impl DisconnectedPeer {
                 Err(_) => return Err(NetworkError::Timeout),
                 Ok(None) => return Err(NetworkError::PeerDisconnected),
                 Ok(Some(Err(e))) => return Err(e.into()),
-                Ok(Some(Ok(Frame::Skipped(_)))) => continue,
+                Ok(Some(Ok(Frame::Skipped {
+                    ..
+                }))) => continue,
                 Ok(Some(Ok(Frame::Message(raw, _)))) => raw,
             };
             if raw.magic != magic {
@@ -784,21 +797,28 @@ fn spawn_reader(
                     tracing::error!("NETWORK: reader {} stopped: {}", addr, e);
                     break;
                 }
-                Some(Ok(Frame::Skipped(e))) => {
+                Some(Ok(Frame::Skipped {
+                    command,
+                    size,
+                    error,
+                })) => {
                     skipped += 1;
+                    let name = command.as_ref().map_or("unnamed", AsRef::as_ref);
                     if skipped == 1 {
                         tracing::warn!(
                             target: "dash_spv::network",
-                            "skipped a message from {} that failed to decode: {}",
+                            "skipped a {} message from {} that failed to decode: {}",
+                            name,
                             addr,
-                            e
+                            error
                         );
                     } else {
                         tracing::debug!(
                             target: "dash_spv::network",
-                            "skipped a message from {} that failed to decode: {}",
+                            "skipped a {} message from {} that failed to decode: {}",
+                            name,
                             addr,
-                            e
+                            error
                         );
                     }
                     if skipped == MAX_SKIPPED_FRAMES {
@@ -810,6 +830,9 @@ fn spawn_reader(
                         );
                         state.bans.ban(addr.addr(), Ban::Kicked).await;
                         break;
+                    }
+                    if let Some(command) = command {
+                        ledger.settle_undecodable(command.as_ref(), size).await;
                     }
                 }
                 Some(Ok(Frame::Message(raw, size))) => {

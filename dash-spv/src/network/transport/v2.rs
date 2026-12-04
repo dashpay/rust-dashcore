@@ -10,7 +10,7 @@
 
 use bip324::{InboundCipher, OutboundCipher, PacketType, NUM_HEADER_BYTES, NUM_LENGTH_BYTES};
 use dashcore::consensus::encode;
-use dashcore::network::message::{NetworkMessage, RawNetworkMessage, MAX_MSG_SIZE};
+use dashcore::network::message::{CommandString, NetworkMessage, RawNetworkMessage, MAX_MSG_SIZE};
 use tokio_util::bytes::BytesMut;
 use tokio_util::codec::Decoder;
 
@@ -103,7 +103,15 @@ impl Decoder for V2Decoder {
                     return Ok(Some(Frame::Message(raw, total_len as u64)));
                 }
                 Ok(None) => {}
-                Err(e) => return Ok(Some(Frame::Skipped(e))),
+                Err(error) => {
+                    let command = NetworkMessage::split_v2(contents)
+                        .and_then(|(command, _)| CommandString::try_from(command).ok());
+                    return Ok(Some(Frame::Skipped {
+                        command,
+                        size: total_len as u64,
+                        error,
+                    }));
+                }
             }
         }
     }
@@ -172,12 +180,20 @@ mod tests {
         truncated_ping.extend_from_slice(b"ping");
         truncated_ping.resize(1 + COMMAND_LEN, 0);
         truncated_ping.extend_from_slice(&[1, 2, 3]);
-        let mut src = BytesMut::from(
-            &outbound.encrypt_to_vec(&truncated_ping, PacketType::Genuine, None)[..],
-        );
+        let packet = outbound.encrypt_to_vec(&truncated_ping, PacketType::Genuine, None);
+        let mut src = BytesMut::from(&packet[..]);
         src.extend_from_slice(&encrypt_message(&mut outbound, &NetworkMessage::Ping(7)));
 
-        assert!(matches!(decoder.decode(&mut src), Ok(Some(Frame::Skipped(_)))));
+        let Some(Frame::Skipped {
+            command,
+            size,
+            ..
+        }) = decoder.decode(&mut src).unwrap()
+        else {
+            panic!("the truncated ping was not skipped");
+        };
+        assert_eq!(command.as_ref().map(AsRef::as_ref), Some("ping"));
+        assert_eq!(size, packet.len() as u64);
         let Some(Frame::Message(raw, _)) = decoder.decode(&mut src).unwrap() else {
             panic!("the packet after the skipped one did not decode");
         };
