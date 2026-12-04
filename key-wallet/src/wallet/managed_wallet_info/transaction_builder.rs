@@ -1240,8 +1240,8 @@ pub enum BuilderError {
         count: usize,
         max: usize,
     },
-    /// The caller added an output to an asset lock. An asset lock carries only its burn and
-    /// its change.
+    /// The caller added an output to an asset lock. `TransactionBuilder` gives an asset lock
+    /// only its burn and its change, so it would drop the caller's outputs.
     OutputsOnAssetLock,
     /// A recipient or the change would be paid to a P2MR address, which no network accepts yet.
     P2mrOutputsNotActive,
@@ -1295,7 +1295,7 @@ impl fmt::Display for BuilderError {
                 write!(f, "Too many OP_RETURN outputs to relay: {count} (max {max})")
             }
             Self::OutputsOnAssetLock => {
-                write!(f, "An asset lock cannot carry outputs besides its burn and change")
+                write!(f, "The transaction builder does not accept outputs on an asset lock")
             }
             Self::P2mrOutputsNotActive => {
                 write!(f, "Post-quantum outputs are not active on this chain")
