@@ -3,12 +3,13 @@
 //! These tests verify that the high-level wallet management functionality
 //! works correctly with the low-level key-wallet primitives.
 
+use key_wallet::account::StandardAccountType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedWalletInfo};
-use key_wallet::ChildIndex;
 use key_wallet::{mnemonic::Language, Mnemonic, Network};
+use key_wallet::{AccountType, ChildIndex};
 use key_wallet_manager::WalletInterface;
 use key_wallet_manager::{WalletError, WalletManager};
 
@@ -97,7 +98,7 @@ fn test_account_management() {
     manager
         .create_account(
             &wallet_id,
-            key_wallet::AccountType::PlatformPayment {
+            AccountType::PlatformPayment {
                 account: platform_account,
                 key_class,
             },
@@ -108,9 +109,9 @@ fn test_account_management() {
     assert!(info.has_platform_payment_account(platform_account, key_class));
 
     // An account the info already manages cannot be registered, so the wallet must stay as it was.
-    let taken = key_wallet::AccountType::Standard {
+    let taken = AccountType::Standard {
         index: ChildIndex::new_const(2),
-        standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
+        standard_account_type: StandardAccountType::BIP44Account,
     };
     let xpub = manager.get_wallet(&wallet_id).unwrap().accounts.all_accounts()[0].account_xpub;
     manager
