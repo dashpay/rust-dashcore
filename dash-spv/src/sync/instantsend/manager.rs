@@ -365,11 +365,16 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
     }
 
     /// Records the hash of a received InstantLock, so that its later announcements are not
-    /// requested.
+    /// requested. At [`MAX_CACHE_SIZE`] the oldest hash makes room, since the newest locks are
+    /// the ones other peers are still announcing.
     pub(super) fn record_received(&mut self, hash: InstantSendLockHash, now: Instant) {
-        if self.received.len() < MAX_CACHE_SIZE {
-            self.received.insert(hash, now);
+        if self.received.len() >= MAX_CACHE_SIZE && !self.received.contains_key(&hash) {
+            let oldest = self.received.iter().min_by_key(|(_, at)| **at).map(|(h, _)| *h);
+            if let Some(oldest) = oldest {
+                self.received.remove(&oldest);
+            }
         }
+        self.received.insert(hash, now);
     }
 
     /// Forgets the received hashes and the request windows older than [`RECEIVED_TTL`].
@@ -643,6 +648,27 @@ mod tests {
         let next = [create_test_instantlock(Txid::from_byte_array([2; 32])).hash()];
         manager.handle_message(flooder, announce(&next), &network).await.unwrap();
         assert_eq!(mock.sent_messages().await, requested(&next));
+    }
+
+    /// A full set of received hashes drops the oldest for a new one.
+    #[test]
+    fn test_received_hashes_at_capacity_evict_the_oldest() {
+        let mut manager = create_test_manager();
+        let start = Instant::now();
+        let hashes: Vec<InstantSendLockHash> = (0..=MAX_CACHE_SIZE as u32)
+            .map(|i| {
+                let mut bytes = [0; 32];
+                bytes[..4].copy_from_slice(&i.to_le_bytes());
+                InstantSendLockHash::from_byte_array(bytes)
+            })
+            .collect();
+        for (i, hash) in hashes.iter().enumerate() {
+            manager.record_received(*hash, start + Duration::from_millis(i as u64));
+        }
+
+        let (oldest, newest) = (hashes[0], hashes[MAX_CACHE_SIZE]);
+        let inv = [Inventory::InstantSendLock(oldest), Inventory::InstantSendLock(newest)];
+        assert_eq!(manager.locks_to_request(test_socket_address(1), &inv, start), [oldest]);
     }
 
     /// A lock dropped while it waits for its quorum is requested again when announced.
