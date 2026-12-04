@@ -1841,6 +1841,13 @@ mod tests {
         }
     }
 
+    fn regtest_frame(payload: NetworkMessage) -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload,
+        })
+    }
+
     /// Answers the version handshake of `client` on `stream` once `peer.go` is notified, then
     /// its pings after `pong_delay` and its filter requests at `rate` unless `peer.silent`,
     /// and writes what arrives on `said`.
@@ -1856,12 +1863,6 @@ mod tests {
         stream.set_nodelay(true).expect("loopback nodelay");
         let (read, mut write) = stream.into_split();
         let mut frames = FramedRead::new(read, RawNetworkMessageCodec);
-        let framed = |payload| {
-            serialize(&RawNetworkMessage {
-                magic: Network::Regtest.magic(),
-                payload,
-            })
-        };
         while let Some(Ok(raw)) = frames.next().await {
             if matches!(raw.payload, NetworkMessage::Version(_)) {
                 break;
@@ -1870,10 +1871,10 @@ mod tests {
         peer.go.notified().await;
         let mut version = build_version(client, "handshaking");
         version.services = services;
-        let mut hello = framed(NetworkMessage::Version(version));
-        hello.extend(framed(NetworkMessage::Verack));
+        let mut hello = regtest_frame(NetworkMessage::Version(version));
+        hello.extend(regtest_frame(NetworkMessage::Verack));
         let _ = write.write_all(&hello).await;
-        let filters = framed(filter_of(rate / 4));
+        let filters = regtest_frame(filter_of(rate / 4));
         let mut asked = false;
         let mut ticker = time::interval(FLOW_TICK);
         loop {
@@ -1900,7 +1901,7 @@ mod tests {
                             }
                             if let Some(delay) = pong_delay {
                                 time::sleep(delay).await;
-                                let _ = write.write_all(&framed(NetworkMessage::Pong(nonce))).await;
+                                let _ = write.write_all(&regtest_frame(NetworkMessage::Pong(nonce))).await;
                             }
                         }
                         NetworkMessage::GetCFilters(_) => asked = true,
@@ -2092,13 +2093,6 @@ mod tests {
             time::sleep(Duration::from_millis(10)).await;
         }
         panic!("never got there");
-    }
-
-    fn regtest_frame(payload: NetworkMessage) -> Vec<u8> {
-        serialize(&RawNetworkMessage {
-            magic: Network::Regtest.magic(),
-            payload,
-        })
     }
 
     fn headers_with_a_transaction() -> Vec<u8> {
