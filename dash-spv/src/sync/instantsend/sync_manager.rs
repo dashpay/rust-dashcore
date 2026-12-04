@@ -38,7 +38,7 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
 
     async fn handle_message(
         &mut self,
-        _peer: SocketAddr,
+        peer: SocketAddr,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
@@ -50,7 +50,7 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
                 self.process_instantlock(instantlock).await
             }
             NetworkMessage::Inv(inv) => {
-                let islocks_to_request = self.locks_to_request(inv);
+                let islocks_to_request = self.locks_to_request(peer, inv, Instant::now());
                 if !islocks_to_request.is_empty() {
                     tracing::info!(
                         "Received {} InstantSendLock announcements, requesting via getdata",
