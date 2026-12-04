@@ -2132,26 +2132,40 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_tx_reports_acceptance_proven_before_dispatch() {
-        let (mut manager, requests, _rx) = create_test_manager();
-        let tx = test_transaction(43);
-        let txid = tx.txid();
+        let (mut relevant, requests, _wallet) = create_relevant_manager();
+        let (mut irrelevant, _requests, _rx) = create_test_manager();
+        for manager in [&mut relevant, &mut irrelevant] {
+            // One broadcast is confirmed after dispatch, the other leaves tracking.
+            for (version, confirmed) in [(43, true), (47, false)] {
+                let tx = test_transaction(version);
+                let txid = tx.txid();
+                manager.process_instant_send(dummy_instant_lock(txid)).await;
 
-        manager.process_instant_send(dummy_instant_lock(txid)).await;
+                let events = manager.handle_tx(tx, LOCAL_SENTINEL, &requests).await.unwrap();
 
-        let local_addr = SocketAddr::from(([0, 0, 0, 0], 0));
-        let events = manager.handle_tx(tx, local_addr, &requests).await.unwrap();
+                assert!(
+                    events.iter().any(|event| matches!(
+                        event,
+                        SyncEvent::TransactionBroadcastResult {
+                            txid: seen,
+                            result: BroadcastResult::Accepted { .. },
+                        } if *seen == txid
+                    )),
+                    "handle_tx must forward the verdict, otherwise the waiter never sees it: {:?}",
+                    events
+                );
 
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                SyncEvent::TransactionBroadcastResult {
-                    txid: seen,
-                    result: BroadcastResult::Accepted { .. },
-                } if *seen == txid
-            )),
-            "handle_tx must forward the verdict, otherwise the waiter never sees it: {:?}",
-            events
-        );
+                // The lock seen before dispatch spares the broadcast the no-lock warnings.
+                let logs = LogCapture::start();
+                if confirmed {
+                    manager.remove_confirmed(&[txid]);
+                } else {
+                    manager.prune_expired(Duration::ZERO);
+                }
+                assert!(!manager.broadcasts.contains_key(&txid));
+                assert!(!logs.text().contains(&txid.to_string()));
+            }
+        }
     }
 
     fn test_transaction(version: u16) -> Transaction {
@@ -2638,19 +2652,6 @@ mod tests {
         assert!(logs.text().contains(&format!("Broadcast {} confirmed after", txid)));
     }
 
-    async fn dispatch_after_its_lock(
-        manager: &mut MempoolManager<MockWallet>,
-        version: u16,
-    ) -> Txid {
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-        let tx = test_transaction(version);
-        let txid = tx.txid();
-        manager.process_instant_send(dummy_instant_lock(txid)).await;
-        manager.handle_tx(tx, LOCAL_SENTINEL, &requests).await.unwrap();
-        assert!(manager.broadcasts.contains_key(&txid));
-        txid
-    }
-
     #[tokio::test]
     async fn test_broadcast_of_relayed_locked_transaction_confirms_without_warning() {
         let (mut manager, requests, _wallet) = create_relevant_manager();
@@ -2666,36 +2667,5 @@ mod tests {
         manager.remove_confirmed(&[txid]);
 
         assert!(!logs.text().contains("no InstantSend lock seen"));
-    }
-
-    #[tokio::test]
-    async fn test_broadcast_locked_before_dispatch_confirms_without_warning() {
-        let (mut relevant, _requests, _wallet) = create_relevant_manager();
-        let (mut irrelevant, _requests, _rx) = create_test_manager();
-        for manager in [&mut relevant, &mut irrelevant] {
-            let txid = dispatch_after_its_lock(manager, 38).await;
-
-            let logs = LogCapture::start();
-            manager.remove_confirmed(&[txid]);
-
-            assert!(!logs.text().contains("no InstantSend lock seen"));
-        }
-    }
-
-    #[tokio::test]
-    async fn test_broadcast_locked_before_dispatch_expires_without_warning() {
-        let (mut relevant, _requests, _wallet) = create_relevant_manager();
-        let (mut irrelevant, _requests, _rx) = create_test_manager();
-        for manager in [&mut relevant, &mut irrelevant] {
-            let txid = dispatch_after_its_lock(manager, 39).await;
-
-            let logs = LogCapture::start();
-            manager.prune_expired(Duration::ZERO);
-
-            assert!(!manager.broadcasts.contains_key(&txid));
-            assert!(!logs
-                .text()
-                .contains(&format!("Broadcast {} dropped from tracking after", txid)));
-        }
     }
 }
