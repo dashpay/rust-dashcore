@@ -877,9 +877,9 @@ impl Decodable for RawNetworkMessage {
 /// Tokio codec framing one [`RawNetworkMessage`] per frame. A bad checksum surfaces
 /// as a decode error.
 ///
-/// A frame that is buffered whole but fails to decode is consumed before its error is
-/// returned, so a caller can skip it and decode the next frame. A declared payload
-/// length over [`MAX_MSG_SIZE`] leaves the buffer as it is, since no frame boundary follows.
+/// A frame that is buffered whole but fails to decode is consumed, so a caller of `decode`
+/// can skip it. `FramedRead` cannot, since it ends the stream after any error. A declared
+/// length over [`MAX_MSG_SIZE`] leaves the buffer as it is, as no frame boundary follows.
 #[cfg(feature = "tokio")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RawNetworkMessageCodec;
