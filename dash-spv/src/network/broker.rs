@@ -229,9 +229,9 @@ impl Broker {
         self.requeue(|_, o| gone.contains(&o.peer)).await
     }
 
-    /// Re-queues the blocks `peer` lacks and forgets the InstantLocks it lacks. A peer announces
-    /// a lock once it receives it, so the next announcement requests the lock again. A retry
-    /// would ask peers that may lack it too.
+    /// Re-queues the blocks `peer` lacks and forgets the InstantLocks it lacks, even queued ones,
+    /// since the router marks a request on the wire only after its send pass. A peer announces
+    /// a lock once it receives it, so the next announcement requests the lock again.
     pub async fn not_found(&self, peer: PeerId, inv: &[Inventory]) {
         let mut blocks = HashSet::new();
         let mut locks = HashSet::new();
@@ -253,9 +253,15 @@ impl Broker {
             let mut reqs = self.requests.lock().await;
             let before = reqs.len();
             reqs.retain(|k, s| {
-                !(locks.contains(k) && matches!(s, ReqState::OnWire(o) if o.peer == peer))
+                !(locks.contains(k)
+                    && match s {
+                        ReqState::OnWire(o) => o.peer == peer,
+                        ReqState::Queued(_) => true,
+                        ReqState::Arrived => false,
+                    })
             });
             if reqs.len() < before {
+                self.drop_queued(|k| locks.contains(k), &reqs).await;
                 drop(reqs);
                 self.wake();
             }
@@ -1096,6 +1102,29 @@ mod tests {
         broker.not_found(carrier, slice::from_ref(&item)).await;
         assert_eq!(broker.state_of(&key).await, after);
         assert_eq!(broker.len(), queued);
+    }
+
+    /// A `notfound` can arrive while the router is still sending, before it marks the request
+    /// on the wire. The lock must be forgotten, not later blamed on the peer that refused it.
+    #[tokio::test(start_paused = true)]
+    async fn a_not_found_during_the_send_pass_forgets_the_instant_lock() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let carrier = ConnectedPeer::for_test(conn(1, 0)).await.handle();
+        let key = RequestKey::InstantLock(lock_hash(1));
+        broker.enqueue(0, NetworkMessage::GetData(vec![lock(1)])).await;
+
+        let writes = carrier.hold_writes().await;
+        let peers = [carrier.clone()];
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the write is held");
+        broker.not_found(carrier.id(), &[lock(1)]).await;
+        drop(writes);
+        assert_eq!(route.await, 1);
+
+        assert_eq!(broker.state_of(&key).await, None);
+        time::advance(Duration::from_secs(1)).await;
+        assert!(broker.expire(|_| Duration::ZERO).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
