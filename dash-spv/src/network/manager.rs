@@ -1579,7 +1579,7 @@ fn spawn_pump(
 mod tests {
     use super::*;
     use crate::client::ClientConfig;
-    use crate::network::peer::{build_version, MAX_SKIPPED_FRAMES};
+    use crate::network::peer::{build_version, MAX_SKIPPED_FRAMES, PING_INTERVAL};
     use crate::test_utils::{get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::hash_types::FilterHeader;
@@ -2153,6 +2153,42 @@ mod tests {
             eventually(|| async { net.connected_count().await == 0 }).await;
             assert!(net.state.bans.banned().await.is_empty());
         }
+    }
+
+    /// Undecodable frames count per ping interval. A peer that keeps sending a message type we
+    /// cannot parse at a normal rate stays, and only a flood within one interval kicks it.
+    #[tokio::test(start_paused = true)]
+    async fn undecodable_frames_count_per_ping_interval() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (peer, mut far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let admitted = net
+            .state
+            .connected
+            .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+            .await;
+        assert!(matches!(admitted, Admission::Joined));
+        let mut headers = net.subscribe(&[MessageType::Headers]).await;
+        let below_flood = [
+            bad_checksum_ping().repeat(MAX_SKIPPED_FRAMES as usize - 1),
+            regtest_frame(NetworkMessage::Headers(Vec::new())),
+        ]
+        .concat();
+
+        for _ in 0..3 {
+            deliver(&net, conn(1, 0), &mut far, &below_flood).await;
+            let reached = time::timeout(Duration::from_secs(1), headers.recv()).await;
+            assert!(matches!(reached, Ok(Some(_))), "the frames after the skipped ones were read");
+            time::advance(PING_INTERVAL).await;
+            settle().await;
+        }
+        assert_eq!(net.connected_count().await, 1);
+        assert!(net.state.bans.banned().await.is_empty());
+
+        let flood = bad_checksum_ping().repeat(MAX_SKIPPED_FRAMES as usize);
+        deliver(&net, conn(1, 0), &mut far, &flood).await;
+        eventually(|| async { net.connected_count().await == 0 }).await;
+        assert!(net.state.bans.banned().await.contains(&conn(1, 0).addr()));
     }
 
     /// A peer whose `headers2` fails to decompress is dropped without a ban. Its next connection
