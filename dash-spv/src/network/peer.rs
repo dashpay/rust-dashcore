@@ -813,7 +813,7 @@ fn spawn_reader(
                     if skipped == 1 {
                         tracing::warn!(
                             target: "dash_spv::network",
-                            "skipped a {} message from {} that failed to decode: {}",
+                            "skipped a {:?} message from {} that failed to decode: {}",
                             name,
                             addr,
                             error
@@ -821,7 +821,7 @@ fn spawn_reader(
                     } else {
                         tracing::debug!(
                             target: "dash_spv::network",
-                            "skipped a {} message from {} that failed to decode: {}",
+                            "skipped a {:?} message from {} that failed to decode: {}",
                             name,
                             addr,
                             error

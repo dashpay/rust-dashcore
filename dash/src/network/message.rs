@@ -850,7 +850,7 @@ impl Decodable for RawNetworkMessage {
             }) => {
                 // Include message command and magic in logging to aid diagnostics
                 tracing::debug!(
-                    "Invalid payload checksum for network message '{}' (magic {:#x}): expected {:02x?}, actual {:02x?}",
+                    "Invalid payload checksum for network message {:?} (magic {:#x}): expected {:02x?}, actual {:02x?}",
                     cmd.0,
                     magic,
                     expected,
