@@ -829,9 +829,9 @@ impl DashCoreNode {
 }
 
 impl Drop for DashCoreNode {
-    /// Kills dashd and blocks until it has exited, for at most [`STOP_TIMEOUT`]. The node's owner
-    /// removes the datadir next, and a removal racing a live dashd fails and leaves the folder
-    /// behind.
+    // Kills dashd and blocks until it has exited, for at most `STOP_TIMEOUT`. The node's owner
+    // removes the datadir next, and a removal racing a live dashd fails and leaves the folder
+    // behind.
     fn drop(&mut self) {
         let Some(mut process) = self.process.take() else {
             return;
