@@ -1551,13 +1551,8 @@ mod tests {
             );
         }
 
-        // The devnet override is a process-wide `OnceLock` another test in
-        // this binary may have set, so the expectation follows it.
         let engine = TestEngine::empty(Network::Devnet);
-        assert_eq!(
-            engine.rotation_quorum_type(&served),
-            devnet_isd_type_override().unwrap_or(LLMQType::LlmqtypeTestDIP0024)
-        );
+        assert_eq!(engine.rotation_quorum_type(&served), LLMQType::LlmqtypeTestDIP0024);
         assert_eq!(
             engine.rotation_quorum_type(&non_rotating),
             Network::Devnet.isd_llmq_type(),
@@ -1569,6 +1564,8 @@ mod tests {
     /// complete-cycle gate by the served type too, not only the active set.
     #[tokio::test]
     async fn an_unconfigured_devnet_judges_both_cycles_by_the_served_type() {
+        // An override equal to the served type would let the test pass without the fix.
+        assert_eq!(devnet_isd_type_override(), None, "no unit test may set the devnet override");
         // The mainnet fixture diffs from mainnet's genesis, which a devnet engine does not
         // know. The all-zero hash stands for genesis on every network.
         let genesis = Network::Mainnet.known_genesis_block_hash();
