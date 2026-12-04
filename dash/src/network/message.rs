@@ -614,18 +614,23 @@ impl NetworkMessage {
     /// unassigned short ID (a newer peer may use IDs we don't know yet) or a malformed
     /// command. A known command whose payload doesn't decode is an error.
     pub fn consensus_decode_v2(contents: &[u8]) -> Result<Option<Self>, encode::Error> {
-        let Some((&id, rest)) = contents.split_first() else {
-            return Ok(None);
-        };
-        let decoded = if id == V2_EXTENDED_ID {
-            rest.split_first_chunk::<V2_COMMAND_LEN>()
-                .and_then(|(field, payload)| Some((v2_extended_command(field)?, payload)))
-        } else {
-            v2_command(id).map(|command| (command, rest))
-        };
-        match decoded {
+        match Self::split_v2(contents) {
             Some((command, payload)) => Self::consensus_decode_payload(command, payload).map(Some),
             None => Ok(None),
+        }
+    }
+
+    /// Splits BIP324 V2 packet contents into their command and payload.
+    ///
+    /// Returns `None` for contents [`Self::consensus_decode_v2`] drops: an unassigned short
+    /// ID or a malformed command.
+    pub fn split_v2(contents: &[u8]) -> Option<(&str, &[u8])> {
+        let (&id, rest) = contents.split_first()?;
+        if id == V2_EXTENDED_ID {
+            let (field, payload) = rest.split_first_chunk::<V2_COMMAND_LEN>()?;
+            Some((v2_extended_command(field)?, payload))
+        } else {
+            v2_command(id).map(|command| (command, rest))
         }
     }
 }
@@ -1723,5 +1728,6 @@ mod test {
         // A ping nonce is 8 bytes.
         let ping = v2_short_id("ping").unwrap();
         assert!(NetworkMessage::consensus_decode_v2(&[ping, 1, 2, 3]).is_err());
+        assert_eq!(NetworkMessage::split_v2(&[ping, 1, 2, 3]), Some(("ping", &[1, 2, 3][..])));
     }
 }
