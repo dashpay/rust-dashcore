@@ -323,10 +323,10 @@ impl Broker {
         }
     }
 
-    /// Returns the peers of stalled requests, each with the earliest instant its stalled
-    /// requests are blamed from. A request stalls after a timeout without
-    /// progress, or after [`ANSWER_TIMEOUTS`] timeouts without an answer. A request that
-    /// already stalled [`KICKING_ATTEMPTS`] times is retried without blaming its peer.
+    /// Returns the peers of stalled requests, each with the earliest instant its stalled requests
+    /// are blamed from. A request stalls after a timeout without progress, or after
+    /// [`ANSWER_TIMEOUTS`] timeouts without an answer. A request already sent [`KICKING_ATTEMPTS`]
+    /// times, after stalls, refusals or lost connections, is retried without blaming its peer.
     pub async fn expire(&self, timeout: impl Fn(&PeerId) -> Duration) -> HashMap<PeerId, Instant> {
         let now = Instant::now();
         let mut culprits: HashMap<PeerId, Instant> = HashMap::new();
