@@ -666,7 +666,8 @@ impl DisconnectedPeer {
 
         // Announce sendheaders only after the handshake is fully complete, compressed
         // (DIP-25, ~half the bytes) if the peer advertises it.
-        let headers2 = version.services.has(NODE_HEADERS_COMPRESSED);
+        let headers2 = version.services.has(NODE_HEADERS_COMPRESSED)
+            && !state.plain_headers.lock().await.contains(&self.addr);
         let announce = if headers2 {
             NetworkMessage::SendHeaders2
         } else {
@@ -813,14 +814,16 @@ fn spawn_reader(
                                         break;
                                     }
                                 }
+                                // Our decompression can be the one at fault, so the peer is not
+                                // banned. Dash Core keeps sending headers2 on this connection.
                                 Ok(Err(e)) => {
                                     tracing::warn!(
                                         target: "dash_spv::network",
-                                        "headers2 from {} failed to decompress: {}",
+                                        "headers2 from {} failed to decompress, its next connection asks for plain headers: {}",
                                         addr,
                                         e
                                     );
-                                    state.bans.ban(addr.addr(), Ban::Misbehaved).await;
+                                    state.plain_headers.lock().await.insert(addr.addr());
                                     break;
                                 }
                                 Err(e) => {

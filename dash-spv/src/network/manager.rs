@@ -216,6 +216,9 @@ pub struct NetworkState {
     pub required_services: ServiceFlags,
     pub user_agent: String,
     pub transport_preference: TransportPreference,
+    /// Addresses whose `headers2` failed to decompress. Their next connections ask for plain
+    /// headers, since a live connection cannot switch.
+    pub(crate) plain_headers: Mutex<HashSet<SocketAddr>>,
     /// Whether the timeout monitor sees our own link stalled.
     link_stalled: AtomicBool,
     /// Whether the flow controller's last tick saw our own link silent.
@@ -278,6 +281,7 @@ impl PeerNetworkManager {
             required_services,
             user_agent: config.user_agent.clone(),
             transport_preference: config.transport_preference,
+            plain_headers: Mutex::default(),
             link_stalled: AtomicBool::new(false),
             link_silent: AtomicBool::new(false),
             swap_wanted: AtomicBool::new(false),
@@ -1555,11 +1559,13 @@ mod tests {
     use crate::test_utils::{get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
+    use dashcore::network::constants::NODE_HEADERS_COMPRESSED;
     use dashcore::network::message::{
         CommandString, RawNetworkMessage, RawNetworkMessageCodec, MAX_MSG_SIZE,
     };
-    use dashcore::network::message_blockdata::Inventory;
+    use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
     use dashcore::network::message_filter::CFilter;
+    use dashcore::network::message_headers2::{CompressionState, Headers2Message};
     use dashcore::{BlockHash, Network};
     use futures::{poll, Future, FutureExt};
     use std::sync::atomic::AtomicUsize;
@@ -2121,6 +2127,53 @@ mod tests {
             eventually(|| async { net.connected_count().await == 0 }).await;
         }
         assert!(net.state.bans.banned().await.is_empty());
+    }
+
+    /// A peer whose `headers2` fails to decompress is dropped without a ban. Its next connection
+    /// asks for plain headers, and the plain reply settles the request and reaches the sync layer.
+    #[tokio::test]
+    async fn a_headers2_failure_falls_back_to_plain_headers() {
+        let services = ServiceFlags::NETWORK
+            | ServiceFlags::COMPACT_FILTERS
+            | ServiceFlags::BLOOM
+            | NODE_HEADERS_COMPRESSED;
+        let node = HandshakingPeer::serving(services, true).await;
+        let config = ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
+        let net = PeerNetworkManager::new(&config).await;
+
+        let compressed = joined(&net, &node).await;
+        eventually(|| async { node.heard.lock().await.contains(&NetworkMessage::SendHeaders2) })
+            .await;
+        drop(compressed);
+        // A compressed first header refers to a previous header the message does not carry.
+        let mut state = CompressionState::default();
+        state.compress(&Header::dummy(1));
+        let undecodable = Headers2Message::new(vec![state.compress(&Header::dummy(1))]);
+        node.say.send(regtest_frame(NetworkMessage::Headers2(undecodable))).expect("listens");
+        eventually(|| async { node.closed.load(Ordering::SeqCst) == 1 }).await;
+        assert_eq!(net.connected_count().await, 0);
+        assert!(net.state.bans.banned().await.is_empty());
+
+        node.heard.lock().await.clear();
+        let plain = joined(&net, &node).await;
+        let mut headers = net.subscribe(&[MessageType::Headers]).await;
+        let locator = GetHeadersMessage::new(vec![BlockHash::dummy(0)], BlockHash::dummy(0));
+        plain.send(&NetworkMessage::GetHeaders(locator)).await.expect("loopback send");
+        eventually(|| async {
+            node.heard.lock().await.iter().any(|m| matches!(m, NetworkMessage::GetHeaders(_)))
+        })
+        .await;
+        let heard = node.heard.lock().await.clone();
+        assert!(heard.contains(&NetworkMessage::SendHeaders));
+        assert!(!heard
+            .iter()
+            .any(|m| matches!(m, NetworkMessage::SendHeaders2 | NetworkMessage::GetHeaders2(_))));
+
+        let reply = NetworkMessage::Headers(vec![Header::dummy(1)]);
+        node.say.send(regtest_frame(reply.clone())).expect("listens");
+        let (_, delivered) = headers.recv().await.expect("the pump is running");
+        assert_eq!(**delivered, reply);
+        assert_eq!(plain.in_flight_bytes(), 0);
     }
 
     /// The supervisor's candidates leave out the live peers and the banned ones before
