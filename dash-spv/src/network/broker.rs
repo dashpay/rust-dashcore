@@ -269,8 +269,8 @@ impl Broker {
         self.wake();
     }
 
-    /// Re-queues the oldest request of `peer` that its reply with `command`, which failed to
-    /// decode, answers. A filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`]
+    /// Re-queues the oldest request of `peer` still awaiting its reply with `command`, which
+    /// failed to decode. A filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`]
     /// stays until [`Self::expire`] retries it, so a reply all peers garble is not resent at once.
     pub async fn undecodable(&self, peer: PeerId, command: &str) {
         let oldest = self
@@ -279,7 +279,7 @@ impl Broker {
             .await
             .iter()
             .filter_map(|(key, state)| match state {
-                ReqState::OnWire(o) if o.peer == peer && key.answered_by(command) => {
+                ReqState::OnWire(o) if o.peer == peer && !o.failed && key.answered_by(command) => {
                     Some((o.sent, o.attempts, key.clone()))
                 }
                 _ => None,
@@ -1105,6 +1105,28 @@ mod tests {
         broker.undecodable(peer, command).await;
         assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some(state));
         assert_eq!(broker.expire(|_| timeout).await.contains_key(&peer), blamed);
+    }
+
+    /// A request whose reply failed to decode at its last attempt got its answer, so the next
+    /// garbled reply of the same command answers the request sent after it.
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_reply_skips_a_failed_request() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let peer = ConnectedPeer::for_test(conn(1, 0)).await;
+        let [first, second] = [1, 2].map(|stop| RequestKey::CfHeaders(BlockHash::dummy(stop)));
+
+        broker.enqueue(1, get_cfheaders(1)).await;
+        assert_eq!(broker.route(&[peer.handle()], &costs).await, 1);
+        broker.undecodable(peer.id(), "cfheaders").await;
+        assert_eq!(broker.route(&[peer.handle()], &costs).await, 1, "sent again");
+        time::advance(Duration::from_secs(1)).await;
+        broker.mark_on_wire(&get_cfheaders(2), peer.id()).await;
+
+        broker.undecodable(peer.id(), "cfheaders").await;
+        assert_eq!(broker.state_of(&first).await, Some("on_wire"), "failed at its last attempt");
+        broker.undecodable(peer.id(), "cfheaders").await;
+        assert_eq!(broker.state_of(&second).await, Some("queued"));
     }
 
     /// Peers at their caps must not stop it: the batch blocks the store, and every bulk
