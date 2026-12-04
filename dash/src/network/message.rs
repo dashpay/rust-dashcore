@@ -876,6 +876,10 @@ impl Decodable for RawNetworkMessage {
 
 /// Tokio codec framing one [`RawNetworkMessage`] per frame. A bad checksum surfaces
 /// as a decode error.
+///
+/// A frame that is buffered whole but fails to decode is consumed before its error is
+/// returned, so a caller can skip it and decode the next frame. A declared payload
+/// length over [`MAX_MSG_SIZE`] leaves the buffer as it is, since no frame boundary follows.
 #[cfg(feature = "tokio")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RawNetworkMessageCodec;
@@ -917,10 +921,10 @@ impl tokio_util::codec::Decoder for RawNetworkMessageCodec {
         }
 
         let mut cursor = io::Cursor::new(&src[..frame_len]);
-        let msg = RawNetworkMessage::consensus_decode_from_finite_reader(&mut cursor)?;
+        let msg = RawNetworkMessage::consensus_decode_from_finite_reader(&mut cursor);
         src.advance(frame_len);
 
-        Ok(Some(msg))
+        msg.map(Some)
     }
 }
 
@@ -956,6 +960,7 @@ mod codec_tests {
     use super::test::message_bytes;
     use super::{MAX_MSG_SIZE, NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec};
     use bytes::BytesMut;
+    use test_case::test_case;
     use tokio_util::codec::{Decoder, Encoder};
 
     #[test]
@@ -1008,6 +1013,34 @@ mod codec_tests {
         let mut over = header(MAX_MSG_SIZE as u32 + 1);
         assert!(codec.decode(&mut over).is_err());
         assert!(over.capacity() < MAX_MSG_SIZE, "nothing reserved");
+        assert_eq!(over.len(), 24, "the header was consumed without a frame boundary");
+    }
+
+    fn bad_checksum_ping() -> Vec<u8> {
+        let mut frame = message_bytes("ping", 8, &[7; 8]);
+        frame[20] ^= 0xff;
+        frame
+    }
+
+    fn headers_with_a_transaction() -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(&[0; 80]);
+        payload.push(1);
+        message_bytes("headers", payload.len() as u32, &payload)
+    }
+
+    /// A whole frame that fails to decode is consumed, so the next frame decodes.
+    #[test_case(bad_checksum_ping(); "a bad checksum")]
+    #[test_case(headers_with_a_transaction(); "a payload that fails to parse")]
+    fn a_frame_failing_to_decode_is_consumed(bad: Vec<u8>) {
+        let ping = message_bytes("ping", 8, &[9; 8]);
+        let mut src = BytesMut::from(&[bad, ping].concat()[..]);
+        let mut codec = RawNetworkMessageCodec;
+
+        assert!(codec.decode(&mut src).is_err());
+        let next = codec.decode(&mut src).unwrap().expect("the next frame decodes");
+        assert_eq!(next.payload, NetworkMessage::Ping(u64::from_le_bytes([9; 8])));
+        assert!(src.is_empty());
     }
 }
 
