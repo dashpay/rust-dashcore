@@ -4304,6 +4304,8 @@ mod tests {
         let mut manager = create_anchored_test_manager(200_000, 10).await;
         manager.filter_storage.write().await.clear_filters().await.unwrap();
         manager.progress.update_stored_height(0);
+        // The scan starts above the anchor, so a wallet rewind can restart it below.
+        manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_004);
 
         let mock = Arc::new(MockNetworkManager::new());
         let requests: Arc<dyn NetworkManager> = mock.clone();
@@ -4330,8 +4332,9 @@ mod tests {
 
         // A rescan before the next tick must not wait for the reply that just ended.
         manager.handle_message(peer, last_filter(stop_hash), &requests).await.unwrap();
-        manager.reset_for_rescan();
-        manager.start_download(&requests).await.unwrap();
+        manager.wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert_eq!(manager.active_batches.keys().next(), Some(&200_000), "the scan restarted");
         assert_eq!(drain_getcfilters(&mock).await, 1, "the rescan must request the batch");
 
         // A stop hash that no stored header resolves cannot reach the pipeline.
