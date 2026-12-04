@@ -25,6 +25,12 @@ struct Entry {
     banned_until: Instant,
 }
 
+impl Entry {
+    fn expiry(&self) -> Instant {
+        self.backoff_until.max(self.banned_until)
+    }
+}
+
 pub struct Bans {
     entries: Mutex<HashMap<SocketAddr, Entry>>,
     /// The configured peers: never kicked out of the dial set, only backed off on a
@@ -96,15 +102,14 @@ impl Bans {
         self.entries.lock().await
     }
 
+    /// Returns the addresses under a ban or dial backoff, and reclaims long expired entries.
+    /// An entry stays `MAX_DIAL_BACKOFF` past its expiry, so an address that fails again soon
+    /// keeps its growing backoff.
     pub async fn banned(&self) -> HashSet<SocketAddr> {
         let now = Instant::now();
-        self.entries
-            .lock()
-            .await
-            .iter()
-            .filter(|(_, entry)| entry.backoff_until.max(entry.banned_until) > now)
-            .map(|(addr, _)| *addr)
-            .collect()
+        let mut entries = self.entries.lock().await;
+        entries.retain(|_, entry| now.saturating_duration_since(entry.expiry()) < MAX_DIAL_BACKOFF);
+        entries.iter().filter(|(_, entry)| entry.expiry() > now).map(|(addr, _)| *addr).collect()
     }
 }
 
@@ -157,5 +162,36 @@ mod tests {
         bans.ban(addr, Ban::DialFailed).await;
         advance(Duration::from_secs(2)).await;
         assert!(bans.banned().await.is_empty(), "the handshake kept the fail count");
+    }
+
+    /// `banned` reclaims an entry `MAX_DIAL_BACKOFF` past its expiry, never an active ban. A
+    /// retry before then keeps the dial backoff growing.
+    #[tokio::test(start_paused = true)]
+    async fn banned_reclaims_entries_long_expired() {
+        let bans = Bans::new([]);
+        let [flaky, kicked, misbehaved] =
+            [1, 2, 3].map(|port| SocketAddr::from(([46, 224, 41, 173], port)));
+        bans.ban(kicked, Ban::Kicked).await;
+        bans.ban(misbehaved, Ban::Misbehaved).await;
+
+        for backoff in [2, 4, 8, 16].map(Duration::from_secs) {
+            bans.ban(flaky, Ban::DialFailed).await;
+            advance(backoff - Duration::from_secs(1)).await;
+            assert!(bans.banned().await.contains(&flaky), "the dial backoff stopped growing");
+            advance(MAX_DIAL_BACKOFF).await;
+            assert!(!bans.banned().await.contains(&flaky), "the dial backoff grew too long");
+        }
+
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(bans.banned().await, HashSet::from([kicked, misbehaved]));
+        assert_eq!(bans.entries.lock().await.len(), 2, "an expired entry was kept");
+
+        bans.ban(flaky, Ban::DialFailed).await;
+        advance(Duration::from_secs(2)).await;
+        assert!(!bans.banned().await.contains(&flaky), "a reclaimed entry kept its fail count");
+
+        advance(KICK_BAN + MAX_DIAL_BACKOFF).await;
+        assert_eq!(bans.banned().await, HashSet::from([misbehaved]));
+        assert_eq!(bans.entries.lock().await.len(), 1, "an expired entry was kept");
     }
 }
