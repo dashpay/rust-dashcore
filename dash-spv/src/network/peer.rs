@@ -288,6 +288,8 @@ fn should_fall_back_to_v1(error: &ProtocolError) -> bool {
 #[allow(clippy::large_enum_variant)]
 pub enum PeerEvent {
     Message(PeerId, InboundMessage),
+    /// A message with this command failed to decode.
+    Undecodable(PeerId, CommandString),
     Disconnected(PeerId),
 }
 
@@ -833,6 +835,9 @@ fn spawn_reader(
                     }
                     if let Some(command) = command {
                         ledger.settle_undecodable(command.as_ref(), size).await;
+                        if inbound.send(PeerEvent::Undecodable(addr, command)).is_err() {
+                            break;
+                        }
                     }
                 }
                 Some(Ok(Frame::Message(raw, size))) => {

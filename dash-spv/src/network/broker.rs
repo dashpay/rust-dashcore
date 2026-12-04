@@ -42,6 +42,20 @@ pub enum RequestKey {
     Block(BlockHash),
 }
 
+impl RequestKey {
+    /// Whether a reply with `command` answers this request. A `cfilter` is one of many replies
+    /// to its batch, so it answers none.
+    fn answered_by(&self, command: &str) -> bool {
+        match self {
+            RequestKey::Headers(_) => matches!(command, "headers" | "headers2"),
+            RequestKey::CfHeaders(_) => command == "cfheaders",
+            RequestKey::CFilters(_) => false,
+            RequestKey::MnListDiff(_) => command == "mnlistdiff",
+            RequestKey::Block(_) => command == "block",
+        }
+    }
+}
+
 pub fn request_keys(msg: &NetworkMessage) -> Vec<RequestKey> {
     match msg {
         NetworkMessage::GetHeaders(m) | NetworkMessage::GetHeaders2(m) => {
@@ -252,6 +266,28 @@ impl Broker {
         reqs.insert(key, ReqState::Arrived);
         drop(reqs);
         self.wake();
+    }
+
+    /// Re-queues the oldest request of `peer` that its reply with `command`, which failed to
+    /// decode, answers. One that reached [`KICKING_ATTEMPTS`] stays, so [`Self::expire`] retries
+    /// it a timeout later without blame, and a reply every peer garbles is not resent at once.
+    pub async fn undecodable(&self, peer: PeerId, command: &str) {
+        self.progress(peer).await;
+        let oldest = self
+            .requests
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(key, state)| match state {
+                ReqState::OnWire(o) if o.peer == peer && key.answered_by(command) => {
+                    Some((o.sent, o.attempts, key.clone()))
+                }
+                _ => None,
+            })
+            .min_by_key(|(sent, ..)| *sent);
+        if let Some((_, _, key)) = oldest.filter(|(_, attempts, _)| *attempts < KICKING_ATTEMPTS) {
+            self.requeue(|k, o| *k == key && o.peer == peer).await;
+        }
     }
 
     /// Peers answer in order, so any answer is progress on all of its requests.
