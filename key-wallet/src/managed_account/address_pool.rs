@@ -333,10 +333,8 @@ struct StoredAddressPool {
     gap_limit: u32,
     network: Network,
     addresses: BTreeMap<u32, AddressInfo>,
-    #[serde(rename = "address_index")]
-    _address_index: HashMap<Address, u32>,
-    #[serde(rename = "script_pubkey_index")]
-    _script_pubkey_index: HashMap<ScriptBuf, u32>,
+    address_index: HashMap<Address, u32>,
+    script_pubkey_index: HashMap<ScriptBuf, u32>,
 }
 
 #[cfg(feature = "serde")]
@@ -346,13 +344,20 @@ impl TryFrom<StoredAddressPool> for AddressPool {
     /// Rebuilds the pool through `new_without_generation` and `insert`, so stored data gets the
     /// same gap limit clamp and address checks as a pool built in memory.
     fn try_from(stored: StoredAddressPool) -> Result<Self> {
-        let mut pool = Self::new_without_generation(
-            stored.base_path,
-            stored.pool_type,
-            stored.gap_limit,
-            stored.network,
-        );
-        for (index, info) in stored.addresses {
+        let StoredAddressPool {
+            base_path,
+            pool_type,
+            gap_limit,
+            network,
+            addresses,
+            address_index,
+            script_pubkey_index,
+        } = stored;
+        // `insert` rebuilds both lookup maps, so free the stored ones before it allocates.
+        drop(address_index);
+        drop(script_pubkey_index);
+        let mut pool = Self::new_without_generation(base_path, pool_type, gap_limit, network);
+        for (index, info) in addresses {
             if info.index != index {
                 return Err(Error::InvalidParameter(format!(
                     "address {} with index {} is stored under index {index}",
@@ -1250,8 +1255,8 @@ mod tests {
         let original = populated_pool();
         let mut stored = stored_pool(&original);
         stored.gap_limit = stored_gap_limit;
-        stored._address_index.clear();
-        stored._script_pubkey_index.clear();
+        stored.address_index.clear();
+        stored.script_pubkey_index.clear();
 
         for decoded in decode_stored(&stored) {
             let mut pool = decoded.expect("decodes");
