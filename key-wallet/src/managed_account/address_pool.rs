@@ -1223,16 +1223,16 @@ mod tests {
         bincode::decode_from_slice(&bytes, bincode::config::standard()).unwrap().0
     }
 
-    /// Decodes `stored` as an `AddressPool` with serde and with bincode, `None` where it fails.
+    /// Decodes `stored` as an `AddressPool` with serde and with bincode.
     #[cfg(feature = "bincode")]
-    fn decode_stored(stored: &StoredAddressPool) -> [Option<AddressPool>; 2] {
+    fn decode_stored(stored: &StoredAddressPool) -> [core::result::Result<AddressPool, String>; 2] {
         let json = serde_json::to_string(stored).unwrap();
         let bytes = bincode::encode_to_vec(stored, bincode::config::standard()).unwrap();
         [
-            serde_json::from_str(&json).ok(),
+            serde_json::from_str(&json).map_err(|err| err.to_string()),
             bincode::decode_from_slice(&bytes, bincode::config::standard())
-                .ok()
-                .map(|(pool, _)| pool),
+                .map(|(pool, _)| pool)
+                .map_err(|err| err.to_string()),
         ]
     }
 
@@ -1315,29 +1315,30 @@ mod tests {
     #[test_case(|stored| {
         let address = stored.addresses[&0].address.clone();
         stored.addresses.get_mut(&1).unwrap().address = address;
-    }; "duplicate address")]
+    }, "is already stored at another index"; "duplicate address")]
     #[test_case(|stored| {
         stored.addresses.remove(&1);
-    }; "index gap")]
+    }, "leaves a gap"; "index gap")]
     #[test_case(|stored| {
         stored.pool_type = AddressPoolType::AbsentHardened;
         let mut info = stored.addresses.remove(&4).unwrap();
         info.index = 1 << 31;
         stored.addresses.insert(info.index, info);
-    }; "hardened index")]
+    }, "is invalid (not within"; "hardened index")]
     #[test_case(|stored| {
         stored.addresses.get_mut(&4).unwrap().index = 3;
-    }; "entry under another index")]
+    }, "is stored under index"; "entry under another index")]
     #[test_case(|stored| {
         let info = stored.addresses.get_mut(&4).unwrap();
         info.address = Address::new(Network::Mainnet, info.address.payload().clone());
-    }; "address for another network")]
-    fn test_decode_refuses_invalid_pool(corrupt: fn(&mut StoredAddressPool)) {
+    }, "is not valid for the pool network"; "address for another network")]
+    fn test_decode_refuses_invalid_pool(corrupt: fn(&mut StoredAddressPool), expected: &str) {
         let mut stored = stored_pool(&populated_pool());
         corrupt(&mut stored);
 
         for decoded in decode_stored(&stored) {
-            assert!(decoded.is_none());
+            let err = decoded.unwrap_err();
+            assert!(err.contains(expected), "{err}");
         }
     }
 
