@@ -14,7 +14,7 @@ use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::FiltersPipeline;
 use crate::error::SyncResult;
-use crate::network::{NetworkManager, RequestKey};
+use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
 use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::{FiltersProgress, SyncEvent, SyncManager, SyncState};
@@ -245,16 +245,13 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// rolled-back `committed_height`. Used by the wallet-rescan trigger in
     /// `tick` when a wallet's `synced_height` falls below the manager's
     /// current scan progress. Distinct from `on_disconnect`, which keeps
-    /// in-progress work intact. Releases the wanted batches, since their
-    /// replies will not reach a tracker to do it.
-    pub(super) async fn reset_for_rescan(&mut self, network: &Arc<dyn NetworkManager>) {
+    /// in-progress work intact. The batches already requested keep their keys
+    /// until their replies end, see [`FiltersPipeline::reset`].
+    pub(super) fn reset_for_rescan(&mut self) {
         self.active_batches.clear();
         self.tracker.clear();
         self.pending_batches.clear();
-        for stop_hash in self.filter_pipeline.wanted_stops() {
-            network.release_request(RequestKey::CFilters(*stop_hash)).await;
-        }
-        self.filter_pipeline = FiltersPipeline::new();
+        self.filter_pipeline.reset();
     }
 
     async fn load_filters(
@@ -1339,7 +1336,7 @@ mod coinjoin_gap_discovery_tests;
 mod tests {
     use super::*;
     use crate::error::{StorageError, SyncError};
-    use crate::network::MessageType;
+    use crate::network::{MessageType, RequestKey};
     use crate::storage::{
         BlockHeaderStorage, BlockStorage, DiskStorageManager, PersistentBlockHeaderStorage,
         PersistentFilterHeaderStorage, PersistentFilterStorage, StorageManager,
@@ -3228,8 +3225,7 @@ mod tests {
         manager.filter_pipeline.init(2000, 2999);
         assert!(!manager.is_idle());
 
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-        manager.reset_for_rescan(&requests).await;
+        manager.reset_for_rescan();
         assert!(manager.is_idle());
     }
 
@@ -4140,11 +4136,6 @@ mod tests {
         // Old in-flight state was cleared and a fresh batch was created at scan_start=0.
         assert!(!manager.active_batches.contains_key(&101));
         assert!(manager.active_batches.contains_key(&0));
-        assert_eq!(
-            mock.released_keys().await,
-            vec![RequestKey::CFilters(headers[200].block_hash())],
-            "a dropped batch must not leave its request registered"
-        );
         // The stale pre-populated record was wiped by `reset_for_rescan`:
         // a fresh `track` for the same wallet now returns `NewlyTracked`.
         assert!(matches!(
@@ -4337,10 +4328,71 @@ mod tests {
         manager.tick(&requests).await.unwrap();
         assert_eq!(drain_getcfilters(&mock).await, 1, "the incomplete batch must return");
 
+        // A rescan before the next tick must not wait for the reply that just ended.
+        manager.handle_message(peer, last_filter(stop_hash), &requests).await.unwrap();
+        manager.reset_for_rescan();
+        manager.start_download(&requests).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1, "the rescan must request the batch");
+
         // A stop hash that no stored header resolves cannot reach the pipeline.
         let unknown = BlockHash::dummy(7);
         assert!(manager.handle_message(peer, last_filter(unknown), &requests).await.is_err());
         assert_eq!(mock.released_keys().await.last(), Some(&RequestKey::CFilters(unknown)));
+    }
+
+    /// A rescan must not request a batch whose stop hash a reply of the run before it still
+    /// delivers. That filter would settle the new request before its own reply started.
+    #[tokio::test]
+    async fn rescan_waits_for_old_replies_that_carry_its_stop_hashes() {
+        let mut manager = create_anchored_test_manager(200_000, 2_000).await;
+        manager.filter_storage.write().await.clear_filters().await.unwrap();
+        manager.progress.update_stored_height(0);
+        manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_499);
+
+        let mock = Arc::new(MockNetworkManager::new());
+        let requests: Arc<dyn NetworkManager> = mock.clone();
+        manager.handle_new_filter_headers(202_000, &requests).await.unwrap();
+        // Batches 200_500..=201_499 and 201_500..=202_000 are on the wire.
+        assert_eq!(drain_getcfilters(&mock).await, 2);
+
+        // The wallet falls behind the scan, so the next tick restarts it at the anchor.
+        manager.wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert_eq!(manager.active_batches.keys().next(), Some(&200_000), "the scan restarted");
+        assert_eq!(drain_getcfilters(&mock).await, 0, "every new batch ends inside an old one");
+        assert!(mock.released_keys().await.is_empty(), "the old replies are still arriving");
+
+        let headers =
+            manager.header_storage.read().await.load_headers(200_000..202_001).await.unwrap();
+        let cfilter = |height: usize| {
+            NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: *headers[height - 200_000].hash(),
+                filter: vec![0; 4],
+            })
+            .into()
+        };
+        let peer = test_socket_address(1);
+
+        // The old reply delivers the stop of the new batch 200_000..=200_999.
+        manager.handle_message(peer, cfilter(200_999), &requests).await.unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert!(mock.released_keys().await.is_empty());
+        assert_eq!(drain_getcfilters(&mock).await, 0);
+
+        manager.handle_message(peer, cfilter(201_499), &requests).await.unwrap();
+        assert_eq!(
+            mock.released_keys().await,
+            vec![RequestKey::CFilters(*headers[1_499].hash())],
+            "the old reply ended"
+        );
+        manager.tick(&requests).await.unwrap();
+        let sent = mock.sent_messages().await;
+        assert!(
+            matches!(&sent[..], [NetworkMessage::GetCFilters(get)]
+                if get.start_height == 200_000 && get.stop_hash == *headers[999].hash()),
+            "only the batch no old reply overlaps any more is requested, got {sent:?}"
+        );
     }
 
     /// A wallet added at runtime reports `synced_height = 0` regardless of what
@@ -4568,8 +4620,7 @@ mod tests {
 
         // Sanity check: the full-reset path (`reset_for_rescan`) does wipe
         // everything — the two paths must remain distinct.
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-        manager.reset_for_rescan(&requests).await;
+        manager.reset_for_rescan();
         assert!(manager.active_batches.is_empty());
         assert!(manager.pending_batches.is_empty());
         assert!(manager.tracker.is_empty());

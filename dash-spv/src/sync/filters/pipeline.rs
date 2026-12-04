@@ -6,6 +6,8 @@
 //! is complete, enabling batch verification and direct wallet matching.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::mem;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use dashcore::network::message_filter::GetCFilters;
@@ -26,7 +28,8 @@ const FILTER_BATCH_SIZE: u32 = 1000;
 pub(super) struct FiltersPipeline {
     /// Tracks individual filter receipts per wanted batch (start_height -> tracker).
     batch_trackers: BTreeMap<u32, BatchTracker>,
-    /// Cached stop hash per wanted batch, so re-declaring each tick doesn't re-read storage.
+    /// Stop hash per wanted batch whose request is registered, so re-declaring each tick doesn't
+    /// re-read storage.
     batch_stops: HashMap<u32, BlockHash>,
     /// Stored header heights by hash for every wanted batch that has received a filter.
     block_heights: HashMap<BlockHash, u32>,
@@ -38,6 +41,9 @@ pub(super) struct FiltersPipeline {
     filters_received: u32,
     /// Highest filter height received.
     highest_received: u32,
+    /// Heights of the batches requested before the last [`Self::reset`], by stop hash. Their
+    /// replies can still be arriving.
+    draining: HashMap<BlockHash, RangeInclusive<u32>>,
 }
 
 impl Default for FiltersPipeline {
@@ -57,6 +63,7 @@ impl FiltersPipeline {
             target_height: 0,
             filters_received: 0,
             highest_received: 0,
+            draining: HashMap::new(),
         }
     }
 
@@ -88,6 +95,26 @@ impl FiltersPipeline {
         }
     }
 
+    /// Drops every wanted batch, so a rescan can start a new range. Requested batches drain:
+    /// their keys stay registered until their stop filter arrives, since a filter of their reply
+    /// would settle a new request with the same stop hash.
+    pub(super) fn reset(&mut self) {
+        for (start, stop) in self.batch_stops.drain() {
+            if let Some(tracker) = self.batch_trackers.get(&start) {
+                self.draining.insert(stop, start..=tracker.end_height());
+            }
+        }
+        *self = Self {
+            draining: mem::take(&mut self.draining),
+            ..Self::new()
+        };
+    }
+
+    /// Returns whether `block_hash` ends the reply to a draining batch, and stops waiting for it.
+    pub(super) fn finish_draining(&mut self, block_hash: &BlockHash) -> bool {
+        self.draining.remove(block_hash).is_some()
+    }
+
     /// Extend the target height without resetting pipeline state.
     pub(super) fn extend_target(&mut self, new_target: u32) {
         if new_target <= self.target_height {
@@ -106,7 +133,8 @@ impl FiltersPipeline {
     }
 
     /// Declare every wanted batch to the network manager. Batches whose stop header
-    /// isn't stored yet are skipped and retried next tick.
+    /// isn't stored yet, or whose stop height a draining reply still delivers, are skipped and
+    /// retried next tick. The network layer matches a `cfilter` to its request by stop hash only.
     pub(super) async fn send_pending(
         &mut self,
         network: &Arc<dyn NetworkManager>,
@@ -119,7 +147,10 @@ impl FiltersPipeline {
         let uncached: Vec<(u32, u32)> = self
             .batch_trackers
             .iter()
-            .filter(|(start, _)| !self.batch_stops.contains_key(start))
+            .filter(|(start, tracker)| {
+                !self.batch_stops.contains_key(start)
+                    && !self.draining.values().any(|range| range.contains(&tracker.end_height()))
+            })
             .map(|(&start, tracker)| (start, tracker.end_height()))
             .collect();
         for (start, batch_end) in uncached {
@@ -218,17 +249,19 @@ impl FiltersPipeline {
                     expected
                 );
             }
-            return if height == tracker.end_height() {
-                tracing::warn!(
-                    "Filter batch {} ended incomplete with {}/{} filters, requesting it again",
-                    batch_start,
-                    received,
-                    expected
-                );
-                self.batch_stops.get(&batch_start).copied()
-            } else {
-                None
-            };
+            if height != tracker.end_height() {
+                return None;
+            }
+            // Without a cached stop the batch was not requested yet. Removing the stop keeps
+            // `reset` from waiting for a reply that already ended.
+            let stop_hash = self.batch_stops.remove(&batch_start)?;
+            tracing::warn!(
+                "Filter batch {} ended incomplete with {}/{} filters, requesting it again",
+                batch_start,
+                received,
+                expected
+            );
+            return Some(stop_hash);
         }
 
         let end_height = tracker.end_height();
@@ -252,11 +285,6 @@ impl FiltersPipeline {
         self.completed_batches.insert(batch);
 
         stop_hash
-    }
-
-    /// Returns the stop hash of every batch still wanted, the keys of its `GetCFilters` requests.
-    pub(super) fn wanted_stops(&self) -> impl Iterator<Item = &BlockHash> {
-        self.batch_stops.values()
     }
 
     /// Returns the start height of the wanted batch that contains `height`.
