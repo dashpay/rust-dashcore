@@ -1556,10 +1556,12 @@ mod tests {
         manager.on_disconnect();
         assert!(manager.pending_is_locks.contains_key(&txid));
 
-        // A re-delivered lock survives a prune that its first park time would not
-        time::sleep(Duration::from_millis(200)).await;
+        // A re-delivered lock survives a prune of everything parked before `between`.
+        // The cutoff grows with any pause after `between`, so a slow runner cannot flip it.
+        let between = Instant::now();
+        time::sleep(Duration::from_millis(100)).await;
         manager.process_instant_send(rich_instant_lock(txid)).await;
-        manager.prune_expired(Duration::from_millis(100));
+        manager.prune_expired(between.elapsed());
         assert!(manager.pending_is_locks.contains_key(&txid));
 
         // Transaction arrives
