@@ -43,13 +43,12 @@ pub enum RequestKey {
 }
 
 impl RequestKey {
-    /// Whether a reply with `command` answers this request. A `cfilter` is one of many replies
-    /// to its batch, so it answers none.
+    /// Whether a reply with `command` answers this request, for a filter batch in part.
     fn answered_by(&self, command: &str) -> bool {
         match self {
             RequestKey::Headers(_) => matches!(command, "headers" | "headers2"),
             RequestKey::CfHeaders(_) => command == "cfheaders",
-            RequestKey::CFilters(_) => false,
+            RequestKey::CFilters(_) => command == "cfilter",
             RequestKey::MnListDiff(_) => command == "mnlistdiff",
             RequestKey::Block(_) => command == "block",
         }
@@ -269,10 +268,9 @@ impl Broker {
     }
 
     /// Re-queues the oldest request of `peer` that its reply with `command`, which failed to
-    /// decode, answers. One that reached [`KICKING_ATTEMPTS`] stays, so [`Self::expire`] retries
-    /// it a timeout later without blame, and a reply every peer garbles is not resent at once.
+    /// decode, answers. A filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`]
+    /// stays until [`Self::expire`] retries it, so a reply all peers garble is not resent at once.
     pub async fn undecodable(&self, peer: PeerId, command: &str) {
-        self.progress(peer).await;
         let oldest = self
             .requests
             .lock()
@@ -285,7 +283,11 @@ impl Broker {
                 _ => None,
             })
             .min_by_key(|(sent, ..)| *sent);
-        if let Some((_, _, key)) = oldest.filter(|(_, attempts, _)| *attempts < KICKING_ATTEMPTS) {
+        let Some((_, attempts, key)) = oldest else {
+            return;
+        };
+        self.progress(peer).await;
+        if attempts < KICKING_ATTEMPTS && !matches!(key, RequestKey::CFilters(_)) {
             self.requeue(|k, o| *k == key && o.peer == peer).await;
         }
     }
@@ -1069,6 +1071,31 @@ mod tests {
 
         broker.enqueue(0, request).await;
         assert_eq!(broker.len(), 0);
+    }
+
+    /// A reply that failed to decode re-queues the request it answers and is progress on the
+    /// peer's other requests. A `cfilter` leaves its batch on the wire. A reply no request of the
+    /// peer awaits is no progress, so the stalled peer is still blamed.
+    #[test_case(get_cfheaders(1), "cfheaders", "queued", false; "an answer")]
+    #[test_case(get_cfilters(1), "cfilter", "on_wire", false; "a filter")]
+    #[test_case(get_cfheaders(1), "tx", "on_wire", true; "a message no request awaits")]
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_reply_answers_only_a_request_awaiting_it(
+        request: NetworkMessage,
+        command: &str,
+        state: &str,
+        blamed: bool,
+    ) {
+        let broker = Broker::new();
+        let peer = conn(1, 0);
+        let timeout = Duration::from_secs(10);
+        broker.mark_on_wire(&request, peer).await;
+        broker.mark_on_wire(&get_headers(1), peer).await;
+        time::advance(timeout * 2).await;
+
+        broker.undecodable(peer, command).await;
+        assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some(state));
+        assert_eq!(broker.expire(|_| timeout).await.contains_key(&peer), blamed);
     }
 
     /// Peers at their caps must not stop it: the batch blocks the store, and every bulk
