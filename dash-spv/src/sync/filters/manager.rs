@@ -4340,13 +4340,12 @@ mod tests {
         assert_eq!(mock.released_keys().await.last(), Some(&RequestKey::CFilters(unknown)));
     }
 
-    /// A rescan must not request a batch whose stop hash a reply of the run before it still
-    /// delivers. That filter would settle the new request before its own reply started.
+    /// A rescan must not request a batch that overlaps a reply of the run before it. Either
+    /// reply can deliver the other's stop hash and settle that request before its reply ends.
     #[tokio::test]
-    async fn rescan_waits_for_old_replies_that_carry_its_stop_hashes() {
+    async fn rescan_waits_for_old_replies_it_overlaps() {
         let mut manager = create_anchored_test_manager(200_000, 2_000).await;
         manager.filter_storage.write().await.clear_filters().await.unwrap();
-        manager.progress.update_stored_height(0);
         manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_499);
 
         let mock = Arc::new(MockNetworkManager::new());
@@ -4354,13 +4353,6 @@ mod tests {
         manager.handle_new_filter_headers(202_000, &requests).await.unwrap();
         // Batches 200_500..=201_499 and 201_500..=202_000 are on the wire.
         assert_eq!(drain_getcfilters(&mock).await, 2);
-
-        // The wallet falls behind the scan, so the next tick restarts it at the anchor.
-        manager.wallet.write().await.truncate_above(0).unwrap();
-        manager.tick(&requests).await.unwrap();
-        assert_eq!(manager.active_batches.keys().next(), Some(&200_000), "the scan restarted");
-        assert_eq!(drain_getcfilters(&mock).await, 0, "every new batch ends inside an old one");
-        assert!(mock.released_keys().await.is_empty(), "the old replies are still arriving");
 
         let headers =
             manager.header_storage.read().await.load_headers(200_000..202_001).await.unwrap();
@@ -4374,24 +4366,42 @@ mod tests {
         };
         let peer = test_socket_address(1);
 
+        // The second reply ends short of its batch, so only the first one is left to drain.
+        manager.handle_message(peer, cfilter(202_000), &requests).await.unwrap();
+        let ended = RequestKey::CFilters(*headers[2_000].hash());
+        assert_eq!(mock.released_keys().await, vec![ended.clone()]);
+
+        // The wallet falls behind the scan, so the next tick restarts it at the anchor.
+        manager.wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert_eq!(manager.active_batches.keys().next(), Some(&200_000), "the scan restarted");
+        let sent = mock.sent_messages().await;
+        assert!(
+            matches!(&sent[..], [NetworkMessage::GetCFilters(get)] if get.start_height == 202_000),
+            "200_000..=200_999 ends inside the old reply and 201_000..=201_999 holds its stop, \
+             got {sent:?}"
+        );
+        mock.clear_sent().await;
+        assert_eq!(mock.released_keys().await, vec![ended.clone()], "the old reply is arriving");
+
         // The old reply delivers the stop of the new batch 200_000..=200_999.
         manager.handle_message(peer, cfilter(200_999), &requests).await.unwrap();
         manager.tick(&requests).await.unwrap();
-        assert!(mock.released_keys().await.is_empty());
+        assert_eq!(mock.released_keys().await, vec![ended.clone()]);
         assert_eq!(drain_getcfilters(&mock).await, 0);
 
         manager.handle_message(peer, cfilter(201_499), &requests).await.unwrap();
         assert_eq!(
             mock.released_keys().await,
-            vec![RequestKey::CFilters(*headers[1_499].hash())],
+            vec![ended, RequestKey::CFilters(*headers[1_499].hash())],
             "the old reply ended"
         );
         manager.tick(&requests).await.unwrap();
         let sent = mock.sent_messages().await;
         assert!(
-            matches!(&sent[..], [NetworkMessage::GetCFilters(get)]
-                if get.start_height == 200_000 && get.stop_hash == *headers[999].hash()),
-            "only the batch no old reply overlaps any more is requested, got {sent:?}"
+            matches!(&sent[..], [NetworkMessage::GetCFilters(first), NetworkMessage::GetCFilters(second)]
+                if first.start_height == 200_000 && second.start_height == 201_000),
+            "the batches the old reply overlapped are requested, got {sent:?}"
         );
     }
 
