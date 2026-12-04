@@ -489,6 +489,8 @@ impl<W: WalletInterface> MempoolManager<W> {
         let known_acceptance = self.preexisting_acceptance(&txid);
 
         let mut state = TxBroadcastState::new(tx.clone(), Instant::now());
+        state.locked_before_dispatch = self.pending_is_locks.contains_key(&txid)
+            || self.transactions.get(&txid).is_some_and(|tx| tx.is_instant_send);
         let peers: Vec<SocketAddr> = self.peers.keys().copied().collect();
         let holdout_count = self.broadcast_config.holdout.count_for(peers.len());
         state.holdout = peers
@@ -576,6 +578,13 @@ impl<W: WalletInterface> MempoolManager<W> {
         let mut removed = Vec::new();
         for txid in txids {
             if let Some(state) = self.broadcasts.remove(txid) {
+                if !state.locked_before_dispatch {
+                    tracing::warn!(
+                        "Broadcast {} confirmed without an InstantSend lock after {:.1?}",
+                        txid,
+                        state.created_at.elapsed()
+                    );
+                }
                 if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
                     events.push(SyncEvent::TransactionBroadcastResult {
                         txid: *txid,
@@ -611,8 +620,12 @@ impl<W: WalletInterface> MempoolManager<W> {
         let txid = instant_lock.txid;
         let mut events = Vec::new();
         if let Some(state) = self.broadcasts.remove(&txid) {
+            tracing::info!(
+                "Broadcast {} InstantSend-locked after {:.1?}",
+                txid,
+                state.created_at.elapsed()
+            );
             if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
-                tracing::info!("Broadcast {} accepted (InstantSend lock received)", txid);
                 events.push(SyncEvent::TransactionBroadcastResult {
                     txid,
                     result: BroadcastResult::Accepted {
@@ -660,7 +673,19 @@ impl<W: WalletInterface> MempoolManager<W> {
 
         // Prune old broadcast tracking states
         if let Some(cutoff) = Instant::now().checked_sub(timeout) {
-            self.broadcasts.retain(|_, state| state.created_at > cutoff);
+            self.broadcasts.retain(|txid, state| {
+                if state.created_at > cutoff {
+                    return true;
+                }
+                if !state.locked_before_dispatch {
+                    tracing::warn!(
+                        "Broadcast {} dropped from tracking without an InstantSend lock or a block after {:.1?}",
+                        txid,
+                        state.created_at.elapsed()
+                    );
+                }
+                false
+            });
         }
 
         if !expired_txids.is_empty() {
@@ -857,8 +882,51 @@ mod tests {
     use key_wallet::transaction_checking::TransactionContext;
     use key_wallet_manager::test_utils::MockWallet;
 
+    use std::io;
+    use std::sync::mpsc;
+    use tracing::subscriber::DefaultGuard;
+    use tracing::Level;
+
     use crate::sync::SyncState;
     use crate::test_utils::{test_socket_address, MockNetworkManager};
+
+    /// Collects the `info` and higher log lines written on this thread while it lives.
+    struct LogCapture {
+        lines: mpsc::Receiver<String>,
+        _guard: DefaultGuard,
+    }
+
+    struct LogSink(mpsc::Sender<String>);
+
+    impl io::Write for LogSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let _ = self.0.send(String::from_utf8_lossy(buf).into_owned());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LogCapture {
+        fn start() -> Self {
+            let (sender, lines) = mpsc::channel();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(Level::INFO)
+                .with_ansi(false)
+                .with_writer(move || LogSink(sender.clone()))
+                .finish();
+            Self {
+                lines,
+                _guard: tracing::subscriber::set_default(subscriber),
+            }
+        }
+
+        fn text(&self) -> String {
+            self.lines.try_iter().collect()
+        }
+    }
 
     fn dummy_instant_lock(txid: Txid) -> InstantLock {
         InstantLock {
@@ -2509,9 +2577,93 @@ mod tests {
         stale_state.status = BroadcastStatus::Uncertain;
         manager.broadcasts.insert(stale_txid, stale_state);
 
+        let logs = LogCapture::start();
         manager.prune_expired(timeout);
 
         assert!(manager.broadcasts.contains_key(&fresh_txid));
         assert!(!manager.broadcasts.contains_key(&stale_txid));
+        let text = logs.text();
+        assert!(text.contains(&format!(
+            "Broadcast {} dropped from tracking without an InstantSend lock",
+            stale_txid
+        )));
+        assert!(!text.contains(&fresh_txid.to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_instant_lock_of_echo_accepted_broadcast_is_logged() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        let holdout = test_socket_address(2);
+        let tx = test_transaction(36);
+        let txid = tx.txid();
+        let mut state = TxBroadcastState::new(tx, Instant::now());
+        state.sent_to.insert(test_socket_address(1));
+        state.holdout.insert(holdout);
+        manager.broadcasts.insert(txid, state);
+        manager.handle_inv(&[Inventory::Transaction(txid)], holdout, &requests).await.unwrap();
+        assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Accepted);
+
+        let logs = LogCapture::start();
+        manager.process_instant_send(dummy_instant_lock(txid)).await;
+
+        assert!(logs.text().contains(&format!("Broadcast {} InstantSend-locked after", txid)));
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_confirmed_without_instant_lock_is_logged() {
+        let (mut manager, _requests, _rx) = create_test_manager();
+        let tx = test_transaction(37);
+        let txid = tx.txid();
+        manager.broadcasts.insert(txid, TxBroadcastState::new(tx, Instant::now()));
+
+        let logs = LogCapture::start();
+        manager.remove_confirmed(&[txid]);
+
+        assert!(logs
+            .text()
+            .contains(&format!("Broadcast {} confirmed without an InstantSend lock", txid)));
+    }
+
+    async fn dispatch_after_its_lock(
+        manager: &mut MempoolManager<MockWallet>,
+        version: u16,
+    ) -> Txid {
+        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let tx = test_transaction(version);
+        let txid = tx.txid();
+        manager.process_instant_send(dummy_instant_lock(txid)).await;
+        let local_addr = SocketAddr::from(([0, 0, 0, 0], 0));
+        manager.handle_tx(tx, local_addr, &requests).await.unwrap();
+        assert!(manager.broadcasts.contains_key(&txid));
+        txid
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_locked_before_dispatch_confirms_without_warning() {
+        let (mut relevant, _requests, _wallet) = create_relevant_manager();
+        let (mut irrelevant, _requests, _rx) = create_test_manager();
+        for manager in [&mut relevant, &mut irrelevant] {
+            let txid = dispatch_after_its_lock(manager, 38).await;
+
+            let logs = LogCapture::start();
+            manager.remove_confirmed(&[txid]);
+
+            assert!(!logs.text().contains("without an InstantSend lock"));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_locked_before_dispatch_expires_without_warning() {
+        let (mut relevant, _requests, _wallet) = create_relevant_manager();
+        let (mut irrelevant, _requests, _rx) = create_test_manager();
+        for manager in [&mut relevant, &mut irrelevant] {
+            let txid = dispatch_after_its_lock(manager, 39).await;
+
+            let logs = LogCapture::start();
+            manager.prune_expired(Duration::ZERO);
+
+            assert!(!manager.broadcasts.contains_key(&txid));
+            assert!(!logs.text().contains("without an InstantSend lock"));
+        }
     }
 }
