@@ -555,12 +555,12 @@ impl TransactionBuilder {
         let op_return_outputs =
             self.outputs.iter().filter(|out| out.script_pubkey.is_op_return()).count();
         if let Some(TransactionPayload::AssetLockPayloadType(p)) = &self.special_payload {
-            if p.credit_outputs.is_empty() {
-                return Err(BuilderError::NoOutputs);
-            }
             // The burn output replaces the caller's outputs, so they would be dropped.
             if !self.outputs.is_empty() {
                 return Err(BuilderError::OutputsOnAssetLock);
+            }
+            if p.credit_outputs.is_empty() {
+                return Err(BuilderError::NoOutputs);
             }
         } else if self.outputs.is_empty() && self.special_payload.is_none() {
             return Err(BuilderError::NoOutputs);
@@ -2568,28 +2568,30 @@ mod tests {
         }
     }
 
-    #[test_case(SelectionStrategy::All, false, true, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "drain with two memos")]
-    #[test_case(SelectionStrategy::SmallestFirst, false, true, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "send with two memos")]
-    #[test_case(SelectionStrategy::All, true, false, 1 => BuilderError::OutputsOnAssetLock; "asset lock drain with a memo")]
-    #[test_case(SelectionStrategy::SmallestFirst, true, false, 1 => BuilderError::OutputsOnAssetLock; "asset lock with a memo")]
-    #[test_case(SelectionStrategy::SmallestFirst, true, true, 0 => BuilderError::OutputsOnAssetLock; "asset lock with a payment")]
+    #[test_case(SelectionStrategy::All, None, true, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "drain with two memos")]
+    #[test_case(SelectionStrategy::SmallestFirst, None, true, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "send with two memos")]
+    #[test_case(SelectionStrategy::All, Some(1), false, 1 => BuilderError::OutputsOnAssetLock; "asset lock drain with a memo")]
+    #[test_case(SelectionStrategy::SmallestFirst, Some(1), false, 1 => BuilderError::OutputsOnAssetLock; "asset lock with a memo")]
+    #[test_case(SelectionStrategy::SmallestFirst, Some(1), true, 0 => BuilderError::OutputsOnAssetLock; "asset lock with a payment")]
+    #[test_case(SelectionStrategy::SmallestFirst, Some(0), true, 0 => BuilderError::OutputsOnAssetLock; "asset lock with a payment and no credits")]
     fn test_invalid_outputs_refused_before_coin_selection(
         strategy: SelectionStrategy,
-        asset_lock: bool,
+        asset_lock_credits: Option<usize>,
         payment: bool,
         memos: u8,
     ) -> BuilderError {
         // No inputs, so coin selection would fail: the expected error proves the guard runs first.
         let mut builder =
             TransactionBuilder::new().set_current_height(200).set_selection_strategy(strategy);
-        if asset_lock {
+        if let Some(credits) = asset_lock_credits {
+            let credit = TxOut {
+                value: 100_000,
+                script_pubkey: Address::dummy(Network::Testnet, 14).script_pubkey(),
+            };
             builder = builder.set_special_payload(TransactionPayload::AssetLockPayloadType(
                 AssetLockPayload {
                     version: 1,
-                    credit_outputs: vec![TxOut {
-                        value: 100_000,
-                        script_pubkey: Address::dummy(Network::Testnet, 14).script_pubkey(),
-                    }],
+                    credit_outputs: vec![credit; credits],
                 },
             ));
         }
