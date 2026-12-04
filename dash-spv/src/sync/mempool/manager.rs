@@ -625,6 +625,11 @@ impl<W: WalletInterface> MempoolManager<W> {
             tx.is_instant_send = true;
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
+        } else if self.seen_txids.get(&txid).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY) {
+            // The transaction arrived and the wallet judged it irrelevant, so no
+            // `handle_tx` will claim this lock. Parking it would only take a slot.
+            tracing::trace!("IS lock for irrelevant tx {}, not remembering it", txid);
+            None
         } else if self.pending_is_locks.len() < MAX_PENDING_IS_LOCKS {
             self.pending_is_locks.insert(txid, (instant_lock, Instant::now()));
             tracing::debug!("IS lock arrived before tx {}, remembering for later", txid);
@@ -1576,6 +1581,43 @@ mod tests {
 
         // Irrelevant tx should not be stored
         assert!(!manager.transactions.contains_key(&txid));
+    }
+
+    #[tokio::test]
+    async fn test_locks_of_irrelevant_transactions_leave_room_for_payment_lock() {
+        let (mut manager, requests, wallet) = create_relevant_manager();
+        let peer = test_socket_address(1);
+
+        // Spam arrives in the usual order: the transaction, then its lock.
+        wallet.write().await.set_mempool_relevant(false);
+        for i in 0..MAX_PENDING_IS_LOCKS as u32 {
+            let tx = Transaction {
+                version: 1,
+                lock_time: i,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            };
+            let txid = tx.txid();
+            manager.handle_tx(tx, peer, &requests).await.unwrap();
+            manager.process_instant_send(dummy_instant_lock(txid)).await;
+        }
+        assert!(manager.pending_is_locks.is_empty());
+
+        // The payment's lock arrives before the payment.
+        wallet.write().await.set_mempool_relevant(true);
+        let payment = Transaction {
+            version: 2,
+            lock_time: 7,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: None,
+        };
+        let payment_txid = payment.txid();
+        manager.process_instant_send(dummy_instant_lock(payment_txid)).await;
+        manager.handle_tx(payment, peer, &requests).await.unwrap();
+
+        assert!(manager.transactions.get(&payment_txid).unwrap().is_instant_send);
     }
 
     #[tokio::test]
