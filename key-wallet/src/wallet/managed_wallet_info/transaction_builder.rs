@@ -1099,6 +1099,7 @@ impl TransactionSigner for Wallet {
 #[async_trait::async_trait]
 impl<S: Signer> TransactionSigner for S {
     async fn approve_inputs(&self, tx: &Transaction, inputs: &[Utxo]) -> Result<(), BuilderError> {
+        require_digest_signing(self)?;
         Signer::approve_inputs(self, tx, inputs)
             .await
             .map_err(|e| BuilderError::SigningFailed(e.to_string()))
@@ -1109,16 +1110,22 @@ impl<S: Signer> TransactionSigner for S {
         sighash: LegacySighash,
         path: DerivationPath,
     ) -> Result<(EcdsaSignature, EcdsaPublicKey), BuilderError> {
-        if !self.supports(crate::signer::SignerMethod::Digest) {
-            return Err(BuilderError::SigningFailed(format!(
-                "signer does not support required method {:?}",
-                crate::signer::SignerMethod::Digest
-            )));
-        }
+        require_digest_signing(self)?;
         self.sign_ecdsa(&path, *sighash.as_byte_array())
             .await
             .map_err(|e| BuilderError::SigningFailed(e.to_string()))
     }
+}
+
+/// Refuses a signer that can't sign sighashes, before it is asked to approve or sign anything.
+fn require_digest_signing<S: Signer>(signer: &S) -> Result<(), BuilderError> {
+    if signer.supports(crate::signer::SignerMethod::Digest) {
+        return Ok(());
+    }
+    Err(BuilderError::SigningFailed(format!(
+        "signer does not support required method {:?}",
+        crate::signer::SignerMethod::Digest
+    )))
 }
 
 /// Errors that can occur during transaction building
@@ -1221,7 +1228,7 @@ impl std::error::Error for BuilderError {}
 mod tests {
     use super::*;
     use crate::managed_account::managed_account_trait::ManagedAccountTrait;
-    use crate::signer::SignerMethod;
+    use crate::signer::{SignerMethod, TransactionCategory};
     use crate::test_utils::TestWalletContext;
     use crate::ChildIndex;
     use crate::Network;
@@ -2852,6 +2859,7 @@ mod tests {
     struct ApprovalProbe<'a> {
         wallet: &'a Wallet,
         refuse: bool,
+        methods: &'static [SignerMethod],
         log: Mutex<Vec<ProbeCall>>,
     }
 
@@ -2869,6 +2877,7 @@ mod tests {
             Self {
                 wallet,
                 refuse,
+                methods: &[SignerMethod::Digest],
                 log: Default::default(),
             }
         }
@@ -2879,7 +2888,7 @@ mod tests {
         type Error = String;
 
         fn supported_methods(&self) -> &[SignerMethod] {
-            &[SignerMethod::Digest]
+            self.methods
         }
 
         async fn sign_ecdsa(
@@ -3041,5 +3050,40 @@ mod tests {
             .await
             .expect("the released coin funds the next build");
         assert_eq!(tx.input[0].previous_output, utxo.outpoint);
+    }
+
+    #[tokio::test]
+    async fn a_signer_without_sighash_signing_is_refused_before_approval() {
+        let ctx = TestWalletContext::new_random();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
+
+        let mut funds = ManagedCoreFundsAccount::dummy_bip44();
+        let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
+        funds.utxos.insert(utxo.outpoint, utxo.clone());
+
+        let mut probe = ApprovalProbe::new(&ctx.wallet, false);
+        probe.methods = &[SignerMethod::Transaction(TransactionCategory::Classical)];
+        let result = TransactionBuilder::new()
+            .set_current_height(200)
+            .set_fee_rate(FeeRate::normal())
+            .add_funding(&mut funds, &account)
+            .set_change_address(Address::dummy(Network::Testnet, 1))
+            .add_output(&Address::dummy(Network::Testnet, 0), 500_000)
+            .build_signed_reserved(&probe, |_addr| Some(DerivationPath::master()))
+            .await;
+
+        assert!(
+            matches!(&result, Err(BuilderError::SigningFailed(msg)) if msg.contains("does not support")),
+            "expected the unsupported signer to be refused, got {result:?}"
+        );
+        let log = probe.log.into_inner().unwrap();
+        assert!(log.is_empty(), "the signer must not be asked to approve or sign, got {log:?}");
+        assert!(funds.reservations().reserved(200).is_empty(), "the refusal releases the inputs");
     }
 }
