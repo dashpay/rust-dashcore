@@ -33,6 +33,8 @@ pub const MAX_STANDARD_ASSET_LOCK_SIZE: usize = 20_480;
 /// Public so callers can reject an over-long payload before handing over a builder
 /// `add_op_return` would consume.
 pub const MAX_STANDARD_OP_RETURN_BYTES: usize = 80;
+/// Most OP_RETURN outputs Dash Core relays in one transaction (`multi-op-return`).
+const MAX_STANDARD_OP_RETURN_OUTPUTS: usize = 1;
 
 /// Calculate varint size for a given number
 fn varint_size(n: usize) -> usize {
@@ -550,12 +552,24 @@ impl TransactionBuilder {
 
     /// Select inputs and build the unsigned transaction, without reserving them.
     fn prepare(mut self) -> Result<(Transaction, Vec<Utxo>), BuilderError> {
+        let op_return_outputs =
+            self.outputs.iter().filter(|out| out.script_pubkey.is_op_return()).count();
         if let Some(TransactionPayload::AssetLockPayloadType(p)) = &self.special_payload {
             if p.credit_outputs.is_empty() {
                 return Err(BuilderError::NoOutputs);
             }
+            // The burn output replaces the caller's outputs, so a memo would be dropped.
+            if op_return_outputs > 0 {
+                return Err(BuilderError::OpReturnOnAssetLock);
+            }
         } else if self.outputs.is_empty() && self.special_payload.is_none() {
             return Err(BuilderError::NoOutputs);
+        }
+        if op_return_outputs > MAX_STANDARD_OP_RETURN_OUTPUTS {
+            return Err(BuilderError::TooManyOpReturnOutputs {
+                count: op_return_outputs,
+                max: MAX_STANDARD_OP_RETURN_OUTPUTS,
+            });
         }
 
         // A drain (`All`) never emits change; drop the change address before sizing so the fee
@@ -1149,6 +1163,13 @@ pub enum BuilderError {
     FundsAwaitingFinality {
         waiting: u64,
     },
+    /// More OP_RETURN outputs than Dash Core relays in one transaction.
+    TooManyOpReturnOutputs {
+        count: usize,
+        max: usize,
+    },
+    /// An OP_RETURN output was added to an asset lock, whose only output is its burn.
+    OpReturnOnAssetLock,
 }
 
 impl fmt::Display for BuilderError {
@@ -1192,6 +1213,15 @@ impl fmt::Display for BuilderError {
             } => {
                 write!(f, "Funds awaiting finality: {waiting} duffs of coins not final yet")
             }
+            Self::TooManyOpReturnOutputs {
+                count,
+                max,
+            } => {
+                write!(f, "Too many OP_RETURN outputs to relay: {count} (max {max})")
+            }
+            Self::OpReturnOnAssetLock => {
+                write!(f, "An asset lock cannot carry an OP_RETURN output")
+            }
         }
     }
 }
@@ -1208,6 +1238,7 @@ mod tests {
     use dashcore::consensus::serialize;
     use dashcore::{OutPoint, Txid};
     use dashcore_hashes::sha256d;
+    use test_case::test_case;
 
     fn op_return_script(data: &[u8]) -> ScriptBuf {
         let push_bytes = <&PushBytes>::try_from(data).expect("test OP_RETURN bytes");
@@ -2536,6 +2567,53 @@ mod tests {
             }
             other => panic!("expected the asset-lock payload, got {other:?}"),
         }
+    }
+
+    #[test_case(SelectionStrategy::All, false, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "drain with two memos")]
+    #[test_case(SelectionStrategy::SmallestFirst, false, 2 => BuilderError::TooManyOpReturnOutputs { count: 2, max: MAX_STANDARD_OP_RETURN_OUTPUTS }; "send with two memos")]
+    #[test_case(SelectionStrategy::All, true, 1 => BuilderError::OpReturnOnAssetLock; "asset lock drain with a memo")]
+    #[test_case(SelectionStrategy::SmallestFirst, true, 1 => BuilderError::OpReturnOnAssetLock; "asset lock with a memo")]
+    fn test_unrelayable_op_return_build_reserves_nothing(
+        strategy: SelectionStrategy,
+        asset_lock: bool,
+        memos: u8,
+    ) -> BuilderError {
+        let ctx = TestWalletContext::new_random();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
+        let mut funds = ManagedCoreFundsAccount::dummy_bip44();
+        let utxo = Utxo::dummy(0x01, 1_000_000, 100, false, true);
+        funds.utxos.insert(utxo.outpoint, utxo);
+
+        let mut builder = TransactionBuilder::new()
+            .set_current_height(200)
+            .add_funding(&mut funds, &account)
+            .set_selection_strategy(strategy);
+        if asset_lock {
+            builder = builder.set_special_payload(TransactionPayload::AssetLockPayloadType(
+                AssetLockPayload {
+                    version: 1,
+                    credit_outputs: vec![TxOut {
+                        value: 100_000,
+                        script_pubkey: Address::dummy(Network::Testnet, 14).script_pubkey(),
+                    }],
+                },
+            ));
+        } else {
+            builder = builder.add_output(&Address::dummy(Network::Testnet, 0), 500_000);
+        }
+        for memo in 0..memos {
+            builder = builder.add_op_return(&[memo]).expect("memo within the ceiling");
+        }
+
+        let error = builder.build_unsigned_reserved().expect_err("unrelayable build");
+        assert!(funds.reservations().reserved(200).is_empty());
+        error
     }
 
     /// Placeholder ProUpServTx payload with every selection-dependent field
