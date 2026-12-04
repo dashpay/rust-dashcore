@@ -629,7 +629,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
         } else if self.recently_downloaded(&txid) {
-            // It was downloaded and not kept, and `handle_inv` will not fetch it again.
+            // Downloaded and not kept. `handle_inv` skips it until `SEEN_TXID_EXPIRY` passes.
             tracing::debug!("IS lock for already ignored tx {}, not remembering it", txid);
             None
         } else {
