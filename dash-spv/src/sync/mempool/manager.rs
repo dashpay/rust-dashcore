@@ -601,6 +601,7 @@ impl<W: WalletInterface> MempoolManager<W> {
     ///
     /// If the transaction hasn't arrived yet, remembers the lock so it
     /// can be applied when the transaction is later received via `handle_tx`.
+    /// At `MAX_PENDING_IS_LOCKS` the oldest remembered lock makes room for it.
     ///
     /// An InstantSend lock is definitive acceptance: any pending or uncertain
     /// broadcast for the txid is promoted to accepted and dropped from tracking.
@@ -625,16 +626,14 @@ impl<W: WalletInterface> MempoolManager<W> {
             tx.is_instant_send = true;
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
-        } else if self.pending_is_locks.len() < MAX_PENDING_IS_LOCKS {
+        } else {
+            if self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
+                && !self.pending_is_locks.contains_key(&txid)
+            {
+                self.evict_oldest_pending_is_lock();
+            }
             self.pending_is_locks.insert(txid, (instant_lock, Instant::now()));
             tracing::debug!("IS lock arrived before tx {}, remembering for later", txid);
-            None
-        } else {
-            tracing::warn!(
-                "Pending IS locks at capacity ({}), dropping IS lock for {}",
-                MAX_PENDING_IS_LOCKS,
-                txid
-            );
             None
         };
         if let Some(lock) = instant_lock_opt {
@@ -644,6 +643,26 @@ impl<W: WalletInterface> MempoolManager<W> {
             }
         }
         events
+    }
+
+    /// Removes the pending IS lock that was parked first.
+    ///
+    /// Dropping the new lock instead would lose it for good, because the InstantSend
+    /// manager never passes on a lock it already validated again.
+    fn evict_oldest_pending_is_lock(&mut self) {
+        let oldest = self
+            .pending_is_locks
+            .iter()
+            .min_by_key(|(_, (_, inserted_at))| *inserted_at)
+            .map(|(txid, _)| *txid);
+        if let Some(txid) = oldest {
+            self.pending_is_locks.remove(&txid);
+            tracing::warn!(
+                "Pending IS locks at capacity ({}), evicting oldest IS lock for {}",
+                MAX_PENDING_IS_LOCKS,
+                txid
+            );
+        }
     }
 
     /// Prune transactions and pending IS locks older than `timeout`.
@@ -861,6 +880,7 @@ mod tests {
 
     use crate::sync::{SyncManager, SyncState};
     use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use tokio::time;
 
     fn dummy_instant_lock(txid: Txid) -> InstantLock {
         InstantLock {
@@ -1585,19 +1605,31 @@ mod tests {
     async fn test_pending_is_locks_capacity_limit() {
         let (mut manager, _requests, _rx) = create_test_manager();
 
-        // Fill pending IS locks to capacity
-        for i in 0..MAX_PENDING_IS_LOCKS {
-            let mut bytes = [0u8; 32];
-            bytes[0..8].copy_from_slice(&(i as u64).to_le_bytes());
-            let txid = Txid::from_byte_array(bytes);
-            manager.pending_is_locks.insert(txid, (dummy_instant_lock(txid), Instant::now()));
+        let txids: Vec<Txid> = (0..MAX_PENDING_IS_LOCKS as u64)
+            .map(|i| {
+                let mut bytes = [0; 32];
+                bytes[0..8].copy_from_slice(&i.to_le_bytes());
+                Txid::from_byte_array(bytes)
+            })
+            .collect();
+        manager.process_instant_send(dummy_instant_lock(txids[0])).await;
+        // Keeps the first lock strictly older than the rest on coarse clocks.
+        time::sleep(Duration::from_millis(2)).await;
+        for txid in &txids[1..] {
+            manager.process_instant_send(dummy_instant_lock(*txid)).await;
         }
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
 
-        // Next IS lock should be dropped
         let overflow_txid = Txid::from_byte_array([0xff; 32]);
         manager.process_instant_send(dummy_instant_lock(overflow_txid)).await;
-        assert!(!manager.pending_is_locks.contains_key(&overflow_txid));
+        assert!(manager.pending_is_locks.contains_key(&overflow_txid));
+        assert!(!manager.pending_is_locks.contains_key(&txids[0]));
+        assert!(txids[1..].iter().all(|txid| manager.pending_is_locks.contains_key(txid)));
+        assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
+
+        // A lock announced again while parked evicts nothing.
+        manager.process_instant_send(dummy_instant_lock(overflow_txid)).await;
+        assert!(txids[1..].iter().all(|txid| manager.pending_is_locks.contains_key(txid)));
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
     }
 
