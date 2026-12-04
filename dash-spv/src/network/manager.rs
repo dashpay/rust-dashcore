@@ -1392,6 +1392,7 @@ fn spawn_pump(
                         NetworkMessage::CFHeaders(headers) => {
                             Some(RequestKey::CfHeaders(headers.stop_hash))
                         }
+                        NetworkMessage::ISLock(lock) => Some(RequestKey::InstantLock(lock.hash())),
                         _ => None,
                     };
                     if let Some(key) = arrived {
