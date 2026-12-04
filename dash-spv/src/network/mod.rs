@@ -110,6 +110,10 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// Within a message class, the lowest `height` is sent first. Use [`SendRequest::send`].
     async fn enqueue(&self, height: u32, msg: NetworkMessage);
 
+    /// Like [`Self::enqueue`], for a request `peer` announced it can answer. It is asked only
+    /// of `peer` and of the peers that announce it before it is released.
+    async fn enqueue_from(&self, peer: SocketAddr, msg: NetworkMessage);
+
     /// Returns `false` if the peer is not connected or the write failed.
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool;
 
