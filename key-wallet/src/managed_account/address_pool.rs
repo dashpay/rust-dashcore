@@ -1320,6 +1320,7 @@ mod tests {
         stored.addresses.remove(&1);
     }; "index gap")]
     #[test_case(|stored| {
+        stored.pool_type = AddressPoolType::AbsentHardened;
         let mut info = stored.addresses.remove(&4).unwrap();
         info.index = 1 << 31;
         stored.addresses.insert(info.index, info);
