@@ -2581,14 +2581,28 @@ mod tests {
         stale_state.status = BroadcastStatus::Uncertain;
         manager.broadcasts.insert(stale_txid, stale_state);
 
-        let logs = LogCapture::start();
         manager.prune_expired(timeout);
 
         assert!(manager.broadcasts.contains_key(&fresh_txid));
         assert!(!manager.broadcasts.contains_key(&stale_txid));
-        let text = logs.text();
-        assert!(text.contains(&format!("Broadcast {} dropped from tracking after", stale_txid)));
-        assert!(!text.contains(&fresh_txid.to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_expired_broadcast_without_instant_lock_is_logged() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        manager.activate_peer(test_socket_address(1), &requests).await.unwrap();
+        let tx = test_transaction(35);
+        let txid = tx.txid();
+        manager.handle_tx(tx, LOCAL_SENTINEL, &requests).await.unwrap();
+
+        let logs = LogCapture::start();
+        manager.prune_expired(Duration::from_secs(3600));
+        assert!(manager.broadcasts.contains_key(&txid));
+        assert!(!logs.text().contains(&txid.to_string()));
+
+        manager.prune_expired(Duration::ZERO);
+        assert!(!manager.broadcasts.contains_key(&txid));
+        assert!(logs.text().contains(&format!("Broadcast {} dropped from tracking after", txid)));
     }
 
     #[tokio::test]
