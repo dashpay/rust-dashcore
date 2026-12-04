@@ -602,7 +602,7 @@ impl<W: WalletInterface> MempoolManager<W> {
     ///
     /// If the transaction hasn't arrived yet, remembers the lock so it
     /// can be applied when the transaction is later received via `handle_tx`.
-    /// A lock for a transaction the wallet already ignored is not remembered.
+    /// A lock for a transaction downloaded within `SEEN_TXID_EXPIRY` and not kept is not remembered.
     /// At `MAX_PENDING_IS_LOCKS` the lock delivered longest ago makes room for it.
     ///
     /// An InstantSend lock is definitive acceptance: any pending or uncertain
