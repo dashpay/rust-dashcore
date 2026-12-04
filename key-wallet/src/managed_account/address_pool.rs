@@ -1236,7 +1236,7 @@ mod tests {
         ]
     }
 
-    /// A pool with one address reserved at 100, as written before decoding validated the pool.
+    /// The stored JSON of a pool with one address reserved at 100, pinned so the format stays readable.
     #[cfg(feature = "bincode")]
     const PREVIOUS_POOL_JSON: &str = r#"{"base_path":"m/0","pool_type":"External","gap_limit":1,"network":"testnet","addresses":{"0":{"address":"yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt","public_key":{"ECDSA":[2,167,69,19,149,115,83,105,242,236,223,200,41,192,247,116,232,142,241,48,61,254,91,47,4,219,170,179,10,83,93,253,214]},"index":0,"path":"m/0/0","state":{"Reserved":{"at":100}}}},"address_index":{"yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt":0},"script_pubkey_index":{"76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac":0}}"#;
     /// The same pool in bincode with the standard config.
