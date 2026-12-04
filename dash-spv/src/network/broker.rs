@@ -168,17 +168,22 @@ impl Broker {
                 drop(reqs);
                 self.wake();
             }
-            Some(ReqState::Queued(_)) => self.drop_queued(key, &reqs).await,
+            Some(ReqState::Queued(_)) => self.drop_queued(|k| k == key, &reqs).await,
             Some(ReqState::Arrived) | None => {}
         }
     }
 
-    /// Drops the queued messages carrying `key` that no other registered key still needs.
-    async fn drop_queued(&self, key: &RequestKey, reqs: &HashMap<RequestKey, ReqState>) {
+    /// Drops the queued messages carrying a `dropped` key that no other registered key still
+    /// needs.
+    async fn drop_queued(
+        &self,
+        dropped: impl Fn(&RequestKey) -> bool,
+        reqs: &HashMap<RequestKey, ReqState>,
+    ) {
         self.queue
             .remove(|msg| {
                 let keys = request_keys(msg);
-                keys.contains(key) && !keys.iter().any(|k| reqs.contains_key(k))
+                keys.iter().any(&dropped) && !keys.iter().any(|k| reqs.contains_key(k))
             })
             .await;
     }
@@ -268,7 +273,7 @@ impl Broker {
             Some(ReqState::OnWire(o)) if o.peer == peer || o.hedges.contains(&peer) => {}
             Some(ReqState::Queued(_)) => {
                 reqs.remove(&key);
-                self.drop_queued(&key, &reqs).await;
+                self.drop_queued(|k| *k == key, &reqs).await;
             }
             _ => return,
         }
