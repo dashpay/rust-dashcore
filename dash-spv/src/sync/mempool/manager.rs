@@ -638,7 +638,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             {
                 self.evict_oldest_pending_is_lock();
             }
-            self.pending_is_locks.insert(txid, (instant_lock, Instant::now()));
+            self.pending_is_locks.entry(txid).or_insert((instant_lock, Instant::now()));
             tracing::debug!("IS lock arrived before tx {}, remembering for later", txid);
             None
         };
@@ -1623,11 +1623,14 @@ mod tests {
             })
             .collect();
         manager.process_instant_send(dummy_instant_lock(txids[0])).await;
-        // Keeps the first lock strictly older than the rest on coarse clocks.
+        // The sleeps keep each step strictly later than the one before on coarse clocks.
         time::sleep(Duration::from_millis(2)).await;
         for txid in &txids[1..] {
             manager.process_instant_send(dummy_instant_lock(*txid)).await;
         }
+        // Announcing the first lock again keeps it the oldest.
+        time::sleep(Duration::from_millis(2)).await;
+        manager.process_instant_send(dummy_instant_lock(txids[0])).await;
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
 
         let overflow_txid = Txid::from_byte_array([0xff; 32]);
