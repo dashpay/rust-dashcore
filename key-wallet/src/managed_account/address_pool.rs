@@ -324,6 +324,7 @@ pub struct AddressPool {
 /// `AddressPool` as stored, before its invariants are checked.
 #[cfg(feature = "serde")]
 #[derive(Deserialize)]
+#[serde(rename = "AddressPool")]
 #[cfg_attr(test, derive(Serialize))]
 #[cfg_attr(feature = "bincode", derive(Decode))]
 #[cfg_attr(all(test, feature = "bincode"), derive(Encode))]
@@ -849,6 +850,8 @@ impl AddressPool {
 mod tests {
     use super::*;
     use crate::mnemonic::Mnemonic;
+    #[cfg(feature = "bincode")]
+    use serde_test::{assert_de_tokens_error, Token};
     use test_case::test_case;
 
     fn test_key_source() -> KeySource {
@@ -1246,6 +1249,18 @@ mod tests {
             assert_eq!(restored.address_index, pool.address_index);
             assert_eq!(restored.script_pubkey_index, pool.script_pubkey_index);
         }
+
+        // Formats that record struct names must read the name the writer uses.
+        assert_de_tokens_error::<AddressPool>(
+            &[
+                Token::Struct {
+                    name: "AddressPool",
+                    len: 7,
+                },
+                Token::StructEnd,
+            ],
+            "missing field `base_path`",
+        );
     }
 
     #[cfg(feature = "bincode")]
