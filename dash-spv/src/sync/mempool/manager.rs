@@ -602,7 +602,6 @@ impl<W: WalletInterface> MempoolManager<W> {
     ///
     /// If the transaction hasn't arrived yet, remembers the lock so it
     /// can be applied when the transaction is later received via `handle_tx`.
-    /// A lock for a transaction downloaded within `SEEN_TXID_EXPIRY` and not kept is not remembered.
     /// At `MAX_PENDING_IS_LOCKS` the lock delivered longest ago makes room for it.
     ///
     /// An InstantSend lock is definitive acceptance: any pending or uncertain
@@ -628,10 +627,6 @@ impl<W: WalletInterface> MempoolManager<W> {
             tx.is_instant_send = true;
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
-        } else if self.recently_downloaded(&txid) {
-            // Downloaded and not kept. `handle_inv` skips it until `SEEN_TXID_EXPIRY` passes.
-            tracing::debug!("IS lock for already ignored tx {}, not remembering it", txid);
-            None
         } else {
             if self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
                 && !self.pending_is_locks.contains_key(&txid)
@@ -1606,7 +1601,7 @@ mod tests {
         assert!(manager.pending_is_locks.contains_key(&txid));
 
         // Transaction arrives but wallet says it's not relevant
-        manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
+        manager.handle_tx(tx.clone(), test_socket_address(1), &requests).await.unwrap();
 
         // Pending IS lock cleaned up (no leak)
         assert!(manager.pending_is_locks.is_empty());
@@ -1614,9 +1609,14 @@ mod tests {
         // Irrelevant tx should not be stored
         assert!(!manager.transactions.contains_key(&txid));
 
-        // A lock arriving after the ignored transaction is not parked
+        // A lock arriving after the ignored transaction stays parked
         manager.process_instant_send(dummy_instant_lock(txid)).await;
-        assert!(manager.pending_is_locks.is_empty());
+        assert!(manager.pending_is_locks.contains_key(&txid));
+
+        // The wallet starts watching the transaction and a later download brings it again
+        manager.wallet.write().await.set_mempool_relevant(true);
+        manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
+        assert!(manager.transactions[&txid].is_instant_send);
     }
 
     #[tokio::test]
