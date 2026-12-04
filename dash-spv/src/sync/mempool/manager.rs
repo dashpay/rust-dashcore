@@ -584,7 +584,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             if let Some(state) = self.broadcasts.remove(txid) {
                 if !state.locked_before_dispatch {
                     tracing::warn!(
-                        "Broadcast {} confirmed after {:.1?} with no InstantSend lock seen since dispatch",
+                        "Broadcast {} confirmed after {:.1?} with no verified InstantSend lock since dispatch",
                         txid,
                         state.created_at.elapsed()
                     );
@@ -683,7 +683,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                 }
                 if !state.locked_before_dispatch {
                     tracing::warn!(
-                        "Broadcast {} dropped from tracking after {:.1?} with no InstantSend lock or block seen since dispatch",
+                        "Broadcast {} dropped from tracking after {:.1?} with no verified InstantSend lock or block since dispatch",
                         txid,
                         state.created_at.elapsed()
                     );
@@ -2135,7 +2135,6 @@ mod tests {
         let (mut relevant, requests, _wallet) = create_relevant_manager();
         let (mut irrelevant, _requests, _rx) = create_test_manager();
         for manager in [&mut relevant, &mut irrelevant] {
-            // One broadcast is confirmed after dispatch, the other leaves tracking.
             for (version, confirmed) in [(43, true), (47, false)] {
                 let tx = test_transaction(version);
                 let txid = tx.txid();
@@ -2666,6 +2665,6 @@ mod tests {
         let logs = LogCapture::start();
         manager.remove_confirmed(&[txid]);
 
-        assert!(!logs.text().contains("no InstantSend lock seen"));
+        assert!(!logs.text().contains("no verified InstantSend lock"));
     }
 }
