@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use dashcore::hash_types::InstantSendLockHash;
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::BlockHash;
@@ -40,6 +41,7 @@ pub enum RequestKey {
     CFilters(BlockHash),
     MnListDiff(BlockHash),
     Block(BlockHash),
+    InstantLock(InstantSendLockHash),
 }
 
 pub fn request_keys(msg: &NetworkMessage) -> Vec<RequestKey> {
@@ -54,6 +56,7 @@ pub fn request_keys(msg: &NetworkMessage) -> Vec<RequestKey> {
             .iter()
             .filter_map(|i| match i {
                 Inventory::Block(h) => Some(RequestKey::Block(*h)),
+                Inventory::InstantSendLock(h) => Some(RequestKey::InstantLock(*h)),
                 _ => None,
             })
             .collect(),
@@ -221,16 +224,36 @@ impl Broker {
         self.requeue(|_, o| gone.contains(&o.peer)).await
     }
 
+    /// Re-queues the blocks `peer` lacks and forgets the InstantLocks it lacks. A peer announces
+    /// a lock once it receives it, so the next announcement requests the lock again. A retry
+    /// would ask peers that may lack it too.
     pub async fn not_found(&self, peer: PeerId, inv: &[Inventory]) {
-        let keys: HashSet<RequestKey> = inv
-            .iter()
-            .filter_map(|i| match i {
-                Inventory::Block(hash) => Some(RequestKey::Block(*hash)),
-                _ => None,
-            })
-            .collect();
-        if !keys.is_empty() {
-            self.requeue(|k, o| o.peer == peer && keys.contains(k)).await;
+        let mut blocks = HashSet::new();
+        let mut locks = HashSet::new();
+        for item in inv {
+            match item {
+                Inventory::Block(hash) => {
+                    blocks.insert(RequestKey::Block(*hash));
+                }
+                Inventory::InstantSendLock(hash) => {
+                    locks.insert(RequestKey::InstantLock(*hash));
+                }
+                _ => {}
+            }
+        }
+        if !blocks.is_empty() {
+            self.requeue(|k, o| o.peer == peer && blocks.contains(k)).await;
+        }
+        if !locks.is_empty() {
+            let mut reqs = self.requests.lock().await;
+            let before = reqs.len();
+            reqs.retain(|k, s| {
+                !(locks.contains(k) && matches!(s, ReqState::OnWire(o) if o.peer == peer))
+            });
+            if reqs.len() < before {
+                drop(reqs);
+                self.wake();
+            }
         }
     }
 
@@ -813,6 +836,14 @@ mod tests {
         Inventory::Transaction(Txid::from_byte_array([n; 32]))
     }
 
+    fn lock_hash(n: u8) -> InstantSendLockHash {
+        InstantSendLockHash::from_byte_array([n; 32])
+    }
+
+    fn lock(n: u8) -> Inventory {
+        Inventory::InstantSendLock(lock_hash(n))
+    }
+
     fn conn(addr: u8, n: u64) -> PeerId {
         PeerId::for_test(test_socket_address(addr), n)
     }
@@ -833,6 +864,9 @@ mod tests {
     #[test_case(NetworkMessage::GetData(vec![block(1), tx(7), block(2)])
         => vec![RequestKey::Block(BlockHash::dummy(1)), RequestKey::Block(BlockHash::dummy(2))];
         "getdata splits per block and ignores other inventory")]
+    #[test_case(NetworkMessage::GetData(vec![lock(1), lock(2)])
+        => vec![RequestKey::InstantLock(lock_hash(1)), RequestKey::InstantLock(lock_hash(2))];
+        "getdata splits per InstantLock")]
     #[test_case(NetworkMessage::GetData(vec![tx(1)]) => Vec::<RequestKey>::new(); "getdata tx")]
     #[test_case(NetworkMessage::MemPool => Vec::<RequestKey>::new(); "mempool")]
     fn request_keys_identify_tracked_requests(msg: NetworkMessage) -> Vec<RequestKey> {
@@ -988,6 +1022,7 @@ mod tests {
     #[test_case(NetworkMessage::GetData(vec![block(1)]), RequestKey::Block(BlockHash::dummy(1)); "a block")]
     #[test_case(get_cfilters(1), RequestKey::CFilters(BlockHash::dummy(1)); "a filter batch")]
     #[test_case(get_cfheaders(1), RequestKey::CfHeaders(BlockHash::dummy(1)); "a filter header batch")]
+    #[test_case(NetworkMessage::GetData(vec![lock(1)]), RequestKey::InstantLock(lock_hash(1)); "an InstantLock")]
     #[tokio::test]
     async fn an_arrived_reply_dedups_until_released(request: NetworkMessage, key: RequestKey) {
         let broker = Broker::new();
@@ -1033,6 +1068,49 @@ mod tests {
 
         broker.enqueue(0, request).await;
         assert_eq!(broker.len(), 0);
+    }
+
+    /// Only the carrier's `notfound` counts. A block it lacks goes back to the queue, while an
+    /// InstantLock it lacks is forgotten until the lock is announced again.
+    #[test_case(block(1), RequestKey::Block(BlockHash::dummy(1)), Some("queued"), 1; "a block is requeued")]
+    #[test_case(lock(1), RequestKey::InstantLock(lock_hash(1)), None, 0; "an InstantLock is forgotten")]
+    #[tokio::test]
+    async fn a_not_found_from_the_carrier_gives_up_its_request(
+        item: Inventory,
+        key: RequestKey,
+        after: Option<&str>,
+        queued: usize,
+    ) {
+        let broker = Broker::new();
+        let carrier = conn(1, 0);
+        broker.mark_on_wire(&NetworkMessage::GetData(vec![item]), carrier).await;
+
+        broker.not_found(conn(2, 0), slice::from_ref(&item)).await;
+        assert_eq!(broker.state_of(&key).await, Some("on_wire"));
+
+        broker.not_found(carrier, slice::from_ref(&item)).await;
+        assert_eq!(broker.state_of(&key).await, after);
+        assert_eq!(broker.len(), queued);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_instant_lock_is_retried_at_another_peer() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let silent = ConnectedPeer::for_test(conn(1, 0)).await;
+        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        let key = RequestKey::InstantLock(lock_hash(1));
+
+        broker.enqueue(0, NetworkMessage::GetData(vec![lock(1)])).await;
+        assert_eq!(broker.route(&[silent.handle()], &costs).await, 1);
+        time::advance(Duration::from_secs(1)).await;
+        let culprits: HashSet<PeerId> =
+            broker.expire(|_| Duration::ZERO).await.into_keys().collect();
+        assert_eq!(culprits, HashSet::from([silent.id()]));
+
+        broker.requeue_from(&culprits).await;
+        assert_eq!(broker.route(&[other.handle()], &costs).await, 1);
+        assert_eq!(broker.carrier_of(&key).await, Some(other.id()));
     }
 
     /// Peers at their caps must not stop it: the batch blocks the store, and every bulk

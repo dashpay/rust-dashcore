@@ -1,5 +1,5 @@
 use crate::error::SyncResult;
-use crate::network::{InboundMessage, MessageType, NetworkManager};
+use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey, SendRequest};
 use crate::storage::BlockHeaderStorage;
 use crate::sync::{
     InstantSendManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
@@ -38,26 +38,29 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
 
     async fn handle_message(
         &mut self,
-        peer: SocketAddr,
+        _peer: SocketAddr,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         match &*msg {
-            NetworkMessage::ISLock(instantlock) => self.process_instantlock(instantlock).await,
+            NetworkMessage::ISLock(instantlock) => {
+                let hash = instantlock.hash();
+                network.release_request(RequestKey::InstantLock(hash)).await;
+                self.record_received(hash, Instant::now());
+                self.process_instantlock(instantlock).await
+            }
             NetworkMessage::Inv(inv) => {
-                // Check for InstantSendLock inventory items
-                let islocks_to_request: Vec<Inventory> = inv
-                    .iter()
-                    .filter(|item| matches!(item, Inventory::InstantSendLock(_)))
-                    .cloned()
-                    .collect();
-
+                let islocks_to_request = self.locks_to_request(inv);
                 if !islocks_to_request.is_empty() {
                     tracing::info!(
                         "Received {} InstantSendLock announcements, requesting via getdata",
                         islocks_to_request.len()
                     );
-                    network.send_to(peer, NetworkMessage::GetData(islocks_to_request)).await;
+                }
+                for hash in islocks_to_request {
+                    network
+                        .send(NetworkMessage::GetData(vec![Inventory::InstantSendLock(hash)]))
+                        .await;
                 }
                 Ok(vec![])
             }
@@ -124,6 +127,7 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
     ) -> SyncResult<Vec<SyncEvent>> {
         // Prune old entries periodically
         self.prune_old_entries();
+        self.expire_received(now);
 
         // Whether there was work to resolve at the start of this tick. Guards the
         // synced-state transition below so a freshly created manager sitting idle
