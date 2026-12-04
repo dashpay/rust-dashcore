@@ -100,6 +100,8 @@ struct OnWire {
     /// The peers sent a further copy, any of which can settle the request.
     hedges: Vec<PeerId>,
     attempts: u32,
+    /// Its reply failed to decode, so later answers of its peer are no progress on it.
+    failed: bool,
 }
 
 impl OnWire {
@@ -287,8 +289,13 @@ impl Broker {
             return;
         };
         self.progress(peer).await;
-        if attempts < KICKING_ATTEMPTS && !matches!(key, RequestKey::CFilters(_)) {
+        if matches!(key, RequestKey::CFilters(_)) {
+            return;
+        }
+        if attempts < KICKING_ATTEMPTS {
             self.requeue(|k, o| *k == key && o.peer == peer).await;
+        } else if let Some(ReqState::OnWire(o)) = self.requests.lock().await.get_mut(&key) {
+            o.failed = true;
         }
     }
 
@@ -308,7 +315,7 @@ impl Broker {
         let now = Instant::now();
         for state in self.requests.lock().await.values_mut() {
             if let ReqState::OnWire(o) = state {
-                if peers.contains(&o.peer) {
+                if peers.contains(&o.peer) && !o.failed {
                     o.last_progress = now;
                     if answered {
                         o.last_answer = now;
@@ -433,6 +440,7 @@ impl Broker {
                             overdue_after,
                             hedges: Vec::new(),
                             attempts: attempts + 1,
+                            failed: false,
                         }));
                     }
                 }
@@ -533,6 +541,7 @@ impl Broker {
                 height: 0,
                 hedges: Vec::new(),
                 attempts: 1,
+                failed: false,
             };
             reqs.insert(key, ReqState::OnWire(Box::new(on_wire)));
         }
