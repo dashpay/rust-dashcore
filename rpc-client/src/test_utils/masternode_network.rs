@@ -80,6 +80,8 @@ pub struct MasternodeTestContext {
     pub expected_height: u32,
     /// Current mock time used for DKG phase orchestration.
     mocktime: u64,
+    /// The nodes' datadirs, removed after the nodes above have stopped.
+    datadirs: Vec<TempDir>,
 }
 
 impl MasternodeTestContext {
@@ -156,14 +158,15 @@ impl MasternodeTestContext {
             return None;
         }
 
-        // Keep the temp dir so debug.log is accessible after the test.
-        let controller_path = controller_temp.keep();
         info!(
             "Controller started at {} | debug.log: {}/regtest/debug.log",
             controller_addr,
-            controller_path.display()
+            controller_temp.path().display()
         );
 
+        // Declared before `masternodes`, so after a panic below each masternode stops before its
+        // datadir is removed.
+        let mut mn_temps = Vec::new();
         let mut masternodes = Vec::new();
         if !controller_only {
             for mn_info in &metadata.masternodes {
@@ -177,7 +180,7 @@ impl MasternodeTestContext {
 
                 let mn_config = DashCoreConfig {
                     dashd_path: dashd_path.clone(),
-                    datadir: mn_temp.keep(),
+                    datadir: mn_temp.path().to_path_buf(),
                     wallet: "".to_string(),
                     p2p_port: find_available_port(),
                     rpc_port: find_available_port(),
@@ -193,6 +196,7 @@ impl MasternodeTestContext {
                 );
 
                 masternodes.push(node);
+                mn_temps.push(mn_temp);
             }
 
             connect_all_nodes(&controller, &masternodes).await;
@@ -265,6 +269,7 @@ impl MasternodeTestContext {
             wallet,
             expected_height,
             mocktime,
+            datadirs: iter::once(controller_temp).chain(mn_temps).collect(),
         };
         ctx.wait_for_sync();
         ctx.wait_for_masternodes_ready().await;
