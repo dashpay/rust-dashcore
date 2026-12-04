@@ -123,7 +123,7 @@ pub enum SyncEvent {
         height: u32,
         /// QRInfo processing result, or `None` for a list-only update.
         /// `stored_cycle_height` can describe a partial cycle; `complete_cycle_height`
-        /// reports when the engine holds every configured signing slot.
+        /// reports when the engine holds every signing slot of the served rotation type.
         qr_info_result: Option<QRInfoFeedResult>,
     },
 

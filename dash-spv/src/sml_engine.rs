@@ -42,13 +42,14 @@ pub const WORK_DIFF_DEPTH: u32 = 8;
 pub struct QRInfoFeedResult {
     /// Rotated quorums in `last_commitment_per_index`.
     pub rotated_quorum_count: usize,
-    /// Rotated quorums an active set of this network's rotation type holds.
+    /// Rotated quorums an active set of the served rotation type holds.
     pub expected_rotated_quorum_count: usize,
     /// Rotated quorums that settled as `Verified`.
     pub fully_verified_count: usize,
     /// Height of the cycle this call stored, `None` when it stored none.
     pub stored_cycle_height: Option<CoreBlockHeight>,
-    /// Height of the served cycle when the engine holds every configured signing slot.
+    /// Height of the served cycle when the engine holds a `Verified` quorum of the served
+    /// rotation type for every signing slot.
     pub complete_cycle_height: Option<CoreBlockHeight>,
 }
 
