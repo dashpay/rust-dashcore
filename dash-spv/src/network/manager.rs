@@ -1585,14 +1585,13 @@ mod tests {
     use crate::network::peer::{build_version, MAX_SKIPPED_FRAMES, PING_INTERVAL, WRITE_TIMEOUT};
     use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
-    use dashcore::hash_types::FilterHeader;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::constants::NODE_HEADERS_COMPRESSED;
     use dashcore::network::message::{
         CommandString, RawNetworkMessage, RawNetworkMessageCodec, MAX_MSG_SIZE,
     };
     use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
-    use dashcore::network::message_filter::{CFHeaders, CFilter};
+    use dashcore::network::message_filter::CFilter;
     use dashcore::network::message_headers2::{CompressionState, Headers2Message};
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, Future, FutureExt};
@@ -2979,8 +2978,8 @@ mod tests {
     }
 
     /// A reply that fails to decode settles its peer's charge and puts its request back in the
-    /// queue. The copy's garbled reply leaves it with its peer, which answers it later, so no
-    /// peer is kicked after the request timeout although two replies never decoded.
+    /// queue. The copy's garbled reply leaves it with its peer, and the request is sent again a
+    /// timeout later although that peer keeps answering. No peer is kicked or banned.
     #[tokio::test(start_paused = true)]
     async fn an_undecodable_reply_requeues_its_request() {
         let net = broker().await;
@@ -3022,19 +3021,16 @@ mod tests {
         assert_eq!(net.state.broker.carrier_of(&key).await, Some(carrier), "not sent again");
         assert!(handles.iter().all(|h| h.in_flight_bytes() == 0));
 
-        let reply = regtest_frame(NetworkMessage::CFHeaders(CFHeaders {
-            filter_type: 0,
-            stop_hash: BlockHash::dummy(1),
-            previous_filter_header: FilterHeader::dummy(1),
-            filter_hashes: Vec::new(),
-        }));
-        deliver(&net, carrier, &mut far_ends[at], &reply).await;
+        let answer = regtest_frame(NetworkMessage::Headers(Vec::new()));
         let ping = regtest_frame(NetworkMessage::Ping(1));
         for _ in 0..12 {
             time::advance(TIMEOUT_CHECK).await;
+            deliver(&net, carrier, &mut far_ends[at], &answer).await;
             deliver(&net, conn(2, 0), &mut far_ends[1], &ping).await;
             settle().await;
         }
+        let in_flight = handles.iter().map(PeerHandle::in_flight_bytes).sum::<u64>();
+        assert_eq!(in_flight, cost, "sent again");
         assert_eq!(net.connected_count().await, 2);
         assert!(net.state.bans.banned().await.is_empty());
     }
