@@ -92,6 +92,21 @@ fn test_account_management() {
     assert!(info.accounts().standard_bip44_accounts.contains_key(&ChildIndex::new_const(1)));
     assert!(manager.wallet_account_generation(&wallet_id) > generation_before);
 
+    let platform_account = ChildIndex::new_const(1);
+    let key_class = ChildIndex::ZERO;
+    manager
+        .create_account(
+            &wallet_id,
+            key_wallet::AccountType::PlatformPayment {
+                account: platform_account,
+                key_class,
+            },
+            None,
+        )
+        .unwrap();
+    let info = manager.get_wallet_info(&wallet_id).unwrap();
+    assert!(info.has_platform_payment_account(platform_account, key_class));
+
     // An account the info already manages cannot be registered, so the wallet must stay as it was.
     let taken = key_wallet::AccountType::Standard {
         index: ChildIndex::new_const(2),
@@ -107,7 +122,7 @@ fn test_account_management() {
     assert!(matches!(result, Err(WalletError::AccountCreation(_))), "got {result:?}");
     let wallet = manager.get_wallet(&wallet_id).unwrap();
     assert!(wallet.accounts.account_of_type(taken).is_none());
-    assert_eq!(wallet.accounts.all_accounts().len(), 12);
+    assert_eq!(wallet.accounts.all_accounts().len(), 13);
 }
 
 #[test]

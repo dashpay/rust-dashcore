@@ -665,7 +665,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
     }
 
     /// Adds an account to a wallet and registers it with the wallet's info.
-    /// Registering rewinds the sync checkpoint, so the new account's history gets scanned.
+    /// Registering a core account rewinds the sync checkpoint, so its history gets scanned.
     pub fn create_account(
         &mut self,
         wallet_id: &WalletId,
