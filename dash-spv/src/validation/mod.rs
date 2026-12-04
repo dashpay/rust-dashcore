@@ -11,7 +11,9 @@ pub use block::BlockValidator;
 pub use chainlock::ChainLockValidator;
 pub use filter::{FilterValidationInput, FilterValidator};
 pub use header::BlockHeaderValidator;
-pub use instantlock::{InstantLockStructureValidator, InstantLockValidator};
+pub use instantlock::{
+    InstantLockCycleValidator, InstantLockStructureValidator, InstantLockValidator,
+};
 pub use masternode_list::MasternodeListValidator;
 
 use crate::error::ValidationResult;
