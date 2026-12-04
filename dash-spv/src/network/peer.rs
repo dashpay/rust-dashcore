@@ -673,7 +673,7 @@ impl DisconnectedPeer {
         // Announce sendheaders only after the handshake is fully complete, compressed
         // (DIP-25, ~half the bytes) if the peer advertises it.
         let headers2 = version.services.has(NODE_HEADERS_COMPRESSED)
-            && !state.plain_headers.lock().await.contains(&self.addr);
+            && !state.wants_plain_headers(self.addr).await;
         let announce = if headers2 {
             NetworkMessage::SendHeaders2
         } else {
@@ -855,7 +855,7 @@ fn spawn_reader(
                                         addr,
                                         e
                                     );
-                                    state.plain_headers.lock().await.insert(addr.addr());
+                                    state.use_plain_headers(addr.addr()).await;
                                     break;
                                 }
                                 Err(e) => {

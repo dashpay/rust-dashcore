@@ -58,6 +58,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// trip alone can eat most of [`REQUEST_TIMEOUT`], leaving no room to queue work there.
 const REQUEST_TIMEOUT_LAGS: u32 = 6;
 
+/// How many addresses [`NetworkState::use_plain_headers`] remembers. Far more than a client
+/// connects to, and a forgotten one only costs another failed `headers2`.
+const MAX_PLAIN_HEADERS: usize = 256;
+
 /// The request timeout for a peer with handshake ping `lag_ms`.
 fn request_timeout(lag_ms: u32) -> Duration {
     REQUEST_TIMEOUT.max(Duration::from_millis(lag_ms as u64) * REQUEST_TIMEOUT_LAGS)
@@ -216,9 +220,8 @@ pub struct NetworkState {
     pub required_services: ServiceFlags,
     pub user_agent: String,
     pub transport_preference: TransportPreference,
-    /// Addresses whose `headers2` failed to decompress. Their next connections ask for plain
-    /// headers, since a live connection cannot switch.
-    pub(crate) plain_headers: Mutex<HashSet<SocketAddr>>,
+    /// Addresses whose `headers2` failed to decompress, the oldest first.
+    plain_headers: Mutex<VecDeque<SocketAddr>>,
     /// Whether the timeout monitor sees our own link stalled.
     link_stalled: AtomicBool,
     /// Whether the flow controller's last tick saw our own link silent.
@@ -232,6 +235,24 @@ impl NetworkState {
     /// sees a stall only after the request timeout.
     fn link_looks_stalled(&self) -> bool {
         self.link_silent.load(Ordering::Relaxed) || self.link_stalled.load(Ordering::Relaxed)
+    }
+
+    /// Makes the next connections to `addr` ask for plain headers, since a live connection
+    /// cannot switch. Past [`MAX_PLAIN_HEADERS`] addresses the oldest one is forgotten.
+    pub(crate) async fn use_plain_headers(&self, addr: SocketAddr) {
+        let mut plain = self.plain_headers.lock().await;
+        if plain.contains(&addr) {
+            return;
+        }
+        if plain.len() == MAX_PLAIN_HEADERS {
+            plain.pop_front();
+        }
+        plain.push_back(addr);
+    }
+
+    /// Whether connections to `addr` ask for plain headers instead of `headers2`.
+    pub(crate) async fn wants_plain_headers(&self, addr: SocketAddr) -> bool {
+        self.plain_headers.lock().await.contains(&addr)
     }
 }
 
@@ -2142,6 +2163,7 @@ mod tests {
 
     /// A peer whose `headers2` fails to decompress is dropped without a ban. Its next connection
     /// asks for plain headers, and the plain reply settles the request and reaches the sync layer.
+    /// Its address is forgotten once `MAX_PLAIN_HEADERS` newer ones failed.
     #[tokio::test]
     async fn a_headers2_failure_falls_back_to_plain_headers() {
         let services = ServiceFlags::NETWORK
@@ -2185,6 +2207,14 @@ mod tests {
         let (_, delivered) = headers.recv().await.expect("the pump is running");
         assert_eq!(**delivered, reply);
         assert_eq!(plain.in_flight_bytes(), 0);
+
+        let others =
+            (0..MAX_PLAIN_HEADERS as u16).map(|port| SocketAddr::from(([10, 0, 0, 1], port)));
+        for (n, other) in others.enumerate() {
+            assert!(net.state.wants_plain_headers(node.addr).await, "forgotten after {n}");
+            net.state.use_plain_headers(other).await;
+        }
+        assert!(!net.state.wants_plain_headers(node.addr).await);
     }
 
     /// The supervisor's candidates leave out the live peers and the banned ones before
