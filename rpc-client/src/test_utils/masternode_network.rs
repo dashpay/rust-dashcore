@@ -21,9 +21,9 @@ use tempfile::TempDir;
 use tokio::time;
 use tracing::{debug, info, warn};
 
-use super::fs_helpers::copy_dir;
+use super::fs_helpers::{RetainedTempDir, copy_dir};
 use super::node::{DashCoreConfig, find_available_port};
-use super::{DashCoreNode, WalletFile, retain_test_dir};
+use super::{DashCoreNode, WalletFile};
 
 /// Metadata for a pre-generated masternode network, deserialized from network.json.
 #[derive(Debug, Deserialize)]
@@ -80,8 +80,8 @@ pub struct MasternodeTestContext {
     pub expected_height: u32,
     /// Current mock time used for DKG phase orchestration.
     mocktime: u64,
-    /// The nodes' datadirs, removed after the nodes above have stopped.
-    datadirs: Vec<TempDir>,
+    /// The nodes' datadirs, retained and removed after the nodes above have stopped.
+    datadirs: Vec<RetainedTempDir>,
 }
 
 impl MasternodeTestContext {
@@ -135,6 +135,9 @@ impl MasternodeTestContext {
         shared_args.push("-debuglogfile=debug.log".to_string());
 
         let controller_temp = TempDir::new().expect("failed to create controller temp dir");
+        // Declared before the nodes, so a node stops before its datadir is retained and removed,
+        // also after a panic during setup.
+        let mut datadirs = Vec::new();
         copy_dir(&mn_datadir.join(&metadata.controller.datadir), controller_temp.path())
             .expect("failed to copy controller datadir");
         let controller_config = DashCoreConfig {
@@ -147,6 +150,7 @@ impl MasternodeTestContext {
         };
         let mut controller = DashCoreNode::with_config(controller_config);
         let controller_addr = controller.start().await;
+        datadirs.push(RetainedTempDir::new(controller_temp, "controller".to_string()));
 
         // Every masternode test path mines blocks (DKG cycles, ISLOCK, mocktime
         // bumps), so a dashd binary without the RPC miner cannot run any of
@@ -158,18 +162,11 @@ impl MasternodeTestContext {
             return None;
         }
 
-        info!(
-            "Controller started at {} | debug.log: {}/regtest/debug.log",
-            controller_addr,
-            controller_temp.path().display()
-        );
+        info!("Controller started at {}", controller_addr);
 
-        // Declared before `masternodes`, so after a panic below each masternode stops before its
-        // datadir is removed.
-        let mut mn_temps = Vec::new();
         let mut masternodes = Vec::new();
         if !controller_only {
-            for mn_info in &metadata.masternodes {
+            for (idx, mn_info) in metadata.masternodes.iter().enumerate() {
                 let mn_temp = TempDir::new().expect("failed to create mn temp dir");
                 copy_dir(&mn_datadir.join(&mn_info.datadir), mn_temp.path())
                     .expect("failed to copy masternode datadir");
@@ -188,15 +185,11 @@ impl MasternodeTestContext {
                 };
                 let mut node = DashCoreNode::with_config(mn_config);
                 let addr = node.start().await;
-                info!(
-                    "Masternode {} started at {} | debug.log: {}/regtest/debug.log",
-                    mn_info.datadir,
-                    addr,
-                    node.datadir().display()
-                );
+                info!("Masternode {} started at {}", mn_info.datadir, addr);
 
+                let label = format!("masternode-{}-{}", idx, node.rpc_port());
+                datadirs.push(RetainedTempDir::new(mn_temp, label));
                 masternodes.push(node);
-                mn_temps.push(mn_temp);
             }
 
             connect_all_nodes(&controller, &masternodes).await;
@@ -260,7 +253,6 @@ impl MasternodeTestContext {
             mn.set_mocktime(mocktime);
         }
 
-        // Built before the waits because `Drop` retains the test data when one of them panics.
         let ctx = MasternodeTestContext {
             controller,
             masternodes,
@@ -269,7 +261,7 @@ impl MasternodeTestContext {
             wallet,
             expected_height,
             mocktime,
-            datadirs: iter::once(controller_temp).chain(mn_temps).collect(),
+            datadirs,
         };
         ctx.wait_for_sync();
         ctx.wait_for_masternodes_ready().await;
@@ -1122,16 +1114,6 @@ impl MasternodeTestContext {
         }
 
         last_chainlocked_height
-    }
-}
-
-impl Drop for MasternodeTestContext {
-    fn drop(&mut self) {
-        retain_test_dir(self.controller.datadir(), "controller");
-        for (idx, masternode) in self.masternodes.iter().enumerate() {
-            let label = format!("masternode-{}-{}", idx, masternode.rpc_port());
-            retain_test_dir(masternode.datadir(), &label);
-        }
     }
 }
 
