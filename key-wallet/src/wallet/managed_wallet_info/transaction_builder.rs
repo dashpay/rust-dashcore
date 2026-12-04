@@ -5,6 +5,7 @@
 
 use crate::managed_account::reservation::{ReservationSet, ReservationToken};
 use crate::managed_account::ManagedCoreFundsAccount;
+use crate::signer::SignerMethod;
 use crate::wallet::managed_wallet_info::coin_selection::{
     CoinSelector, SelectionStrategy, CHANGE_OUTPUT_SIZE, TX_INPUT_SIZE, TX_OUTPUT_SIZE,
 };
@@ -1119,12 +1120,12 @@ impl<S: Signer> TransactionSigner for S {
 
 /// Refuses a signer that can't sign sighashes, before it is asked to approve or sign anything.
 fn require_digest_signing<S: Signer>(signer: &S) -> Result<(), BuilderError> {
-    if signer.supports(crate::signer::SignerMethod::Digest) {
+    if signer.supports(SignerMethod::Digest) {
         return Ok(());
     }
     Err(BuilderError::SigningFailed(format!(
         "signer does not support required method {:?}",
-        crate::signer::SignerMethod::Digest
+        SignerMethod::Digest
     )))
 }
 
@@ -1228,7 +1229,7 @@ impl std::error::Error for BuilderError {}
 mod tests {
     use super::*;
     use crate::managed_account::managed_account_trait::ManagedAccountTrait;
-    use crate::signer::{SignerMethod, TransactionCategory};
+    use crate::signer::TransactionCategory;
     use crate::test_utils::TestWalletContext;
     use crate::ChildIndex;
     use crate::Network;
