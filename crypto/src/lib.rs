@@ -27,3 +27,7 @@ pub mod platform_address;
 pub mod sighash;
 #[cfg(feature = "slh-dsa")]
 pub mod slh_dsa;
+
+/// The longest context string FIPS 204 and FIPS 205 sign under.
+#[cfg(any(feature = "ml-dsa", feature = "slh-dsa"))]
+const MAX_CONTEXT_LEN: usize = 255;

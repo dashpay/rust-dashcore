@@ -23,6 +23,8 @@ use slh_dsa::{Sha2_128s, Signature, SigningKey, VerifyingKey};
 use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
+use crate::MAX_CONTEXT_LEN;
+
 /// Encoded SLH-DSA-SHA2-128s public key length (`PK.seed || PK.root`).
 pub const SLH_DSA_SHA2_128S_PK_LEN: usize = 32;
 
@@ -36,8 +38,6 @@ const KEY_GENERATION_INFO: &[u8] = b"SLH-DSA-SHA2-128s";
 
 /// The security parameter `n`: the length of `SK.seed`, of `SK.prf` and of `PK.seed`.
 const N: usize = 16;
-
-const MAX_CONTEXT_LEN: usize = 255;
 
 /// Errors produced by SLH-DSA-SHA2-128s operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
@@ -65,6 +65,10 @@ pub enum SlhDsaSha2128sError {
     /// The seed could not be expanded into a key pair.
     #[error("SLH-DSA-SHA2-128s key generation failed")]
     KeyGenerationFailed,
+
+    /// Signing made no signature.
+    #[error("SLH-DSA-SHA2-128s signing failed")]
+    SigningFailed,
 }
 
 /// An SLH-DSA-SHA2-128s secret key. Its key material is zeroized when it is dropped.
@@ -91,10 +95,11 @@ impl SlhDsaSha2128sSecretKey {
         message: &[u8],
         context: &[u8],
     ) -> Result<[u8; SLH_DSA_SHA2_128S_SIG_LEN], SlhDsaSha2128sError> {
+        check_context(context)?;
         self.0
             .try_sign_with_context(message, context, None)
             .map(|signature| signature.to_bytes().into())
-            .map_err(|_| SlhDsaSha2128sError::InvalidContextLength(context.len()))
+            .map_err(|_| SlhDsaSha2128sError::SigningFailed)
     }
 }
 
@@ -122,15 +127,20 @@ impl SlhDsaSha2128sPublicKey {
         context: &[u8],
         signature: &[u8],
     ) -> Result<(), SlhDsaSha2128sError> {
-        if context.len() > MAX_CONTEXT_LEN {
-            return Err(SlhDsaSha2128sError::InvalidContextLength(context.len()));
-        }
+        check_context(context)?;
         let signature = Signature::<Sha2_128s>::try_from(signature)
             .map_err(|_| SlhDsaSha2128sError::InvalidSignatureLength(signature.len()))?;
         self.0
             .try_verify_with_context(message, context, &signature)
             .map_err(|_| SlhDsaSha2128sError::VerificationFailed)
     }
+}
+
+fn check_context(context: &[u8]) -> Result<(), SlhDsaSha2128sError> {
+    if context.len() > MAX_CONTEXT_LEN {
+        return Err(SlhDsaSha2128sError::InvalidContextLength(context.len()));
+    }
+    Ok(())
 }
 
 /// Returns `SK.seed || SK.prf || PK.seed`, the three inputs of `slh_keygen_internal`.

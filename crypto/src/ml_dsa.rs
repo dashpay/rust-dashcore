@@ -15,6 +15,8 @@ use ml_dsa::{
 };
 use thiserror::Error as ThisError;
 
+use crate::MAX_CONTEXT_LEN;
+
 /// Encoded ML-DSA-65 public key length.
 pub const ML_DSA_65_PK_LEN: usize = 1952;
 
@@ -23,8 +25,6 @@ pub const ML_DSA_65_SIG_LEN: usize = 3309;
 
 /// Length of the seed an ML-DSA-65 key pair is expanded from.
 pub const ML_DSA_65_SEED_LEN: usize = 32;
-
-const MAX_CONTEXT_LEN: usize = 255;
 
 /// Errors produced by ML-DSA-65 operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
@@ -41,7 +41,8 @@ pub enum MlDsa65Error {
     #[error("invalid ML-DSA-65 context length {0} (at most {MAX_CONTEXT_LEN})")]
     InvalidContextLength(usize),
 
-    /// The signature has the right length but is not a canonical encoding.
+    /// The signature has the right length, but its hints are not canonically encoded or its
+    /// response is out of range.
     #[error("malformed ML-DSA-65 signature")]
     MalformedSignature,
 
