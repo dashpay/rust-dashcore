@@ -16,6 +16,7 @@
 
 use hashes::sha512;
 use thiserror::Error as ThisError;
+use zeroize::Zeroizing;
 
 use crate::ecdsa_p384::{
     EcdsaP384Error, EcdsaP384PublicKey, EcdsaP384SecretKey, ECDSA_P384_PK_LEN,
@@ -58,12 +59,6 @@ pub enum MlDsa65EcdsaP384Error {
     )]
     InvalidSignatureLength(usize),
 
-    /// The private key does not have the length of an encoded key.
-    #[error(
-        "invalid ML-DSA-65 + ECDSA P-384 private key length {0} (expected {ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN})"
-    )]
-    InvalidSecretKeyLength(usize),
-
     /// The context string is longer than RFC 10073 allows.
     #[error("invalid ML-DSA-65 + ECDSA P-384 context length {0} (at most {MAX_CONTEXT_LEN})")]
     InvalidContextLength(usize),
@@ -85,16 +80,28 @@ pub struct MlDsa65EcdsaP384SecretKey {
 }
 
 impl MlDsa65EcdsaP384SecretKey {
-    /// Reads the 32 byte ML-DSA-65 seed followed by the 48 byte P-384 scalar, which must be
-    /// between 1 and `n - 1`. RFC 10073 section 3.1 forbids using either half in another key.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, MlDsa65EcdsaP384Error> {
-        let invalid_length = MlDsa65EcdsaP384Error::InvalidSecretKeyLength(bytes.len());
-        let (seed, scalar) =
-            bytes.split_first_chunk::<ML_DSA_65_SEED_LEN>().ok_or(invalid_length)?;
-        let scalar = scalar.try_into().map_err(|_| invalid_length)?;
+    /// Reads the 32 byte ML-DSA-65 seed followed by the 48 byte P-384 scalar, as
+    /// [`Self::from_parts`] does.
+    pub fn from_bytes(
+        bytes: &[u8; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN],
+    ) -> Result<Self, MlDsa65EcdsaP384Error> {
+        let (seed_bytes, scalar_bytes) = bytes.split_at(ML_DSA_65_SEED_LEN);
+        let mut seed = Zeroizing::new([0; ML_DSA_65_SEED_LEN]);
+        let mut scalar = Zeroizing::new([0; ECDSA_P384_SECRET_KEY_LEN]);
+        seed.copy_from_slice(seed_bytes);
+        scalar.copy_from_slice(scalar_bytes);
+        Self::from_parts(&seed, &scalar)
+    }
+
+    /// Builds the key from the ML-DSA-65 seed and the P-384 scalar, which must be between 1
+    /// and `n - 1`. RFC 10073 section 3.1 forbids using either half in another key.
+    pub fn from_parts(
+        ml_dsa_seed: &[u8; ML_DSA_65_SEED_LEN],
+        ecdsa_scalar: &[u8; ECDSA_P384_SECRET_KEY_LEN],
+    ) -> Result<Self, MlDsa65EcdsaP384Error> {
         Ok(Self {
-            ml_dsa: MlDsa65SecretKey::from_seed(seed),
-            ecdsa: EcdsaP384SecretKey::from_bytes(scalar)?,
+            ml_dsa: MlDsa65SecretKey::from_seed(ml_dsa_seed),
+            ecdsa: EcdsaP384SecretKey::from_bytes(ecdsa_scalar)?,
         })
     }
 
@@ -494,14 +501,13 @@ mod tests {
             MlDsa65EcdsaP384SecretKey::from_bytes(&zero_scalar),
             Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::InvalidSecretKey))
         ));
-        let bytes = [&SECRET_KEY[..], &[7]].concat();
-        for len in [0, ML_DSA_65_SEED_LEN, 79, 81, 96] {
-            assert!(matches!(
-                MlDsa65EcdsaP384SecretKey::from_bytes(&[7; 96][..len]),
-                Err(MlDsa65EcdsaP384Error::InvalidSecretKeyLength(got)) if got == len
-            ));
-        }
-        assert!(MlDsa65EcdsaP384SecretKey::from_bytes(&bytes[..80]).is_ok());
+        assert!(matches!(
+            MlDsa65EcdsaP384SecretKey::from_parts(&[7; ML_DSA_65_SEED_LEN], &[0; 48]),
+            Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::InvalidSecretKey))
+        ));
+        let from_parts = MlDsa65EcdsaP384SecretKey::from_parts(&[7; ML_DSA_65_SEED_LEN], &[7; 48])
+            .expect("read the key");
+        assert_eq!(from_parts.public_key(), public_key);
 
         assert_eq!(
             secret_key.sign(MESSAGE, &[0; 256]).map(|_| ()),
