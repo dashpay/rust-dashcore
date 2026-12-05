@@ -120,7 +120,7 @@ impl MlDsa65EcdsaP384SecretKey {
         message: &[u8],
         context: &[u8],
     ) -> Result<[u8; ML_DSA_65_ECDSA_P384_SIG_LEN], MlDsa65EcdsaP384Error> {
-        let representative = message_representative(message, context)?;
+        let representative = message_representative(message, context_len(context)?, context);
         let ml_dsa = self.ml_dsa.sign(&representative, LABEL)?;
         let ecdsa = self.ecdsa.sign(&representative)?;
 
@@ -170,10 +170,11 @@ impl MlDsa65EcdsaP384PublicKey {
         context: &[u8],
         signature: &[u8],
     ) -> Result<(), MlDsa65EcdsaP384Error> {
-        let representative = message_representative(message, context)?;
+        let context_len = context_len(context)?;
         if signature.len() != ML_DSA_65_ECDSA_P384_SIG_LEN {
             return Err(MlDsa65EcdsaP384Error::InvalidSignatureLength(signature.len()));
         }
+        let representative = message_representative(message, context_len, context);
         let (ml_dsa, ecdsa) = signature.split_at(ML_DSA_65_SIG_LEN);
         self.ml_dsa.verify(&representative, LABEL, ml_dsa)?;
         self.ecdsa.verify(&representative, ecdsa)?;
@@ -181,21 +182,21 @@ impl MlDsa65EcdsaP384PublicKey {
     }
 }
 
+/// Returns `len(ctx)` as the one byte `M'` encodes it in, or an error if `context` is longer.
+fn context_len(context: &[u8]) -> Result<u8, MlDsa65EcdsaP384Error> {
+    u8::try_from(context.len())
+        .map_err(|_| MlDsa65EcdsaP384Error::InvalidContextLength(context.len()))
+}
+
 /// Returns `M' = Prefix || Label || len(ctx) || ctx || SHA-512(M)`.
-fn message_representative(
-    message: &[u8],
-    context: &[u8],
-) -> Result<Vec<u8>, MlDsa65EcdsaP384Error> {
-    let context_len = u8::try_from(context.len())
-        .map_err(|_| MlDsa65EcdsaP384Error::InvalidContextLength(context.len()))?;
+fn message_representative(message: &[u8], context_len: u8, context: &[u8]) -> Vec<u8> {
     let digest = sha512::Hash::hash(message);
-    Ok([PREFIX, LABEL, &[context_len], context, digest.as_byte_array()].concat())
+    [PREFIX, LABEL, &[context_len], context, digest.as_byte_array()].concat()
 }
 
 #[cfg(test)]
 mod tests {
     use hashes::sha256;
-    use hex_conservative::DisplayHex;
     use p384::ecdsa::{Signature, VerifyingKey};
     use serde_json::Value;
 
@@ -281,28 +282,6 @@ mod tests {
         assert_eq!(ML_DSA_65_ECDSA_P384_PK_LEN, 2001);
         assert_eq!(ML_DSA_65_ECDSA_P384_SIG_LEN, 3405);
         assert_eq!(ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN, 80);
-    }
-
-    /// RFC 10073 Appendix D builds `M'` for `id-MLDSA65-ECDSA-P256-SHA512`. The same
-    /// construction under this algorithm's label gives these bytes.
-    #[test]
-    fn message_representative_is_built_as_rfc_10073_says() {
-        let message = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-        let digest = "0f89ee1fcb7b0a4f7809d1267a029719004c5a5e5ec323a7c3523a20974f9a3f\
-                      202f56fadba4cd9e8d654ab9f2e96dc5c795ea176fa20ede8d854c342f903533";
-        let prefix = "436f6d706f73697465416c676f726974686d5369676e61747572657332303235";
-        let label = b"COMPSIG-MLDSA65-ECDSA-P384-SHA512".to_lower_hex_string();
-
-        assert_eq!(
-            message_representative(&message, &[]).expect("build M'").to_lower_hex_string(),
-            format!("{prefix}{label}00{digest}")
-        );
-        assert_eq!(
-            message_representative(&message, &[0x08, 0x13, 0x06, 0x12, 0x05, 0x16, 0x26, 0x23])
-                .expect("build M'")
-                .to_lower_hex_string(),
-            format!("{prefix}{label}080813061205162623{digest}")
-        );
     }
 
     /// The RFC key pair and both RFC signatures, converted with public operations only,

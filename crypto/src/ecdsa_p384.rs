@@ -367,8 +367,9 @@ mod tests {
         let upper = bytes(&format!("{OPENSSL_R}{OPENSSL_S}"));
         assert_eq!(public_key.verify(MESSAGE, &upper), Err(EcdsaP384Error::HighS));
         // It is the same signature in its other form: `p384` verifies it without the rule.
+        let key = VerifyingKey::from_sec1_bytes(&public_key.to_bytes()).expect("decode the key");
         let signature = Signature::from_slice(&upper).expect("decode the signature");
-        assert!(public_key.0.verify(MESSAGE, &signature).is_ok());
+        assert!(key.verify(MESSAGE, &signature).is_ok());
     }
 
     /// Signing is deterministic and always gives the lower `s`, whatever the message.
@@ -433,7 +434,11 @@ mod tests {
         let signature = secret_key.sign(MESSAGE).expect("sign");
         let encoded = public_key.to_bytes();
 
-        let uncompressed = public_key.0.to_sec1_point(false).as_bytes().to_vec();
+        let uncompressed = VerifyingKey::from_sec1_bytes(&encoded)
+            .expect("decode the key")
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
         assert_eq!(
             EcdsaP384PublicKey::from_bytes(&uncompressed),
             Err(EcdsaP384Error::InvalidPublicKeyLength(97))
