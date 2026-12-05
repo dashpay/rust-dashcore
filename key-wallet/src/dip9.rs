@@ -577,6 +577,9 @@ impl HardenedKeyPath {
     /// `m/9'/coin_type'/5'/7'/key_type'/identity_id'/contract_id'/key_purpose'/rotation'`, in the
     /// layout of DIP-13 sub-feature 7. The identity id and contract id are 256-bit children.
     /// `rotation` starts at `0`.
+    ///
+    /// Whether `key_type` suits `key_purpose` is not checked here. Dash Platform checks it when
+    /// the key is registered.
     pub fn application_encryption(
         network: Network,
         key_type: HardenedKeyType,
