@@ -198,6 +198,7 @@ impl<
                         );
                     }
                 }
+                self.note_derived(*height, new_scripts).await;
                 let mut events = self.defer_new_scripts(new_scripts, pass).await?;
                 if tracked.is_some() {
                     events.extend(self.try_process_batch().await?);
@@ -215,38 +216,27 @@ impl<
         // Detect a wallet that was added behind our scan progress and rescan
         // from its `synced_height`. Reset committed_height to the lowest
         // synced_height across the stale wallets only, so already-synced
-        // wallets are not re-scanned from scratch.
+        // wallets are not re-scanned from scratch. The reset drops the blocks in flight,
+        // so it waits for those of a lookback, which no batch requests again.
+        self.track_wallets().await;
         if matches!(self.state(), SyncState::Syncing | SyncState::Synced | SyncState::WaitForEvents)
+            && !self.tracker.has_lookback_in_flight()
         {
-            let committed = self.progress.committed_height();
-            let wallet_read = self.wallet.read().await;
-            let behind = wallet_read.wallets_behind(committed);
-            let stale_min_synced =
-                behind.iter().map(|id| wallet_read.wallet_synced_height(id)).min();
-            let birth_height = wallet_read.earliest_required_height().await;
-            drop(wallet_read);
-            if let Some(stale_min_synced) = stale_min_synced {
-                // Where a restart would actually resume: `start_download` floors the
-                // scan at the wallets' birth heights and at the stored headers' start.
-                let scan_floor = birth_height
-                    .max(self.header_storage.read().await.get_start_height().await.unwrap_or(0));
-                let restart_at = stale_min_synced.saturating_add(1).max(scan_floor);
-                // Restart only if that reaches below the committed frontier. Comparing
-                // the raw `synced_height` instead would fire on every tick for a wallet
-                // that reports 0 yet needs nothing below the floor, wiping the in-flight
-                // filter batches before any can complete.
-                if restart_at <= committed {
-                    tracing::info!(
-                        "Wallet synced_height {} fell below filter committed_height {}, restarting scan at {}",
-                        stale_min_synced,
-                        committed,
-                        restart_at
-                    );
-                    self.reset_for_rescan(network).await;
-                    self.progress.update_committed_height(stale_min_synced);
-                    return self.start_download(network).await;
-                }
+            if let Some(stale_min_synced) = self.rescan_from().await {
+                tracing::info!(
+                    "Wallet synced_height {} fell below filter committed_height {}, restarting scan",
+                    stale_min_synced,
+                    self.progress.committed_height()
+                );
+                self.reset_for_rescan(network).await;
+                self.progress.update_committed_height(stale_min_synced);
+                return self.start_download(network).await;
             }
+        }
+
+        let mut events = Vec::new();
+        if matches!(self.state(), SyncState::Syncing | SyncState::Synced) {
+            events.extend(self.look_back().await?);
         }
 
         // Run tick when Syncing OR when Synced with pending work (new blocks arriving)
@@ -257,7 +247,7 @@ impl<
             _ => false,
         };
         if !should_tick {
-            return Ok(vec![]);
+            return Ok(events);
         }
 
         // Send pending requests (decoupled from processing)
@@ -265,7 +255,7 @@ impl<
         self.filter_pipeline.send_pending(network, &*header_storage).await?;
         drop(header_storage);
 
-        let mut events = self.rescan_next_deferred().await?;
+        events.extend(self.rescan_next_deferred().await?);
 
         // Store completed batches and do speculative matching
         events.extend(self.store_and_match_batches().await?);
