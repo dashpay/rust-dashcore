@@ -28,8 +28,12 @@
 
 use p384::ecdsa::signature::{Signer, Verifier};
 use p384::ecdsa::{Signature, SigningKey, VerifyingKey};
+use p384::elliptic_curve::bigint::{NonZero, U384, U576};
 use p384::elliptic_curve::scalar::IsHigh;
+use p384::elliptic_curve::Curve;
+use p384::NistP384;
 use thiserror::Error as ThisError;
+use zeroize::Zeroizing;
 
 /// The size of an encoded P-384 public key: a compressed point.
 pub const PUBLIC_KEY_SIZE: usize = 49;
@@ -39,6 +43,13 @@ pub const SIGNATURE_SIZE: usize = 96;
 
 /// The size of a P-384 private key: the scalar.
 pub const PRIVATE_KEY_SIZE: usize = 48;
+
+/// The size of the random bits [`private_key_from_extra_random_bits`] reduces to a private key.
+pub const EXTRA_RANDOM_BITS_SIZE: usize = 72;
+
+/// The order of the curve less 1, the modulus of the reduction to a private key.
+const ORDER_LESS_ONE: NonZero<U384> =
+    NonZero::<U384>::new_unwrap(<NistP384 as Curve>::ORDER.as_ref().wrapping_sub(&U384::ONE));
 
 /// The first byte of a compressed point whose y coordinate is even.
 const COMPRESSED_EVEN_Y: u8 = 0x02;
@@ -97,6 +108,22 @@ pub fn private_key_from_slice(
     private_key: &[u8],
 ) -> Result<&[u8; PRIVATE_KEY_SIZE], EcdsaP384Error> {
     private_key.try_into().map_err(|_| EcdsaP384Error::InvalidPrivateKeySize(private_key.len()))
+}
+
+/// Returns the private key `(c mod (n - 1)) + 1`, where `c` is `random_bits` read as a big
+/// endian integer and `n` the order of the curve. This is the method of FIPS 186-5 appendix
+/// A.2.1. Every input gives a valid private key, and the reduction runs in constant time.
+///
+/// FIPS 186-5 reads 448 bits. The 576 bits read here leave a bias below 2^-192.
+pub fn private_key_from_extra_random_bits(
+    random_bits: &[u8; EXTRA_RANDOM_BITS_SIZE],
+) -> Zeroizing<[u8; PRIVATE_KEY_SIZE]> {
+    let c = Zeroizing::new(U576::from_be_slice(random_bits));
+    let d = Zeroizing::new(c.rem(&ORDER_LESS_ONE).wrapping_add(&U384::ONE));
+    let encoded = Zeroizing::new(d.to_be_bytes());
+    let mut private_key = Zeroizing::new([0; PRIVATE_KEY_SIZE]);
+    private_key.copy_from_slice(&encoded);
+    private_key
 }
 
 /// A P-384 key pair. Its private key is zeroized when it is dropped.
@@ -221,6 +248,40 @@ mod tests {
 
     fn public_key() -> Vec<u8> {
         public_key_from_private_key(&PRIVATE_KEY).expect("derive the public key")
+    }
+
+    /// The values are `(c mod (n - 1)) + 1` as Python computes it with its own integers.
+    #[test]
+    fn extra_random_bits_reduce_to_the_pinned_private_keys() {
+        let order = bytes(ORDER);
+        let order_less = |less: u8| {
+            let mut c = [0; EXTRA_RANDOM_BITS_SIZE];
+            c[EXTRA_RANDOM_BITS_SIZE - PRIVATE_KEY_SIZE..].copy_from_slice(&order);
+            c[EXTRA_RANDOM_BITS_SIZE - 1] -= less;
+            c
+        };
+        let largest = format!("{}72", &ORDER[..ORDER.len() - 2]);
+        let one = format!("{:0>96}", "1");
+        for (random_bits, private_key) in [
+            ([0; EXTRA_RANDOM_BITS_SIZE], one.as_str()),
+            (
+                [0xff; EXTRA_RANDOM_BITS_SIZE],
+                "389cb27e0bc8d220a7e5f24db74f58851313e695333ad68e\
+                 000000000000000000000000000000000000000000000000",
+            ),
+            (
+                [7; EXTRA_RANDOM_BITS_SIZE],
+                "0894ddbf318401c0a53c8626464974e0840994e2f75df9d7\
+                 b82be3018f3cbf001b843a9a7a774be03cb72bddc962c6ea",
+            ),
+            (order_less(2), largest.as_str()),
+            (order_less(1), one.as_str()),
+            (order_less(0), &format!("{:0>96}", "2")),
+        ] {
+            let derived = private_key_from_extra_random_bits(&random_bits);
+            assert_eq!(derived.to_lower_hex_string(), private_key);
+            assert!(KeyPair::from_private_key(&derived).is_ok());
+        }
     }
 
     #[test]
