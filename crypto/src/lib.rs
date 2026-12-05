@@ -23,6 +23,8 @@ pub mod eddsa;
 pub mod key;
 #[cfg(feature = "ml-dsa")]
 pub mod ml_dsa;
+#[cfg(feature = "ml-kem")]
+pub mod ml_kem;
 pub mod platform_address;
 pub mod sighash;
 #[cfg(feature = "slh-dsa")]
