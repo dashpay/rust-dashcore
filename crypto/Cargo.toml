@@ -23,6 +23,7 @@ bls = ["dash-pkc/bls", "dash-pkc/portable", "dep:tracing"]
 ecdsa-p384 = ["dep:p384"]
 eddsa = ["dash-pkc/eddsa"]
 ml-dsa = ["dep:ml-dsa"]
+ml-dsa-ecdsa-p384 = ["ml-dsa", "ecdsa-p384"]
 rand = ["bitcoin-crypto/rand"]
 serde = [
     "dep:serde",
