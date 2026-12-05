@@ -234,7 +234,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                 continue;
             };
 
-            if self.seen_txids.get(txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
+            if self.recently_downloaded(txid)
                 || self.pending_requests.contains_key(txid)
                 || self.is_queued(txid)
                 || self.transactions.contains_key(txid)
@@ -459,12 +459,13 @@ impl<W: WalletInterface> MempoolManager<W> {
             // records every download, and at this point it can only hold a txid some peer sent
             // us — our own copy is inserted after `start_broadcast` runs, and a second local
             // dispatch never reaches here (`broadcasts` short-circuits it).
-            None => self
-                .seen_txids
-                .get(txid)
-                .is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
-                .then_some("already received from a peer"),
+            None => self.recently_downloaded(txid).then_some("already received from a peer"),
         }
+    }
+
+    /// Whether `txid` was downloaded within `SEEN_TXID_EXPIRY`.
+    fn recently_downloaded(&self, txid: &Txid) -> bool {
+        self.seen_txids.get(txid).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
     }
 
     /// Begin tracking a self-originated transaction and send it to the
@@ -601,6 +602,7 @@ impl<W: WalletInterface> MempoolManager<W> {
     ///
     /// If the transaction hasn't arrived yet, remembers the lock so it
     /// can be applied when the transaction is later received via `handle_tx`.
+    /// At `MAX_PENDING_IS_LOCKS` the lock delivered longest ago makes room for it.
     ///
     /// An InstantSend lock is definitive acceptance: any pending or uncertain
     /// broadcast for the txid is promoted to accepted and dropped from tracking.
@@ -625,16 +627,16 @@ impl<W: WalletInterface> MempoolManager<W> {
             tx.is_instant_send = true;
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
-        } else if self.pending_is_locks.len() < MAX_PENDING_IS_LOCKS {
+        } else {
+            if self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
+                && !self.pending_is_locks.contains_key(&txid)
+            {
+                self.evict_oldest_pending_is_lock();
+            }
+            // A re-delivered lock gets a fresh time, so it stays parked longer than
+            // the InstantSend manager blocks a repeat of it.
             self.pending_is_locks.insert(txid, (instant_lock, Instant::now()));
             tracing::debug!("IS lock arrived before tx {}, remembering for later", txid);
-            None
-        } else {
-            tracing::warn!(
-                "Pending IS locks at capacity ({}), dropping IS lock for {}",
-                MAX_PENDING_IS_LOCKS,
-                txid
-            );
             None
         };
         if let Some(lock) = instant_lock_opt {
@@ -644,6 +646,26 @@ impl<W: WalletInterface> MempoolManager<W> {
             }
         }
         events
+    }
+
+    /// Removes the pending IS lock delivered longest ago.
+    ///
+    /// Dropping the new lock instead would lose it, because the InstantSend manager
+    /// ignores a repeat of a lock it validated for up to an hour.
+    fn evict_oldest_pending_is_lock(&mut self) {
+        let oldest = self
+            .pending_is_locks
+            .iter()
+            .min_by_key(|(_, (_, inserted_at))| *inserted_at)
+            .map(|(txid, _)| *txid);
+        if let Some(txid) = oldest {
+            self.pending_is_locks.remove(&txid);
+            tracing::warn!(
+                "Pending IS locks at capacity ({}), evicting oldest IS lock for {}",
+                MAX_PENDING_IS_LOCKS,
+                txid
+            );
+        }
     }
 
     /// Prune transactions and pending IS locks older than `timeout`.
@@ -796,11 +818,13 @@ impl<W: WalletInterface> MempoolManager<W> {
         }
     }
 
-    /// Clear all peer state, pending requests, and pending IS locks.
+    /// Clears all peer state and pending requests.
+    ///
+    /// Parked IS locks stay. The InstantSend manager ignores a repeat of a lock it validated
+    /// for up to an hour, so a peer announcing it again would not bring it back.
     pub(super) fn clear_pending(&mut self) {
         self.pending_requests.clear();
         self.peers.clear();
-        self.pending_is_locks.clear();
     }
 
     /// Remove pending requests that have timed out without receiving a response.
@@ -857,8 +881,9 @@ mod tests {
     use key_wallet::transaction_checking::TransactionContext;
     use key_wallet_manager::test_utils::MockWallet;
 
-    use crate::sync::SyncState;
+    use crate::sync::{SyncManager, SyncState};
     use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use tokio::time;
 
     fn dummy_instant_lock(txid: Txid) -> InstantLock {
         InstantLock {
@@ -1477,14 +1502,11 @@ mod tests {
         manager
             .peers
             .insert(test_socket_address(1), Some(VecDeque::from([Txid::from_byte_array([2; 32])])));
-        let txid3 = Txid::from_byte_array([3; 32]);
-        manager.pending_is_locks.insert(txid3, (dummy_instant_lock(txid3), Instant::now()));
 
         manager.clear_pending();
 
         assert!(manager.pending_requests.is_empty());
         assert!(manager.peers.is_empty());
-        assert!(manager.pending_is_locks.is_empty());
     }
 
     #[tokio::test]
@@ -1530,6 +1552,10 @@ mod tests {
         manager.process_instant_send(rich_instant_lock(txid)).await;
         assert!(manager.pending_is_locks.contains_key(&txid));
 
+        // Losing all peers keeps the parked lock
+        manager.on_disconnect();
+        assert!(manager.pending_is_locks.contains_key(&txid));
+
         // Transaction arrives
         manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
 
@@ -1569,32 +1595,63 @@ mod tests {
         assert!(manager.pending_is_locks.contains_key(&txid));
 
         // Transaction arrives but wallet says it's not relevant
-        manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
+        manager.handle_tx(tx.clone(), test_socket_address(1), &requests).await.unwrap();
 
         // Pending IS lock cleaned up (no leak)
         assert!(manager.pending_is_locks.is_empty());
 
         // Irrelevant tx should not be stored
         assert!(!manager.transactions.contains_key(&txid));
+
+        // A lock arriving after the ignored transaction stays parked
+        manager.process_instant_send(dummy_instant_lock(txid)).await;
+        assert!(manager.pending_is_locks.contains_key(&txid));
+
+        // The wallet starts watching the transaction and a later download brings it again
+        manager.wallet.write().await.set_mempool_relevant(true);
+        manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
+        assert!(manager.transactions[&txid].is_instant_send);
     }
 
     #[tokio::test]
     async fn test_pending_is_locks_capacity_limit() {
         let (mut manager, _requests, _rx) = create_test_manager();
 
-        // Fill pending IS locks to capacity
-        for i in 0..MAX_PENDING_IS_LOCKS {
-            let mut bytes = [0u8; 32];
-            bytes[0..8].copy_from_slice(&(i as u64).to_le_bytes());
-            let txid = Txid::from_byte_array(bytes);
-            manager.pending_is_locks.insert(txid, (dummy_instant_lock(txid), Instant::now()));
+        let txids: Vec<Txid> = (0..MAX_PENDING_IS_LOCKS as u64)
+            .map(|i| {
+                let mut bytes = [0; 32];
+                bytes[0..8].copy_from_slice(&i.to_le_bytes());
+                Txid::from_byte_array(bytes)
+            })
+            .collect();
+        // Parks the first two locks strictly before the rest, in order, on coarse clocks.
+        for txid in &txids[..2] {
+            manager.process_instant_send(dummy_instant_lock(*txid)).await;
+            time::sleep(Duration::from_millis(2)).await;
+        }
+        for txid in &txids[2..] {
+            manager.process_instant_send(dummy_instant_lock(*txid)).await;
         }
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
 
-        // Next IS lock should be dropped
         let overflow_txid = Txid::from_byte_array([0xff; 32]);
         manager.process_instant_send(dummy_instant_lock(overflow_txid)).await;
-        assert!(!manager.pending_is_locks.contains_key(&overflow_txid));
+        assert!(manager.pending_is_locks.contains_key(&overflow_txid));
+        assert!(!manager.pending_is_locks.contains_key(&txids[0]));
+        assert!(txids[1..].iter().all(|txid| manager.pending_is_locks.contains_key(txid)));
+        assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
+
+        // Re-delivering the now oldest lock evicts nothing and makes it the newest.
+        time::sleep(Duration::from_millis(2)).await;
+        manager.process_instant_send(dummy_instant_lock(txids[1])).await;
+        assert!(txids[1..].iter().all(|txid| manager.pending_is_locks.contains_key(txid)));
+        assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
+
+        let second_overflow_txid = Txid::from_byte_array([0xfe; 32]);
+        manager.process_instant_send(dummy_instant_lock(second_overflow_txid)).await;
+        assert!(manager.pending_is_locks.contains_key(&second_overflow_txid));
+        assert!(manager.pending_is_locks.contains_key(&txids[1]));
+        assert!(manager.pending_is_locks.contains_key(&overflow_txid));
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
     }
 
