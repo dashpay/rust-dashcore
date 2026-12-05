@@ -398,6 +398,16 @@ pub enum WalletEvent {
         /// New scanned height for the wallet.
         height: CoreBlockHeight,
     },
+    /// The wallet's scan cursor went down to `height`, because the block above it
+    /// changed the wallet after the cursor had passed it. Emitted before that block's
+    /// `BlockProcessed`. Consumers persist the lower height no later than that block's
+    /// records, so a restart scans the blocks above it again.
+    SyncHeightRewound {
+        /// ID of the affected wallet.
+        wallet_id: WalletId,
+        /// New scanned height for the wallet.
+        height: CoreBlockHeight,
+    },
     /// A chainlock was applied to the wallet: its
     /// `last_applied_chain_lock` metadata advanced (strictly forward by
     /// height, or `None` → `Some`), and any previously-`InBlock`
@@ -472,6 +482,10 @@ impl WalletEvent {
                 ..
             }
             | WalletEvent::SyncHeightAdvanced {
+                wallet_id,
+                ..
+            }
+            | WalletEvent::SyncHeightRewound {
                 wallet_id,
                 ..
             }
@@ -583,6 +597,12 @@ impl fmt::Display for WalletEvent {
                 ..
             } => {
                 write!(f, "SyncHeightAdvanced(height={})", height)
+            }
+            WalletEvent::SyncHeightRewound {
+                height,
+                ..
+            } => {
+                write!(f, "SyncHeightRewound(height={})", height)
             }
             WalletEvent::ChainLockProcessed {
                 chain_lock,

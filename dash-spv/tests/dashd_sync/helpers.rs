@@ -128,6 +128,24 @@ pub(super) async fn get_spendable_balance(
     wallet_read.get_wallet_balance(wallet_id).expect("Failed to get wallet balance").spendable()
 }
 
+/// Waits for the wallet to emit an event `wanted` accepts.
+pub(super) async fn wait_for_wallet_event(
+    events: &mut broadcast::Receiver<WalletEvent>,
+    wanted: impl Fn(&WalletEvent) -> bool,
+) {
+    let found = time::timeout(SYNC_TIMEOUT, async {
+        loop {
+            match events.recv().await {
+                Ok(event) if wanted(&event) => return,
+                Ok(_) => {}
+                Err(e) => panic!("wallet event channel error: {e}"),
+            }
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "no such wallet event within {SYNC_TIMEOUT:?}");
+}
+
 /// Asserts that a host reads `expected` as the wallet's `(synced_height, spendable)` at each
 /// `SyncComplete` and whenever the progress reads synced, once the block at that height was
 /// applied again and until that held for two seconds. Exactly one `SyncComplete` must arrive.
