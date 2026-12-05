@@ -23,6 +23,7 @@ use crate::types::HashedBlockHeader;
 use crate::validation::{BlockHeaderValidator, Validator};
 use dashcore::block::Header;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
+use dashcore::network::message::MAX_HEADERS_RESULTS;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::pow::DGW_PAST_BLOCKS;
 use dashcore::{BlockHash, Network};
@@ -81,20 +82,9 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             .await
             .ok_or_else(|| SyncError::MissingDependency("No tip in storage".to_string()))?;
 
-        // Restore persisted target height, fall back to tip height. Peers rebuild the target, so
-        // a failed read must not block startup.
-        let target_height = match metadata_storage.read().await.load_last_target_height().await {
-            Ok(target_height) => target_height.unwrap_or(tip.height()),
-            Err(e) => {
-                tracing::warn!("Failed to load the last target height, using the tip: {e}");
-                tip.height()
-            }
-        };
-
         let mut initial_progress = BlockHeadersProgress::default();
         initial_progress.set_state(SyncState::WaitingForConnections);
         initial_progress.update_tip_height(tip.height());
-        initial_progress.update_target_height(target_height);
 
         tracing::info!("BlockHeadersManager initialized at height {}", tip.height());
 
@@ -313,9 +303,13 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         let mut events = Vec::new();
         let ready_batches = self.pipeline.take_ready_to_store();
 
+        // A reply this full can have more headers behind it, even after the sync completed.
+        // A `headers2` reply holds up to 8000, so one this long may cost an empty request.
+        let full = headers.len() >= MAX_HEADERS_RESULTS;
+
         // Draining can expose new segments at the end of the active window, so
         // refill only after next_to_store has advanced. Skip unsolicited headers.
-        if was_syncing || !tip_was_complete {
+        if was_syncing || !tip_was_complete || full {
             let sent = self.pipeline.send_pending(network).await?;
             if sent > 0 {
                 tracing::debug!("Pipeline declared {} new request(s)", sent);
@@ -327,7 +321,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
 
         // After storing unsolicited post-sync headers, mark the tip complete so the next header goes through
         // the clean reset path. Don't mark complete during active catch-up.
-        if !was_syncing && tip_was_complete && !events.is_empty() {
+        if !was_syncing && tip_was_complete && !events.is_empty() && !full {
             self.pipeline.mark_tip_complete();
         }
 
@@ -537,14 +531,14 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::{MessageType, NetworkEvent};
+    use crate::network::{MessageType, NetworkEvent, PeerInfo};
     use crate::storage::{
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentMetadataStorage, StorageManager,
     };
     use crate::sync::block_headers::pipeline::ACTIVE_SEGMENT_WINDOW;
     use crate::sync::block_headers::segment_state::SegmentState;
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
-    use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
+    use crate::test_utils::{test_socket_address, MockNetworkManager};
     use dashcore::network::message::NetworkMessage;
     use test_case::test_case;
 
@@ -556,12 +550,6 @@ mod tests {
     }
 
     async fn create_test_manager() -> TestBlockHeadersManager {
-        create_test_manager_with_metadata(DiskStorageManager::metadata).await
-    }
-
-    async fn create_test_manager_with_metadata<M: MetadataStorage>(
-        metadata: impl FnOnce(&DiskStorageManager) -> Arc<RwLock<M>>,
-    ) -> BlockHeadersManager<PersistentBlockHeaderStorage, M> {
         let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
         // Store a genesis header so the manager can initialize
         let genesis = Header::dummy_batch(0..1);
@@ -571,11 +559,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let checkpoint_manager = create_test_checkpoint_manager();
         BlockHeadersManager::new(
             storage.block_headers(),
-            metadata(&storage),
-            checkpoint_manager,
+            storage.metadata(),
+            CheckpointManager::for_network(Network::Regtest),
             Network::Regtest,
         )
         .await
@@ -904,24 +891,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_new_falls_back_to_tip_on_corrupt_target_height() {
-        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let genesis = HashedBlockHeader::from(Header::dummy(0));
-        storage.store_headers(&[genesis]).await.unwrap();
-        storage.store_metadata("last_target_height", b"not json").await.unwrap();
-
-        let manager = BlockHeadersManager::new(
-            storage.block_headers(),
-            storage.metadata(),
-            create_test_checkpoint_manager(),
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-        assert_eq!(manager.progress.target_height(), 0);
-    }
-
-    #[tokio::test]
     async fn test_headers_manager_progress() {
         let mut manager = create_test_manager().await;
         manager.progress.update_tip_height(100);
@@ -940,17 +909,16 @@ mod tests {
         }
     }
 
-    /// A target restored from storage or reported by peers can lag the stored tip,
-    /// since peers report their height only when they connect.
+    /// The target rises with the best peer height, also once sync runs, but never drops below
+    /// the stored tip, since a peer's handshake height can lag it.
     #[tokio::test]
-    async fn test_target_height_never_below_tip() {
+    async fn test_target_height_follows_peers_above_tip() {
         let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
         let stored = Header::dummy_batch(0..10);
         storage
             .store_headers(&stored.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
             .await
             .unwrap();
-        storage.store_last_target_height(5).await.unwrap();
         let mut manager = BlockHeadersManager::new(
             storage.block_headers(),
             storage.metadata(),
@@ -962,13 +930,26 @@ mod tests {
         assert_eq!(manager.progress.target_height(), 9);
 
         let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-        let lagging = NetworkEvent::PeersUpdated {
-            addresses: vec![],
-            best_height: 3,
-        };
+        let lagging = NetworkEvent::PeersUpdated(vec![PeerInfo {
+            addr: test_socket_address(1),
+            start_height: 3,
+        }]);
         manager.handle_network_event(&lagging, &network).await.unwrap();
         assert_eq!(manager.progress.target_height(), 9);
-        assert_eq!(storage.load_last_target_height().await.unwrap(), Some(9));
+        assert_eq!(manager.state(), SyncState::Syncing);
+
+        let ahead = NetworkEvent::PeersUpdated(vec![
+            PeerInfo {
+                addr: test_socket_address(1),
+                start_height: 3,
+            },
+            PeerInfo {
+                addr: test_socket_address(2),
+                start_height: 50,
+            },
+        ]);
+        manager.handle_network_event(&ahead, &network).await.unwrap();
+        assert_eq!(manager.progress.target_height(), 50);
     }
 
     #[tokio::test]
@@ -978,8 +959,15 @@ mod tests {
         assert_eq!(manager.pipeline.segment_count(), 0);
     }
 
+    /// A post-sync batch is stored without a follow-up request, unless it is full: then the
+    /// peer can have more, as a new peer far ahead of a synced client does.
+    #[test_case(2, false; "partial batch")]
+    #[test_case(MAX_HEADERS_RESULTS, true; "full batch")]
     #[tokio::test]
-    async fn test_unsolicited_post_sync_header_batch_does_not_trigger_get_headers() {
+    async fn test_unsolicited_post_sync_header_batch_requests_more_only_when_full(
+        count: usize,
+        requests_more: bool,
+    ) {
         let mut manager = create_test_manager().await;
         let tip = manager.tip().await.unwrap();
         let tip_hash = *tip.hash();
@@ -992,7 +980,7 @@ mod tests {
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
 
-        let headers = Header::dummy_chain(2, tip_hash)
+        let headers = Header::dummy_chain(count, tip_hash)
             .into_iter()
             .map(HashedBlockHeader::from)
             .collect::<Vec<_>>();
@@ -1002,21 +990,30 @@ mod tests {
             .await
             .unwrap();
 
-        // Header should have been stored
         assert_eq!(events.len(), 1);
         assert!(matches!(
             events[0],
-            SyncEvent::BlockHeadersStored {
-                tip_height: 2
-            }
+            SyncEvent::BlockHeadersStored { tip_height } if tip_height == count as u32
         ));
 
-        // No GetHeaders request should have been sent
-        assert!(mock.sent_messages().await.is_empty());
+        let requested: Vec<_> = mock
+            .sent_messages()
+            .await
+            .into_iter()
+            .filter_map(|message| match message {
+                NetworkMessage::GetHeaders(request) => Some(request.locator_hashes[0]),
+                _ => None,
+            })
+            .collect();
+        let expected = if requests_more {
+            vec![*headers.last().unwrap().hash()]
+        } else {
+            vec![]
+        };
+        assert_eq!(requested, expected);
         assert!(mock.sent_to_messages().await.is_empty());
-
-        // Tip segment marked complete again for the next unsolicited header
-        assert!(manager.pipeline.is_tip_complete());
+        // The tip segment closes for the next unsolicited header only when nothing is pending.
+        assert_eq!(manager.pipeline.is_tip_complete(), !requests_more);
     }
 
     #[tokio::test]
@@ -1086,7 +1083,7 @@ mod tests {
         let network: Arc<dyn NetworkManager> = mock.clone();
 
         let addr = test_socket_address(1);
-        let connect = NetworkEvent::PeerConnected(addr);
+        let connect = NetworkEvent::PeerConnected(PeerInfo::dummy(addr));
 
         // Connect sends a peer-targeted GetHeaders
         let events = manager.handle_network_event(&connect, &network).await.unwrap();
@@ -1102,7 +1099,7 @@ mod tests {
         assert_eq!(mock.sent_to_messages().await.len(), 1);
 
         // Disconnect removes from announced set
-        let disconnect = NetworkEvent::PeerDisconnected(addr);
+        let disconnect = NetworkEvent::PeerDisconnected(PeerInfo::dummy(addr));
         manager.handle_network_event(&disconnect, &network).await.unwrap();
         assert!(!manager.announced_peers.contains(&addr));
 
@@ -1119,7 +1116,7 @@ mod tests {
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
         let addr = test_socket_address(1);
-        let connect = NetworkEvent::PeerConnected(addr);
+        let connect = NetworkEvent::PeerConnected(PeerInfo::dummy(addr));
 
         manager.handle_network_event(&connect, &network).await.unwrap();
         assert!(!manager.announced_peers.contains(&addr));
@@ -1138,35 +1135,14 @@ mod tests {
         assert!(mock.sent_to_messages().await.is_empty());
     }
 
-    #[test_case(false; "working metadata storage")]
-    #[test_case(true; "failing metadata storage")]
     #[tokio::test]
-    async fn test_disconnect_preserves_pipeline_and_resumes_from_advanced_tip(
-        failing_metadata: bool,
-    ) {
-        if failing_metadata {
-            let failing = |_: &DiskStorageManager| Arc::new(RwLock::new(FailingMetadataStorage));
-            disconnect_preserves_pipeline_and_resumes(
-                create_test_manager_with_metadata(failing).await,
-            )
-            .await;
-        } else {
-            disconnect_preserves_pipeline_and_resumes(create_test_manager().await).await;
-        }
-    }
-
-    async fn disconnect_preserves_pipeline_and_resumes<M: MetadataStorage>(
-        mut manager: BlockHeadersManager<PersistentBlockHeaderStorage, M>,
-    ) {
+    async fn test_disconnect_preserves_pipeline_and_resumes_from_advanced_tip() {
+        let mut manager = create_test_manager().await;
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
 
-        // Use a target below the first testnet checkpoint (50000) so the
-        // pipeline produces a single open-ended tip segment.
-        let initial_event = NetworkEvent::PeersUpdated {
-            addresses: vec![test_socket_address(1)],
-            best_height: 40_000,
-        };
+        let initial_event =
+            NetworkEvent::PeersUpdated(vec![PeerInfo::dummy(test_socket_address(1))]);
         let events = manager.handle_network_event(&initial_event, &network).await.unwrap();
         assert!(matches!(events.as_slice(), [SyncEvent::SyncStart { .. }]), "{events:?}");
         assert_eq!(manager.state(), SyncState::Syncing);
@@ -1202,10 +1178,7 @@ mod tests {
         }
         mock.clear_sent().await;
 
-        let disconnect_event = NetworkEvent::PeersUpdated {
-            addresses: vec![],
-            best_height: 40_000,
-        };
+        let disconnect_event = NetworkEvent::PeersUpdated(vec![]);
         let events = manager.handle_network_event(&disconnect_event, &network).await.unwrap();
         assert!(events.is_empty(), "{events:?}");
         // The broker re-queues in-flight requests on disconnect, so the resumed request can go out.
@@ -1247,21 +1220,15 @@ mod tests {
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
 
-        let disconnect_event = NetworkEvent::PeersUpdated {
-            addresses: vec![],
-            best_height: tip.height(),
-        };
+        let disconnect_event = NetworkEvent::PeersUpdated(vec![]);
         manager.handle_network_event(&disconnect_event, &network).await.unwrap();
         // The broker re-queues in-flight requests on disconnect, so the resumed request can go out.
         mock.release_requests_in_play().await;
         assert_eq!(manager.state(), SyncState::WaitingForConnections);
         assert!(manager.pipeline.is_initialized());
 
-        // Reconnect with a higher peer best_height (a new block was mined).
-        let reconnect_event = NetworkEvent::PeersUpdated {
-            addresses: vec![test_socket_address(1)],
-            best_height: tip.height() + 1,
-        };
+        let reconnect_event =
+            NetworkEvent::PeersUpdated(vec![PeerInfo::dummy(test_socket_address(1))]);
         manager.handle_network_event(&reconnect_event, &network).await.unwrap();
         assert_eq!(manager.state(), SyncState::Syncing);
 
@@ -1283,7 +1250,7 @@ mod tests {
 
         // Announce tip to a new peer
         let addr = test_socket_address(1);
-        let connect = NetworkEvent::PeerConnected(addr);
+        let connect = NetworkEvent::PeerConnected(PeerInfo::dummy(addr));
         manager.handle_network_event(&connect, &network).await.unwrap();
         assert_eq!(mock.sent_to_messages().await.len(), 1); // the GetHeaders announcement
         mock.clear_sent().await;
