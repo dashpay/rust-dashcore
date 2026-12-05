@@ -173,7 +173,8 @@ pub fn private_key_from_extra_random_bits(
     random_bits: &[u8; ECDSA_P384_EXTRA_RANDOM_BITS_LEN],
 ) -> Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]> {
     let c = Zeroizing::new(U576::from_be_slice(random_bits));
-    let d = Zeroizing::new(c.rem(&ORDER_LESS_ONE).wrapping_add(&U384::ONE));
+    let remainder = Zeroizing::new(c.rem(&ORDER_LESS_ONE));
+    let d = Zeroizing::new(remainder.wrapping_add(&U384::ONE));
     let encoded = Zeroizing::new(d.to_be_bytes());
     let mut private_key = Zeroizing::new([0; ECDSA_P384_SECRET_KEY_LEN]);
     private_key.copy_from_slice(&encoded);
@@ -459,20 +460,19 @@ mod tests {
             Err(EcdsaP384Error::InvalidPublicKey)
         );
 
-        // Of the x coordinates 1 to 16, some are on the curve and some are not.
-        let mut on_the_curve = 0;
-        let mut off_the_curve = 0;
+        // Python's Euler criterion on `x^3 - 3x + b` puts these x coordinates on the curve.
+        const ON_THE_CURVE: [u8; 7] = [2, 3, 10, 11, 12, 13, 15];
         for x in 1..=16 {
             let mut key = [0; ECDSA_P384_PK_LEN];
             key[0] = COMPRESSED_EVEN_Y;
             key[ECDSA_P384_PK_LEN - 1] = x;
-            match EcdsaP384PublicKey::from_bytes(&key) {
-                Ok(_) => on_the_curve += 1,
-                Err(EcdsaP384Error::InvalidPublicKey) => off_the_curve += 1,
-                Err(other) => panic!("unexpected error {other:?}"),
+            let decoded = EcdsaP384PublicKey::from_bytes(&key).map(|_| ());
+            if ON_THE_CURVE.contains(&x) {
+                assert_eq!(decoded, Ok(()), "x = {x}");
+            } else {
+                assert_eq!(decoded, Err(EcdsaP384Error::InvalidPublicKey), "x = {x}");
             }
         }
-        assert!(on_the_curve > 0 && off_the_curve > 0);
     }
 
     /// `r` and `s` are each between 1 and the order of the curve less 1.
