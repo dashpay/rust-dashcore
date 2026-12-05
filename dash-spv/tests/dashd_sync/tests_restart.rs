@@ -2,6 +2,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
@@ -276,13 +277,14 @@ async fn test_clear_storage_stops_running_client() {
     ctx.assert_synced(&client_handle.client.progress().await).await;
 }
 
-/// Verify a storage file corrupted while the client is stopped is wiped and synced again.
-#[test_case("block_headers/segment_000000.dat"; "block headers")]
-#[test_case("filter_headers/segment_000000.dat"; "filter headers")]
-#[test_case("filters/segment_000000.dat"; "filters")]
-#[test_case("blocks/segment_000000.dat"; "blocks")]
+/// Verify a storage file corrupted or lost while the client is stopped is wiped and synced again.
+#[test_case("block_headers/segment_000000.dat", corrupt_file; "block headers")]
+#[test_case("filter_headers/segment_000000.dat", corrupt_file; "filter headers")]
+#[test_case("filters/segment_000000.dat", corrupt_file; "filters")]
+#[test_case("blocks/segment_000000.dat", corrupt_file; "blocks")]
+#[test_case("block_headers/segment_000001.dat", remove; "block header gap")]
 #[tokio::test]
-async fn test_restart_corruption_resyncs(file: &str) {
+async fn test_restart_corruption_resyncs(file: &str, damage: fn(&Path) -> Vec<u8>) {
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -293,7 +295,7 @@ async fn test_restart_corruption_resyncs(file: &str) {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let path = ctx.client_config.storage_path.join(file);
-    let original = corrupt_file(&path);
+    let original = damage(&path);
 
     // A fresh wallet rescans from genesis, so the client downloads every wiped file again.
     let (wallet, wallet_id) = create_test_wallet(&ctx.dashd.wallet.mnemonic, Network::Regtest);
@@ -347,4 +349,11 @@ async fn test_runtime_corruption_resyncs(file: &str) {
     client_handle.stop().await;
     ctx.assert_synced(&client_handle.client.progress().await).await;
     assert_eq!(fs::read(&path).unwrap(), original, "Corrupted file not synced again");
+}
+
+/// Deletes the file at `path` and returns its original bytes.
+fn remove(path: &Path) -> Vec<u8> {
+    let original = fs::read(path).unwrap();
+    fs::remove_file(path).unwrap();
+    original
 }

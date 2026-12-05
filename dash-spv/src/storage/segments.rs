@@ -1,6 +1,7 @@
 //! Segment management and persistence for items implementing the Persistable trait.
 
 use std::{
+    any,
     collections::{HashMap, HashSet},
     fs,
     ops::Range,
@@ -31,6 +32,8 @@ pub(super) trait Persistable:
     const ITEMS_PER_SEGMENT: u32;
     /// The encoded size of every item, when it is fixed.
     const ENCODED_SIZE: Option<u64> = None;
+    /// Whether every height between the first and the last item must hold one.
+    const CONTIGUOUS: bool = false;
 
     fn segment_file_name(segment_id: u32) -> String {
         format!("{}_{:06}.{}", Self::SEGMENT_PREFIX, segment_id, Self::DATA_FILE_EXTENSION)
@@ -52,6 +55,7 @@ impl Persistable for Vec<u8> {
 impl Persistable for HashedBlockHeader {
     const ITEMS_PER_SEGMENT: u32 = 10_000;
     const ENCODED_SIZE: Option<u64> = Some(112);
+    const CONTIGUOUS: bool = true;
 
     fn sentinel() -> &'static Self {
         // A lazy static, since building it X11-hashes the header.
@@ -74,6 +78,7 @@ impl Persistable for HashedBlockHeader {
 impl Persistable for FilterHeader {
     const ITEMS_PER_SEGMENT: u32 = 50_000;
     const ENCODED_SIZE: Option<u64> = Some(32);
+    const CONTIGUOUS: bool = true;
 
     fn sentinel() -> &'static Self {
         static SENTINEL: FilterHeader = FilterHeader::from_byte_array([0; 32]);
@@ -196,7 +201,7 @@ impl<I: Persistable> SegmentCache<I> {
         if self.segments.contains_key(segment_id) {
             tracing::trace!(
                 "SegmentCache<{}>: segment {segment_id} cache hit",
-                std::any::type_name::<I>()
+                any::type_name::<I>()
             );
             let segment =
                 self.segments.get_mut(segment_id).expect("We already checked that it exists");
@@ -219,7 +224,7 @@ impl<I: Persistable> SegmentCache<I> {
         if segment.state == SegmentState::Clean {
             tracing::trace!(
                 "SegmentCache<{}>: segment {segment_id} cache miss",
-                std::any::type_name::<I>()
+                any::type_name::<I>()
             );
         }
 
@@ -702,6 +707,22 @@ impl<I: Persistable> Segment<I> {
         }
 
         res
+    }
+}
+
+#[cfg(test)]
+impl<I: Persistable> SegmentCache<I> {
+    /// Stores `items` in `dir` and puts back the first segment as it was after the first 100,
+    /// as a kill after segment 1 reached disk but before segment 0 was rewritten leaves it.
+    pub(super) async fn store_with_stale_first_segment(dir: &Path, items: &[I]) {
+        let first_segment = dir.join(I::segment_file_name(0));
+        let mut cache = Self::load_or_new(dir).await.unwrap();
+        cache.store_items_at_height(&items[..100], 0).await.unwrap();
+        cache.persist(dir).await;
+        let stale_first_segment = fs::read(&first_segment).unwrap();
+        cache.store_items_at_height(&items[100..], 100).await.unwrap();
+        cache.persist(dir).await;
+        fs::write(&first_segment, stale_first_segment).unwrap();
     }
 }
 
