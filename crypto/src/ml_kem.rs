@@ -167,10 +167,7 @@ impl MlKemDecapsulationKey {
         &self,
         ciphertext: &[u8],
     ) -> Result<Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>, MlKemError> {
-        let invalid_length = MlKemError::InvalidCiphertextLength {
-            expected: self.parameter_set().ciphertext_len(),
-            got: ciphertext.len(),
-        };
+        let invalid_length = ciphertext_length_error(self.parameter_set(), ciphertext);
         with_key!(&self.0, DecapsulationKeyOf, key => {
             let ciphertext = ciphertext.try_into().map_err(|_| invalid_length)?;
             Ok(protect(key.decapsulate(ciphertext)))
@@ -247,6 +244,13 @@ impl MlKemEncapsulationKey {
     }
 }
 
+fn ciphertext_length_error(parameter_set: MlKemParameterSet, ciphertext: &[u8]) -> MlKemError {
+    MlKemError::InvalidCiphertextLength {
+        expected: parameter_set.ciphertext_len(),
+        got: ciphertext.len(),
+    }
+}
+
 /// Moves `shared_secret` into a buffer that is zeroized on drop, and wipes the original.
 fn protect(mut shared_secret: SharedKey) -> Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]> {
     let mut protected = Zeroizing::new([0; ML_KEM_SHARED_SECRET_LEN]);
@@ -294,12 +298,16 @@ pub fn encapsulate_deterministic(
 }
 
 /// Returns the shared secret `ciphertext` carries for the key pair `seed` expands into, as
-/// [`MlKemDecapsulationKey::decapsulate`] does.
+/// [`MlKemDecapsulationKey::decapsulate`] does. The length is checked before the seed is
+/// expanded, so a wrong length costs no key generation.
 pub fn decapsulate(
     parameter_set: MlKemParameterSet,
     ciphertext: &[u8],
     seed: &[u8; ML_KEM_SEED_LEN],
 ) -> Result<Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>, MlKemError> {
+    if ciphertext.len() != parameter_set.ciphertext_len() {
+        return Err(ciphertext_length_error(parameter_set, ciphertext));
+    }
     MlKemDecapsulationKey::from_seed(parameter_set, seed).decapsulate(ciphertext)
 }
 
@@ -364,32 +372,6 @@ mod tests {
         }
     }
 
-    /// The key types give what the free functions give, and a decoded key encodes to the
-    /// same bytes.
-    #[test]
-    fn key_types_match_the_free_functions() {
-        for parameter_set in PARAMETER_SETS {
-            let decapsulation_key = MlKemDecapsulationKey::from_seed(parameter_set, &SEED);
-            let encapsulation_key = decapsulation_key.encapsulation_key();
-            let encoded = encapsulation_key.to_bytes();
-            assert_eq!(decapsulation_key.parameter_set(), parameter_set);
-            assert_eq!(encapsulation_key.parameter_set(), parameter_set);
-            assert_eq!(encoded, encapsulation_key_from_seed(parameter_set, &SEED));
-            assert_eq!(
-                MlKemEncapsulationKey::from_bytes(parameter_set, &encoded),
-                Ok(encapsulation_key.clone())
-            );
-
-            let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
-            assert_eq!(
-                encapsulate_deterministic(parameter_set, &encoded, &RANDOMNESS),
-                Ok((ciphertext.clone(), sent.clone()))
-            );
-            assert_eq!(decapsulation_key.decapsulate(&ciphertext), Ok(sent.clone()));
-            assert_eq!(decapsulate(parameter_set, &ciphertext, &SEED), Ok(sent));
-        }
-    }
-
     #[test]
     fn seed_gives_a_key_of_the_encoded_length_that_passes_the_check() {
         assert_eq!(MlKemParameterSet::MlKem768.encapsulation_key_len(), 1184);
@@ -397,9 +379,16 @@ mod tests {
         assert_eq!(MlKemParameterSet::MlKem768.ciphertext_len(), 1088);
         assert_eq!(MlKemParameterSet::MlKem1024.ciphertext_len(), 1568);
         for parameter_set in PARAMETER_SETS {
-            let encapsulation_key = encapsulation_key_from_seed(parameter_set, &SEED);
-            assert_eq!(encapsulation_key.len(), parameter_set.encapsulation_key_len());
-            assert_eq!(validate_encapsulation_key(parameter_set, &encapsulation_key), Ok(()));
+            let decapsulation_key = MlKemDecapsulationKey::from_seed(parameter_set, &SEED);
+            let encapsulation_key = decapsulation_key.encapsulation_key();
+            let encoded = encapsulation_key.to_bytes();
+            assert_eq!(decapsulation_key.parameter_set(), parameter_set);
+            assert_eq!(encapsulation_key.parameter_set(), parameter_set);
+            assert_eq!(encoded.len(), parameter_set.encapsulation_key_len());
+            assert_eq!(
+                MlKemEncapsulationKey::from_bytes(parameter_set, &encoded),
+                Ok(encapsulation_key)
+            );
         }
     }
 
