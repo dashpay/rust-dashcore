@@ -49,10 +49,9 @@ hex-conservative = { workspace = true }
 internals = { workspace = true }
 # Exact pins: a release that derives, signs or verifies differently would split wallets from Dash Platform.
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"], optional = true }
-# Exact pin, as `ml-dsa` is. It fixes `p384` only: every crate it builds on (`ecdsa`,
-# `elliptic-curve`, `primeorder`, `primefield`, `sha2`) follows a caret requirement, so the tests
-# pin both what is signed and what is refused. Only `ecdsa`: `precomputed-tables` needs `std`,
-# which pulls `getrandom` and breaks `wasm32-unknown-unknown`.
+# Exact pin, as `ml-dsa` is. The crates under it (`ecdsa`, `elliptic-curve`, `primeorder`,
+# `primefield`, `crypto-bigint`, `sha2`) float, so the tests pin what is signed and refused.
+# `precomputed-tables` stays off: it needs `std` and `getrandom`, which break wasm32.
 p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"], optional = true }
 serde = { workspace = true, features = ["derive", "alloc"], optional = true }
 # Exact pin, as `ml-dsa` is. Key generation from chosen seeds is also a hidden function of this release.
