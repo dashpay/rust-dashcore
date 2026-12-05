@@ -6,25 +6,14 @@
 
 //! ECDSA on the NIST P-384 curve (secp384r1) with SHA-384 (FIPS 186-5).
 //!
-//! A signature is over the SHA-384 of the message, the pairing FIPS 186-5 and every signer of
-//! the curve use (`ecdsa-with-SHA384`). Nothing is added to the message and nothing is hashed
-//! beforehand, so a hardware signer handed the message gives the same signature. Signing is
-//! the deterministic variant of RFC 6979, so a private key and a message always give the same
-//! signature and signing needs no random source.
+//! A signature is ECDSA over the SHA-384 of the message (`ecdsa-with-SHA384`), with nothing
+//! added to the message. A signature from another signer that hashes the message with SHA-384
+//! verifies here once its `s` is the lower one. Signing is deterministic (RFC 6979).
 //!
-//! Each key and each signature has one encoding:
-//!
-//! - A public key is the 49 bytes of a compressed point (SEC 1): `0x02` or `0x03` and the 48
-//!   byte x coordinate. An uncompressed point, a point in any other form and bytes that are
-//!   not a point of the curve are refused. The point at infinity has no encoding of this size.
-//!   The curve's cofactor is 1, so every point of the curve is a public key.
-//! - A signature is the 96 bytes `r || s`, each 48 bytes big endian, with `r` and `s` between
-//!   1 and the order of the curve less 1. `s` must be in the lower half of that range. For
-//!   every signature `(r, s)` the pair `(r, n - s)` verifies as well, so without the rule
-//!   anyone could turn a signature into a second one over the same message. Signing gives the
-//!   lower `s`.
-//!
-//! The private key is the 48 byte big endian scalar, the form SEC 1 gives it.
+//! Each key and signature has one encoding. A public key is the 49 byte compressed point
+//! (SEC 1, tag `0x02` or `0x03`). A signature is the 96 bytes `r || s` with `s` in the lower
+//! half of its range, because `(r, n - s)` verifies as well and would be a second signature
+//! over the same message. The private key is the 48 byte big endian scalar.
 
 use p384::ecdsa::signature::{Signer, Verifier};
 use p384::ecdsa::{Signature, SigningKey, VerifyingKey};
@@ -333,8 +322,6 @@ mod tests {
         assert_eq!(verify_data_signature(b"message", &signature, &public_key()), Ok(()));
     }
 
-    /// For every signature `(r, s)` the pair `(r, n - s)` satisfies the ECDSA equation too.
-    /// Only the one with the lower `s` is a signature here.
     #[test]
     fn signature_with_the_upper_s_is_refused() {
         let upper = bytes(&format!("{OPENSSL_R}{OPENSSL_S}"));
@@ -429,7 +416,9 @@ mod tests {
             Err(EcdsaP384Error::InvalidPublicKeySize(97))
         );
 
-        for first_byte in [0x00, 0x01, 0x04, 0x05, 0x06, 0x07, 0xff] {
+        for first_byte in
+            (0..=u8::MAX).filter(|byte| !matches!(*byte, COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y))
+        {
             let mut other_form = public_key.clone();
             other_form[0] = first_byte;
             assert_eq!(
