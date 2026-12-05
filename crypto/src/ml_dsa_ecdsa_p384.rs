@@ -29,7 +29,10 @@
 use hashes::sha512;
 use thiserror::Error as ThisError;
 
-use crate::ecdsa_p384::{self, EcdsaP384Error, KeyPair};
+use crate::ecdsa_p384::{
+    EcdsaP384Error, EcdsaP384PublicKey, EcdsaP384SecretKey, ECDSA_P384_PK_LEN,
+    ECDSA_P384_SECRET_KEY_LEN, ECDSA_P384_SIG_LEN,
+};
 use crate::ml_dsa::{
     MlDsa65Error, MlDsa65PublicKey, MlDsa65SecretKey, ML_DSA_65_PK_LEN, ML_DSA_65_SEED_LEN,
     ML_DSA_65_SIG_LEN,
@@ -37,14 +40,14 @@ use crate::ml_dsa::{
 use crate::MAX_CONTEXT_LEN;
 
 /// Encoded public key length: the ML-DSA-65 key and the compressed P-384 point.
-pub const ML_DSA_65_ECDSA_P384_PK_LEN: usize = ML_DSA_65_PK_LEN + ecdsa_p384::PUBLIC_KEY_SIZE;
+pub const ML_DSA_65_ECDSA_P384_PK_LEN: usize = ML_DSA_65_PK_LEN + ECDSA_P384_PK_LEN;
 
 /// Encoded signature length: the ML-DSA-65 signature and the P-384 `r || s`.
-pub const ML_DSA_65_ECDSA_P384_SIG_LEN: usize = ML_DSA_65_SIG_LEN + ecdsa_p384::SIGNATURE_SIZE;
+pub const ML_DSA_65_ECDSA_P384_SIG_LEN: usize = ML_DSA_65_SIG_LEN + ECDSA_P384_SIG_LEN;
 
 /// Encoded private key length: the ML-DSA-65 seed and the P-384 scalar.
 pub const ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN: usize =
-    ML_DSA_65_SEED_LEN + ecdsa_p384::PRIVATE_KEY_SIZE;
+    ML_DSA_65_SEED_LEN + ECDSA_P384_SECRET_KEY_LEN;
 
 /// `CompositeAlgorithmSignatures2025`, the prefix of every message representative.
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
@@ -90,7 +93,7 @@ pub enum MlDsa65EcdsaP384Error {
 /// dropped.
 pub struct MlDsa65EcdsaP384SecretKey {
     ml_dsa: MlDsa65SecretKey,
-    ecdsa: KeyPair,
+    ecdsa: EcdsaP384SecretKey,
 }
 
 impl MlDsa65EcdsaP384SecretKey {
@@ -100,24 +103,21 @@ impl MlDsa65EcdsaP384SecretKey {
     /// RFC 10073 section 3.1 forbids using either half as a key on its own or in another
     /// composite, so both must be generated for this key alone.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MlDsa65EcdsaP384Error> {
-        let (seed, scalar) = bytes
-            .split_first_chunk::<ML_DSA_65_SEED_LEN>()
-            .filter(|(_, scalar)| scalar.len() == ecdsa_p384::PRIVATE_KEY_SIZE)
-            .ok_or(MlDsa65EcdsaP384Error::InvalidSecretKeyLength(bytes.len()))?;
-        let scalar = ecdsa_p384::private_key_from_slice(scalar)?;
+        let invalid_length = MlDsa65EcdsaP384Error::InvalidSecretKeyLength(bytes.len());
+        let (seed, scalar) =
+            bytes.split_first_chunk::<ML_DSA_65_SEED_LEN>().ok_or(invalid_length)?;
+        let scalar = scalar.try_into().map_err(|_| invalid_length)?;
         Ok(Self {
             ml_dsa: MlDsa65SecretKey::from_seed(seed),
-            ecdsa: KeyPair::from_private_key(scalar)?,
+            ecdsa: EcdsaP384SecretKey::from_bytes(scalar)?,
         })
     }
 
     /// Returns the public key of this key pair.
     pub fn public_key(&self) -> MlDsa65EcdsaP384PublicKey {
-        let mut ecdsa = [0; ecdsa_p384::PUBLIC_KEY_SIZE];
-        ecdsa.copy_from_slice(&self.ecdsa.public_key());
         MlDsa65EcdsaP384PublicKey {
             ml_dsa: self.ml_dsa.public_key(),
-            ecdsa,
+            ecdsa: self.ecdsa.public_key(),
         }
     }
 
@@ -143,21 +143,20 @@ impl MlDsa65EcdsaP384SecretKey {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MlDsa65EcdsaP384PublicKey {
     ml_dsa: MlDsa65PublicKey,
-    ecdsa: [u8; ecdsa_p384::PUBLIC_KEY_SIZE],
+    ecdsa: EcdsaP384PublicKey,
 }
 
 impl MlDsa65EcdsaP384PublicKey {
     /// Decodes the ML-DSA-65 key followed by the compressed P-384 point. The point must be on
     /// the curve.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MlDsa65EcdsaP384Error> {
-        let (ml_dsa, ecdsa) = bytes
-            .split_last_chunk::<{ ecdsa_p384::PUBLIC_KEY_SIZE }>()
-            .filter(|(ml_dsa, _)| ml_dsa.len() == ML_DSA_65_PK_LEN)
-            .ok_or(MlDsa65EcdsaP384Error::InvalidPublicKeyLength(bytes.len()))?;
-        ecdsa_p384::validate_public_key(ecdsa)?;
+        if bytes.len() != ML_DSA_65_ECDSA_P384_PK_LEN {
+            return Err(MlDsa65EcdsaP384Error::InvalidPublicKeyLength(bytes.len()));
+        }
+        let (ml_dsa, ecdsa) = bytes.split_at(ML_DSA_65_PK_LEN);
         Ok(Self {
             ml_dsa: MlDsa65PublicKey::from_bytes(ml_dsa)?,
-            ecdsa: *ecdsa,
+            ecdsa: EcdsaP384PublicKey::from_bytes(ecdsa)?,
         })
     }
 
@@ -166,7 +165,7 @@ impl MlDsa65EcdsaP384PublicKey {
         let mut bytes = [0; ML_DSA_65_ECDSA_P384_PK_LEN];
         let (ml_dsa, ecdsa) = bytes.split_at_mut(ML_DSA_65_PK_LEN);
         ml_dsa.copy_from_slice(&self.ml_dsa.to_bytes());
-        ecdsa.copy_from_slice(&self.ecdsa);
+        ecdsa.copy_from_slice(&self.ecdsa.to_bytes());
         bytes
     }
 
@@ -183,7 +182,7 @@ impl MlDsa65EcdsaP384PublicKey {
         }
         let (ml_dsa, ecdsa) = signature.split_at(ML_DSA_65_SIG_LEN);
         self.ml_dsa.verify(&representative, LABEL, ml_dsa)?;
-        ecdsa_p384::verify_data_signature(&representative, ecdsa, &self.ecdsa)?;
+        self.ecdsa.verify(&representative, ecdsa)?;
         Ok(())
     }
 }
@@ -272,7 +271,7 @@ mod tests {
         // SEQUENCE { INTEGER 1, OCTET STRING (48 bytes), [0] OID secp384r1 }
         let (header, rest) = der.split_at(7);
         assert_eq!(header, [0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30]);
-        let (scalar, curve) = rest.split_at(ecdsa_p384::PRIVATE_KEY_SIZE);
+        let (scalar, curve) = rest.split_at(ECDSA_P384_SECRET_KEY_LEN);
         assert_eq!(curve, [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22]);
         [seed, scalar].concat().try_into().expect("80 bytes")
     }
@@ -436,29 +435,31 @@ mod tests {
         ecdsa_altered[ML_DSA_65_SIG_LEN] ^= 1;
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &ecdsa_altered),
-            Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::VerifyFailed))
+            Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::VerificationFailed))
         );
 
         let (seed, scalar) = SECRET_KEY.split_at(ML_DSA_65_SEED_LEN);
         let standalone_ml_dsa = MlDsa65SecretKey::from_seed(seed.try_into().expect("32 bytes"))
             .sign(MESSAGE, CONTEXT)
             .expect("sign with ML-DSA-65 alone");
-        let standalone_ecdsa = ecdsa_p384::sign(MESSAGE, scalar.try_into().expect("48 bytes"))
-            .expect("sign with ECDSA P-384 alone");
+        let ecdsa_key =
+            EcdsaP384SecretKey::from_bytes(scalar.try_into().expect("48 bytes")).expect("read");
+        let standalone_ecdsa = ecdsa_key.sign(MESSAGE).expect("sign with ECDSA P-384 alone");
         let with_standalone_ml_dsa =
             [&standalone_ml_dsa[..], &signature[ML_DSA_65_SIG_LEN..]].concat();
-        let with_standalone_ecdsa = [&signature[..ML_DSA_65_SIG_LEN], &standalone_ecdsa].concat();
+        let with_standalone_ecdsa =
+            [&signature[..ML_DSA_65_SIG_LEN], &standalone_ecdsa[..]].concat();
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &with_standalone_ml_dsa),
             Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerificationFailed))
         );
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &with_standalone_ecdsa),
-            Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::VerifyFailed))
+            Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::VerificationFailed))
         );
 
         let encoded_key = public_key.to_bytes();
-        let (ml_dsa_key, ecdsa_key) = encoded_key.split_at(ML_DSA_65_PK_LEN);
+        let ml_dsa_key = &encoded_key[..ML_DSA_65_PK_LEN];
         let (ml_dsa_half, ecdsa_half) = signature.split_at(ML_DSA_65_SIG_LEN);
         let ml_dsa_key = MlDsa65PublicKey::from_bytes(ml_dsa_key).expect("decode the key");
         for context in [CONTEXT, LABEL, &[]] {
@@ -468,8 +469,8 @@ mod tests {
             );
         }
         assert_eq!(
-            ecdsa_p384::verify_data_signature(MESSAGE, ecdsa_half, ecdsa_key),
-            Err(EcdsaP384Error::VerifyFailed)
+            ecdsa_key.public_key().verify(MESSAGE, ecdsa_half),
+            Err(EcdsaP384Error::VerificationFailed)
         );
 
         assert!(public_key.verify(b"another message", CONTEXT, &signature).is_err());
@@ -510,7 +511,7 @@ mod tests {
         zero_scalar[ML_DSA_65_SEED_LEN..].fill(0);
         assert!(matches!(
             MlDsa65EcdsaP384SecretKey::from_bytes(&zero_scalar),
-            Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::InvalidPrivateKey))
+            Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::InvalidSecretKey))
         ));
         let bytes = [&SECRET_KEY[..], &[7]].concat();
         for len in [0, ML_DSA_65_SEED_LEN, 79, 81, 96] {
