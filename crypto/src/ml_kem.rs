@@ -170,7 +170,8 @@ impl MlKemDecapsulationKey {
         let invalid_length = ciphertext_length_error(self.parameter_set(), ciphertext);
         with_key!(&self.0, DecapsulationKeyOf, key => {
             let ciphertext = ciphertext.try_into().map_err(|_| invalid_length)?;
-            Ok(protect(key.decapsulate(ciphertext)))
+            let mut shared_secret = key.decapsulate(ciphertext);
+            Ok(protect(&mut shared_secret))
         })
     }
 }
@@ -238,8 +239,8 @@ impl MlKemEncapsulationKey {
         randomness: &[u8; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN],
     ) -> (Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>) {
         with_key!(&self.0, EncapsulationKeyOf, key => {
-            let (ciphertext, shared_secret) = key.encapsulate_deterministic(randomness.into());
-            (ciphertext.to_vec(), protect(shared_secret))
+            let (ciphertext, mut shared_secret) = key.encapsulate_deterministic(randomness.into());
+            (ciphertext.to_vec(), protect(&mut shared_secret))
         })
     }
 }
@@ -251,10 +252,11 @@ fn ciphertext_length_error(parameter_set: MlKemParameterSet, ciphertext: &[u8]) 
     }
 }
 
-/// Moves `shared_secret` into a buffer that is zeroized on drop, and wipes the original.
-fn protect(mut shared_secret: SharedKey) -> Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]> {
+/// Copies `shared_secret` into a buffer that is zeroized on drop, and wipes `shared_secret`.
+/// It is borrowed because `SharedKey` is `Copy`: a by-value argument would wipe only a copy.
+fn protect(shared_secret: &mut SharedKey) -> Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]> {
     let mut protected = Zeroizing::new([0; ML_KEM_SHARED_SECRET_LEN]);
-    protected.copy_from_slice(&shared_secret);
+    protected.copy_from_slice(shared_secret);
     shared_secret.as_mut_slice().zeroize();
     protected
 }
@@ -453,16 +455,16 @@ mod tests {
                 encapsulate_deterministic(parameter_set, &encapsulation_key, &RANDOMNESS)
                     .expect("encapsulate");
             let expected = parameter_set.ciphertext_len();
+            let decapsulation_key = MlKemDecapsulationKey::from_seed(parameter_set, &SEED);
             for got in [0, expected - 1, expected + 1] {
                 let mut bytes = ciphertext.clone();
                 bytes.resize(got, 0);
-                assert_eq!(
-                    decapsulate(parameter_set, &bytes, &SEED),
-                    Err(MlKemError::InvalidCiphertextLength {
-                        expected,
-                        got
-                    })
-                );
+                let error = MlKemError::InvalidCiphertextLength {
+                    expected,
+                    got,
+                };
+                assert_eq!(decapsulate(parameter_set, &bytes, &SEED), Err(error));
+                assert_eq!(decapsulation_key.decapsulate(&bytes), Err(error));
             }
         }
 
