@@ -36,6 +36,7 @@ use tokio_util::codec::{Decoder, FramedRead};
 use tokio_util::either::Either;
 use tokio_util::sync::CancellationToken;
 
+use crate::chain::{Checkpoint, CheckpointManager};
 use crate::network::bans::Ban;
 use crate::network::costs::{as_sent, Ledger, HEADERS2_RESP_BYTES};
 use crate::network::manager::{InboundMessage, NetworkState};
@@ -655,6 +656,29 @@ impl DisconnectedPeer {
             return Err(NetworkError::ConnectionFailed(format!(
                 "peer {} lacks required services {}",
                 self.addr, required_services
+            )));
+        }
+
+        // A peer below the last checkpoint cannot serve the checkpoint segments, and its empty
+        // answer would end one early.
+        let last_checkpoint = CheckpointManager::for_network(self.network)
+            .checkpoints()
+            .map(Checkpoint::height)
+            .max()
+            .unwrap_or(0);
+
+        if (version.start_height.max(0) as u32) < last_checkpoint {
+            tracing::warn!(
+                target: "dash_spv::network",
+                "dropping {}: at height {}, below the last checkpoint {}",
+                self.addr, version.start_height, last_checkpoint
+            );
+
+            state.bans.ban(self.addr, Ban::Kicked).await;
+
+            return Err(NetworkError::ConnectionFailed(format!(
+                "peer {} is below the last checkpoint {}",
+                self.addr, last_checkpoint
             )));
         }
 

@@ -1746,6 +1746,7 @@ mod tests {
         closed: Arc<AtomicUsize>,
         /// Whether it sends neither filters nor pongs for now.
         silent: Arc<AtomicBool>,
+        network: Network,
     }
 
     impl HandshakingPeer {
@@ -1760,7 +1761,7 @@ mod tests {
         /// Like [`HandshakingPeer::listen`], advertising `services` and answering pings only
         /// if `pongs`.
         async fn serving(services: ServiceFlags, pongs: bool) -> Self {
-            Self::answering(services, pongs.then_some(Duration::ZERO), 0).await
+            Self::answering(services, pongs.then_some(Duration::ZERO), 0, Network::Regtest).await
         }
 
         /// One peer for each of `rates`, serving filters at that many bytes/s.
@@ -1769,17 +1770,20 @@ mod tests {
                 ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
             let mut peers = Vec::new();
             for &rate in rates {
-                peers.push(Self::answering(services, Some(Duration::ZERO), rate).await);
+                peers.push(
+                    Self::answering(services, Some(Duration::ZERO), rate, Network::Regtest).await,
+                );
             }
             peers
         }
 
-        /// Like [`HandshakingPeer::serving`], answering each ping after `pong_delay`, or never
-        /// without one, and, once asked for filters, sending `rate` bytes/s of them.
+        /// Like [`HandshakingPeer::serving`] on `network`, answering each ping after `pong_delay`,
+        /// or never without one, and, once asked for filters, sending `rate` bytes/s of them.
         async fn answering(
             services: ServiceFlags,
             pong_delay: Option<Duration>,
             rate: usize,
+            network: Network,
         ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
             let peer = HandshakingPeer {
@@ -1789,6 +1793,7 @@ mod tests {
                 pinged: Arc::new(AtomicUsize::new(0)),
                 closed: Arc::new(AtomicUsize::new(0)),
                 silent: Arc::new(AtomicBool::new(false)),
+                network,
             };
             let shared = peer.clone();
             tokio::spawn(async move {
@@ -1817,7 +1822,7 @@ mod tests {
         let mut frames = FramedRead::new(read, RawNetworkMessageCodec);
         let framed = |payload| {
             serialize(&RawNetworkMessage {
-                magic: Network::Regtest.magic(),
+                magic: peer.network.magic(),
                 payload,
             })
         };
@@ -2009,6 +2014,25 @@ mod tests {
         let net = PeerNetworkManager::new(&config).await;
 
         let dialed = DisconnectedPeer::new(node.addr, Network::Regtest)
+            .connect(net.state.clone(), CancellationToken::new())
+            .await;
+
+        assert!(dialed.is_err());
+        assert!(net.state.bans.banned().await.contains(&node.addr));
+    }
+
+    /// A node below the last checkpoint cannot serve the checkpoint segments, so it is banned.
+    /// `build_version` reports height 0.
+    #[tokio::test]
+    async fn a_node_below_the_last_checkpoint_is_banned() {
+        let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
+        let node =
+            HandshakingPeer::answering(services, Some(Duration::ZERO), 0, Network::Testnet).await;
+        node.go.notify_one();
+        let config = ClientConfig::testnet().with_transport_preference(TransportPreference::V1Only);
+        let net = PeerNetworkManager::new(&config).await;
+
+        let dialed = DisconnectedPeer::new(node.addr, Network::Testnet)
             .connect(net.state.clone(), CancellationToken::new())
             .await;
 
@@ -2472,7 +2496,9 @@ mod tests {
         let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
         let pong_delay = Duration::from_millis(2 * BAD_LAG_FLOOR_MS as u64);
         let mut nodes = HandshakingPeer::filtering(&[FAST, FAST, SLOW]).await;
-        nodes.push(HandshakingPeer::answering(services, Some(pong_delay), FAST).await);
+        nodes.push(
+            HandshakingPeer::answering(services, Some(pong_delay), FAST, Network::Regtest).await,
+        );
         let (net, mut events) = started(&nodes, 3).await;
 
         // One dial is for the first fill, the other for the slow peer.
@@ -2520,7 +2546,9 @@ mod tests {
         let late = Duration::from_millis(2 * BAD_LAG_FLOOR_MS as u64);
         let mut nodes = HandshakingPeer::filtering(&[SLOW; 2]).await;
         for _ in 0..1 + DIAL_MARGIN {
-            nodes.push(HandshakingPeer::answering(services, Some(late), SLOW).await);
+            nodes.push(
+                HandshakingPeer::answering(services, Some(late), SLOW, Network::Regtest).await,
+            );
         }
         nodes.extend(HandshakingPeer::filtering(&[SLOW]).await);
         let (net, mut events) = started(&nodes, 3).await;
