@@ -25,6 +25,7 @@ pub mod bip32;
 pub mod derivation;
 #[cfg(feature = "bls")]
 pub mod derivation_bls_bip32;
+pub mod derivation_hardened;
 #[cfg(feature = "eddsa")]
 pub mod derivation_slip10;
 pub mod dip9;
@@ -44,7 +45,7 @@ pub use bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey, Extend
 pub use dashcore::Network;
 pub use dashcore::{Address, AddressType};
 pub use derivation::{DerivationStrategy, KeyDerivation};
-pub use dip9::{DerivationPathReference, DerivationPathType};
+pub use dip9::{DerivationPathReference, DerivationPathType, HardenedKeyPath, HardenedKeyType};
 pub use error::{Error, Result};
 pub use managed_account::address_pool::{AddressInfo, AddressPool, KeySource};
 pub use managed_account::managed_account_type::ManagedAccountType;
