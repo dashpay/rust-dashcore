@@ -22,9 +22,9 @@ use p384::elliptic_curve::ff::PrimeField;
 use p384::elliptic_curve::scalar::IsHigh;
 use p384::elliptic_curve::sec1::CompressedPoint;
 use p384::elliptic_curve::Curve;
-use p384::{NistP384, ProjectivePoint, Scalar};
+use p384::{NistP384, NonZeroScalar, ProjectivePoint, Scalar};
 use thiserror::Error as ThisError;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Encoded P-384 public key length: a compressed point.
 pub const ECDSA_P384_PK_LEN: usize = 49;
@@ -113,6 +113,28 @@ impl EcdsaP384SecretKey {
         EcdsaP384PublicKey(*self.0.verifying_key())
     }
 
+    /// Returns the 48 byte big endian scalar.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]> {
+        let mut repr = self.0.to_bytes();
+        let mut bytes = Zeroizing::new([0; ECDSA_P384_SECRET_KEY_LEN]);
+        bytes.copy_from_slice(&repr);
+        repr.as_mut_slice().zeroize();
+        bytes
+    }
+
+    /// Returns the secret key `(k + t) mod n`, in constant time. Its public key is what
+    /// [`EcdsaP384PublicKey::add_tweak`] gives for the public key of `k` and the same `tweak`.
+    pub fn add_tweak(
+        &self,
+        tweak: &[u8; ECDSA_P384_SECRET_KEY_LEN],
+    ) -> Result<Self, EcdsaP384Error> {
+        let tweak = tweak_scalar(tweak)?;
+        let sum = Zeroizing::new(**self.0.as_nonzero_scalar() + *tweak);
+        Option::<NonZeroScalar>::from(NonZeroScalar::new(*sum))
+            .map(|sum| Self(SigningKey::from(sum)))
+            .ok_or(EcdsaP384Error::InvalidTweakedKey)
+    }
+
     /// Signs `message`, giving the signature with the lower `s`.
     pub fn sign(&self, message: &[u8]) -> Result<[u8; ECDSA_P384_SIG_LEN], EcdsaP384Error> {
         let signature: Signature =
@@ -142,6 +164,19 @@ impl EcdsaP384PublicKey {
     /// Returns the compressed point.
     pub fn to_bytes(&self) -> [u8; ECDSA_P384_PK_LEN] {
         CompressedPoint::<NistP384>::from(&self.0).into()
+    }
+
+    /// Returns the public key `K + t·G`.
+    pub fn add_tweak(
+        &self,
+        tweak: &[u8; ECDSA_P384_SECRET_KEY_LEN],
+    ) -> Result<Self, EcdsaP384Error> {
+        let tweak = tweak_scalar(tweak)?;
+        let point =
+            ProjectivePoint::from(*self.0.as_affine()) + ProjectivePoint::GENERATOR * *tweak;
+        VerifyingKey::from_affine(point.to_affine())
+            .map(Self)
+            .map_err(|_| EcdsaP384Error::InvalidTweakedKey)
     }
 
     /// Verifies that `signature` is over `message`.
@@ -191,33 +226,20 @@ pub fn private_key_from_extra_random_bits(
     private_key
 }
 
-/// Returns the secret key `(k + t) mod n` of `secret_key` `k` and `tweak` `t`, in constant time.
-/// Its public key is what [`public_key_add_tweak`] gives for the public key of `k` and `t`.
+/// Returns the secret key `(k + t) mod n`, as [`EcdsaP384SecretKey::add_tweak`] does.
 pub fn secret_key_add_tweak(
     secret_key: &[u8; ECDSA_P384_SECRET_KEY_LEN],
     tweak: &[u8; ECDSA_P384_SECRET_KEY_LEN],
 ) -> Result<Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, EcdsaP384Error> {
-    let secret_key = EcdsaP384SecretKey::from_bytes(secret_key)?;
-    let tweak = tweak_scalar(tweak)?;
-    let sum = Zeroizing::new(**secret_key.0.as_nonzero_scalar() + *tweak);
-    if bool::from(sum.is_zero()) {
-        return Err(EcdsaP384Error::InvalidTweakedKey);
-    }
-    Ok(Zeroizing::new(sum.to_repr().into()))
+    Ok(EcdsaP384SecretKey::from_bytes(secret_key)?.add_tweak(tweak)?.to_bytes())
 }
 
-/// Returns the compressed point `K + t·G` of `public_key` `K` and `tweak` `t`.
+/// Returns the compressed point `K + t·G`, as [`EcdsaP384PublicKey::add_tweak`] does.
 pub fn public_key_add_tweak(
     public_key: &[u8; ECDSA_P384_PK_LEN],
     tweak: &[u8; ECDSA_P384_SECRET_KEY_LEN],
 ) -> Result<[u8; ECDSA_P384_PK_LEN], EcdsaP384Error> {
-    let public_key = EcdsaP384PublicKey::from_bytes(public_key)?;
-    let tweak = tweak_scalar(tweak)?;
-    let point =
-        ProjectivePoint::from(*public_key.0.as_affine()) + ProjectivePoint::GENERATOR * *tweak;
-    VerifyingKey::from_affine(point.to_affine())
-        .map(|key| EcdsaP384PublicKey(key).to_bytes())
-        .map_err(|_| EcdsaP384Error::InvalidTweakedKey)
+    Ok(EcdsaP384PublicKey::from_bytes(public_key)?.add_tweak(tweak)?.to_bytes())
 }
 
 /// Reads `tweak` as a big endian scalar below the order of the curve. Zero is a valid tweak.
@@ -409,6 +431,13 @@ mod tests {
             assert_eq!(public.to_lower_hex_string(), tweaked_public_key);
             assert_eq!(public_key_from_private_key(&secret), Ok(public));
         }
+
+        let (secret_key, typed_public_key) = key_pair();
+        assert_eq!(*secret_key.to_bytes(), SECRET_KEY);
+        let tweak = [9; ECDSA_P384_SECRET_KEY_LEN];
+        let tweaked = secret_key.add_tweak(&tweak).expect("tweak the secret key");
+        assert_eq!(tweaked.to_bytes(), secret_key_add_tweak(&SECRET_KEY, &tweak).expect("tweak"));
+        assert_eq!(Ok(tweaked.public_key()), typed_public_key.add_tweak(&tweak));
 
         assert_eq!(
             secret_key_add_tweak(&SECRET_KEY, &[0; ECDSA_P384_SECRET_KEY_LEN]).as_deref(),
