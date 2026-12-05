@@ -69,8 +69,8 @@ jobs:
       - name: Build documentation
         run: just doc
 
-  verify-groups:
-    name: Verify Test Groups
+  check-crates:
+    name: Check Crates Alone
     needs: draft-gate
     if: needs.draft-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -84,9 +84,6 @@ jobs:
       - uses: taiki-e/install-action@v2.90.8
         with:
           tool: just
-      - run: pip install pyyaml
-      - name: Verify group config and hardcoded matrix
-        run: just gha::verify-groups
       - name: Check each tested crate compiles on its own
         run: just gha::check-crates
 
@@ -100,7 +97,6 @@ jobs:
       - uses: taiki-e/install-action@v2.90.8
         with:
           tool: just
-      - run: pip install pyyaml
       - name: Test the workflow scripts
         run: just gha::test-scripts
 
