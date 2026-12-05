@@ -249,8 +249,8 @@ mod tests {
     /// Returns `N` arbitrary bytes: the SHA-512 blocks of `seed` followed by a block counter.
     fn arbitrary_bytes<const N: usize>(seed: &[u8]) -> [u8; N] {
         let mut bytes = [0; N];
-        for (block, chunk) in (0u8..).zip(bytes.chunks_mut(64)) {
-            let digest = sha512::Hash::hash(&[seed, &[block]].concat());
+        for (block, chunk) in (0u64..).zip(bytes.chunks_mut(64)) {
+            let digest = sha512::Hash::hash(&[seed, &block.to_be_bytes()].concat());
             chunk.copy_from_slice(&digest.as_byte_array()[..chunk.len()]);
         }
         bytes
@@ -532,7 +532,7 @@ mod tests {
     fn arbitrary_keys_and_signatures_are_refused_without_panicking() {
         let (secret_key, public_key) = key_pair();
         let signature = secret_key.sign(MESSAGE).expect("sign");
-        for round in 0u8..64 {
+        for round in 0..64 {
             let mut arbitrary_key: [u8; ECDSA_P384_PK_LEN] = arbitrary_bytes(&[b'k', round]);
             arbitrary_key[0] = COMPRESSED_EVEN_Y | (arbitrary_key[0] & 1);
             let mut arbitrary_signature: [u8; ECDSA_P384_SIG_LEN] = arbitrary_bytes(&[b's', round]);
