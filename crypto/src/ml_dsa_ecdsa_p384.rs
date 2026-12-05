@@ -416,8 +416,9 @@ mod tests {
         }
     }
 
-    /// Each half signs `M'` and not the message, so a half made outside the composite, by the
-    /// same component key over the same message, does not verify in it.
+    /// Each half signs `M'` and not the message. A half made outside the composite, by the
+    /// same component key over the same message, does not verify in it, and a half of the
+    /// composite does not verify as a signature of its component alone.
     #[test]
     fn both_halves_must_verify() {
         let (secret_key, public_key) = key_pair();
@@ -454,6 +455,21 @@ mod tests {
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &with_standalone_ecdsa),
             Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::VerifyFailed))
+        );
+
+        let encoded_key = public_key.to_bytes();
+        let (ml_dsa_key, ecdsa_key) = encoded_key.split_at(ML_DSA_65_PK_LEN);
+        let (ml_dsa_half, ecdsa_half) = signature.split_at(ML_DSA_65_SIG_LEN);
+        let ml_dsa_key = MlDsa65PublicKey::from_bytes(ml_dsa_key).expect("decode the key");
+        for context in [CONTEXT, LABEL, &[]] {
+            assert_eq!(
+                ml_dsa_key.verify(MESSAGE, context, ml_dsa_half),
+                Err(MlDsa65Error::VerificationFailed)
+            );
+        }
+        assert_eq!(
+            ecdsa_p384::verify_data_signature(MESSAGE, ecdsa_half, ecdsa_key),
+            Err(EcdsaP384Error::VerifyFailed)
         );
 
         assert!(public_key.verify(b"another message", CONTEXT, &signature).is_err());
