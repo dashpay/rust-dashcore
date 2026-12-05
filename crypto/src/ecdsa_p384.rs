@@ -213,9 +213,8 @@ pub fn verify_data_signature(
 
 #[cfg(test)]
 mod tests {
+    use hashes::sha512;
     use hex_conservative::DisplayHex;
-    use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
 
     use super::*;
 
@@ -245,6 +244,16 @@ mod tests {
 
     fn bytes(hex: &str) -> Vec<u8> {
         hex_conservative::decode_to_vec(hex).expect("decode hex")
+    }
+
+    /// Returns `N` arbitrary bytes: the SHA-512 blocks of `seed` followed by a block counter.
+    fn arbitrary_bytes<const N: usize>(seed: &[u8]) -> [u8; N] {
+        let mut bytes = [0; N];
+        for (block, chunk) in (0u8..).zip(bytes.chunks_mut(64)) {
+            let digest = sha512::Hash::hash(&[seed, &[block]].concat());
+            chunk.copy_from_slice(&digest.as_byte_array()[..chunk.len()]);
+        }
+        bytes
     }
 
     fn key_pair() -> (EcdsaP384SecretKey, EcdsaP384PublicKey) {
@@ -521,15 +530,12 @@ mod tests {
     /// never panics.
     #[test]
     fn arbitrary_keys_and_signatures_are_refused_without_panicking() {
-        let mut rng = StdRng::seed_from_u64(384);
         let (secret_key, public_key) = key_pair();
         let signature = secret_key.sign(MESSAGE).expect("sign");
-        for _ in 0..64 {
-            let mut arbitrary_key = [0; ECDSA_P384_PK_LEN];
-            rng.fill(&mut arbitrary_key[..]);
+        for round in 0u8..64 {
+            let mut arbitrary_key: [u8; ECDSA_P384_PK_LEN] = arbitrary_bytes(&[b'k', round]);
             arbitrary_key[0] = COMPRESSED_EVEN_Y | (arbitrary_key[0] & 1);
-            let mut arbitrary_signature = [0; ECDSA_P384_SIG_LEN];
-            rng.fill(&mut arbitrary_signature[..]);
+            let mut arbitrary_signature: [u8; ECDSA_P384_SIG_LEN] = arbitrary_bytes(&[b's', round]);
             // Below the order and in the lower half, so the signature is well formed.
             arbitrary_signature[0] &= 0x7f;
             arbitrary_signature[ECDSA_P384_SIG_LEN / 2] &= 0x7f;
