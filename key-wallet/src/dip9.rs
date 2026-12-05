@@ -516,6 +516,7 @@ impl From<HardenedKeyType> for u32 {
 
 /// The path of a key in the Dash hardened tree, and the type of the key at its end.
 ///
+/// The layouts extend the DIP-13 and DIP-17 paths with a key type level. No DIP defines them yet.
 /// Every level is hardened. The coin type is `5'` on mainnet and `1'` on every other network.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HardenedKeyPath {
@@ -524,8 +525,9 @@ pub struct HardenedKeyPath {
 }
 
 impl HardenedKeyPath {
-    /// Returns the DIP-13 identity authentication key path,
-    /// `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'`.
+    /// Returns the identity authentication key path of the hardened tree,
+    /// `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'`. It has the layout of DIP-13's
+    /// path, whose key types are only ECDSA and BLS.
     pub fn identity_authentication(
         network: Network,
         key_type: HardenedKeyType,
@@ -547,9 +549,9 @@ impl HardenedKeyPath {
         )
     }
 
-    /// Returns the DIP-13 application session authentication key path,
-    /// `m/9'/coin_type'/5'/6'/key_type'/identity_id'/request_id'`. The identity id and request id
-    /// are 256-bit children.
+    /// Returns the application session authentication key path of the hardened tree,
+    /// `m/9'/coin_type'/5'/6'/key_type'/identity_id'/request_id'`, in the layout of DIP-13
+    /// sub-feature 6. The identity id and request id are 256-bit children.
     pub fn application_session_authentication(
         network: Network,
         key_type: HardenedKeyType,
@@ -571,9 +573,10 @@ impl HardenedKeyPath {
         )
     }
 
-    /// Returns the DIP-13 application encryption key path,
-    /// `m/9'/coin_type'/5'/7'/key_type'/identity_id'/contract_id'/key_purpose'/rotation'`. The
-    /// identity id and contract id are 256-bit children. `rotation` starts at `0`.
+    /// Returns the application encryption key path of the hardened tree,
+    /// `m/9'/coin_type'/5'/7'/key_type'/identity_id'/contract_id'/key_purpose'/rotation'`, in the
+    /// layout of DIP-13 sub-feature 7. The identity id and contract id are 256-bit children.
+    /// `rotation` starts at `0`.
     pub fn application_encryption(
         network: Network,
         key_type: HardenedKeyType,
@@ -599,10 +602,11 @@ impl HardenedKeyPath {
         )
     }
 
-    /// Returns the DIP-17 Platform payment address key path,
+    /// Returns the Platform payment address key path of the hardened tree,
     /// `m/9'/coin_type'/17'/account'/key_class'/key_type'/index'`.
     ///
-    /// Unlike the BIP32 address path, it has a key type level and a hardened index.
+    /// DIP-17's path, `m/9'/coin_type'/17'/account'/key_class'/index`, has no key type level and a
+    /// non-hardened index, so a wallet that follows DIP-17 alone does not find these keys.
     pub fn platform_payment(
         network: Network,
         account: ChildIndex,
