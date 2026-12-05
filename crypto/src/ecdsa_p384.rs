@@ -13,30 +13,31 @@
 //! Each key and signature has one encoding. A public key is the 49 byte compressed point
 //! (SEC 1, tag `0x02` or `0x03`). A signature is the 96 bytes `r || s` with `s` in the lower
 //! half of its range, because `(r, n - s)` verifies as well and would be a second signature
-//! over the same message. The private key is the 48 byte big endian scalar.
+//! over the same message. The secret key is the 48 byte big endian scalar.
 
 use p384::ecdsa::signature::{Signer, Verifier};
 use p384::ecdsa::{Signature, SigningKey, VerifyingKey};
 use p384::elliptic_curve::bigint::{NonZero, U384, U576};
 use p384::elliptic_curve::scalar::IsHigh;
+use p384::elliptic_curve::sec1::CompressedPoint;
 use p384::elliptic_curve::Curve;
 use p384::NistP384;
 use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
-/// The size of an encoded P-384 public key: a compressed point.
-pub const PUBLIC_KEY_SIZE: usize = 49;
+/// Encoded P-384 public key length: a compressed point.
+pub const ECDSA_P384_PK_LEN: usize = 49;
 
-/// The size of an encoded ECDSA P-384 signature: `r || s`.
-pub const SIGNATURE_SIZE: usize = 96;
+/// Encoded ECDSA P-384 signature length: `r || s`.
+pub const ECDSA_P384_SIG_LEN: usize = 96;
 
-/// The size of a P-384 private key: the scalar.
-pub const PRIVATE_KEY_SIZE: usize = 48;
+/// P-384 secret key length: the scalar.
+pub const ECDSA_P384_SECRET_KEY_LEN: usize = 48;
 
-/// The size of the random bits [`private_key_from_extra_random_bits`] reduces to a private key.
-pub const EXTRA_RANDOM_BITS_SIZE: usize = 72;
+/// Length of the random bits [`private_key_from_extra_random_bits`] reduces to a secret key.
+pub const ECDSA_P384_EXTRA_RANDOM_BITS_LEN: usize = 72;
 
-/// The order of the curve less 1, the modulus of the reduction to a private key.
+/// The order of the curve less 1, the modulus of the reduction to a secret key.
 const ORDER_LESS_ONE: NonZero<U384> =
     NonZero::<U384>::new_unwrap(<NistP384 as Curve>::ORDER.as_ref().wrapping_sub(&U384::ONE));
 
@@ -49,137 +50,102 @@ const COMPRESSED_ODD_Y: u8 = 0x03;
 /// Errors produced by ECDSA P-384 operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
 pub enum EcdsaP384Error {
-    /// The public key does not have the size of a compressed point.
-    #[error(
-        "the public key is {0} bytes, a compressed P-384 public key is {PUBLIC_KEY_SIZE} bytes"
-    )]
-    InvalidPublicKeySize(usize),
+    /// The public key does not have the length of a compressed point.
+    #[error("invalid P-384 public key length {0} (expected {ECDSA_P384_PK_LEN})")]
+    InvalidPublicKeyLength(usize),
 
-    /// The public key has the right size and does not start with the byte of a compressed
-    /// point, or its x coordinate is not that of a point of the curve.
-    #[error("the public key is not a compressed point of the P-384 curve")]
+    /// The public key does not start with the byte of a compressed point, or its x coordinate
+    /// is not that of a point of the curve.
+    #[error("P-384 public key is not a compressed point of the curve")]
     InvalidPublicKey,
 
-    /// The signature does not have the size of an encoded signature.
-    #[error("the signature is {0} bytes, an ECDSA P-384 signature is {SIGNATURE_SIZE} bytes")]
-    InvalidSignatureSize(usize),
+    /// The signature does not have the length of an encoded signature.
+    #[error("invalid ECDSA P-384 signature length {0} (expected {ECDSA_P384_SIG_LEN})")]
+    InvalidSignatureLength(usize),
 
-    /// The signature has the right size and `r` or `s` is zero or not below the order of the
-    /// curve.
-    #[error("the signature is not a well formed ECDSA P-384 signature")]
+    /// `r` or `s` is zero or not below the order of the curve.
+    #[error("malformed ECDSA P-384 signature")]
     MalformedSignature,
 
-    /// `s` is in the upper half of its range. This is the second form of a signature, which
-    /// is refused so that a signature has one encoding.
-    #[error("the s value of the ECDSA P-384 signature is not in the lower half of its range")]
+    /// `s` is in the upper half of its range, the second form of a signature.
+    #[error("ECDSA P-384 signature has an s in the upper half of its range")]
     HighS,
 
-    /// The signature is well formed and is not one the key made over the message.
-    #[error("the ECDSA P-384 signature does not verify")]
-    VerifyFailed,
+    /// The signature is not one the key made over the message.
+    #[error("ECDSA P-384 verification failed")]
+    VerificationFailed,
 
-    /// The private key is zero or not below the order of the curve.
-    #[error("the private key is not a P-384 scalar")]
-    InvalidPrivateKey,
+    /// The secret key is zero or not below the order of the curve.
+    #[error("P-384 secret key is not a scalar of the curve")]
+    InvalidSecretKey,
+
+    /// The secret key does not have the length of a scalar.
+    #[error("invalid P-384 secret key length {0} (expected {ECDSA_P384_SECRET_KEY_LEN})")]
+    InvalidSecretKeyLength(usize),
 
     /// Signing made no signature. This is not expected for any message.
     #[error("ECDSA P-384 signing failed")]
     SigningFailed,
-
-    /// The private key does not have the size of a scalar.
-    #[error("the private key is {0} bytes, a P-384 private key is {PRIVATE_KEY_SIZE} bytes")]
-    InvalidPrivateKeySize(usize),
 }
 
-/// Returns `private_key` as the 48 bytes of a P-384 scalar, or an error if it has another
-/// size. Whether the bytes are a valid scalar is checked by [`KeyPair::from_private_key`].
-pub fn private_key_from_slice(
-    private_key: &[u8],
-) -> Result<&[u8; PRIVATE_KEY_SIZE], EcdsaP384Error> {
-    private_key.try_into().map_err(|_| EcdsaP384Error::InvalidPrivateKeySize(private_key.len()))
-}
+/// An ECDSA P-384 secret key. Its scalar is zeroized when it is dropped.
+pub struct EcdsaP384SecretKey(SigningKey);
 
-/// Returns the private key `(c mod (n - 1)) + 1`, where `c` is `random_bits` read as a big
-/// endian integer and `n` the order of the curve. This is the method of FIPS 186-5 appendix
-/// A.2.1. Every input gives a valid private key, and the reduction runs in constant time.
-///
-/// FIPS 186-5 reads 448 bits. The 576 bits read here leave a bias below 2^-192.
-pub fn private_key_from_extra_random_bits(
-    random_bits: &[u8; EXTRA_RANDOM_BITS_SIZE],
-) -> Zeroizing<[u8; PRIVATE_KEY_SIZE]> {
-    let c = Zeroizing::new(U576::from_be_slice(random_bits));
-    let d = Zeroizing::new(c.rem(&ORDER_LESS_ONE).wrapping_add(&U384::ONE));
-    let encoded = Zeroizing::new(d.to_be_bytes());
-    let mut private_key = Zeroizing::new([0; PRIVATE_KEY_SIZE]);
-    private_key.copy_from_slice(&encoded);
-    private_key
-}
-
-/// A P-384 key pair. Its private key is zeroized when it is dropped.
-///
-/// Making it is one multiplication on the curve, about what signing costs, so a caller that
-/// needs both the public key and a signature makes the pair once and asks it for both.
-pub struct KeyPair(SigningKey);
-
-impl KeyPair {
-    /// Returns the key pair of `private_key`, which must be between 1 and the order of the
+impl EcdsaP384SecretKey {
+    /// Reads the 48 byte big endian scalar, which must be between 1 and the order of the
     /// curve less 1.
-    pub fn from_private_key(private_key: &[u8; PRIVATE_KEY_SIZE]) -> Result<Self, EcdsaP384Error> {
-        SigningKey::from_slice(private_key)
-            .map(KeyPair)
-            .map_err(|_| EcdsaP384Error::InvalidPrivateKey)
+    pub fn from_bytes(bytes: &[u8; ECDSA_P384_SECRET_KEY_LEN]) -> Result<Self, EcdsaP384Error> {
+        SigningKey::from_slice(bytes).map(Self).map_err(|_| EcdsaP384Error::InvalidSecretKey)
     }
 
-    /// Returns the encoded public key: the compressed point.
-    pub fn public_key(&self) -> Vec<u8> {
-        self.0.verifying_key().to_sec1_point(true).as_bytes().to_vec()
+    /// Returns the public key of this key pair.
+    pub fn public_key(&self) -> EcdsaP384PublicKey {
+        EcdsaP384PublicKey(*self.0.verifying_key())
     }
 
-    /// Signs `data`, giving the signature with the lower `s`.
-    pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>, EcdsaP384Error> {
+    /// Signs `message`, giving the signature with the lower `s`.
+    pub fn sign(&self, message: &[u8]) -> Result<[u8; ECDSA_P384_SIG_LEN], EcdsaP384Error> {
         let signature: Signature =
-            self.0.try_sign(data).map_err(|_| EcdsaP384Error::SigningFailed)?;
-        Ok(signature.normalize_s().to_bytes().to_vec())
+            self.0.try_sign(message).map_err(|_| EcdsaP384Error::SigningFailed)?;
+        Ok(signature.normalize_s().to_bytes().into())
     }
 }
 
-/// Returns the encoded public key of `private_key`.
-pub fn public_key_from_private_key(
-    private_key: &[u8; PRIVATE_KEY_SIZE],
-) -> Result<Vec<u8>, EcdsaP384Error> {
-    Ok(KeyPair::from_private_key(private_key)?.public_key())
-}
+/// An ECDSA P-384 public key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EcdsaP384PublicKey(VerifyingKey);
 
-/// Signs `data` with `private_key`.
-pub fn sign(data: &[u8], private_key: &[u8; PRIVATE_KEY_SIZE]) -> Result<Vec<u8>, EcdsaP384Error> {
-    KeyPair::from_private_key(private_key)?.sign(data)
-}
-
-/// Decodes a public key: its size, that it is a compressed point, and that the point is on
-/// the curve.
-fn decode_public_key(public_key: &[u8]) -> Result<VerifyingKey, EcdsaP384Error> {
-    if public_key.len() != PUBLIC_KEY_SIZE {
-        return Err(EcdsaP384Error::InvalidPublicKeySize(public_key.len()));
+impl EcdsaP384PublicKey {
+    /// Decodes a compressed point. The point must be on the curve.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, EcdsaP384Error> {
+        let tag = match bytes {
+            [tag, ..] if bytes.len() == ECDSA_P384_PK_LEN => *tag,
+            _ => return Err(EcdsaP384Error::InvalidPublicKeyLength(bytes.len())),
+        };
+        // SEC 1 has a compact form of this length, which the decoder would read.
+        if !matches!(tag, COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y) {
+            return Err(EcdsaP384Error::InvalidPublicKey);
+        }
+        VerifyingKey::from_sec1_bytes(bytes).map(Self).map_err(|_| EcdsaP384Error::InvalidPublicKey)
     }
-    // SEC 1 has a third form of this size, the compact one, which the decoder below would
-    // read. Only the two compressed forms are a key here.
-    if !matches!(public_key[0], COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y) {
-        return Err(EcdsaP384Error::InvalidPublicKey);
+
+    /// Returns the compressed point.
+    pub fn to_bytes(&self) -> [u8; ECDSA_P384_PK_LEN] {
+        CompressedPoint::<NistP384>::from(&self.0).into()
     }
-    VerifyingKey::from_sec1_bytes(public_key).map_err(|_| EcdsaP384Error::InvalidPublicKey)
+
+    /// Verifies that `signature` is over `message`.
+    pub fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), EcdsaP384Error> {
+        let signature = decode_signature(signature)?;
+        self.0.verify(message, &signature).map_err(|_| EcdsaP384Error::VerificationFailed)
+    }
 }
 
-/// Checks that `public_key` is an encoded public key: 49 bytes that are a compressed point of
-/// the curve.
-pub fn validate_public_key(public_key: &[u8]) -> Result<(), EcdsaP384Error> {
-    decode_public_key(public_key).map(|_| ())
-}
-
-/// Decodes a signature: its size, that `r` and `s` are in range, and that `s` is in the lower
-/// half of its range.
+/// Decodes a signature: its length, that `r` and `s` are in range, and that `s` is in the
+/// lower half of its range.
 fn decode_signature(signature: &[u8]) -> Result<Signature, EcdsaP384Error> {
-    if signature.len() != SIGNATURE_SIZE {
-        return Err(EcdsaP384Error::InvalidSignatureSize(signature.len()));
+    if signature.len() != ECDSA_P384_SIG_LEN {
+        return Err(EcdsaP384Error::InvalidSignatureLength(signature.len()));
     }
     let signature =
         Signature::from_slice(signature).map_err(|_| EcdsaP384Error::MalformedSignature)?;
@@ -189,15 +155,59 @@ fn decode_signature(signature: &[u8]) -> Result<Signature, EcdsaP384Error> {
     Ok(signature)
 }
 
-/// Verifies that `signature` is over `data` and was made by the owner of `public_key`.
+/// Returns `private_key` as the 48 bytes of a P-384 scalar, or an error if it has another
+/// length. Whether the bytes are a valid scalar is checked by
+/// [`EcdsaP384SecretKey::from_bytes`].
+pub fn private_key_from_slice(
+    private_key: &[u8],
+) -> Result<&[u8; ECDSA_P384_SECRET_KEY_LEN], EcdsaP384Error> {
+    private_key.try_into().map_err(|_| EcdsaP384Error::InvalidSecretKeyLength(private_key.len()))
+}
+
+/// Returns the secret key `(c mod (n - 1)) + 1`, where `c` is `random_bits` read as a big
+/// endian integer and `n` the order of the curve. This is the method of FIPS 186-5 appendix
+/// A.2.1. Every input gives a valid secret key, and the reduction runs in constant time.
+///
+/// FIPS 186-5 reads 448 bits. The 576 bits read here leave a bias below 2^-192.
+pub fn private_key_from_extra_random_bits(
+    random_bits: &[u8; ECDSA_P384_EXTRA_RANDOM_BITS_LEN],
+) -> Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]> {
+    let c = Zeroizing::new(U576::from_be_slice(random_bits));
+    let d = Zeroizing::new(c.rem(&ORDER_LESS_ONE).wrapping_add(&U384::ONE));
+    let encoded = Zeroizing::new(d.to_be_bytes());
+    let mut private_key = Zeroizing::new([0; ECDSA_P384_SECRET_KEY_LEN]);
+    private_key.copy_from_slice(&encoded);
+    private_key
+}
+
+/// Returns the encoded public key of `private_key`.
+pub fn public_key_from_private_key(
+    private_key: &[u8; ECDSA_P384_SECRET_KEY_LEN],
+) -> Result<[u8; ECDSA_P384_PK_LEN], EcdsaP384Error> {
+    Ok(EcdsaP384SecretKey::from_bytes(private_key)?.public_key().to_bytes())
+}
+
+/// Signs `message` with `private_key`.
+pub fn sign(
+    message: &[u8],
+    private_key: &[u8; ECDSA_P384_SECRET_KEY_LEN],
+) -> Result<[u8; ECDSA_P384_SIG_LEN], EcdsaP384Error> {
+    EcdsaP384SecretKey::from_bytes(private_key)?.sign(message)
+}
+
+/// Checks that `public_key` is an encoded public key, as [`EcdsaP384PublicKey::from_bytes`]
+/// does.
+pub fn validate_public_key(public_key: &[u8]) -> Result<(), EcdsaP384Error> {
+    EcdsaP384PublicKey::from_bytes(public_key).map(|_| ())
+}
+
+/// Verifies that `signature` is over `message` and was made by the owner of `public_key`.
 pub fn verify_data_signature(
-    data: &[u8],
+    message: &[u8],
     signature: &[u8],
     public_key: &[u8],
 ) -> Result<(), EcdsaP384Error> {
-    let public_key = decode_public_key(public_key)?;
-    let signature = decode_signature(signature)?;
-    public_key.verify(data, &signature).map_err(|_| EcdsaP384Error::VerifyFailed)
+    EcdsaP384PublicKey::from_bytes(public_key)?.verify(message, signature)
 }
 
 #[cfg(test)]
@@ -208,13 +218,14 @@ mod tests {
 
     use super::*;
 
-    const PRIVATE_KEY: [u8; PRIVATE_KEY_SIZE] = [7; PRIVATE_KEY_SIZE];
+    const SECRET_KEY: [u8; ECDSA_P384_SECRET_KEY_LEN] = [7; ECDSA_P384_SECRET_KEY_LEN];
+    const MESSAGE: &[u8] = b"message";
 
     /// The order of the curve, `n`.
     const ORDER: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf\
                          581a0db248b0a77aecec196accc52973";
 
-    /// The public key OpenSSL 4.1.0 gives for the private key `07..07`:
+    /// The public key OpenSSL 4.1.0 gives for the secret key `07..07`:
     /// `openssl ec -pubout -conv_form compressed`.
     const PUBLIC_KEY: &str = "03b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8\
                               d191e85902c0a34eaa3a16e666880b73";
@@ -235,31 +246,65 @@ mod tests {
         hex_conservative::decode_to_vec(hex).expect("decode hex")
     }
 
-    fn public_key() -> Vec<u8> {
-        public_key_from_private_key(&PRIVATE_KEY).expect("derive the public key")
+    fn key_pair() -> (EcdsaP384SecretKey, EcdsaP384PublicKey) {
+        let secret_key = EcdsaP384SecretKey::from_bytes(&SECRET_KEY).expect("read the key");
+        let public_key = secret_key.public_key();
+        (secret_key, public_key)
+    }
+
+    /// Pins the public key and the signature to the values OpenSSL 4.1.0 gives. OpenSSL gives
+    /// the signature with the upper `s` here, and signing gives the same `r` with the lower
+    /// `s`.
+    #[test]
+    fn secret_key_gives_the_public_key_and_signature_openssl_gives() {
+        let (secret_key, public_key) = key_pair();
+        assert_eq!(public_key.to_bytes().to_lower_hex_string(), PUBLIC_KEY);
+
+        let signature = secret_key.sign(MESSAGE).expect("sign");
+        assert_eq!(signature.to_lower_hex_string(), format!("{OPENSSL_R}{LOW_S}"));
+        assert_eq!(public_key.verify(MESSAGE, &signature), Ok(()));
+        assert_eq!(EcdsaP384PublicKey::from_bytes(&public_key.to_bytes()), Ok(public_key));
+    }
+
+    /// The free functions give what the key types give.
+    #[test]
+    fn free_functions_match_the_key_types() {
+        let (secret_key, public_key) = key_pair();
+        let signature = secret_key.sign(MESSAGE).expect("sign");
+
+        assert_eq!(public_key_from_private_key(&SECRET_KEY), Ok(public_key.to_bytes()));
+        assert_eq!(sign(MESSAGE, &SECRET_KEY), Ok(signature));
+        assert_eq!(validate_public_key(&public_key.to_bytes()), Ok(()));
+        assert_eq!(verify_data_signature(MESSAGE, &signature, &public_key.to_bytes()), Ok(()));
+        assert_eq!(
+            verify_data_signature(b"another message", &signature, &public_key.to_bytes()),
+            Err(EcdsaP384Error::VerificationFailed)
+        );
+        assert_eq!(sign(MESSAGE, &[0; 48]), Err(EcdsaP384Error::InvalidSecretKey));
     }
 
     /// The values are `(c mod (n - 1)) + 1` as Python computes it with its own integers.
     #[test]
-    fn extra_random_bits_reduce_to_the_pinned_private_keys() {
+    fn extra_random_bits_reduce_to_the_pinned_secret_keys() {
         let order = bytes(ORDER);
         let order_less = |less: u8| {
-            let mut c = [0; EXTRA_RANDOM_BITS_SIZE];
-            c[EXTRA_RANDOM_BITS_SIZE - PRIVATE_KEY_SIZE..].copy_from_slice(&order);
-            c[EXTRA_RANDOM_BITS_SIZE - 1] -= less;
+            let mut c = [0; ECDSA_P384_EXTRA_RANDOM_BITS_LEN];
+            c[ECDSA_P384_EXTRA_RANDOM_BITS_LEN - ECDSA_P384_SECRET_KEY_LEN..]
+                .copy_from_slice(&order);
+            c[ECDSA_P384_EXTRA_RANDOM_BITS_LEN - 1] -= less;
             c
         };
         let largest = format!("{}72", &ORDER[..ORDER.len() - 2]);
         let one = format!("{:0>96}", "1");
-        for (random_bits, private_key) in [
-            ([0; EXTRA_RANDOM_BITS_SIZE], one.as_str()),
+        for (random_bits, secret_key) in [
+            ([0; ECDSA_P384_EXTRA_RANDOM_BITS_LEN], one.as_str()),
             (
-                [0xff; EXTRA_RANDOM_BITS_SIZE],
+                [0xff; ECDSA_P384_EXTRA_RANDOM_BITS_LEN],
                 "389cb27e0bc8d220a7e5f24db74f58851313e695333ad68e\
                  000000000000000000000000000000000000000000000000",
             ),
             (
-                [7; EXTRA_RANDOM_BITS_SIZE],
+                [7; ECDSA_P384_EXTRA_RANDOM_BITS_LEN],
                 "0894ddbf318401c0a53c8626464974e0840994e2f75df9d7\
                  b82be3018f3cbf001b843a9a7a774be03cb72bddc962c6ea",
             ),
@@ -268,191 +313,149 @@ mod tests {
             (order_less(0), &format!("{:0>96}", "2")),
         ] {
             let derived = private_key_from_extra_random_bits(&random_bits);
-            assert_eq!(derived.to_lower_hex_string(), private_key);
-            assert!(KeyPair::from_private_key(&derived).is_ok());
+            assert_eq!(derived.to_lower_hex_string(), secret_key);
+            assert!(EcdsaP384SecretKey::from_bytes(&derived).is_ok());
         }
     }
 
     #[test]
-    fn only_a_48_byte_private_key_is_read() {
-        assert_eq!(private_key_from_slice(&PRIVATE_KEY), Ok(&PRIVATE_KEY));
-        for size in [0, 32, 47, 49, 64, 96] {
+    fn only_a_48_byte_secret_key_is_read() {
+        assert_eq!(private_key_from_slice(&SECRET_KEY), Ok(&SECRET_KEY));
+        for len in [0, 32, 47, 49, 64, 96] {
             assert_eq!(
-                private_key_from_slice(&vec![7; size]),
-                Err(EcdsaP384Error::InvalidPrivateKeySize(size)),
-                "{size} bytes"
+                private_key_from_slice(&vec![7; len]),
+                Err(EcdsaP384Error::InvalidSecretKeyLength(len)),
+                "{len} bytes"
             );
         }
     }
 
-    /// A private key is a scalar between 1 and the order of the curve less 1.
+    /// A secret key is a scalar between 1 and the order of the curve less 1.
     #[test]
-    fn private_key_that_is_zero_or_not_below_the_order_is_refused() {
-        let order: [u8; PRIVATE_KEY_SIZE] = bytes(ORDER).try_into().expect("48 bytes");
+    fn secret_key_that_is_zero_or_not_below_the_order_is_refused() {
+        let order: [u8; ECDSA_P384_SECRET_KEY_LEN] = bytes(ORDER).try_into().expect("48 bytes");
         let mut below_the_order = order;
-        below_the_order[PRIVATE_KEY_SIZE - 1] -= 1;
-        let mut one = [0; PRIVATE_KEY_SIZE];
-        one[PRIVATE_KEY_SIZE - 1] = 1;
+        below_the_order[ECDSA_P384_SECRET_KEY_LEN - 1] -= 1;
+        let mut one = [0; ECDSA_P384_SECRET_KEY_LEN];
+        one[ECDSA_P384_SECRET_KEY_LEN - 1] = 1;
 
-        for private_key in [[0; PRIVATE_KEY_SIZE], order, [0xff; PRIVATE_KEY_SIZE]] {
+        for secret_key in [[0; ECDSA_P384_SECRET_KEY_LEN], order, [0xff; ECDSA_P384_SECRET_KEY_LEN]]
+        {
             assert!(matches!(
-                KeyPair::from_private_key(&private_key),
-                Err(EcdsaP384Error::InvalidPrivateKey)
+                EcdsaP384SecretKey::from_bytes(&secret_key),
+                Err(EcdsaP384Error::InvalidSecretKey)
             ));
-            assert_eq!(sign(b"message", &private_key), Err(EcdsaP384Error::InvalidPrivateKey));
         }
-        for private_key in [one, below_the_order] {
-            assert_eq!(
-                public_key_from_private_key(&private_key).expect("derive the public key").len(),
-                PUBLIC_KEY_SIZE
-            );
+        for secret_key in [one, below_the_order] {
+            assert!(EcdsaP384SecretKey::from_bytes(&secret_key).is_ok());
         }
-    }
-
-    /// Pins the public key and the signature to the values OpenSSL 4.1.0 gives. OpenSSL gives
-    /// the signature with the upper `s` here, and signing gives the same `r` with the lower
-    /// `s`.
-    #[test]
-    fn private_key_gives_the_public_key_and_signature_openssl_gives() {
-        assert_eq!(public_key().to_lower_hex_string(), PUBLIC_KEY);
-
-        let signature = sign(b"message", &PRIVATE_KEY).expect("sign");
-        assert_eq!(signature.len(), SIGNATURE_SIZE);
-        assert_eq!(signature.to_lower_hex_string(), format!("{OPENSSL_R}{LOW_S}"));
-        assert_eq!(verify_data_signature(b"message", &signature, &public_key()), Ok(()));
     }
 
     #[test]
     fn signature_with_the_upper_s_is_refused() {
+        let (_, public_key) = key_pair();
         let upper = bytes(&format!("{OPENSSL_R}{OPENSSL_S}"));
-        assert_eq!(
-            verify_data_signature(b"message", &upper, &public_key()),
-            Err(EcdsaP384Error::HighS)
-        );
+        assert_eq!(public_key.verify(MESSAGE, &upper), Err(EcdsaP384Error::HighS));
         // It is the same signature in its other form: `p384` verifies it without the rule.
-        let key = VerifyingKey::from_sec1_bytes(&public_key()).expect("decode the key");
         let signature = Signature::from_slice(&upper).expect("decode the signature");
-        assert!(key.verify(b"message", &signature).is_ok());
+        assert!(public_key.0.verify(MESSAGE, &signature).is_ok());
     }
 
-    /// Signing is deterministic and always gives the lower `s`, whatever the message. A key
-    /// pair made once gives what the functions that take a private key give.
+    /// Signing is deterministic and always gives the lower `s`, whatever the message.
     #[test]
     fn signing_is_deterministic_and_gives_the_lower_s() {
-        let key_pair = KeyPair::from_private_key(&PRIVATE_KEY).expect("make the key pair");
-        assert_eq!(key_pair.public_key(), public_key());
-        assert_eq!(key_pair.sign(b"message"), sign(b"message", &PRIVATE_KEY));
-        assert_eq!(sign(b"message", &PRIVATE_KEY), sign(b"message", &PRIVATE_KEY));
-
+        let (secret_key, public_key) = key_pair();
+        assert_eq!(secret_key.sign(MESSAGE), secret_key.sign(MESSAGE));
         for message in 0u32..64 {
             let message = message.to_be_bytes();
-            let signature = key_pair.sign(&message).expect("sign");
-            assert_eq!(
-                verify_data_signature(&message, &signature, &key_pair.public_key()),
-                Ok(()),
-                "message {message:?}"
-            );
+            let signature = secret_key.sign(&message).expect("sign");
+            assert_eq!(public_key.verify(&message, &signature), Ok(()), "message {message:?}");
         }
     }
 
     #[test]
     fn signature_over_another_message_or_by_another_key_does_not_verify() {
-        let signature = sign(b"message", &PRIVATE_KEY).expect("sign");
+        let (secret_key, public_key) = key_pair();
+        let signature = secret_key.sign(MESSAGE).expect("sign");
         assert_eq!(
-            verify_data_signature(b"another message", &signature, &public_key()),
-            Err(EcdsaP384Error::VerifyFailed)
+            public_key.verify(b"another message", &signature),
+            Err(EcdsaP384Error::VerificationFailed)
         );
 
-        let other_public_key =
-            public_key_from_private_key(&[8; PRIVATE_KEY_SIZE]).expect("derive the public key");
-        assert_eq!(
-            verify_data_signature(b"message", &signature, &other_public_key),
-            Err(EcdsaP384Error::VerifyFailed)
-        );
+        let other_key = EcdsaP384SecretKey::from_bytes(&[8; ECDSA_P384_SECRET_KEY_LEN])
+            .expect("read the key")
+            .public_key();
+        assert_eq!(other_key.verify(MESSAGE, &signature), Err(EcdsaP384Error::VerificationFailed));
     }
 
     #[test]
-    fn wrong_sizes_are_errors() {
-        let public_key = public_key();
-        let signature = sign(b"message", &PRIVATE_KEY).expect("sign");
-        for size in [0, 1, 33, 48, 50, 97, 1952] {
+    fn wrong_lengths_are_errors() {
+        let (secret_key, public_key) = key_pair();
+        let signature = secret_key.sign(MESSAGE).expect("sign");
+        for len in [0, 1, 33, 48, 50, 97, 1952] {
             assert_eq!(
-                verify_data_signature(b"message", &signature, &vec![0x02; size]),
-                Err(EcdsaP384Error::InvalidPublicKeySize(size)),
-                "{size} bytes"
+                EcdsaP384PublicKey::from_bytes(&vec![COMPRESSED_EVEN_Y; len]),
+                Err(EcdsaP384Error::InvalidPublicKeyLength(len)),
+                "{len} bytes"
             );
             assert_eq!(
-                validate_public_key(&vec![0x02; size]),
-                Err(EcdsaP384Error::InvalidPublicKeySize(size)),
-                "{size} bytes"
+                verify_data_signature(MESSAGE, &signature, &vec![COMPRESSED_EVEN_Y; len]),
+                Err(EcdsaP384Error::InvalidPublicKeyLength(len)),
+                "{len} bytes"
             );
         }
         // No signature, a signature a byte short or long, a recoverable signature of
         // secp256k1, and a DER encoded signature of this curve.
-        for size in [0, 64, 65, 95, 97, 104, 3309] {
+        for len in [0, 64, 65, 95, 97, 104, 3309] {
             assert_eq!(
-                verify_data_signature(b"message", &vec![0x01; size], &public_key),
-                Err(EcdsaP384Error::InvalidSignatureSize(size)),
-                "{size} bytes"
+                public_key.verify(MESSAGE, &vec![1; len]),
+                Err(EcdsaP384Error::InvalidSignatureLength(len)),
+                "{len} bytes"
             );
         }
     }
 
     /// A public key has one encoding, the compressed point. The uncompressed form is refused
-    /// by its size, and the compact form of SEC 1, which is 49 bytes too, by its first byte.
+    /// by its length, and the compact form of SEC 1, which is 49 bytes too, by its first byte.
     #[test]
     fn public_key_that_is_not_a_compressed_point_is_refused() {
-        let public_key = public_key();
-        let signature = sign(b"message", &PRIVATE_KEY).expect("sign");
+        let (secret_key, public_key) = key_pair();
+        let signature = secret_key.sign(MESSAGE).expect("sign");
+        let encoded = public_key.to_bytes();
 
-        let uncompressed = VerifyingKey::from_sec1_bytes(&public_key)
-            .expect("decode the key")
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec();
-        assert_eq!(uncompressed.len(), 97);
+        let uncompressed = public_key.0.to_sec1_point(false).as_bytes().to_vec();
         assert_eq!(
-            verify_data_signature(b"message", &signature, &uncompressed),
-            Err(EcdsaP384Error::InvalidPublicKeySize(97))
+            EcdsaP384PublicKey::from_bytes(&uncompressed),
+            Err(EcdsaP384Error::InvalidPublicKeyLength(97))
         );
 
         for first_byte in
             (0..=u8::MAX).filter(|byte| !matches!(*byte, COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y))
         {
-            let mut other_form = public_key.clone();
+            let mut other_form = encoded;
             other_form[0] = first_byte;
             assert_eq!(
-                verify_data_signature(b"message", &signature, &other_form),
-                Err(EcdsaP384Error::InvalidPublicKey),
-                "first byte {first_byte:#04x}"
-            );
-            assert_eq!(
-                validate_public_key(&other_form),
+                EcdsaP384PublicKey::from_bytes(&other_form),
                 Err(EcdsaP384Error::InvalidPublicKey),
                 "first byte {first_byte:#04x}"
             );
         }
 
         // The point with the other y coordinate is a key, and not this one.
-        let mut other_y = public_key.clone();
+        let mut other_y = encoded;
         other_y[0] ^= 1;
-        assert_eq!(validate_public_key(&other_y), Ok(()));
-        assert_eq!(
-            verify_data_signature(b"message", &signature, &other_y),
-            Err(EcdsaP384Error::VerifyFailed)
-        );
+        let other_y = EcdsaP384PublicKey::from_bytes(&other_y).expect("decode the other point");
+        assert_eq!(other_y.verify(MESSAGE, &signature), Err(EcdsaP384Error::VerificationFailed));
     }
 
     /// About half of all x coordinates belong to no point of the curve, and a coordinate must
     /// be below the modulus of the field. Neither is a public key.
     #[test]
     fn public_key_that_is_not_a_point_of_the_curve_is_refused() {
-        assert_eq!(validate_public_key(&public_key()), Ok(()));
-
-        let mut not_a_field_element = [0xff; PUBLIC_KEY_SIZE];
+        let mut not_a_field_element = [0xff; ECDSA_P384_PK_LEN];
         not_a_field_element[0] = COMPRESSED_EVEN_Y;
         assert_eq!(
-            validate_public_key(&not_a_field_element),
+            EcdsaP384PublicKey::from_bytes(&not_a_field_element),
             Err(EcdsaP384Error::InvalidPublicKey)
         );
 
@@ -460,11 +463,11 @@ mod tests {
         let mut on_the_curve = 0;
         let mut off_the_curve = 0;
         for x in 1..=16 {
-            let mut key = [0; PUBLIC_KEY_SIZE];
+            let mut key = [0; ECDSA_P384_PK_LEN];
             key[0] = COMPRESSED_EVEN_Y;
-            key[PUBLIC_KEY_SIZE - 1] = x;
-            match validate_public_key(&key) {
-                Ok(()) => on_the_curve += 1,
+            key[ECDSA_P384_PK_LEN - 1] = x;
+            match EcdsaP384PublicKey::from_bytes(&key) {
+                Ok(_) => on_the_curve += 1,
                 Err(EcdsaP384Error::InvalidPublicKey) => off_the_curve += 1,
                 Err(other) => panic!("unexpected error {other:?}"),
             }
@@ -475,12 +478,12 @@ mod tests {
     /// `r` and `s` are each between 1 and the order of the curve less 1.
     #[test]
     fn signature_whose_r_or_s_is_zero_or_not_below_the_order_is_malformed() {
-        let public_key = public_key();
-        let signature = sign(b"message", &PRIVATE_KEY).expect("sign");
-        let (r, s) = signature.split_at(SIGNATURE_SIZE / 2);
-        let zero = [0; SIGNATURE_SIZE / 2];
+        let (secret_key, public_key) = key_pair();
+        let signature = secret_key.sign(MESSAGE).expect("sign");
+        let (r, s) = signature.split_at(ECDSA_P384_SIG_LEN / 2);
+        let zero = [0; ECDSA_P384_SIG_LEN / 2];
         let order = bytes(ORDER);
-        let above_the_order = [0xff; SIGNATURE_SIZE / 2];
+        let above_the_order = [0xff; ECDSA_P384_SIG_LEN / 2];
 
         for (r, s, label) in [
             (&zero[..], s, "r is zero"),
@@ -491,7 +494,7 @@ mod tests {
             (r, &above_the_order[..], "s is above the order"),
         ] {
             assert_eq!(
-                verify_data_signature(b"message", &[r, s].concat(), &public_key),
+                public_key.verify(MESSAGE, &[r, s].concat()),
                 Err(EcdsaP384Error::MalformedSignature),
                 "{label}"
             );
@@ -499,15 +502,15 @@ mod tests {
     }
 
     #[test]
-    fn signature_with_any_bit_changed_does_not_verify() {
-        let public_key = public_key();
-        let signature = sign(b"message", &PRIVATE_KEY).expect("sign");
+    fn signature_with_a_bit_changed_does_not_verify() {
+        let (secret_key, public_key) = key_pair();
+        let signature = secret_key.sign(MESSAGE).expect("sign");
         for position in [0, 1, 47, 48, 49, 95] {
             for bit in [0x01, 0x80] {
-                let mut altered = signature.clone();
+                let mut altered = signature;
                 altered[position] ^= bit;
                 assert!(
-                    verify_data_signature(b"message", &altered, &public_key).is_err(),
+                    public_key.verify(MESSAGE, &altered).is_err(),
                     "byte {position}, bit {bit:#04x}"
                 );
             }
@@ -519,32 +522,30 @@ mod tests {
     #[test]
     fn arbitrary_keys_and_signatures_are_refused_without_panicking() {
         let mut rng = StdRng::seed_from_u64(384);
-        let public_key = public_key();
-        let signature = sign(b"message", &PRIVATE_KEY).expect("sign");
+        let (secret_key, public_key) = key_pair();
+        let signature = secret_key.sign(MESSAGE).expect("sign");
         for _ in 0..64 {
-            let mut arbitrary_key = [0; PUBLIC_KEY_SIZE];
+            let mut arbitrary_key = [0; ECDSA_P384_PK_LEN];
             rng.fill(&mut arbitrary_key[..]);
             arbitrary_key[0] = COMPRESSED_EVEN_Y | (arbitrary_key[0] & 1);
-            let mut arbitrary_signature = [0; SIGNATURE_SIZE];
+            let mut arbitrary_signature = [0; ECDSA_P384_SIG_LEN];
             rng.fill(&mut arbitrary_signature[..]);
             // Below the order and in the lower half, so the signature is well formed.
             arbitrary_signature[0] &= 0x7f;
-            arbitrary_signature[SIGNATURE_SIZE / 2] &= 0x7f;
+            arbitrary_signature[ECDSA_P384_SIG_LEN / 2] &= 0x7f;
 
             assert_eq!(
-                verify_data_signature(b"message", &arbitrary_signature, &public_key),
-                Err(EcdsaP384Error::VerifyFailed)
+                public_key.verify(MESSAGE, &arbitrary_signature),
+                Err(EcdsaP384Error::VerificationFailed)
             );
-            assert!(verify_data_signature(b"message", &signature, &arbitrary_key).is_err());
-            assert!(
-                verify_data_signature(b"message", &arbitrary_signature, &arbitrary_key).is_err()
-            );
+            assert!(verify_data_signature(MESSAGE, &signature, &arbitrary_key).is_err());
+            assert!(verify_data_signature(MESSAGE, &arbitrary_signature, &arbitrary_key).is_err());
         }
         for filler in [0x00, 0xff] {
             assert!(verify_data_signature(
-                b"message",
-                &[filler; SIGNATURE_SIZE],
-                &[filler; PUBLIC_KEY_SIZE]
+                MESSAGE,
+                &[filler; ECDSA_P384_SIG_LEN],
+                &[filler; ECDSA_P384_PK_LEN]
             )
             .is_err());
         }
