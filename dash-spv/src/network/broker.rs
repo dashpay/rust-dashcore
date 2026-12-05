@@ -16,7 +16,7 @@ const KICKING_ATTEMPTS: u32 = 2;
 /// answer. A big answer on a slow link must fit, but a message that never finishes must
 /// not keep its request alive forever.
 pub(super) const ANSWER_TIMEOUTS: u32 = 6;
-const HEDGE_AFTER: Duration = Duration::from_secs(2);
+pub(super) const HEDGE_AFTER: Duration = Duration::from_secs(2);
 /// A request on the wire this long gets a second copy even while its peer delivers other
 /// replies, unless [`HEDGE_QUEUE_FACTOR`] gives it longer.
 const HEDGE_OVERDUE: Duration = Duration::from_secs(10);
@@ -322,18 +322,16 @@ impl Broker {
     }
 
     /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`]
-    /// picks.
+    /// picks. A stalled peer's cap counts only while every peer is stalled, so work waits for a
+    /// peer that delivers.
     pub async fn route(&self, peers: &[PeerHandle], costs: &ResponseCosts) -> usize {
         if peers.is_empty() {
             return 0;
         }
         // A closed peer still listed is sent nothing, so its room would pop work that only
         // goes back to the queue and wakes the router again at once.
-        let budget: u64 = peers
-            .iter()
-            .filter(|p| !p.is_closed())
-            .map(|p| p.cap().saturating_sub(p.in_flight_bytes()))
-            .sum();
+        let live = delivering_first(peers.iter().filter(|p| !p.is_closed()));
+        let budget: u64 = live.iter().map(|p| p.cap().saturating_sub(p.in_flight_bytes())).sum();
         if budget == 0 {
             return 0;
         }
@@ -356,7 +354,8 @@ impl Broker {
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
             // `peers` can be a snapshot taken before the timeout monitor closed one of them.
-            let open = peers.iter().filter(|p| !p.is_closed() && p.in_flight_bytes() < p.cap());
+            let open =
+                live.iter().copied().filter(|p| !p.is_closed() && p.in_flight_bytes() < p.cap());
             let Some(peer) = choose_peer(open, classify(&msg)) else {
                 unsent.push((height, msg));
                 break;
@@ -424,10 +423,11 @@ impl Broker {
             if !o.hedges.is_empty() || !o.overdue() {
                 return None;
             }
+            // Room before rank, so a stalled peer with room still beats no copy at all.
             let others = answering
                 .into_iter()
                 .filter(|p| !p.is_closed() && p.id() != o.peer && p.in_flight_bytes() < p.cap());
-            let peer = hedge_peer(others, &o.msg)?;
+            let peer = hedge_peer(delivering_first(others).into_iter(), &o.msg)?;
             o.hedge_to(peer)
         };
         peer.send(&msg).await.ok().map(|()| height)
@@ -474,7 +474,7 @@ impl Broker {
                             && !p.is_closed()
                             && (o.height == lowest || p.in_flight_bytes() < p.cap())
                     });
-                    let peer = hedge_peer(others, &o.msg)?;
+                    let peer = hedge_peer(delivering_first(others).into_iter(), &o.msg)?;
                     Some(o.hedge_to(peer))
                 })?
         };
@@ -570,6 +570,17 @@ fn classify(msg: &NetworkMessage) -> MsgClass {
         NetworkMessage::GetCFHeaders(_) => MsgClass::CfHeaders,
         NetworkMessage::GetHeaders(_) | NetworkMessage::GetHeaders2(_) => MsgClass::Headers,
         _ => MsgClass::Other,
+    }
+}
+
+/// Returns the peers of `peers` that are not stalled, or all of them when every one is. A
+/// stalled peer keeps the rate and cap it had before the stall, so ranking alone can pick it.
+fn delivering_first<'a>(peers: impl Iterator<Item = &'a PeerHandle>) -> Vec<&'a PeerHandle> {
+    let (delivering, stalled): (Vec<_>, Vec<_>) = peers.partition(|p| !p.stalled());
+    if delivering.is_empty() {
+        stalled
+    } else {
+        delivering
     }
 }
 
@@ -769,8 +780,9 @@ impl MsgQueue {
 mod tests {
     use super::*;
     use crate::network::peer::ConnectedPeer;
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
-    use dashcore::network::message_blockdata::GetHeadersMessage;
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilters, get_headers, test_socket_address,
+    };
     use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::Txid;
     use futures::FutureExt;
@@ -778,13 +790,6 @@ mod tests {
     use std::slice;
     use test_case::test_case;
     use tokio::time;
-
-    fn get_headers(locator: u32) -> NetworkMessage {
-        NetworkMessage::GetHeaders(GetHeadersMessage::new(
-            vec![BlockHash::dummy(locator)],
-            BlockHash::dummy(0),
-        ))
-    }
 
     /// Requests the diff from block `base` to block 4.
     fn get_mnlistdiff(base: u32) -> NetworkMessage {
