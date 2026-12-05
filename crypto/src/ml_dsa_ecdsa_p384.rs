@@ -147,9 +147,10 @@ impl MlDsa65EcdsaP384PublicKey {
             return Err(MlDsa65EcdsaP384Error::InvalidPublicKeyLength(bytes.len()));
         }
         let (ml_dsa, ecdsa) = bytes.split_at(ML_DSA_65_PK_LEN);
+        let ecdsa = EcdsaP384PublicKey::from_bytes(ecdsa)?;
         Ok(Self {
             ml_dsa: MlDsa65PublicKey::from_bytes(ml_dsa)?,
-            ecdsa: EcdsaP384PublicKey::from_bytes(ecdsa)?,
+            ecdsa,
         })
     }
 
