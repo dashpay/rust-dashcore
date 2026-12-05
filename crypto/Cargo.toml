@@ -20,6 +20,7 @@ bincode = [
     "dash-network/bincode",
 ]
 bls = ["dash-pkc/bls", "dash-pkc/portable", "dep:tracing"]
+ecdsa-p384 = ["dep:p384"]
 eddsa = ["dash-pkc/eddsa"]
 ml-dsa = ["dep:ml-dsa"]
 rand = ["bitcoin-crypto/rand"]
@@ -47,6 +48,11 @@ hex-conservative = { workspace = true }
 internals = { workspace = true }
 # Exact pins: a release that derives, signs or verifies differently would split wallets from Dash Platform.
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"], optional = true }
+# Exact pin, as `ml-dsa` is. It fixes `p384` only: `ecdsa`, `elliptic-curve` and `primeorder`,
+# which decode points and verify, follow caret requirements, so the tests pin both what is signed
+# and what is refused. Only `ecdsa`: `precomputed-tables` needs `std`, which pulls `getrandom` and
+# breaks `wasm32-unknown-unknown`.
+p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"], optional = true }
 serde = { workspace = true, features = ["derive", "alloc"], optional = true }
 # Exact pin, as `ml-dsa` is. Key generation from chosen seeds is also a hidden function of this release.
 slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"], optional = true }
@@ -56,6 +62,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 bincode = { workspace = true, features = ["serde"] }
+rand = { workspace = true }
 serde_json = { workspace = true }
 test-case = { workspace = true }
 

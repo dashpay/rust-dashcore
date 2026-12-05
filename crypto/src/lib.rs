@@ -19,6 +19,8 @@ pub extern crate serde;
 
 pub mod bls;
 pub mod ecdsa;
+#[cfg(feature = "ecdsa-p384")]
+pub mod ecdsa_p384;
 pub mod eddsa;
 pub mod key;
 #[cfg(feature = "ml-dsa")]
