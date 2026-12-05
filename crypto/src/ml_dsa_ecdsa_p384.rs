@@ -99,9 +99,10 @@ impl MlDsa65EcdsaP384SecretKey {
         ml_dsa_seed: &[u8; ML_DSA_65_SEED_LEN],
         ecdsa_scalar: &[u8; ECDSA_P384_SECRET_KEY_LEN],
     ) -> Result<Self, MlDsa65EcdsaP384Error> {
+        let ecdsa = EcdsaP384SecretKey::from_bytes(ecdsa_scalar)?;
         Ok(Self {
             ml_dsa: MlDsa65SecretKey::from_seed(ml_dsa_seed),
-            ecdsa: EcdsaP384SecretKey::from_bytes(ecdsa_scalar)?,
+            ecdsa,
         })
     }
 
