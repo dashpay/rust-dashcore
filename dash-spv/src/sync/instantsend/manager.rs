@@ -4,6 +4,7 @@
 //! when masternode data is available, queues them when not.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -11,6 +12,7 @@ use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::hash_types::InstantSendLockHash;
+use dashcore::network::message_blockdata::Inventory;
 use dashcore::Txid;
 use tokio::sync::RwLock;
 
@@ -26,6 +28,15 @@ const MAX_CACHE_SIZE: usize = 5000;
 
 /// TTL for cached InstantLocks (1 hour).
 const CACHE_TTL: Duration = Duration::from_secs(3600);
+
+/// How long the hash of a received InstantLock is kept, so that the other peers announcing
+/// the lock shortly after do not make us download it again.
+const RECEIVED_TTL: Duration = Duration::from_secs(60);
+
+/// Maximum number of InstantLocks one peer's announcements make us request per
+/// [`RECEIVED_TTL`], so a peer announcing made-up hashes cannot make us track requests
+/// without bound.
+const MAX_REQUESTS_PER_PEER: usize = MAX_CACHE_SIZE;
 
 /// How long a pending InstantLock is retained while awaiting the quorum data
 /// needed to verify it. Locks that stay unverifiable for longer than this are
@@ -118,6 +129,10 @@ pub struct InstantSendManager<H: BlockHeaderStorage> {
     /// next `MasternodeStateUpdated` event, which for a freshly broadcast
     /// transaction may not arrive until the block that mines it.
     pub(super) last_validated_engine_height: Option<u32>,
+    /// Hashes of the received InstantLocks, with the time they arrived.
+    received: HashMap<InstantSendLockHash, Instant>,
+    /// Per announcing peer, when its request window started and the locks requested in it.
+    requests_by_peer: HashMap<SocketAddr, (Instant, usize)>,
 }
 
 impl<H: BlockHeaderStorage> InstantSendManager<H> {
@@ -129,6 +144,8 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
             instantlocks: HashMap::new(),
             pending_instantlocks: Vec::new(),
             last_validated_engine_height: None,
+            received: HashMap::new(),
+            requests_by_peer: HashMap::new(),
         }
     }
 
@@ -211,6 +228,7 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         // Remove oldest if at capacity
         if self.pending_instantlocks.len() >= MAX_PENDING_INSTANTLOCKS {
             let dropped = self.pending_instantlocks.remove(0);
+            self.received.remove(&dropped.hash);
             tracing::warn!(
                 "Pending InstantLocks queue at capacity ({}), dropping oldest for txid {}",
                 MAX_PENDING_INSTANTLOCKS,
@@ -310,6 +328,63 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         Ok(events)
     }
 
+    /// Returns the InstantLocks `peer` announced that were not received yet, within what is
+    /// left of its [`MAX_REQUESTS_PER_PEER`].
+    pub(super) fn locks_to_request(
+        &mut self,
+        peer: SocketAddr,
+        inv: &[Inventory],
+        now: Instant,
+    ) -> Vec<InstantSendLockHash> {
+        let mut locks: Vec<InstantSendLockHash> = inv
+            .iter()
+            .filter_map(|item| match item {
+                Inventory::InstantSendLock(hash) if !self.received.contains_key(hash) => {
+                    Some(*hash)
+                }
+                _ => None,
+            })
+            .collect();
+        let (start, requested) = self.requests_by_peer.entry(peer).or_insert((now, 0));
+        if now.saturating_duration_since(*start) >= RECEIVED_TTL {
+            *start = now;
+            *requested = 0;
+        }
+        let left = MAX_REQUESTS_PER_PEER - *requested;
+        if locks.len() > left {
+            tracing::warn!(
+                "{} announced more than {} InstantLocks in {}s, ignoring {}",
+                peer,
+                MAX_REQUESTS_PER_PEER,
+                RECEIVED_TTL.as_secs(),
+                locks.len() - left
+            );
+            locks.truncate(left);
+        }
+        *requested += locks.len();
+        locks
+    }
+
+    /// Records the hash of a received InstantLock, so that its later announcements are not
+    /// requested. At [`MAX_CACHE_SIZE`] the oldest hash makes room, since the newest locks are
+    /// the ones other peers are still announcing.
+    pub(super) fn record_received(&mut self, hash: InstantSendLockHash, now: Instant) {
+        if self.received.len() >= MAX_CACHE_SIZE && !self.received.contains_key(&hash) {
+            let oldest = self.received.iter().min_by_key(|(_, at)| **at).map(|(h, _)| *h);
+            if let Some(oldest) = oldest {
+                self.received.remove(&oldest);
+            }
+        }
+        self.received.insert(hash, now);
+    }
+
+    /// Forgets the received hashes and the request windows older than [`RECEIVED_TTL`].
+    pub(super) fn expire_received(&mut self, now: Instant) {
+        self.received.retain(|_, at| now.saturating_duration_since(*at) < RECEIVED_TTL);
+        self.requests_by_peer
+            .retain(|_, (start, _)| now.saturating_duration_since(*start) < RECEIVED_TTL);
+    }
+
     /// Prune old entries from the cache.
     pub(super) fn prune_old_entries(&mut self) {
         let now = SystemTime::now();
@@ -318,9 +393,12 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         });
     }
 
-    /// Clears pending locks on disconnect while retaining verified cache entries.
+    /// Clears pending locks on disconnect while retaining verified cache entries. Their hashes
+    /// are forgotten too, so a peer announcing them again makes us download them again.
     pub(super) fn clear_unvalidated_on_disconnect(&mut self) {
-        self.pending_instantlocks.clear();
+        for pending in self.pending_instantlocks.drain(..) {
+            self.received.remove(&pending.hash);
+        }
         self.instantlocks.retain(|_, entry| entry.validated);
         self.progress.update_pending(0);
     }
@@ -383,12 +461,13 @@ impl<H: BlockHeaderStorage> std::fmt::Debug for InstantSendManager<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::{MessageType, NetworkManager};
+    use crate::network::{MessageType, NetworkManager, RequestKey};
     use crate::sml_engine::test_support::{mainnet_fixture_is_lock, TestEngine};
     use crate::sync::{ManagerIdentifier, SyncManager, SyncManagerProgress, SyncState};
-    use crate::test_utils::MockHeaderStorage;
+    use crate::test_utils::{test_socket_address, MockHeaderStorage, MockNetworkManager};
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::hash_types::CycleHash;
+    use dashcore::network::message::NetworkMessage;
     use dashcore::sml::masternode_list::MasternodeList;
     use dashcore::{BlockHash, Network, OutPoint};
     use test_case::test_case;
@@ -501,6 +580,136 @@ mod tests {
         let events2 = manager.process_instantlock(&islock2).await.unwrap();
         assert!(events2.is_empty());
         assert_eq!(manager.pending_count(), 1);
+    }
+
+    /// An announced InstantLock is requested from each peer announcing it, and not again once
+    /// received until [`RECEIVED_TTL`] passed. One peer's announcements request at most
+    /// [`MAX_REQUESTS_PER_PEER`] locks per [`RECEIVED_TTL`].
+    #[tokio::test]
+    async fn test_islock_announcements_are_requested_until_received_and_bounded() {
+        let mut manager = create_test_manager();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let lock = create_test_instantlock(Txid::from_byte_array([1; 32]));
+        let announce = |hashes: &[InstantSendLockHash]| {
+            NetworkMessage::Inv(hashes.iter().map(|h| Inventory::InstantSendLock(*h)).collect())
+                .into()
+        };
+        let requested = |peers: &[u8], hashes: &[InstantSendLockHash]| {
+            peers
+                .iter()
+                .flat_map(|peer| {
+                    hashes.iter().map(|h| {
+                        let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(*h)]);
+                        (test_socket_address(*peer), request)
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for peer in [1, 2] {
+            let peer = test_socket_address(peer);
+            manager.handle_message(peer, announce(&[lock.hash()]), &network).await.unwrap();
+        }
+        assert_eq!(mock.enqueued_from_messages().await, requested(&[1, 2], &[lock.hash()]));
+
+        let reply = NetworkMessage::ISLock(lock.clone()).into();
+        manager.handle_message(test_socket_address(1), reply, &network).await.unwrap();
+        assert_eq!(mock.released_keys().await, [RequestKey::InstantLock(lock.hash())]);
+        manager
+            .handle_message(test_socket_address(3), announce(&[lock.hash()]), &network)
+            .await
+            .unwrap();
+        assert_eq!(mock.enqueued_from_messages().await, requested(&[1, 2], &[lock.hash()]));
+
+        mock.clear_sent().await;
+        manager.tick_at(Instant::now() + RECEIVED_TTL, &network).await.unwrap();
+        manager
+            .handle_message(test_socket_address(3), announce(&[lock.hash()]), &network)
+            .await
+            .unwrap();
+        assert_eq!(mock.enqueued_from_messages().await, requested(&[3], &[lock.hash()]));
+
+        mock.clear_sent().await;
+        let flood: Vec<InstantSendLockHash> = (0..=MAX_REQUESTS_PER_PEER as u32)
+            .map(|i| {
+                let mut bytes = [0; 32];
+                bytes[..4].copy_from_slice(&i.to_le_bytes());
+                InstantSendLockHash::from_byte_array(bytes)
+            })
+            .collect();
+        let (within, beyond) = flood.split_at(MAX_REQUESTS_PER_PEER - 1);
+        let flooder = test_socket_address(4);
+        manager.handle_message(flooder, announce(within), &network).await.unwrap();
+        manager.handle_message(flooder, announce(beyond), &network).await.unwrap();
+        let expected = requested(&[4], &flood[..MAX_REQUESTS_PER_PEER]);
+        assert_eq!(mock.enqueued_from_messages().await, expected);
+
+        mock.clear_sent().await;
+        let last = &flood[MAX_REQUESTS_PER_PEER..];
+        manager.handle_message(test_socket_address(5), announce(last), &network).await.unwrap();
+        let expected = requested(&[5], last);
+        assert_eq!(mock.enqueued_from_messages().await, expected, "other peers keep their budget");
+
+        mock.clear_sent().await;
+        manager.tick_at(Instant::now() + RECEIVED_TTL, &network).await.unwrap();
+        let next = [create_test_instantlock(Txid::from_byte_array([2; 32])).hash()];
+        manager.handle_message(flooder, announce(&next), &network).await.unwrap();
+        assert_eq!(mock.enqueued_from_messages().await, requested(&[4], &next));
+    }
+
+    /// A full set of received hashes drops the oldest for a new one.
+    #[test]
+    fn test_received_hashes_at_capacity_evict_the_oldest() {
+        let mut manager = create_test_manager();
+        let start = Instant::now();
+        let hashes: Vec<InstantSendLockHash> = (0..=MAX_CACHE_SIZE as u32)
+            .map(|i| {
+                let mut bytes = [0; 32];
+                bytes[..4].copy_from_slice(&i.to_le_bytes());
+                InstantSendLockHash::from_byte_array(bytes)
+            })
+            .collect();
+        for (i, hash) in hashes.iter().enumerate() {
+            manager.record_received(*hash, start + Duration::from_millis(i as u64));
+        }
+
+        let (oldest, newest) = (hashes[0], hashes[MAX_CACHE_SIZE]);
+        let inv = [Inventory::InstantSendLock(oldest), Inventory::InstantSendLock(newest)];
+        assert_eq!(manager.locks_to_request(test_socket_address(1), &inv, start), [oldest]);
+    }
+
+    /// A lock dropped while it waits for its quorum is requested again when announced.
+    #[test_case(false; "on disconnect")]
+    #[test_case(true; "by a full pending queue")]
+    #[tokio::test]
+    async fn test_discarded_pending_islock_is_requested_again(by_full_queue: bool) {
+        let mut manager = create_test_manager();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let peer = test_socket_address(1);
+        let lock = create_test_instantlock(Txid::from_byte_array([1; 32]));
+        let reply = NetworkMessage::ISLock(lock.clone()).into();
+        manager.handle_message(peer, reply, &network).await.unwrap();
+        assert_eq!(manager.pending_count(), 1);
+
+        if by_full_queue {
+            for i in 0..MAX_PENDING_INSTANTLOCKS as u32 {
+                let mut txid = [2; 32];
+                txid[..4].copy_from_slice(&i.to_le_bytes());
+                let other = create_test_instantlock(Txid::from_byte_array(txid));
+                let reply = NetworkMessage::ISLock(other).into();
+                manager.handle_message(peer, reply, &network).await.unwrap();
+            }
+        } else {
+            manager.on_disconnect();
+        }
+        assert!(manager.pending_instantlocks.iter().all(|pending| pending.hash != lock.hash()));
+
+        let announce = NetworkMessage::Inv(vec![Inventory::InstantSendLock(lock.hash())]).into();
+        manager.handle_message(peer, announce, &network).await.unwrap();
+        let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(lock.hash())]);
+        assert_eq!(mock.enqueued_from_messages().await, [(peer, request)]);
     }
 
     #[test_case(|lock| lock.txid = Txid::all_zeros(); "null txid")]
