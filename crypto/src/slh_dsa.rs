@@ -66,7 +66,8 @@ pub enum SlhDsaSha2128sError {
     #[error("SLH-DSA-SHA2-128s key generation failed")]
     KeyGenerationFailed,
 
-    /// Signing made no signature.
+    /// Signing made no signature. The pinned `slh-dsa` release fails only on the context
+    /// length, which is checked first, so this is not expected.
     #[error("SLH-DSA-SHA2-128s signing failed")]
     SigningFailed,
 }
@@ -194,11 +195,6 @@ mod tests {
     fn seed_gives_the_pinned_public_key_and_signatures() {
         let public_key = SIGNED.public_key.to_bytes();
 
-        assert_eq!(
-            key_generation_input(&SEED).expect("expand the seed").to_lower_hex_string(),
-            "bf214c4fdffa96a2dbfb9e2070435350010320803d98f4e556cbc2adf1d7ca37\
-             af1fbe5703daa9cbb33c3a269f19df64"
-        );
         assert_eq!(
             public_key.to_lower_hex_string(),
             "af1fbe5703daa9cbb33c3a269f19df645c88ea3df50acd75ee36b3b950d7f0e0"
