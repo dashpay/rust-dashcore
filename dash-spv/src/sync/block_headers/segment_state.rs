@@ -61,6 +61,9 @@ impl SegmentState {
             .send(HeadersRequest {
                 height: self.current_height,
                 locator: self.current_tip_hash,
+                // A reply that runs past the target to the peer's tip makes the peer
+                // treat the dropped headers as sent and never announce them again.
+                stop_hash: self.target_hash,
             })
             .await;
         if self.declared == Some(self.current_tip_hash) {
