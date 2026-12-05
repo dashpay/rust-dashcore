@@ -6,25 +6,22 @@
 
 //! ML-KEM-768 and ML-KEM-1024 (FIPS 203) key encapsulation.
 //!
-//! Anyone with an encapsulation key can agree on a 32 byte shared secret with the holder of
-//! its seed: `encapsulate` (feature `rand`) or [`encapsulate_deterministic`] makes the secret
-//! and a ciphertext, and [`decapsulate`] turns the ciphertext back into the secret. Nothing
-//! is signed, so an ML-KEM key cannot authenticate anyone.
+//! Anyone with an [`MlKemEncapsulationKey`] can make a 32 byte shared secret and a ciphertext,
+//! and the holder of the [`MlKemDecapsulationKey`] gets the same secret from the ciphertext.
+//! Nothing is signed, so an ML-KEM key cannot authenticate anyone.
 //!
-//! The private key is the 64 byte seed `d || z` that `ML-KEM.KeyGen_internal` expands into
-//! the key pair, the form FIPS 203 recommends storing.
+//! The decapsulation key is stored as the 64 byte seed `d || z` that `ML-KEM.KeyGen_internal`
+//! expands into the key pair, the form FIPS 203 recommends.
 //!
-//! The shared secret is bound to the encapsulation key and to nothing else. A protocol that
-//! encrypts with it must bind the parties and the purpose itself, for example in the key
-//! derivation that follows.
+//! The shared secret is bound to the encapsulation key and to nothing else. A protocol must
+//! bind the parties and the purpose itself, for example in the key derivation that follows.
 
 #[cfg(feature = "rand")]
 use bitcoin_crypto::key::rand;
-use ml_kem::array::Array;
 use ml_kem::kem::{Decapsulate, KeyExport};
-use ml_kem::{Ciphertext, DecapsulationKey, EncapsulationKey, Key, MlKem1024, MlKem768, Seed};
+use ml_kem::{DecapsulationKey, EncapsulationKey, MlKem1024, MlKem768, Seed, SharedKey};
 use thiserror::Error as ThisError;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Encoded ML-KEM-768 encapsulation key length.
 pub const ML_KEM_768_ENCAPSULATION_KEY_LEN: usize = 1184;
@@ -77,8 +74,8 @@ impl MlKemParameterSet {
 /// Errors produced by ML-KEM operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
 pub enum MlKemError {
-    /// The encapsulation key does not have the length of an encoded key of the parameter set.
-    /// This is the type check of FIPS 203 section 7.2.
+    /// The encapsulation key does not have the length of its parameter set. This is the type
+    /// check of FIPS 203 section 7.2.
     #[error("invalid ML-KEM encapsulation key length {got} (expected {expected})")]
     InvalidEncapsulationKeyLength {
         /// Length of an encoded encapsulation key of the parameter set.
@@ -87,9 +84,8 @@ pub enum MlKemError {
         got: usize,
     },
 
-    /// The encapsulation key holds a coefficient that is not below the modulus, so decoding
-    /// and encoding it again gives other bytes. This is the modulus check of FIPS 203
-    /// section 7.2.
+    /// The encapsulation key holds a coefficient that is not below the modulus. This is the
+    /// modulus check of FIPS 203 section 7.2.
     #[error("ML-KEM encapsulation key holds a coefficient that is not below the modulus")]
     InvalidEncapsulationKey,
 
@@ -103,50 +99,168 @@ pub enum MlKemError {
     },
 }
 
-/// Runs `$body` with `$P` naming the `ml-kem` type of `$parameter_set`.
-macro_rules! with_parameter_set {
-    ($parameter_set:expr, $P:ident => $body:expr) => {
-        match $parameter_set {
-            MlKemParameterSet::MlKem768 => {
-                type $P = MlKem768;
-                $body
-            }
-            MlKemParameterSet::MlKem1024 => {
-                type $P = MlKem1024;
-                $body
-            }
+/// Runs `$body` with `$key` bound to the `ml-kem` key in `$value`, whatever its parameter set.
+macro_rules! with_key {
+    ($value:expr, $Of:ident, $key:ident => $body:expr) => {
+        match $value {
+            $Of::MlKem768($key) => $body,
+            $Of::MlKem1024($key) => $body,
         }
     };
 }
 
-/// Decodes an encapsulation key, which runs both checks of FIPS 203 section 7.2.
-macro_rules! decode_encapsulation_key {
-    ($parameter_set:expr, $P:ident, $encapsulation_key:expr) => {
-        Key::<EncapsulationKey<$P>>::try_from($encapsulation_key)
-            .map_err(|_| MlKemError::InvalidEncapsulationKeyLength {
-                expected: $parameter_set.encapsulation_key_len(),
-                got: $encapsulation_key.len(),
-            })
-            .and_then(|encoded| {
-                EncapsulationKey::<$P>::new(&encoded)
-                    .map_err(|_| MlKemError::InvalidEncapsulationKey)
-            })
-    };
+enum DecapsulationKeyOf {
+    MlKem768(Box<DecapsulationKey<MlKem768>>),
+    MlKem1024(Box<DecapsulationKey<MlKem1024>>),
 }
 
-/// Checks `encapsulation_key` as FIPS 203 section 7.2 requires before anything is
-/// encapsulated to it. The key must have the length of its parameter set, and decoding and
-/// encoding it again must give the same bytes.
-///
-/// A key that passes is not thereby one that `ML-KEM.KeyGen` made or whose seed anyone holds.
-/// No check on public bytes can show that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EncapsulationKeyOf {
+    MlKem768(Box<EncapsulationKey<MlKem768>>),
+    MlKem1024(Box<EncapsulationKey<MlKem1024>>),
+}
+
+/// An ML-KEM decapsulation key. Its key material is zeroized when it is dropped.
+pub struct MlKemDecapsulationKey(DecapsulationKeyOf);
+
+impl MlKemDecapsulationKey {
+    /// Expands `seed` into its key pair, as `ML-KEM.KeyGen_internal` does.
+    pub fn from_seed(parameter_set: MlKemParameterSet, seed: &[u8; ML_KEM_SEED_LEN]) -> Self {
+        let mut owned = Seed::from(*seed);
+        let key = match parameter_set {
+            MlKemParameterSet::MlKem768 => {
+                DecapsulationKeyOf::MlKem768(Box::new(DecapsulationKey::from_seed(owned)))
+            }
+            MlKemParameterSet::MlKem1024 => {
+                DecapsulationKeyOf::MlKem1024(Box::new(DecapsulationKey::from_seed(owned)))
+            }
+        };
+        owned.as_mut_slice().zeroize();
+        Self(key)
+    }
+
+    /// Returns the parameter set of the key.
+    pub fn parameter_set(&self) -> MlKemParameterSet {
+        match self.0 {
+            DecapsulationKeyOf::MlKem768(_) => MlKemParameterSet::MlKem768,
+            DecapsulationKeyOf::MlKem1024(_) => MlKemParameterSet::MlKem1024,
+        }
+    }
+
+    /// Returns the encapsulation key of this key pair.
+    pub fn encapsulation_key(&self) -> MlKemEncapsulationKey {
+        MlKemEncapsulationKey(match &self.0 {
+            DecapsulationKeyOf::MlKem768(key) => {
+                EncapsulationKeyOf::MlKem768(Box::new(key.encapsulation_key().clone()))
+            }
+            DecapsulationKeyOf::MlKem1024(key) => {
+                EncapsulationKeyOf::MlKem1024(Box::new(key.encapsulation_key().clone()))
+            }
+        })
+    }
+
+    /// Returns the shared secret `ciphertext` carries, as `ML-KEM.Decaps` does.
+    ///
+    /// Only the length is checked. A ciphertext made for another key, or altered, gives a
+    /// secret that matches nobody else's (implicit rejection), with no error to tell it apart.
+    pub fn decapsulate(
+        &self,
+        ciphertext: &[u8],
+    ) -> Result<Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>, MlKemError> {
+        let invalid_length = MlKemError::InvalidCiphertextLength {
+            expected: self.parameter_set().ciphertext_len(),
+            got: ciphertext.len(),
+        };
+        with_key!(&self.0, DecapsulationKeyOf, key => {
+            let ciphertext = ciphertext.try_into().map_err(|_| invalid_length)?;
+            Ok(protect(key.decapsulate(ciphertext)))
+        })
+    }
+}
+
+/// An ML-KEM encapsulation key that passed the checks of FIPS 203 section 7.2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MlKemEncapsulationKey(EncapsulationKeyOf);
+
+impl MlKemEncapsulationKey {
+    /// Decodes an encapsulation key of `parameter_set`. FIPS 203 section 7.2 requires both
+    /// checks before encapsulating: the length, and that decoding and encoding again gives the
+    /// same bytes. A key that passes is not thereby one whose seed anyone holds.
+    pub fn from_bytes(parameter_set: MlKemParameterSet, bytes: &[u8]) -> Result<Self, MlKemError> {
+        let invalid_length = MlKemError::InvalidEncapsulationKeyLength {
+            expected: parameter_set.encapsulation_key_len(),
+            got: bytes.len(),
+        };
+        let invalid_key = |_| MlKemError::InvalidEncapsulationKey;
+        let key = match parameter_set {
+            MlKemParameterSet::MlKem768 => EncapsulationKeyOf::MlKem768(Box::new(
+                EncapsulationKey::new(bytes.try_into().map_err(|_| invalid_length)?)
+                    .map_err(invalid_key)?,
+            )),
+            MlKemParameterSet::MlKem1024 => EncapsulationKeyOf::MlKem1024(Box::new(
+                EncapsulationKey::new(bytes.try_into().map_err(|_| invalid_length)?)
+                    .map_err(invalid_key)?,
+            )),
+        };
+        Ok(Self(key))
+    }
+
+    /// Returns the parameter set of the key.
+    pub fn parameter_set(&self) -> MlKemParameterSet {
+        match self.0 {
+            EncapsulationKeyOf::MlKem768(_) => MlKemParameterSet::MlKem768,
+            EncapsulationKeyOf::MlKem1024(_) => MlKemParameterSet::MlKem1024,
+        }
+    }
+
+    /// Returns the encoded key.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        with_key!(&self.0, EncapsulationKeyOf, key => key.to_bytes().to_vec())
+    }
+
+    /// Returns a ciphertext for the holder of the key and the shared secret it carries, with
+    /// randomness drawn from `rng`, as `ML-KEM.Encaps` does.
+    #[cfg(feature = "rand")]
+    pub fn encapsulate<R: rand::Rng + rand::CryptoRng + ?Sized>(
+        &self,
+        rng: &mut R,
+    ) -> (Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>) {
+        let mut randomness = Zeroizing::new([0; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN]);
+        rng.fill_bytes(randomness.as_mut_slice());
+        self.encapsulate_deterministic(&randomness)
+    }
+
+    /// Returns a ciphertext for the holder of the key and the shared secret it carries, made
+    /// from `randomness`, as `ML-KEM.Encaps_internal` does.
+    ///
+    /// `randomness` decides the secret, so it must be 32 fresh bytes from a cryptographic
+    /// random source, used once and never revealed. This is for callers whose random source is
+    /// not a Rust one, and for test vectors.
+    pub fn encapsulate_deterministic(
+        &self,
+        randomness: &[u8; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN],
+    ) -> (Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>) {
+        with_key!(&self.0, EncapsulationKeyOf, key => {
+            let (ciphertext, shared_secret) = key.encapsulate_deterministic(randomness.into());
+            (ciphertext.to_vec(), protect(shared_secret))
+        })
+    }
+}
+
+/// Moves `shared_secret` into a buffer that is zeroized on drop, and wipes the original.
+fn protect(mut shared_secret: SharedKey) -> Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]> {
+    let mut protected = Zeroizing::new([0; ML_KEM_SHARED_SECRET_LEN]);
+    protected.copy_from_slice(&shared_secret);
+    shared_secret.as_mut_slice().zeroize();
+    protected
+}
+
+/// Checks `encapsulation_key`, as [`MlKemEncapsulationKey::from_bytes`] does.
 pub fn validate_encapsulation_key(
     parameter_set: MlKemParameterSet,
     encapsulation_key: &[u8],
 ) -> Result<(), MlKemError> {
-    with_parameter_set!(parameter_set, P => {
-        decode_encapsulation_key!(parameter_set, P, encapsulation_key).map(|_| ())
-    })
+    MlKemEncapsulationKey::from_bytes(parameter_set, encapsulation_key).map(|_| ())
 }
 
 /// Returns the encoded encapsulation key of the key pair `seed` expands into.
@@ -154,72 +268,39 @@ pub fn encapsulation_key_from_seed(
     parameter_set: MlKemParameterSet,
     seed: &[u8; ML_KEM_SEED_LEN],
 ) -> Vec<u8> {
-    with_parameter_set!(parameter_set, P => {
-        DecapsulationKey::<P>::from_seed(Seed::from(*seed))
-            .encapsulation_key()
-            .to_bytes()
-            .to_vec()
-    })
+    MlKemDecapsulationKey::from_seed(parameter_set, seed).encapsulation_key().to_bytes()
 }
 
-/// Returns a ciphertext for the holder of `encapsulation_key` and the shared secret it
-/// carries, with randomness drawn from `rng`, as `ML-KEM.Encaps` does.
-///
-/// The key is checked first, as [`validate_encapsulation_key`] does.
+/// Checks `encapsulation_key` and encapsulates to it, as
+/// [`MlKemEncapsulationKey::encapsulate`] does.
 #[cfg(feature = "rand")]
 pub fn encapsulate<R: rand::Rng + rand::CryptoRng + ?Sized>(
     parameter_set: MlKemParameterSet,
     encapsulation_key: &[u8],
     rng: &mut R,
 ) -> Result<(Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>), MlKemError> {
-    let mut randomness = Zeroizing::new([0; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN]);
-    rng.fill_bytes(randomness.as_mut_slice());
-    encapsulate_deterministic(parameter_set, encapsulation_key, &randomness)
+    Ok(MlKemEncapsulationKey::from_bytes(parameter_set, encapsulation_key)?.encapsulate(rng))
 }
 
-/// Returns a ciphertext for the holder of `encapsulation_key` and the shared secret it
-/// carries, made from `randomness`, as `ML-KEM.Encaps_internal` does.
-///
-/// `randomness` decides the secret, so it must be 32 fresh bytes from a cryptographic random
-/// source, used once and never revealed. Prefer `encapsulate`. This is for callers whose
-/// random source is not a Rust one, and for test vectors.
-///
-/// The key is checked first, as [`validate_encapsulation_key`] does.
+/// Checks `encapsulation_key` and encapsulates to it, as
+/// [`MlKemEncapsulationKey::encapsulate_deterministic`] does.
 pub fn encapsulate_deterministic(
     parameter_set: MlKemParameterSet,
     encapsulation_key: &[u8],
     randomness: &[u8; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN],
 ) -> Result<(Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>), MlKemError> {
-    with_parameter_set!(parameter_set, P => {
-        let (ciphertext, shared_secret) =
-            decode_encapsulation_key!(parameter_set, P, encapsulation_key)?
-                .encapsulate_deterministic(&Array::from(*randomness));
-        Ok((ciphertext.to_vec(), Zeroizing::new(shared_secret.into())))
-    })
+    Ok(MlKemEncapsulationKey::from_bytes(parameter_set, encapsulation_key)?
+        .encapsulate_deterministic(randomness))
 }
 
 /// Returns the shared secret `ciphertext` carries for the key pair `seed` expands into, as
-/// `ML-KEM.Decaps` does.
-///
-/// Only the length of the ciphertext is checked. ML-KEM rejects implicitly: a ciphertext made
-/// for another key, or altered, gives a secret that matches nobody else's, so a wrong
-/// ciphertext only shows when what the secret keys fails to decrypt.
+/// [`MlKemDecapsulationKey::decapsulate`] does.
 pub fn decapsulate(
     parameter_set: MlKemParameterSet,
     ciphertext: &[u8],
     seed: &[u8; ML_KEM_SEED_LEN],
 ) -> Result<Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>, MlKemError> {
-    with_parameter_set!(parameter_set, P => {
-        let ciphertext = Ciphertext::<P>::try_from(ciphertext).map_err(|_| {
-            MlKemError::InvalidCiphertextLength {
-                expected: parameter_set.ciphertext_len(),
-                got: ciphertext.len(),
-            }
-        })?;
-        Ok(Zeroizing::new(
-            DecapsulationKey::<P>::from_seed(Seed::from(*seed)).decapsulate(&ciphertext).into(),
-        ))
-    })
+    MlKemDecapsulationKey::from_seed(parameter_set, seed).decapsulate(ciphertext)
 }
 
 #[cfg(test)]
@@ -248,10 +329,9 @@ mod tests {
         sha256d::Hash::hash(bytes).as_byte_array().to_lower_hex_string()
     }
 
-    /// Pins the key pair, the ciphertext and the shared secret of a seed and a randomness.
-    /// The encapsulation key is the one `openssl genpkey -algorithm ML-KEM-768 -pkeyopt
-    /// hexseed:0707..07` gives with OpenSSL 4.1.0 (and `ML-KEM-1024`), and the shared secret
-    /// is the one `openssl pkeyutl -decap` gives for the ciphertext with that private key.
+    /// The values are the ones OpenSSL 4.1.0 gives: `openssl genpkey -algorithm ML-KEM-768
+    /// -pkeyopt hexseed:0707..07` (and `ML-KEM-1024`) for the key, and `openssl pkeyutl -decap`
+    /// with that key for the secret of the ciphertext.
     #[test]
     fn seed_and_randomness_give_the_pinned_key_ciphertext_and_secret() {
         for (parameter_set, encapsulation_key_hash, ciphertext_hash, shared_secret) in [
@@ -280,6 +360,32 @@ mod tests {
             );
             assert_eq!(double_sha256_hex(&ciphertext), ciphertext_hash, "{parameter_set:?}");
             assert_eq!(sent.to_lower_hex_string(), shared_secret, "{parameter_set:?}");
+            assert_eq!(decapsulate(parameter_set, &ciphertext, &SEED), Ok(sent));
+        }
+    }
+
+    /// The key types give what the free functions give, and a decoded key encodes to the
+    /// same bytes.
+    #[test]
+    fn key_types_match_the_free_functions() {
+        for parameter_set in PARAMETER_SETS {
+            let decapsulation_key = MlKemDecapsulationKey::from_seed(parameter_set, &SEED);
+            let encapsulation_key = decapsulation_key.encapsulation_key();
+            let encoded = encapsulation_key.to_bytes();
+            assert_eq!(decapsulation_key.parameter_set(), parameter_set);
+            assert_eq!(encapsulation_key.parameter_set(), parameter_set);
+            assert_eq!(encoded, encapsulation_key_from_seed(parameter_set, &SEED));
+            assert_eq!(
+                MlKemEncapsulationKey::from_bytes(parameter_set, &encoded),
+                Ok(encapsulation_key.clone())
+            );
+
+            let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+            assert_eq!(
+                encapsulate_deterministic(parameter_set, &encoded, &RANDOMNESS),
+                Ok((ciphertext.clone(), sent.clone()))
+            );
+            assert_eq!(decapsulation_key.decapsulate(&ciphertext), Ok(sent.clone()));
             assert_eq!(decapsulate(parameter_set, &ciphertext, &SEED), Ok(sent));
         }
     }
