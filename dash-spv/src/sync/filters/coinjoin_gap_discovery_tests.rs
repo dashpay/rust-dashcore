@@ -31,6 +31,8 @@
 //! 6. [`coinjoin_scripts_derived_in_one_batch_find_blocks_in_the_next`] —
 //!    scripts derived by the lowest batch are deferred to the next batch and
 //!    still find its blocks before it commits.
+//! 7. [`a_pass_queued_over_an_account_rescan_does_not_hide_its_block`] — a block
+//!    applied just before an account is added is applied again by the rescan.
 //!
 //! Each test drives the manager exactly the way the production event loop
 //! does: `try_process_batch` → `BlocksNeeded` → (blocks-manager stand-in)
@@ -39,6 +41,7 @@
 //! rescan, iterated to quiescence. Deterministic: fixed mnemonic, synthetic
 //! blocks, real BIP-158 filters, no network.
 
+use super::tests::anchor_headers_at;
 use super::*;
 use crate::storage::{
     DiskStorageManager, PersistentBlockHeaderStorage, PersistentFilterHeaderStorage,
@@ -50,14 +53,17 @@ use dashcore::consensus::encode::serialize;
 use dashcore::{
     Address, Block, BlockHash, Network, OutPoint, Transaction, TxIn, TxOut, Txid, Witness,
 };
-use key_wallet::account::ManagedAccountTrait;
+use key_wallet::account::{AccountType, ManagedAccountTrait, StandardAccountType};
 use key_wallet::managed_account::address_pool::DEFAULT_COINJOIN_GAP_LIMIT;
 use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::ChildIndex;
-use key_wallet_manager::test_utils::coinjoin_external_addresses;
+use key_wallet_manager::test_utils::{coinjoin_external_addresses, external_addresses};
 use key_wallet_manager::WalletManager;
+use std::ops::Range;
+use test_case::test_case;
 
 /// Deterministic test wallet seed (standard BIP-39 test vector mnemonic).
 const TEST_MNEMONIC: &str =
@@ -85,6 +91,15 @@ type CjFiltersManager = FiltersManager<
 /// account 0, external pool pre-generated to `DEFAULT_COINJOIN_GAP_LIMIT`),
 /// wired into a `FiltersManager` over temp-dir storage.
 async fn setup() -> (CjFiltersManager, Arc<RwLock<WalletManager<ManagedWalletInfo>>>, WalletId) {
+    let (mut manager, wallet, wallet_id) = new_manager().await;
+    manager.set_state(SyncState::Syncing);
+    (manager, wallet, wallet_id)
+}
+
+/// A filters manager as the client creates it, over empty storage, for the wallet of
+/// `TEST_MNEMONIC`.
+async fn new_manager() -> (CjFiltersManager, Arc<RwLock<WalletManager<ManagedWalletInfo>>>, WalletId)
+{
     let mut wm = WalletManager::<ManagedWalletInfo>::new(Network::Regtest);
     let wallet_id = wm
         .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
@@ -92,7 +107,7 @@ async fn setup() -> (CjFiltersManager, Arc<RwLock<WalletManager<ManagedWalletInf
     let wallet = Arc::new(RwLock::new(wm));
 
     let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-    let mut manager = FiltersManager::new(
+    let manager = FiltersManager::new(
         Arc::clone(&wallet),
         storage.block_headers(),
         storage.filter_headers(),
@@ -101,7 +116,6 @@ async fn setup() -> (CjFiltersManager, Arc<RwLock<WalletManager<ManagedWalletInf
     )
     .await
     .unwrap();
-    manager.set_state(SyncState::Syncing);
     (manager, wallet, wallet_id)
 }
 
@@ -217,20 +231,8 @@ async fn drive_to_quiescence(
         let mut next_events = Vec::new();
         for ((height, block_hash), wallets) in pending {
             let block = blocks.get(&block_hash).expect("BlocksNeeded for an unknown test block");
-            let result = wallet
-                .write()
-                .await
-                .process_block_for_wallets(block, block_hash, height, &wallets)
-                .await;
+            let event = process_block(wallet, wallets, block, height).await;
             *passes.entry(block_hash).or_default() += 1;
-            let confirmed_txids = result.relevant_txids().cloned().collect();
-            let event = SyncEvent::BlockProcessed {
-                block_hash,
-                height,
-                wallets,
-                new_scripts: result.new_scripts,
-                confirmed_txids,
-            };
             next_events
                 .extend(manager.handle_sync_event(&event, &network).await.expect("BlockProcessed"));
         }
@@ -466,4 +468,117 @@ async fn coinjoin_scripts_derived_in_one_batch_find_blocks_in_the_next() {
     assert!(passes.values().all(|count| *count == 1), "each block is applied once: {passes:?}");
     assert!(manager.active_batches.is_empty(), "both batches commit");
     assert_eq!(manager.progress.committed_height(), 199);
+}
+
+const BIP44: AccountType = AccountType::Standard {
+    index: ChildIndex::ZERO,
+    standard_account_type: StandardAccountType::BIP44Account,
+};
+
+/// Stores the headers and filters at `heights`, all empty but `matched`.
+async fn store_chain(
+    manager: &CjFiltersManager,
+    heights: Range<u32>,
+    matched: &[(BlockFilter, FilterMatchKey)],
+) {
+    anchor_headers_at(&manager.header_storage, heights.start, heights.len() as u32).await;
+    let mut filters = manager.filter_storage.write().await;
+    for height in heights {
+        let stored = matched
+            .iter()
+            .find(|(_, key)| key.height() == height)
+            .map_or_else(|| BlockFilter::new(&[0; 32]), |(filter, _)| filter.clone());
+        filters.store_filter(height, &stored.content).await.unwrap();
+    }
+}
+
+/// Applies `block` to `wallets` and returns the `BlockProcessed` event the blocks
+/// manager reports for it.
+async fn process_block(
+    wallet: &Arc<RwLock<WalletManager<ManagedWalletInfo>>>,
+    wallets: impl IntoIterator<Item = WalletId>,
+    block: &Block,
+    height: u32,
+) -> SyncEvent {
+    let wallets: BTreeSet<_> = wallets.into_iter().collect();
+    let hash = block.block_hash();
+    let result =
+        wallet.write().await.process_block_for_wallets(block, hash, height, &wallets).await;
+    let confirmed_txids = result.relevant_txids().cloned().collect();
+    SyncEvent::BlockProcessed {
+        block_hash: hash,
+        height,
+        wallets,
+        new_scripts: result.new_scripts,
+        confirmed_txids,
+    }
+}
+
+const SECOND_BIP44: AccountType = AccountType::Standard {
+    index: ChildIndex::new_const(1),
+    standard_account_type: StandardAccountType::BIP44Account,
+};
+
+/// Adds `account` to the wallet the way a host does at runtime.
+fn add_account(
+    manager: &mut WalletManager<ManagedWalletInfo>,
+    wallet_id: &WalletId,
+    account: AccountType,
+) {
+    let (wallet, info) = manager.get_wallet_mut_and_info_mut(wallet_id).expect("wallet present");
+    wallet.add_account(account, None).expect("add account");
+    info.add_managed_account(wallet, account).expect("add managed account");
+}
+
+/// A pass that ran before an account was added, but is handled after the rescan reset
+/// the account causes, does not count for the rescan. The rescan applies the block again
+/// and finds its payment to the account. The control handles the pass before the reset.
+#[test_case(true ; "pass handled after the reset")]
+#[test_case(false ; "pass handled before the reset")]
+#[tokio::test]
+async fn a_pass_queued_over_an_account_rescan_does_not_hide_its_block(queued: bool) {
+    let (mut manager, wallet, wallet_id) = new_manager().await;
+    let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+    let known = external_addresses(&*wallet.read().await, &wallet_id, BIP44, 1);
+    let mut with_account = WalletManager::<ManagedWalletInfo>::new(Network::Regtest);
+    let id = with_account
+        .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
+        .unwrap();
+    add_account(&mut with_account, &id, SECOND_BIP44);
+    let added = external_addresses(&with_account, &id, SECOND_BIP44, 1);
+    // The block lies in the rescan's second batch, which is scanned only after the pass.
+    let (block, filter, key) = block_paying(5_600, &[known[0].clone(), added[0].clone()]);
+    let blocks = HashMap::from([(block.block_hash(), block.clone())]);
+
+    store_chain(&manager, 0..6_000, &[(filter, key.clone())]).await;
+    let stored = SyncEvent::FilterHeadersStored {
+        start_height: 0,
+        end_height: 5_999,
+        tip_height: 5_999,
+    };
+    let mut started = manager.handle_sync_event(&stored, &network).await.unwrap();
+    started.extend(manager.tick(&network).await.unwrap());
+    let requested = started.iter().any(
+        |event| matches!(event, SyncEvent::BlocksNeeded { blocks } if blocks.contains_key(&key)),
+    );
+    assert!(requested, "the second batch requests the block");
+    assert_eq!(manager.progress.committed_height(), 4_999);
+    let event = process_block(&wallet, [wallet_id], &block, 5_600).await;
+
+    add_account(&mut *wallet.write().await, &wallet_id, SECOND_BIP44);
+    let mut events = vec![];
+    if !queued {
+        events.extend(manager.handle_sync_event(&event, &network).await.unwrap());
+    }
+    events.extend(manager.tick(&network).await.unwrap());
+    assert_eq!(manager.progress.committed_height(), 0, "the rescan for the account");
+    if queued {
+        events.extend(manager.handle_sync_event(&event, &network).await.unwrap());
+    }
+    drive_to_quiescence(&mut manager, &wallet, &blocks, events).await;
+
+    let guard = wallet.read().await;
+    let confirmed = guard.get_wallet_balance(&wallet_id).expect("balance").confirmed();
+    assert_eq!(confirmed, 2 * DENOMINATION, "both outputs, the account's too");
+    assert_eq!(guard.wallet_synced_height(&wallet_id), 5_999);
 }
