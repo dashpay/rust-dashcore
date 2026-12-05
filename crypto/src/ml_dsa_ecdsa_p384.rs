@@ -4,27 +4,15 @@
 // See the accompanying file LICENSE or https://creativecommons.org/publicdomain/zero/1.0
 //
 
-//! The ML-DSA-65 and ECDSA P-384 composite signature, `id-MLDSA65-ECDSA-P384-SHA512` of
-//! RFC 10073.
+//! The ML-DSA-65 and ECDSA P-384 composite signature `id-MLDSA65-ECDSA-P384-SHA512` (RFC 10073).
 //!
-//! Both halves sign the message representative
-//! `M' = Prefix || Label || len(ctx) || ctx || SHA-512(M)`, as RFC 10073 section 3.2 says.
-//! ML-DSA-65 signs `M'` under the label as its FIPS 204 context, and ECDSA P-384 signs `M'`
-//! with SHA-384. A signature verifies only if both halves verify, and the caller's context
-//! binds both halves.
+//! Both halves sign `M' = Prefix || Label || len(ctx) || ctx || SHA-512(M)`: ML-DSA-65 under
+//! the label as its FIPS 204 context, and ECDSA P-384 with SHA-384. A signature verifies only
+//! if both halves do, so the caller's context binds both.
 //!
-//! The ECDSA half is encoded as [`crate::ecdsa_p384`] encodes it, which differs from RFC 10073:
-//!
-//! - The public key is the 1952 byte ML-DSA-65 key followed by the 49 byte compressed point,
-//!   where the RFC uses the 97 byte uncompressed point.
-//! - The signature is the 3309 byte ML-DSA-65 signature followed by the 96 bytes `r || s`
-//!   with the lower `s`, where the RFC uses a DER `Ecdsa-Sig-Value` with either `s`.
-//! - The private key is the 32 byte ML-DSA-65 seed followed by the 48 byte scalar, where the
-//!   RFC uses a DER `ECPrivateKey` for the scalar.
-//!
-//! An RFC public key or signature converts to this encoding with public operations only: the
-//! point is compressed, `r` and `s` are read out of the DER, and `s` is replaced by `n - s`
-//! if it is in the upper half.
+//! The ECDSA half is encoded as [`crate::ecdsa_p384`] encodes it, not as the RFC does: a
+//! compressed point, `r || s` with the lower `s`, and the raw scalar. RFC public keys and
+//! signatures convert to this encoding with public operations only.
 
 use hashes::sha512;
 use thiserror::Error as ThisError;
@@ -97,11 +85,8 @@ pub struct MlDsa65EcdsaP384SecretKey {
 }
 
 impl MlDsa65EcdsaP384SecretKey {
-    /// Reads the 32 byte ML-DSA-65 seed followed by the 48 byte P-384 scalar. The scalar must
-    /// be between 1 and the order of the curve less 1.
-    ///
-    /// RFC 10073 section 3.1 forbids using either half as a key on its own or in another
-    /// composite, so both must be generated for this key alone.
+    /// Reads the 32 byte ML-DSA-65 seed followed by the 48 byte P-384 scalar, which must be
+    /// between 1 and `n - 1`. RFC 10073 section 3.1 forbids using either half in another key.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MlDsa65EcdsaP384Error> {
         let invalid_length = MlDsa65EcdsaP384Error::InvalidSecretKeyLength(bytes.len());
         let (seed, scalar) =
@@ -361,12 +346,8 @@ mod tests {
         );
     }
 
-    /// The values are the ones OpenSSL 4.1.0 gives for the two halves over `M'`: `openssl
-    /// pkeyutl -sign -rawin -pkeyopt deterministic:1 -pkeyopt
-    /// context-string:COMPSIG-MLDSA65-ECDSA-P384-SHA512` with the ML-DSA-65 key of the seed
-    /// `07..07`, and `openssl pkeyutl -sign -rawin -digest sha384 -pkeyopt nonce-type:1` with
-    /// the P-384 scalar `07..07`. OpenSSL gives the upper `s` under no context, so that
-    /// signature has `n - s` in its place.
+    /// The values match OpenSSL 4.1.0 signing `M'` with each half: deterministic ML-DSA-65
+    /// under the label, and RFC 6979 ECDSA, whose upper `s` under no context is lowered here.
     #[test]
     fn secret_key_gives_the_pinned_public_key_and_signatures() {
         let (secret_key, public_key) = key_pair();
