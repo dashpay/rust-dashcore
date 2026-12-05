@@ -4,11 +4,11 @@ use bip324::futures::{handshake as v2_handshake, ProtocolSessionReader};
 use bip324::io::{ProtocolError, ProtocolFailureSuggestion};
 use bip324::{Error as Bip324Error, OutboundCipher, Role};
 use dashcore::{
-    consensus::encode,
+    consensus::{encode, Decodable},
     network::{
         address::Address,
         constants::{ServiceFlags, NODE_HEADERS_COMPRESSED},
-        message::{NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec},
+        message::{CommandString, NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec},
         message_headers2::CompressionState,
         message_network::VersionMessage,
     },
@@ -17,6 +17,7 @@ use dashcore::{
 use futures::lock::Mutex;
 use rand::Rng;
 use std::net::SocketAddr;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 use crate::network::bans::Ban;
 use crate::network::costs::{as_sent, Ledger, HEADERS2_RESP_BYTES};
 use crate::network::manager::{InboundMessage, NetworkState};
-use crate::network::transport::{encrypt_message, TransportPreference, V2Decoder};
+use crate::network::transport::{encrypt_message, Frame, TransportPreference, V2Decoder};
 use crate::{error::NetworkResult, NetworkError};
 
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(0);
@@ -88,7 +89,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the whole BIP324 handshake, from sending our key to the peer's version packet.
 const V2_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const PING_INTERVAL: Duration = Duration::from_secs(120);
+pub(super) const PING_INTERVAL: Duration = Duration::from_secs(120);
+/// How many undecodable messages one connection may send in one [`PING_INTERVAL`] before it is
+/// kicked. Even a message type we cannot parse comes this often only in a flood.
+pub(super) const MAX_SKIPPED_FRAMES: u32 = 100;
 /// A new peer's in-flight byte cap until the controller has measured it.
 pub const INITIAL_CAP_BYTES: u64 = 2 * HEADERS2_RESP_BYTES;
 
@@ -117,21 +121,36 @@ impl<R: AsyncRead + Unpin> AsyncRead for CountingReader<R> {
     }
 }
 
+/// Where the command sits in a V1 message header, after the network magic.
+const V1_COMMAND: Range<usize> = 4..16;
+
 enum SizedCodec {
     V1,
     V2(V2Decoder),
 }
 
 impl Decoder for SizedCodec {
-    type Item = (RawNetworkMessage, u64);
+    type Item = Frame;
     type Error = encode::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         match self {
             SizedCodec::V1 => {
                 let before = src.len();
-                let raw = RawNetworkMessageCodec.decode(src)?;
-                Ok(raw.map(|raw| (raw, (before - src.len()) as u64)))
+                // Copied before the codec consumes the frame, to name the command of a bad one.
+                let command = src.get(V1_COMMAND).and_then(|c| <[u8; 12]>::try_from(c).ok());
+                match RawNetworkMessageCodec.decode(src) {
+                    Ok(raw) => Ok(raw.map(|raw| Frame::Message(raw, (before - src.len()) as u64))),
+                    // The codec consumes a whole frame that fails to decode, so the stream is
+                    // still in sync.
+                    Err(error) if src.len() < before => Ok(Some(Frame::Skipped {
+                        command: command
+                            .and_then(|c| CommandString::consensus_decode(&mut &c[..]).ok()),
+                        size: (before - src.len()) as u64,
+                        error,
+                    })),
+                    Err(e) => Err(e),
+                }
             }
             SizedCodec::V2(decoder) => decoder.decode(src),
         }
@@ -145,7 +164,7 @@ struct TrackedCodec {
 }
 
 impl Decoder for TrackedCodec {
-    type Item = (RawNetworkMessage, u64);
+    type Item = Frame;
     type Error = encode::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
@@ -269,6 +288,8 @@ fn should_fall_back_to_v1(error: &ProtocolError) -> bool {
 #[allow(clippy::large_enum_variant)]
 pub enum PeerEvent {
     Message(PeerId, InboundMessage),
+    /// A message with this command failed to decode.
+    Undecodable(PeerId, CommandString),
     Disconnected(PeerId),
 }
 
@@ -620,7 +641,10 @@ impl DisconnectedPeer {
                 Err(_) => return Err(NetworkError::Timeout),
                 Ok(None) => return Err(NetworkError::PeerDisconnected),
                 Ok(Some(Err(e))) => return Err(e.into()),
-                Ok(Some(Ok((raw, _)))) => raw,
+                Ok(Some(Ok(Frame::Skipped {
+                    ..
+                }))) => continue,
+                Ok(Some(Ok(Frame::Message(raw, _)))) => raw,
             };
             if raw.magic != magic {
                 return Err(NetworkError::ProtocolError("wrong network magic".into()));
@@ -660,7 +684,8 @@ impl DisconnectedPeer {
 
         // Announce sendheaders only after the handshake is fully complete, compressed
         // (DIP-25, ~half the bytes) if the peer advertises it.
-        let headers2 = version.services.has(NODE_HEADERS_COMPRESSED);
+        let headers2 = version.services.has(NODE_HEADERS_COMPRESSED)
+            && !state.wants_plain_headers(self.addr).await;
         let announce = if headers2 {
             NetworkMessage::SendHeaders2
         } else {
@@ -674,9 +699,10 @@ impl DisconnectedPeer {
         let ping_sent = tokio::time::Instant::now();
         if handshake_send(&mut writer, NetworkMessage::Ping(ping_nonce)).await.is_ok() {
             let deadline = ping_sent + HANDSHAKE_TIMEOUT;
-            while let Ok(Some(Ok((raw, _)))) =
-                tokio::time::timeout_at(deadline, reader.next()).await
-            {
+            while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, reader.next()).await {
+                let Frame::Message(raw, _) = frame else {
+                    continue;
+                };
                 if raw.magic != magic {
                     continue;
                 }
@@ -747,10 +773,12 @@ fn spawn_reader(
             tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
         let mut last_ping = None;
         let mut last_seen = tokio::time::Instant::now();
+        let mut skipped = 0;
         loop {
             let next = tokio::select! {
                 _ = shutdown.cancelled() => break,
                 _ = ping.tick() => {
+                    skipped = 0;
                     if last_ping.is_some_and(|sent| last_seen < sent) {
                         tracing::warn!("NETWORK: {} did not answer a ping in {}s", addr, PING_INTERVAL.as_secs());
                         break;
@@ -766,14 +794,54 @@ fn spawn_reader(
             last_seen = tokio::time::Instant::now();
             match next {
                 None => break,
+                // Our decoder can be the one at fault, so a stream it cannot resync costs the
+                // connection but no ban. Dash Core only logs a message it cannot parse.
                 Some(Err(e)) => {
                     tracing::error!("NETWORK: reader {} stopped: {}", addr, e);
-                    if !matches!(e, encode::Error::Io(_)) {
-                        state.bans.ban(addr.addr(), Ban::Misbehaved).await;
-                    }
                     break;
                 }
-                Some(Ok((raw, size))) => {
+                Some(Ok(Frame::Skipped {
+                    command,
+                    size,
+                    error,
+                })) => {
+                    skipped += 1;
+                    let name = command.as_ref().map_or("unnamed", AsRef::as_ref);
+                    if skipped == 1 {
+                        tracing::warn!(
+                            target: "dash_spv::network",
+                            "skipped a {:?} message from {} that failed to decode: {}",
+                            name,
+                            addr,
+                            error
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "dash_spv::network",
+                            "skipped a {:?} message from {} that failed to decode: {}",
+                            name,
+                            addr,
+                            error
+                        );
+                    }
+                    if skipped == MAX_SKIPPED_FRAMES {
+                        tracing::warn!(
+                            target: "dash_spv::network",
+                            "kicking {} after {} messages that failed to decode",
+                            addr,
+                            skipped
+                        );
+                        state.bans.ban(addr.addr(), Ban::Kicked).await;
+                        break;
+                    }
+                    if let Some(command) = command {
+                        ledger.settle_undecodable(command.as_ref(), size).await;
+                        if inbound.send(PeerEvent::Undecodable(addr, command)).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Some(Ok(Frame::Message(raw, size))) => {
                     if raw.magic != magic {
                         continue;
                     }
@@ -799,14 +867,16 @@ fn spawn_reader(
                                         break;
                                     }
                                 }
+                                // Our decompression can be the one at fault, so the peer is not
+                                // banned. Dash Core keeps sending headers2 on this connection.
                                 Ok(Err(e)) => {
                                     tracing::warn!(
                                         target: "dash_spv::network",
-                                        "headers2 from {} failed to decompress: {}",
+                                        "headers2 from {} failed to decompress, its next connection asks for plain headers: {}",
                                         addr,
                                         e
                                     );
-                                    state.bans.ban(addr.addr(), Ban::Misbehaved).await;
+                                    state.use_plain_headers(addr.addr()).await;
                                     break;
                                 }
                                 Err(e) => {

@@ -614,18 +614,23 @@ impl NetworkMessage {
     /// unassigned short ID (a newer peer may use IDs we don't know yet) or a malformed
     /// command. A known command whose payload doesn't decode is an error.
     pub fn consensus_decode_v2(contents: &[u8]) -> Result<Option<Self>, encode::Error> {
-        let Some((&id, rest)) = contents.split_first() else {
-            return Ok(None);
-        };
-        let decoded = if id == V2_EXTENDED_ID {
-            rest.split_first_chunk::<V2_COMMAND_LEN>()
-                .and_then(|(field, payload)| Some((v2_extended_command(field)?, payload)))
-        } else {
-            v2_command(id).map(|command| (command, rest))
-        };
-        match decoded {
+        match Self::split_v2(contents) {
             Some((command, payload)) => Self::consensus_decode_payload(command, payload).map(Some),
             None => Ok(None),
+        }
+    }
+
+    /// Splits BIP324 V2 packet contents into their command and payload.
+    ///
+    /// Returns `None` for contents [`Self::consensus_decode_v2`] drops: an unassigned short
+    /// ID or a malformed command.
+    pub fn split_v2(contents: &[u8]) -> Option<(&str, &[u8])> {
+        let (&id, rest) = contents.split_first()?;
+        if id == V2_EXTENDED_ID {
+            let (field, payload) = rest.split_first_chunk::<V2_COMMAND_LEN>()?;
+            Some((v2_extended_command(field)?, payload))
+        } else {
+            v2_command(id).map(|command| (command, rest))
         }
     }
 }
@@ -844,8 +849,8 @@ impl Decodable for RawNetworkMessage {
                 actual,
             }) => {
                 // Include message command and magic in logging to aid diagnostics
-                tracing::warn!(
-                    "Invalid payload checksum for network message '{}' (magic {:#x}): expected {:02x?}, actual {:02x?}",
+                tracing::debug!(
+                    "Invalid payload checksum for network message {:?} (magic {:#x}): expected {:02x?}, actual {:02x?}",
                     cmd.0,
                     magic,
                     expected,
@@ -876,6 +881,10 @@ impl Decodable for RawNetworkMessage {
 
 /// Tokio codec framing one [`RawNetworkMessage`] per frame. A bad checksum surfaces
 /// as a decode error.
+///
+/// A frame that is buffered whole but fails to decode is consumed, so a caller of `decode`
+/// can skip it. `FramedRead` cannot, since it ends the stream after any error. A declared
+/// length over [`MAX_MSG_SIZE`] leaves the buffer as it is, as no frame boundary follows.
 #[cfg(feature = "tokio")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RawNetworkMessageCodec;
@@ -917,10 +926,10 @@ impl tokio_util::codec::Decoder for RawNetworkMessageCodec {
         }
 
         let mut cursor = io::Cursor::new(&src[..frame_len]);
-        let msg = RawNetworkMessage::consensus_decode_from_finite_reader(&mut cursor)?;
+        let msg = RawNetworkMessage::consensus_decode_from_finite_reader(&mut cursor);
         src.advance(frame_len);
 
-        Ok(Some(msg))
+        msg.map(Some)
     }
 }
 
@@ -956,6 +965,7 @@ mod codec_tests {
     use super::test::message_bytes;
     use super::{MAX_MSG_SIZE, NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec};
     use bytes::BytesMut;
+    use test_case::test_case;
     use tokio_util::codec::{Decoder, Encoder};
 
     #[test]
@@ -1008,6 +1018,34 @@ mod codec_tests {
         let mut over = header(MAX_MSG_SIZE as u32 + 1);
         assert!(codec.decode(&mut over).is_err());
         assert!(over.capacity() < MAX_MSG_SIZE, "nothing reserved");
+        assert_eq!(over.len(), 24, "the header was consumed without a frame boundary");
+    }
+
+    fn bad_checksum_ping() -> Vec<u8> {
+        let mut frame = message_bytes("ping", 8, &[7; 8]);
+        frame[20] ^= 0xff;
+        frame
+    }
+
+    fn headers_with_a_transaction() -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(&[0; 80]);
+        payload.push(1);
+        message_bytes("headers", payload.len() as u32, &payload)
+    }
+
+    /// A whole frame that fails to decode is consumed, so the next frame decodes.
+    #[test_case(bad_checksum_ping(); "a bad checksum")]
+    #[test_case(headers_with_a_transaction(); "a payload that fails to parse")]
+    fn a_frame_failing_to_decode_is_consumed(bad: Vec<u8>) {
+        let ping = message_bytes("ping", 8, &[9; 8]);
+        let mut src = BytesMut::from(&[bad, ping].concat()[..]);
+        let mut codec = RawNetworkMessageCodec;
+
+        assert!(codec.decode(&mut src).is_err());
+        let next = codec.decode(&mut src).unwrap().expect("the next frame decodes");
+        assert_eq!(next.payload, NetworkMessage::Ping(u64::from_le_bytes([9; 8])));
+        assert!(src.is_empty());
     }
 }
 
@@ -1690,5 +1728,6 @@ mod test {
         // A ping nonce is 8 bytes.
         let ping = v2_short_id("ping").unwrap();
         assert!(NetworkMessage::consensus_decode_v2(&[ping, 1, 2, 3]).is_err());
+        assert_eq!(NetworkMessage::split_v2(&[ping, 1, 2, 3]), Some(("ping", &[1, 2, 3][..])));
     }
 }
