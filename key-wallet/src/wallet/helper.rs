@@ -418,10 +418,8 @@ impl Wallet {
     }
 
     /// Returns the private key at `key_path` in the Dash hardened tree, in the form Dash Platform
-    /// takes it. See [`derivation_hardened`].
-    ///
-    /// The tree starts from the BIP39 seed, so a wallet made from an extended private key cannot
-    /// derive it.
+    /// takes it. The tree starts from the BIP39 seed, which a wallet made from an extended private
+    /// key does not have.
     pub fn derive_hardened_private_key(
         &self,
         key_path: &HardenedKeyPath,

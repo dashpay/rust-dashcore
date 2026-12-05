@@ -491,10 +491,7 @@ impl From<ApplicationKeyPurpose> for u32 {
 }
 
 /// The key type level of a path in the Dash hardened tree: Dash Platform's number for the key
-/// type.
-///
-/// [`KeyDerivationType`] numbers ECDSA `0` and BLS `1` the same way, but those keys derive with
-/// BIP32 and never in this tree.
+/// type. ECDSA `0` and BLS `1` of [`KeyDerivationType`] use the same numbers but derive with BIP32.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
 #[non_exhaustive]
 #[repr(u32)]
@@ -514,10 +511,8 @@ impl From<HardenedKeyType> for u32 {
     }
 }
 
-/// The path of a key in the Dash hardened tree, and the type of the key at its end.
-///
-/// The layouts extend the DIP-13 and DIP-17 paths with a key type level. No DIP defines them yet.
-/// Every level is hardened. The coin type is `5'` on mainnet and `1'` on every other network.
+/// The path of a key in the Dash hardened tree, and the type of the key at its end. Every level is
+/// hardened. No DIP defines these layouts yet.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HardenedKeyPath {
     key_type: HardenedKeyType,
@@ -525,9 +520,7 @@ pub struct HardenedKeyPath {
 }
 
 impl HardenedKeyPath {
-    /// Returns the identity authentication key path of the hardened tree,
-    /// `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'`. It has the layout of DIP-13's
-    /// path, whose key types are only ECDSA and BLS.
+    /// Returns `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'` in the hardened tree.
     pub fn identity_authentication(
         network: Network,
         key_type: HardenedKeyType,
@@ -549,9 +542,8 @@ impl HardenedKeyPath {
         )
     }
 
-    /// Returns the application session authentication key path of the hardened tree,
-    /// `m/9'/coin_type'/5'/6'/key_type'/identity_id'/request_id'`, in the layout of DIP-13
-    /// sub-feature 6. The identity id and request id are 256-bit children.
+    /// Returns `m/9'/coin_type'/5'/6'/key_type'/identity_id'/request_id'` in the hardened tree. The
+    /// identity id and request id are 256-bit children.
     pub fn application_session_authentication(
         network: Network,
         key_type: HardenedKeyType,
@@ -573,13 +565,9 @@ impl HardenedKeyPath {
         )
     }
 
-    /// Returns the application encryption key path of the hardened tree,
-    /// `m/9'/coin_type'/5'/7'/key_type'/identity_id'/contract_id'/key_purpose'/rotation'`, in the
-    /// layout of DIP-13 sub-feature 7. The identity id and contract id are 256-bit children.
-    /// `rotation` starts at `0`.
-    ///
-    /// Whether `key_type` suits `key_purpose` is not checked here. Dash Platform checks it when
-    /// the key is registered.
+    /// Returns `m/9'/coin_type'/5'/7'/key_type'/identity_id'/contract_id'/key_purpose'/rotation'`
+    /// in the hardened tree, where the ids are 256-bit children. Dash Platform, not this function,
+    /// checks that `key_type` suits `key_purpose`.
     pub fn application_encryption(
         network: Network,
         key_type: HardenedKeyType,
@@ -605,11 +593,8 @@ impl HardenedKeyPath {
         )
     }
 
-    /// Returns the Platform payment address key path of the hardened tree,
-    /// `m/9'/coin_type'/17'/account'/key_class'/key_type'/index'`.
-    ///
-    /// DIP-17's path, `m/9'/coin_type'/17'/account'/key_class'/index`, has no key type level and a
-    /// non-hardened index, so a wallet that follows DIP-17 alone does not find these keys.
+    /// Returns `m/9'/coin_type'/17'/account'/key_class'/key_type'/index'` in the hardened tree.
+    /// DIP-17's path has no key type level and a non-hardened index, so it finds none of these.
     pub fn platform_payment(
         network: Network,
         account: ChildIndex,

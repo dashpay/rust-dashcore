@@ -1,12 +1,6 @@
-//! Derivation of the Dash Platform keys that BIP32 cannot derive, in the Dash hardened tree.
-//!
-//! The tree is hardened only and does no curve arithmetic, the way SLIP-0010 derives Ed25519.
-//! A node is a 32-byte secret and a 32-byte chain code, split from an HMAC-SHA512 output. A key is
-//! expanded from the secret of the node at the end of its [`HardenedKeyPath`] with HKDF-SHA256,
-//! under a label for its key type.
-//!
-//! No node has an extended public key, so a watch-only wallet cannot derive these keys or the
-//! addresses made from them.
+//! The Dash hardened tree: hardened-only HMAC-SHA512 derivation with no curve arithmetic, as
+//! SLIP-0010 derives Ed25519, for the Platform keys BIP32 cannot derive. It has no extended public
+//! keys, so a watch-only wallet cannot derive these keys or their addresses.
 
 use dashcore_hashes::bitcoin_hashes::hkdf::Hkdf;
 use dashcore_hashes::{sha256, sha512, Hash, HashEngine, Hmac, HmacEngine};
