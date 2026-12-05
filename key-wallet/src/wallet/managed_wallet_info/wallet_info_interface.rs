@@ -133,7 +133,8 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     fn utxos(&self) -> BTreeSet<&Utxo>;
 
     /// Get spendable UTXOs: mature and not locked (see
-    /// [`ManagedWalletInfo::locked_outpoints`]).
+    /// [`ManagedWalletInfo::locked_outpoints`]). A transaction builder
+    /// additionally only spends final UTXOs, confirmed or InstantSend-locked.
     fn get_spendable_utxos(&self) -> BTreeSet<&Utxo>;
 
     /// Get the wallet balance
