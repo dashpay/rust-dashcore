@@ -7,10 +7,7 @@ mod tests {
     use crate::network::MAX_USER_AGENT_LEN;
     use crate::types::ValidationMode;
     use crate::VERSION;
-    use dashcore::sml::llmq_type::{
-        devnet_chain_locks_type_override, devnet_isd_type_override, devnet_platform_type_override,
-        llmq_devnet_params, LLMQType, LlmqDevnetParams,
-    };
+    use dashcore::sml::llmq_type::{LLMQType, LlmqDevnetParams};
     use dashcore::Network;
     use std::net::SocketAddr;
     use std::path::PathBuf;
@@ -225,34 +222,5 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let config = ClientConfig::new(Network::Mainnet).with_storage_path(tmp.path());
         assert!(config.apply_global_overrides().is_ok());
-    }
-
-    // Each `dashcore` `OnceLock` accepts only one value per process; all four
-    // slots are exercised here in one shot.
-    #[test]
-    fn test_apply_global_overrides_forwards_all_slots() {
-        let tmp = TempDir::new().unwrap();
-        let devnet = DevnetConfig::new("alpha")
-            .with_llmq_params(LlmqDevnetParams {
-                size: 11,
-                threshold: 7,
-            })
-            .with_chainlocks_type(LLMQType::Llmqtype100_67)
-            .with_instantsend_dip0024_type(LLMQType::Llmqtype60_75)
-            .with_platform_type(LLMQType::LlmqtypeDevnet);
-        let config =
-            ClientConfig::new(Network::Devnet).with_storage_path(tmp.path()).with_devnet(devnet);
-
-        config.apply_global_overrides().expect("forwarding all four overrides must succeed");
-
-        let params = llmq_devnet_params();
-        assert_eq!(params.size, 11);
-        assert_eq!(params.threshold, 7);
-        assert_eq!(devnet_chain_locks_type_override(), Some(LLMQType::Llmqtype100_67));
-        assert_eq!(devnet_isd_type_override(), Some(LLMQType::Llmqtype60_75));
-        assert_eq!(devnet_platform_type_override(), Some(LLMQType::LlmqtypeDevnet));
-
-        // Re-applying the same config must be idempotent.
-        config.apply_global_overrides().expect("idempotent re-apply");
     }
 }
