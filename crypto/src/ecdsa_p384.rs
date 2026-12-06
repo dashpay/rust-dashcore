@@ -18,7 +18,7 @@
 use p384::ecdsa::signature::{Signer, Verifier};
 use p384::ecdsa::{Signature, SigningKey, VerifyingKey};
 use p384::elliptic_curve::bigint::{NonZero, U384, U576};
-use p384::elliptic_curve::ff::PrimeField;
+use p384::elliptic_curve::group::Group;
 use p384::elliptic_curve::scalar::IsHigh;
 use p384::elliptic_curve::sec1::CompressedPoint;
 use p384::elliptic_curve::Curve;
@@ -129,7 +129,9 @@ impl EcdsaP384SecretKey {
         tweak: &[u8; ECDSA_P384_SECRET_KEY_LEN],
     ) -> Result<Self, EcdsaP384Error> {
         let tweak = tweak_scalar(tweak)?;
-        let sum = Zeroizing::new(**self.0.as_nonzero_scalar() + *tweak);
+        let mut sum = Zeroizing::new(Scalar::ZERO);
+        *sum += self.0.as_nonzero_scalar().as_ref();
+        *sum += &*tweak;
         Option::<NonZeroScalar>::from(NonZeroScalar::new(*sum))
             .map(|sum| Self(SigningKey::from(sum)))
             .ok_or(EcdsaP384Error::InvalidTweakedKey)
@@ -173,7 +175,7 @@ impl EcdsaP384PublicKey {
     ) -> Result<Self, EcdsaP384Error> {
         let tweak = tweak_scalar(tweak)?;
         let point =
-            ProjectivePoint::from(*self.0.as_affine()) + ProjectivePoint::GENERATOR * *tweak;
+            ProjectivePoint::from(*self.0.as_affine()) + ProjectivePoint::mul_by_generator(&*tweak);
         VerifyingKey::from_affine(point.to_affine())
             .map(Self)
             .map_err(|_| EcdsaP384Error::InvalidTweakedKey)
@@ -246,10 +248,9 @@ pub fn public_key_add_tweak(
 fn tweak_scalar(
     tweak: &[u8; ECDSA_P384_SECRET_KEY_LEN],
 ) -> Result<Zeroizing<Scalar>, EcdsaP384Error> {
-    let mut repr = FieldBytes::from(*tweak);
-    let scalar = Option::<Scalar>::from(Scalar::from_repr(repr)).map(Zeroizing::new);
-    repr.as_mut_slice().zeroize();
-    scalar.ok_or(EcdsaP384Error::InvalidTweak)
+    Option::<Scalar>::from(Scalar::from_bytes(<&FieldBytes>::from(tweak)))
+        .map(Zeroizing::new)
+        .ok_or(EcdsaP384Error::InvalidTweak)
 }
 
 /// Returns the encoded public key of `private_key`.
