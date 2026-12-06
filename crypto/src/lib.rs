@@ -27,6 +27,8 @@ pub mod key;
 pub mod ml_dsa;
 #[cfg(feature = "ml-dsa-ecdsa-p384")]
 pub mod ml_dsa_ecdsa_p384;
+#[cfg(feature = "ml-kem")]
+pub mod ml_kem;
 pub mod platform_address;
 pub mod sighash;
 #[cfg(feature = "slh-dsa")]
