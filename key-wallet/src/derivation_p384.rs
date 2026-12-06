@@ -22,8 +22,8 @@ const CHAIN_CODE_LEN: usize = 32;
 pub fn derive_extended_private_key(
     seed: &[u8; 64],
     key_path: &P384KeyPath,
-) -> Result<P384ExtendedPrivKey> {
-    let mut key = P384ExtendedPrivKey::master(seed)?;
+) -> Result<ExtendedP384PrivKey> {
+    let mut key = ExtendedP384PrivKey::master(seed)?;
     for child in key_path.path().as_ref() {
         key = key.ckd_priv(*child)?;
     }
@@ -31,12 +31,12 @@ pub fn derive_extended_private_key(
 }
 
 /// A P-384 private key and its chain code. Both are zeroized when it is dropped.
-pub struct P384ExtendedPrivKey {
+pub struct ExtendedP384PrivKey {
     secret_key: EcdsaP384SecretKey,
     chain_code: Zeroizing<[u8; CHAIN_CODE_LEN]>,
 }
 
-impl P384ExtendedPrivKey {
+impl ExtendedP384PrivKey {
     fn master(seed: &[u8; 64]) -> Result<Self> {
         let (secret_key, chain_code) = hmac_sha512_wide(MASTER_HMAC_KEY, &[seed]);
         Ok(Self {
@@ -46,7 +46,7 @@ impl P384ExtendedPrivKey {
     }
 
     /// Returns the child key `child`. A hardened child commits to the private key, any other child
-    /// to the public key, which is how [`P384ExtendedPubKey::ckd_pub`] derives the same key.
+    /// to the public key, which is how [`ExtendedP384PubKey::ckd_pub`] derives the same key.
     pub fn ckd_priv(&self, child: ChildNumber) -> Result<Self> {
         let (tweak, chain_code) = if child.is_hardened() {
             child_tweak(&self.chain_code, &[&[0], self.secret_key.to_bytes().as_slice()], child)
@@ -70,19 +70,19 @@ impl P384ExtendedPrivKey {
     }
 
     /// Returns the extended public key, which derives the same non-hardened children.
-    pub fn to_extended_pub_key(&self) -> P384ExtendedPubKey {
-        P384ExtendedPubKey::new(self.secret_key.public_key(), *self.chain_code)
+    pub fn to_extended_pub_key(&self) -> ExtendedP384PubKey {
+        ExtendedP384PubKey::new(self.secret_key.public_key(), *self.chain_code)
     }
 }
 
 /// A P-384 public key and its chain code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct P384ExtendedPubKey {
+pub struct ExtendedP384PubKey {
     public_key: EcdsaP384PublicKey,
     chain_code: [u8; CHAIN_CODE_LEN],
 }
 
-impl P384ExtendedPubKey {
+impl ExtendedP384PubKey {
     /// Returns the extended public key of `public_key` and `chain_code`, such as one a DashPay
     /// contact shared.
     pub fn new(public_key: EcdsaP384PublicKey, chain_code: [u8; CHAIN_CODE_LEN]) -> Self {
@@ -122,7 +122,8 @@ impl P384ExtendedPubKey {
 }
 
 /// Returns the tweak and chain code of `child` from the parent's chain code and `key_data`: the
-/// parent's compressed public key, or `0x00` and its private key for a hardened child.
+/// parent's compressed public key, or `0x00` and its private key for a hardened child. A 256-bit
+/// index is hashed whole even below 2^32, as `bip32` does, so it never equals a 32-bit child.
 fn child_tweak(
     chain_code: &[u8; CHAIN_CODE_LEN],
     key_data: &[&[u8]],
@@ -185,7 +186,7 @@ mod tests {
         Mnemonic::from_phrase(MNEMONIC).expect("valid mnemonic").to_seed("")
     }
 
-    fn assert_key(key: &P384ExtendedPrivKey, secret_key: &str, chain_code: &str, public_key: &str) {
+    fn assert_key(key: &ExtendedP384PrivKey, secret_key: &str, chain_code: &str, public_key: &str) {
         assert_eq!(key.secret_key().to_bytes().to_lower_hex_string(), secret_key);
         assert_eq!(key.chain_code().to_lower_hex_string(), chain_code);
         assert_eq!(key.secret_key().public_key().to_bytes().to_lower_hex_string(), public_key);
@@ -196,7 +197,7 @@ mod tests {
     #[test]
     fn master_key_matches_the_pinned_vector() {
         assert_key(
-            &P384ExtendedPrivKey::master(&seed()).expect("master key"),
+            &ExtendedP384PrivKey::master(&seed()).expect("master key"),
             "664d86b023dd98065ef874775ae86ae39a8c1d8d834060ab537518d3b9a24704dae285e517a0cec514fdfae324599083",
             "cdfbf7de3cd8089d1a860849a582d083b4dff7d07390f4e3e63dae5ae40cc986",
             "0243af53ea72a98ca7c1a578d6a0ca2f83cdf5a7984a0d8a377897c729636b7d7cdc0c7f056811488d01ff74d15969468a",
@@ -349,7 +350,7 @@ mod tests {
 
     #[test]
     fn extended_public_key_cannot_derive_a_hardened_child() {
-        let master = P384ExtendedPrivKey::master(&seed()).expect("master key");
+        let master = ExtendedP384PrivKey::master(&seed()).expect("master key");
         for child in [ChildNumber::Hardened(ChildIndex::ZERO), ChildNumber::Hardened256([0; 32])] {
             assert_eq!(
                 master.to_extended_pub_key().ckd_pub(child),
@@ -360,7 +361,7 @@ mod tests {
 
     #[test]
     fn child_256_bit_differs_from_32_bit_child_of_the_same_number() {
-        let master = P384ExtendedPrivKey::master(&seed()).expect("master key");
+        let master = ExtendedP384PrivKey::master(&seed()).expect("master key");
         let mut index = [0; 32];
         index[31] = 5;
         for (child_256_bit, child_32_bit) in [

@@ -6,7 +6,7 @@ use super::initialization::WalletAccountCreationOptions;
 use super::{Wallet, WalletType};
 use crate::account::{Account, AccountType, StandardAccountType};
 use crate::derivation_hardened;
-use crate::derivation_p384::{self, P384ExtendedPrivKey};
+use crate::derivation_p384::{self, ExtendedP384PrivKey};
 use crate::error::Result;
 use crate::{ChildIndex, Error, HardenedKeyPath, P384KeyPath};
 use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSecretKey};
@@ -434,7 +434,7 @@ impl Wallet {
     pub fn derive_p384_extended_private_key(
         &self,
         key_path: &P384KeyPath,
-    ) -> Result<P384ExtendedPrivKey> {
+    ) -> Result<ExtendedP384PrivKey> {
         let seed = self.bip39_seed()?;
         derivation_p384::derive_extended_private_key(&seed, key_path)
     }
