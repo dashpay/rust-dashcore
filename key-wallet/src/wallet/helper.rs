@@ -6,8 +6,9 @@ use super::initialization::WalletAccountCreationOptions;
 use super::{Wallet, WalletType};
 use crate::account::{Account, AccountType, StandardAccountType};
 use crate::derivation_hardened;
+use crate::derivation_p384::{self, P384ExtendedPrivKey};
 use crate::error::Result;
-use crate::{ChildIndex, Error, HardenedKeyPath};
+use crate::{ChildIndex, Error, HardenedKeyPath, P384KeyPath};
 use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSecretKey};
 use hex_conservative::DisplayHex;
 use zeroize::Zeroizing;
@@ -424,13 +425,26 @@ impl Wallet {
         &self,
         key_path: &HardenedKeyPath,
     ) -> Result<Zeroizing<Vec<u8>>> {
-        let seed = self.wallet_seed_bytes().ok_or_else(|| {
-            Error::InvalidParameter(
-                "Hardened keys derive from the BIP39 seed, which this wallet does not have"
-                    .to_string(),
-            )
-        })?;
+        let seed = self.bip39_seed()?;
         derivation_hardened::derive_private_key(&seed, key_path)
+    }
+
+    /// Returns the extended private key at `key_path` in the Dash P-384 tree. The tree starts from
+    /// the BIP39 seed, which a wallet made from an extended private key does not have.
+    pub fn derive_p384_extended_private_key(
+        &self,
+        key_path: &P384KeyPath,
+    ) -> Result<P384ExtendedPrivKey> {
+        let seed = self.bip39_seed()?;
+        derivation_p384::derive_extended_private_key(&seed, key_path)
+    }
+
+    fn bip39_seed(&self) -> Result<Zeroizing<[u8; 64]>> {
+        self.wallet_seed_bytes().ok_or_else(|| {
+            Error::InvalidParameter(
+                "This key derives from the BIP39 seed, which this wallet does not have".to_string(),
+            )
+        })
     }
 
     /// Derive a private key at a specific derivation path and return as WIF
