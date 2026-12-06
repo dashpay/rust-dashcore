@@ -201,6 +201,9 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::platform_address::{
+        P2pqkhHash, P2pqshKeyHash, PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384,
+    };
 
     const SECRET_KEY: [u8; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN] =
         [7; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN];
@@ -336,6 +339,7 @@ mod tests {
 
     /// The values match OpenSSL 4.1.0 signing `M'` with each half: deterministic ML-DSA-65
     /// under the label, and RFC 6979 ECDSA, whose upper `s` under no context is lowered here.
+    /// The address hashes match Python's tagged hash of the key OpenSSL derives.
     #[test]
     fn secret_key_gives_the_pinned_public_key_and_signatures() {
         let (secret_key, public_key) = key_pair();
@@ -354,6 +358,16 @@ mod tests {
         assert_eq!(
             sha256::Hash::hash(&under_no_context).to_string(),
             "fffbd59e3da0e01551c424b79e618fa4e534f636627e4df20c7d2ed4277e6ed5"
+        );
+        assert_eq!(
+            P2pqkhHash::from_public_key(PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384, &public_key)
+                .to_string(),
+            "b7298b2f8aa2cbd5dfe9df2d2be4499cc6a1b319c9961b9060da714393744f7e"
+        );
+        assert_eq!(
+            P2pqshKeyHash::from_public_key(PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384, &public_key)
+                .to_string(),
+            "a7aa9ef35c40a64de2e954af60d89337de11c6a9561aadf65534235e185e770a"
         );
         assert_eq!(secret_key.sign(MESSAGE, CONTEXT), Ok(signature), "signing is deterministic");
     }
