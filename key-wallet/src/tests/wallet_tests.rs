@@ -10,10 +10,22 @@ use crate::wallet::root_extended_keys::RootExtendedPrivKey;
 use crate::wallet::{Wallet, WalletType};
 use crate::ChildIndex;
 use crate::Network;
+use crate::{Error, HardenedKeyPath, HardenedKeyType};
+use hex_conservative::DisplayHex;
 
 /// Known test mnemonic for deterministic testing
 const TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/// `m/9'/1'/5'/0'/5'/1'/2'` in the hardened tree, pinned in `derivation_hardened`.
+fn hardened_identity_key_path() -> HardenedKeyPath {
+    HardenedKeyPath::identity_authentication(
+        Network::Testnet,
+        HardenedKeyType::MlDsa65,
+        ChildIndex::new_const(1),
+        ChildIndex::new_const(2),
+    )
+}
 
 #[test]
 fn test_wallet_creation_random() {
@@ -65,6 +77,12 @@ fn test_wallet_creation_from_mnemonic() {
     // `wallet_seed_bytes` returns the BIP39 seed (empty passphrase)
     let seed = wallet.wallet_seed_bytes().expect("mnemonic wallet has a seed");
     assert_eq!(seed, mnemonic.to_seed(""));
+
+    let hardened_key = wallet.derive_hardened_private_key(&hardened_identity_key_path()).unwrap();
+    assert_eq!(
+        hardened_key.to_lower_hex_string(),
+        "47ec49862f0eff151083bbf7c09bb6dca920fc7050bcbc91120028f58f061fdf"
+    );
 }
 
 #[test]
@@ -127,6 +145,12 @@ fn test_wallet_creation_from_extended_key() {
         }
         _ => panic!("Expected extended private key wallet type"),
     }
+
+    // The hardened tree starts from the BIP39 seed, which this wallet does not keep
+    assert!(matches!(
+        wallet.derive_hardened_private_key(&hardened_identity_key_path()),
+        Err(Error::InvalidParameter(_))
+    ));
 }
 
 #[test]
@@ -151,6 +175,10 @@ fn test_wallet_creation_watch_only() {
     assert!(wallet.is_watch_only());
     assert!(wallet.root_extended_pub_key().is_err());
     assert!(wallet.wallet_seed_bytes().is_none());
+    assert!(matches!(
+        wallet.derive_hardened_private_key(&hardened_identity_key_path()),
+        Err(Error::InvalidParameter(_))
+    ));
 
     // But the wallet id must still equal the hash of the source root xpub
     // (`from_xpub` derives the id from the xpub at construction time).

@@ -1,0 +1,292 @@
+//! The Dash hardened tree: hardened-only HMAC-SHA512 derivation with no curve arithmetic, as
+//! SLIP-0010 derives Ed25519, for the Platform keys BIP32 cannot derive. It has no extended public
+//! keys, so a watch-only wallet cannot derive these keys or their addresses.
+
+use dashcore_hashes::bitcoin_hashes::hkdf::Hkdf;
+use dashcore_hashes::{sha256, sha512, Hash, HashEngine, Hmac, HmacEngine};
+use zeroize::Zeroizing;
+
+use crate::bip32::ChildNumber;
+use crate::dip9::{HardenedKeyPath, HardenedKeyType};
+use crate::{Error, Result};
+
+/// The HMAC-SHA512 key the master node is made with from a BIP39 seed.
+const MASTER_HMAC_KEY: &[u8] = b"PQ seed";
+
+const SECRET_LEN: usize = 32;
+
+/// Returns the private key at `key_path`, from a BIP39 `seed`, in the form Dash Platform takes it.
+///
+/// For every key type this is the 32-byte seed the scheme's key generation takes.
+pub fn derive_private_key(
+    seed: &[u8; 64],
+    key_path: &HardenedKeyPath,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let mut node = Node::master(seed);
+    for child in key_path.path().as_ref() {
+        node = node.child(*child)?;
+    }
+    node.private_key(key_path.key_type())
+}
+
+/// Returns the HKDF info a key of `key_type` is expanded under, and the length of the key.
+fn leaf(key_type: HardenedKeyType) -> (&'static [u8], usize) {
+    match key_type {
+        HardenedKeyType::MlDsa65 => (b"Dash hardened ML_DSA_65", 32),
+        HardenedKeyType::SlhDsaSha2128s => (b"Dash hardened SLH_DSA_SHA2_128S", 32),
+        HardenedKeyType::MlDsa65Hash256 => (b"Dash hardened ML_DSA_65_HASH256", 32),
+    }
+}
+
+/// A node of the tree: the HMAC-SHA512 output it came from, its secret followed by its chain code.
+struct Node(Zeroizing<[u8; 64]>);
+
+impl Node {
+    fn master(seed: &[u8; 64]) -> Self {
+        let mut engine = HmacEngine::<sha512::HashEngine>::new(MASTER_HMAC_KEY);
+        engine.input(seed);
+        Self::from_engine(engine)
+    }
+
+    /// The HMAC input of a 32-bit child is 37 bytes and that of a 256-bit child 65 bytes, so no
+    /// 256-bit child shares its input with a 32-bit child of the same node.
+    fn child(&self, child: ChildNumber) -> Result<Self> {
+        let mut engine = HmacEngine::<sha512::HashEngine>::new(self.chain_code());
+        engine.input(&[0]);
+        engine.input(self.secret());
+        match child {
+            ChildNumber::Hardened(_) => engine.input(&u32::from(child).to_be_bytes()),
+            ChildNumber::Hardened256(index) => engine.input(&index),
+            ChildNumber::Normal(_) | ChildNumber::Normal256(_) => {
+                return Err(Error::InvalidDerivationPath(format!(
+                    "the hardened tree has no non-hardened child {child}"
+                )));
+            }
+        }
+        Ok(Self::from_engine(engine))
+    }
+
+    fn private_key(&self, key_type: HardenedKeyType) -> Result<Zeroizing<Vec<u8>>> {
+        let (info, len) = leaf(key_type);
+        let mut key = Zeroizing::new(vec![0; len]);
+        Hkdf::<sha256::HashEngine>::new(&[], self.secret())
+            .expand(info, &mut key)
+            .map_err(|e| Error::KeyError(e.to_string()))?;
+        Ok(key)
+    }
+
+    fn from_engine(engine: HmacEngine<sha512::HashEngine>) -> Self {
+        let hmac: Hmac<sha512::Hash> = engine.finalize();
+        Self(Zeroizing::new(hmac.to_byte_array()))
+    }
+
+    fn secret(&self) -> &[u8] {
+        &self.0[..SECRET_LEN]
+    }
+
+    fn chain_code(&self) -> &[u8] {
+        &self.0[SECRET_LEN..]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dashcore_crypto::ml_dsa::MlDsa65SecretKey;
+    use dashcore_crypto::slh_dsa::SlhDsaSha2128sSecretKey;
+    use hex_conservative::DisplayHex;
+    use test_case::test_case;
+
+    use super::*;
+    use crate::bip32::ChildIndex;
+    use crate::dip9::ApplicationKeyPurpose;
+    use crate::{Mnemonic, Network};
+
+    const MNEMONIC: &str =
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const IDENTITY_ID: [u8; 32] = [0x11; 32];
+    const REQUEST_ID: [u8; 32] = [0x22; 32];
+    const CONTRACT_ID: [u8; 32] = [0x33; 32];
+
+    fn seed() -> Zeroizing<[u8; 64]> {
+        Mnemonic::from_phrase(MNEMONIC).expect("valid mnemonic").to_seed("")
+    }
+
+    fn node_at(key_path: &HardenedKeyPath) -> Node {
+        let mut node = Node::master(&seed());
+        for child in key_path.path().as_ref() {
+            node = node.child(*child).expect("hardened child");
+        }
+        node
+    }
+
+    fn identity_key(
+        network: Network,
+        key_type: HardenedKeyType,
+        identity_index: u32,
+        key_index: u32,
+    ) -> HardenedKeyPath {
+        HardenedKeyPath::identity_authentication(
+            network,
+            key_type,
+            ChildIndex::new_const(identity_index),
+            ChildIndex::new_const(key_index),
+        )
+    }
+
+    fn public_key_hash(key_type: HardenedKeyType, private_key: &[u8]) -> String {
+        let seed = private_key.try_into().expect("32-byte seed");
+        let public_key = match key_type {
+            HardenedKeyType::MlDsa65 | HardenedKeyType::MlDsa65Hash256 => {
+                MlDsa65SecretKey::from_seed(seed).public_key().to_bytes().to_vec()
+            }
+            HardenedKeyType::SlhDsaSha2128s => SlhDsaSha2128sSecretKey::from_seed(seed)
+                .expect("generate the key")
+                .public_key()
+                .to_bytes()
+                .to_vec(),
+        };
+        sha256::Hash::hash(&public_key).to_string()
+    }
+
+    /// The values were checked against a separate implementation: Python's `hmac` and `hashlib`
+    /// for the nodes and private keys, and OpenSSL 4.1.0 `genpkey` from each seed for the public
+    /// keys.
+    #[test]
+    fn master_node_matches_the_pinned_vector() {
+        let master = Node::master(&seed());
+        assert_eq!(
+            master.secret().to_lower_hex_string(),
+            "0dfed934f180600c7f52c0d0ba4d13345ec80186f8edff3b31e329e3c0c4c001"
+        );
+        assert_eq!(
+            master.chain_code().to_lower_hex_string(),
+            "119f6564fd75049d5c2175c456a932cf294d1cd6fde515787000a1cf5ed3cccd"
+        );
+    }
+
+    /// Checked like the master node.
+    #[test_case(
+        identity_key(Network::Mainnet, HardenedKeyType::MlDsa65, 0, 0),
+        "m/9'/5'/5'/0'/5'/0'/0'",
+        "87b56645b312ade7a7522767f3dd3bd8384d52aa19c6718c90fdb4ec0a8a3abb",
+        "9e34021fee1cadd6f7238d01259a782b38c861ed3d473f12ac68efd1ea3891af",
+        "49292269c9b7a3617e500d3d6106a565539e73763d5e9decb7e76c6584972b17",
+        "9a1f7fcaceac203a1b362671c18807a75abf6b8edfb135f164bde765382f5945";
+        "identity ML-DSA-65 key"
+    )]
+    #[test_case(
+        identity_key(Network::Mainnet, HardenedKeyType::SlhDsaSha2128s, 0, 0),
+        "m/9'/5'/5'/0'/8'/0'/0'",
+        "7e4a078a962f1c3b1f93314f1b45efea16129e9347d302659a99fd35a24bbbd3",
+        "ce497bcaca135d70346c30ae6aa1f8779bd6876b1e7e9aa95e41672e3e3b98eb",
+        "cc98baa251f7222545a3dcdc02a463b8b9d67defe1abfb37b9bb57cd2712db41",
+        "dbd4be9205dfb8d14ccb40335d7bc173f5084772aec42cd503bb9af625ba1b5d";
+        "identity SLH-DSA-SHA2-128s key"
+    )]
+    #[test_case(
+        identity_key(Network::Mainnet, HardenedKeyType::MlDsa65Hash256, 0, 0),
+        "m/9'/5'/5'/0'/9'/0'/0'",
+        "2ff21c787999d06f0565c6d910bfbce9c9a6ac6066f05d54daab21909c741766",
+        "246d847a1f46cb6876599f6a28ffb719166f20a7a6df6f58e63a248a92b4c68e",
+        "3f16dc6a80366e55bfa8e21a87c9da00a2954eb05ee2059c5af8884904196f13",
+        "af9b7dbe024de43ee6f24fbcb63d6110aef9e69786c237227c9db8c4e25b2c7d";
+        "identity hashed ML-DSA-65 key"
+    )]
+    #[test_case(
+        identity_key(Network::Testnet, HardenedKeyType::MlDsa65, 1, 2),
+        "m/9'/1'/5'/0'/5'/1'/2'",
+        "58a3881d14973877c696dbdb7857165841cc7aea15ac64570c4abbafdc6ebc9f",
+        "503cb38a6627ed6298bd73dd255de61980c43e79f8eb1794b9269a5b1beaaea3",
+        "47ec49862f0eff151083bbf7c09bb6dca920fc7050bcbc91120028f58f061fdf",
+        "20bb003de00cd2656b638d6271497430db26f2bac337bad14b94d1497ef61483";
+        "testnet identity key"
+    )]
+    #[test_case(
+        HardenedKeyPath::application_session_authentication(
+            Network::Testnet,
+            HardenedKeyType::MlDsa65,
+            IDENTITY_ID,
+            REQUEST_ID,
+        ),
+        "m/9'/1'/5'/6'/5'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x2222222222222222222222222222222222222222222222222222222222222222'",
+        "64d29957a04f642c7506bb0ac4fac2c9938bd383abff755d0c85ecd40ceda18d",
+        "f1beda99d9884999de22950c13d955dfab268936625a46d9e441e96aae3b8872",
+        "b13d19ed2c5e76305941e0e782a119b21b48d08d1a6de97299d495a650960b73",
+        "9202c4d6bdc424eb85942fa5c0e6329a6d5239ecf2fc1bdb53f6805402997fbe";
+        "session key"
+    )]
+    #[test_case(
+        HardenedKeyPath::application_encryption(
+            Network::Mainnet,
+            HardenedKeyType::MlDsa65,
+            IDENTITY_ID,
+            CONTRACT_ID,
+            ApplicationKeyPurpose::Encryption,
+            ChildIndex::ZERO,
+        ),
+        "m/9'/5'/5'/7'/5'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x3333333333333333333333333333333333333333333333333333333333333333'/1'/0'",
+        "e93c54bcef5fb5f8465412336c6c9d845fd6caddd781a6b561e355b135def195",
+        "bf97482269a1ce80e0a02753d66ad64da1ff795c647c4877d212591b8c6f342e",
+        "49dcbb3dcff15a6245df1cc6bed9b54a49d18e6f82c4787248fb3c5962fbfc2b",
+        "dafc885075cfecc4941b78809f26b9445fa296bd561e407169af8d8f266f62de";
+        "application encryption key"
+    )]
+    #[test_case(
+        HardenedKeyPath::platform_payment(
+            Network::Mainnet,
+            ChildIndex::ZERO,
+            ChildIndex::ZERO,
+            HardenedKeyType::MlDsa65,
+            ChildIndex::ZERO,
+        ),
+        "m/9'/5'/17'/0'/0'/5'/0'",
+        "c0ca2cad41b61e93a67c109ce3d852a066c23cdd35749fd4bc269b81df24ff32",
+        "def86d88441757079aee198e06a7e1efabe596d855dabfa37b76105337befb35",
+        "31af06301512b52de9c62e75c87c899c79dc4f4aad343ea791cf3220c95175b0",
+        "9c96c6cd3f70b677d6b20fbb5b71890760340a43cc5571d02024f5384c41bafd";
+        "Platform address ML-DSA-65 key"
+    )]
+    #[test_case(
+        HardenedKeyPath::platform_payment(
+            Network::Testnet,
+            ChildIndex::ZERO,
+            ChildIndex::ZERO,
+            HardenedKeyType::SlhDsaSha2128s,
+            ChildIndex::new_const(3),
+        ),
+        "m/9'/1'/17'/0'/0'/8'/3'",
+        "df9fb6ae5cecb957f9787a25d23add603529e47600f1af1d6b099a6dcd76d303",
+        "488f9fae9b3d0582f5ab935c85d9d4f688fdd17c8af18835131112f7d5c197fe",
+        "c1aa188cfc16c77eda247512d28b5e7f4cb60d2162d47a9b1b2903ba1af19340",
+        "f99758e86619e4ea836d331051a974489b821b0d3fff9550a26e5802b6dd6455";
+        "Platform address SLH-DSA-SHA2-128s key"
+    )]
+    fn key_path_matches_the_pinned_vector(
+        key_path: HardenedKeyPath,
+        path: &str,
+        secret: &str,
+        chain_code: &str,
+        private_key: &str,
+        public_key_sha256: &str,
+    ) {
+        assert_eq!(key_path.path().to_string(), path);
+        let node = node_at(&key_path);
+        assert_eq!(node.secret().to_lower_hex_string(), secret);
+        assert_eq!(node.chain_code().to_lower_hex_string(), chain_code);
+        let derived = derive_private_key(&seed(), &key_path).expect("derive the key");
+        assert_eq!(derived.to_lower_hex_string(), private_key);
+        assert_eq!(public_key_hash(key_path.key_type(), &derived), public_key_sha256);
+    }
+
+    #[test]
+    fn child_256_bit_differs_from_32_bit_child_of_the_same_number() {
+        let master = Node::master(&seed());
+        let mut index = [0; 32];
+        index[31] = 5;
+        let child_256_bit = master.child(ChildNumber::Hardened256(index)).expect("hardened");
+        let child_32_bit =
+            master.child(ChildNumber::Hardened(ChildIndex::new_const(5))).expect("hardened");
+        assert_ne!(child_256_bit.secret(), child_32_bit.secret());
+        assert_ne!(child_256_bit.chain_code(), child_32_bit.chain_code());
+    }
+}
