@@ -81,7 +81,7 @@ fn test_wallet_creation_from_mnemonic() {
     let hardened_key = wallet.derive_hardened_private_key(&hardened_identity_key_path()).unwrap();
     assert_eq!(
         hardened_key.to_lower_hex_string(),
-        "64ac73c532f3f4d3a159f8d044b9ef96a303944a8f28d38741156395984212d7"
+        "47ec49862f0eff151083bbf7c09bb6dca920fc7050bcbc91120028f58f061fdf"
     );
 }
 

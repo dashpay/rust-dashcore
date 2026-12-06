@@ -11,7 +11,7 @@ use crate::dip9::{HardenedKeyPath, HardenedKeyType};
 use crate::{Error, Result};
 
 /// The HMAC-SHA512 key the master node is made with from a BIP39 seed.
-const MASTER_HMAC_KEY: &[u8] = b"Dash hardened seed";
+const MASTER_HMAC_KEY: &[u8] = b"PQ seed";
 
 const SECRET_LEN: usize = 32;
 
@@ -156,11 +156,11 @@ mod tests {
         let master = Node::master(&seed());
         assert_eq!(
             master.secret().to_lower_hex_string(),
-            "4b6122d0eaee497ecfd07ac77a9dfccffcfa6594b92a3e371e74395cb5452943"
+            "0dfed934f180600c7f52c0d0ba4d13345ec80186f8edff3b31e329e3c0c4c001"
         );
         assert_eq!(
             master.chain_code().to_lower_hex_string(),
-            "7f7c89ccad0f3453f750b7734f01f6dc2bf30201d4d94a9ec23e008b607125bd"
+            "119f6564fd75049d5c2175c456a932cf294d1cd6fde515787000a1cf5ed3cccd"
         );
     }
 
@@ -168,37 +168,37 @@ mod tests {
     #[test_case(
         identity_key(Network::Mainnet, HardenedKeyType::MlDsa65, 0, 0),
         "m/9'/5'/5'/0'/5'/0'/0'",
-        "6e3944b3575c84c18484f42a7a335a004255924f06ce7746fc321bb0f142b945",
-        "1fa7f02cca8c254e395b600aa9585cc06d8340751962483af59d22c163bc50ab",
-        "92ba895483fb7deb24c6b22f50d499fd1a7d88bb7749c06d71b3575ed76506a2",
-        "a15fab537d045b24515d37e7fe3067be06c64541b52d039ad498a1e96868e33c";
+        "87b56645b312ade7a7522767f3dd3bd8384d52aa19c6718c90fdb4ec0a8a3abb",
+        "9e34021fee1cadd6f7238d01259a782b38c861ed3d473f12ac68efd1ea3891af",
+        "49292269c9b7a3617e500d3d6106a565539e73763d5e9decb7e76c6584972b17",
+        "9a1f7fcaceac203a1b362671c18807a75abf6b8edfb135f164bde765382f5945";
         "identity ML-DSA-65 key"
     )]
     #[test_case(
         identity_key(Network::Mainnet, HardenedKeyType::SlhDsaSha2128s, 0, 0),
         "m/9'/5'/5'/0'/8'/0'/0'",
-        "4c5775c800e84de2655d6e26a5a5361e804ef05ac7c0f21ac9700094e0dbd5d4",
-        "834759d9e696e9248b258d22c7234c9d3e30c0436d73a86525796f203ff42e0a",
-        "2c77268721f6e143259dbf887a80aa4abf3d8c6ef969e5500099351f7f991aa4",
-        "4b6f01788b153802a9f0b9255538b72b986424fcaf7c19900f1a373c810526a8";
+        "7e4a078a962f1c3b1f93314f1b45efea16129e9347d302659a99fd35a24bbbd3",
+        "ce497bcaca135d70346c30ae6aa1f8779bd6876b1e7e9aa95e41672e3e3b98eb",
+        "cc98baa251f7222545a3dcdc02a463b8b9d67defe1abfb37b9bb57cd2712db41",
+        "dbd4be9205dfb8d14ccb40335d7bc173f5084772aec42cd503bb9af625ba1b5d";
         "identity SLH-DSA-SHA2-128s key"
     )]
     #[test_case(
         identity_key(Network::Mainnet, HardenedKeyType::MlDsa65Hash256, 0, 0),
         "m/9'/5'/5'/0'/9'/0'/0'",
-        "b7e75d5f3f53cdc224a44b199b6da30c2157aa56ab44a627508952993893ab4b",
-        "7884ef2e778a4afa8ec357ab87bb31977e35eb126d857f31fca79fa547706b00",
-        "98dcc2af6ee44fe4e075e0756e6140e1223a6dc88c01a34e255428cca4aa90d0",
-        "64b35f66397885c99a7804c8ddb707fa49de7de2a3bf90ad1137dff69aae6229";
+        "2ff21c787999d06f0565c6d910bfbce9c9a6ac6066f05d54daab21909c741766",
+        "246d847a1f46cb6876599f6a28ffb719166f20a7a6df6f58e63a248a92b4c68e",
+        "3f16dc6a80366e55bfa8e21a87c9da00a2954eb05ee2059c5af8884904196f13",
+        "af9b7dbe024de43ee6f24fbcb63d6110aef9e69786c237227c9db8c4e25b2c7d";
         "identity hashed ML-DSA-65 key"
     )]
     #[test_case(
         identity_key(Network::Testnet, HardenedKeyType::MlDsa65, 1, 2),
         "m/9'/1'/5'/0'/5'/1'/2'",
-        "d3b67dc878a3fc9e3f88d7ab92ee88e04d5484f295e6c461211bce129a965c93",
-        "41d86e1e8e0b0c8f920cbb0dafc78d94a06c5a374ec7434ff8509615514d3b29",
-        "64ac73c532f3f4d3a159f8d044b9ef96a303944a8f28d38741156395984212d7",
-        "d2f378cec090f9532e7994a2857a26950ec625b828a5df004a0758660f615c9e";
+        "58a3881d14973877c696dbdb7857165841cc7aea15ac64570c4abbafdc6ebc9f",
+        "503cb38a6627ed6298bd73dd255de61980c43e79f8eb1794b9269a5b1beaaea3",
+        "47ec49862f0eff151083bbf7c09bb6dca920fc7050bcbc91120028f58f061fdf",
+        "20bb003de00cd2656b638d6271497430db26f2bac337bad14b94d1497ef61483";
         "testnet identity key"
     )]
     #[test_case(
@@ -209,10 +209,10 @@ mod tests {
             REQUEST_ID,
         ),
         "m/9'/1'/5'/6'/5'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x2222222222222222222222222222222222222222222222222222222222222222'",
-        "b39114ef97b3ab52b18463583225a3448813cf9a2210456ee98ac648a392eb63",
-        "c8fb05f7dfc57b1ddc8f688ad9221adbfb31538116abe76cc8f777fb2355ae0a",
-        "a7076bc64f2cea2f754b1056c610b7825e51f08058d319b374bcc074e0ebc32d",
-        "6c179148dfd1e2754260140264c2b2503ba01efdf9d109ab7210f5c285ae4c29";
+        "64d29957a04f642c7506bb0ac4fac2c9938bd383abff755d0c85ecd40ceda18d",
+        "f1beda99d9884999de22950c13d955dfab268936625a46d9e441e96aae3b8872",
+        "b13d19ed2c5e76305941e0e782a119b21b48d08d1a6de97299d495a650960b73",
+        "9202c4d6bdc424eb85942fa5c0e6329a6d5239ecf2fc1bdb53f6805402997fbe";
         "session key"
     )]
     #[test_case(
@@ -225,10 +225,10 @@ mod tests {
             ChildIndex::ZERO,
         ),
         "m/9'/5'/5'/7'/5'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x3333333333333333333333333333333333333333333333333333333333333333'/1'/0'",
-        "004dd29fc29ea2c1e127c7ee95759ffde68437094937b7005f63d619d628c5da",
-        "354efa9eac96b3459813e4d0f6a4ae703bb7245e6d0e78fce282d7a198a3d55a",
-        "2ce804062e21acb2ebabc2d46c12f1573f0ab8e3936a29bab04ae989b9c1e2bb",
-        "ebc075ddbb84549e6401b54d6bc39c2dd0561bf06b3baa4d66aba8440ae83f74";
+        "e93c54bcef5fb5f8465412336c6c9d845fd6caddd781a6b561e355b135def195",
+        "bf97482269a1ce80e0a02753d66ad64da1ff795c647c4877d212591b8c6f342e",
+        "49dcbb3dcff15a6245df1cc6bed9b54a49d18e6f82c4787248fb3c5962fbfc2b",
+        "dafc885075cfecc4941b78809f26b9445fa296bd561e407169af8d8f266f62de";
         "application encryption key"
     )]
     #[test_case(
@@ -240,10 +240,10 @@ mod tests {
             ChildIndex::ZERO,
         ),
         "m/9'/5'/17'/0'/0'/5'/0'",
-        "3359c041efef0e3689cc4d8296fbc0ee6a812cf25bb9cc2cbb559ad28ef2e33e",
-        "3e2ece81b15c38385dc9a55dfde6cc11c6939138b362ef5e0749e26427b93ff1",
-        "95786fcab764d20373714b1c516c7f082b257ecbaf40bc0f04c7a90870f1fd26",
-        "1eacd1e9074acac3a5ae0a85f34a3acc0beda30a6ca28c9bd415f5f47229dd92";
+        "c0ca2cad41b61e93a67c109ce3d852a066c23cdd35749fd4bc269b81df24ff32",
+        "def86d88441757079aee198e06a7e1efabe596d855dabfa37b76105337befb35",
+        "31af06301512b52de9c62e75c87c899c79dc4f4aad343ea791cf3220c95175b0",
+        "9c96c6cd3f70b677d6b20fbb5b71890760340a43cc5571d02024f5384c41bafd";
         "Platform address ML-DSA-65 key"
     )]
     #[test_case(
@@ -255,10 +255,10 @@ mod tests {
             ChildIndex::new_const(3),
         ),
         "m/9'/1'/17'/0'/0'/8'/3'",
-        "99cd172282a718e907af1f66ca238e56fbabb8b432bcd15fa43ab7b86a9739e9",
-        "11e462d827f4d0b2f39d941579c4510126126a8bdb675606d4bf3de1eb8d44b4",
-        "5bd08801124e983766b4c42fe75672266b5b1ebdb1c46fe798e7ceb64316d97f",
-        "80a2dae70342f65f4cb22663168e30cdfe5840231acfb219123062c8bff11442";
+        "df9fb6ae5cecb957f9787a25d23add603529e47600f1af1d6b099a6dcd76d303",
+        "488f9fae9b3d0582f5ab935c85d9d4f688fdd17c8af18835131112f7d5c197fe",
+        "c1aa188cfc16c77eda247512d28b5e7f4cb60d2162d47a9b1b2903ba1af19340",
+        "f99758e86619e4ea836d331051a974489b821b0d3fff9550a26e5802b6dd6455";
         "Platform address SLH-DSA-SHA2-128s key"
     )]
     fn key_path_matches_the_pinned_vector(
