@@ -22,7 +22,7 @@ use p384::elliptic_curve::ff::PrimeField;
 use p384::elliptic_curve::scalar::IsHigh;
 use p384::elliptic_curve::sec1::CompressedPoint;
 use p384::elliptic_curve::Curve;
-use p384::{NistP384, NonZeroScalar, ProjectivePoint, Scalar};
+use p384::{FieldBytes, NistP384, NonZeroScalar, ProjectivePoint, Scalar};
 use thiserror::Error as ThisError;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -246,9 +246,10 @@ pub fn public_key_add_tweak(
 fn tweak_scalar(
     tweak: &[u8; ECDSA_P384_SECRET_KEY_LEN],
 ) -> Result<Zeroizing<Scalar>, EcdsaP384Error> {
-    Option::from(Scalar::from_repr((*tweak).into()))
-        .map(Zeroizing::new)
-        .ok_or(EcdsaP384Error::InvalidTweak)
+    let mut repr = FieldBytes::from(*tweak);
+    let scalar = Option::<Scalar>::from(Scalar::from_repr(repr)).map(Zeroizing::new);
+    repr.as_mut_slice().zeroize();
+    scalar.ok_or(EcdsaP384Error::InvalidTweak)
 }
 
 /// Returns the encoded public key of `private_key`.
