@@ -20,7 +20,7 @@ bincode = [
     "dash-network/bincode",
 ]
 bls = ["dash-pkc/bls", "dash-pkc/portable", "dep:tracing"]
-bls24-509 = []
+bls24-509 = ["dep:bls24-verify"]
 ecdsa-p384 = ["dep:p384"]
 eddsa = ["dash-pkc/eddsa"]
 ml-dsa = ["dep:ml-dsa"]
@@ -40,6 +40,7 @@ slh-dsa = ["dep:slh-dsa"]
 [dependencies]
 base58ck = { workspace = true }
 bitcoin-crypto = { workspace = true, features = ["std", "hex"] }
+bls24-verify = { git = "https://github.com/PastaPastaPasta/bls24-509", tag = "v0.1.0", optional = true }
 bincode = { workspace = true, optional = true }
 bincode_derive = { workspace = true, optional = true }
 dash-network = { workspace = true }

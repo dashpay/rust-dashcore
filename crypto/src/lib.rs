@@ -19,7 +19,7 @@ pub extern crate serde;
 
 pub mod bls;
 #[cfg(feature = "bls24-509")]
-pub mod bls24_509;
+pub use bls24_verify as bls24_509;
 pub mod ecdsa;
 #[cfg(feature = "ecdsa-p384")]
 pub mod ecdsa_p384;
