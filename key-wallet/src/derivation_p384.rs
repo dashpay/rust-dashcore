@@ -9,7 +9,7 @@ use dashcore_crypto::ecdsa_p384::{
 use dashcore_hashes::{sha512, Hash, HashEngine, Hmac, HmacEngine};
 use zeroize::Zeroizing;
 
-use crate::bip32::{self, ChildNumber};
+use crate::bip32::{self, ChainCode, ChildNumber};
 use crate::dip9::P384KeyPath;
 use crate::{Error, Result};
 
@@ -33,7 +33,7 @@ pub fn derive_extended_private_key(
 /// A P-384 private key and its chain code. Both are zeroized when it is dropped.
 pub struct ExtendedP384PrivKey {
     secret_key: EcdsaP384SecretKey,
-    chain_code: Zeroizing<[u8; CHAIN_CODE_LEN]>,
+    chain_code: Zeroizing<ChainCode>,
 }
 
 impl ExtendedP384PrivKey {
@@ -65,7 +65,7 @@ impl ExtendedP384PrivKey {
     }
 
     /// Returns the chain code.
-    pub fn chain_code(&self) -> &[u8; CHAIN_CODE_LEN] {
+    pub fn chain_code(&self) -> &ChainCode {
         &self.chain_code
     }
 
@@ -79,13 +79,13 @@ impl ExtendedP384PrivKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExtendedP384PubKey {
     public_key: EcdsaP384PublicKey,
-    chain_code: [u8; CHAIN_CODE_LEN],
+    chain_code: ChainCode,
 }
 
 impl ExtendedP384PubKey {
     /// Returns the extended public key of `public_key` and `chain_code`, such as one a DashPay
     /// contact shared.
-    pub fn new(public_key: EcdsaP384PublicKey, chain_code: [u8; CHAIN_CODE_LEN]) -> Self {
+    pub fn new(public_key: EcdsaP384PublicKey, chain_code: ChainCode) -> Self {
         Self {
             public_key,
             chain_code,
@@ -116,7 +116,7 @@ impl ExtendedP384PubKey {
     }
 
     /// Returns the chain code.
-    pub fn chain_code(&self) -> &[u8; CHAIN_CODE_LEN] {
+    pub fn chain_code(&self) -> &ChainCode {
         &self.chain_code
     }
 }
@@ -125,10 +125,10 @@ impl ExtendedP384PubKey {
 /// parent's compressed public key, or `0x00` and its private key for a hardened child. A 256-bit
 /// index is hashed whole even below 2^32, as `bip32` does, so it never equals a 32-bit child.
 fn child_tweak(
-    chain_code: &[u8; CHAIN_CODE_LEN],
+    chain_code: &ChainCode,
     key_data: &[&[u8]],
     child: ChildNumber,
-) -> (Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, Zeroizing<[u8; CHAIN_CODE_LEN]>) {
+) -> (Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, Zeroizing<ChainCode>) {
     let index_32_bit = u32::from(child).to_be_bytes();
     let index: &[u8] = match &child {
         ChildNumber::Normal256(index) | ChildNumber::Hardened256(index) => index,
@@ -136,7 +136,7 @@ fn child_tweak(
     };
     let mut data = key_data.to_vec();
     data.push(index);
-    hmac_sha512_wide(chain_code, &data)
+    hmac_sha512_wide(chain_code.as_ref(), &data)
 }
 
 /// Returns a scalar in `[1, n - 1]` and a chain code from two HMAC-SHA512 blocks of `data`, told
@@ -145,7 +145,7 @@ fn child_tweak(
 fn hmac_sha512_wide(
     key: &[u8],
     data: &[&[u8]],
-) -> (Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, Zeroizing<[u8; CHAIN_CODE_LEN]>) {
+) -> (Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, Zeroizing<ChainCode>) {
     let mut output = Zeroizing::new([0; 2 * sha512::Hash::LEN]);
     let (blocks, _) = output.as_chunks_mut::<{ sha512::Hash::LEN }>();
     for (counter, block) in [1, 2].into_iter().zip(blocks) {
@@ -161,7 +161,7 @@ fn hmac_sha512_wide(
     random_bits.copy_from_slice(&output[..ECDSA_P384_EXTRA_RANDOM_BITS_LEN]);
     let mut chain_code = Zeroizing::new([0; CHAIN_CODE_LEN]);
     chain_code.copy_from_slice(&output[ECDSA_P384_EXTRA_RANDOM_BITS_LEN..][..CHAIN_CODE_LEN]);
-    (private_key_from_extra_random_bits(&random_bits), chain_code)
+    (private_key_from_extra_random_bits(&random_bits), Zeroizing::new(ChainCode::from(*chain_code)))
 }
 
 fn key_error(error: EcdsaP384Error) -> Error {
@@ -188,7 +188,7 @@ mod tests {
 
     fn assert_key(key: &ExtendedP384PrivKey, secret_key: &str, chain_code: &str, public_key: &str) {
         assert_eq!(key.secret_key().to_bytes().to_lower_hex_string(), secret_key);
-        assert_eq!(key.chain_code().to_lower_hex_string(), chain_code);
+        assert_eq!(key.chain_code().to_string(), chain_code);
         assert_eq!(key.secret_key().public_key().to_bytes().to_lower_hex_string(), public_key);
     }
 
@@ -344,16 +344,25 @@ mod tests {
             );
             let public_child = extended_pub_key.derive_pub(&[child]).expect("public child");
             assert_eq!(public_child.public_key().to_bytes().to_lower_hex_string(), public_key);
-            assert_eq!(public_child.chain_code().to_lower_hex_string(), chain_code);
+            assert_eq!(public_child.chain_code().to_string(), chain_code);
         }
+    }
+
+    fn platform_payment_account() -> ExtendedP384PrivKey {
+        let key_path = P384KeyPath::platform_payment_account(
+            Network::Mainnet,
+            ChildIndex::ZERO,
+            ChildIndex::ZERO,
+        );
+        derive_extended_private_key(&seed(), &key_path).expect("derive the key")
     }
 
     #[test]
     fn extended_public_key_cannot_derive_a_hardened_child() {
-        let master = ExtendedP384PrivKey::master(&seed()).expect("master key");
+        let account = platform_payment_account();
         for child in [ChildNumber::Hardened(ChildIndex::ZERO), ChildNumber::Hardened256([0; 32])] {
             assert_eq!(
-                master.to_extended_pub_key().ckd_pub(child),
+                account.to_extended_pub_key().ckd_pub(child),
                 Err(Error::Bip32(bip32::Error::CannotDeriveFromHardenedKey))
             );
         }
@@ -361,15 +370,15 @@ mod tests {
 
     #[test]
     fn child_256_bit_differs_from_32_bit_child_of_the_same_number() {
-        let master = ExtendedP384PrivKey::master(&seed()).expect("master key");
+        let account = platform_payment_account();
         let mut index = [0; 32];
         index[31] = 5;
         for (child_256_bit, child_32_bit) in [
             (ChildNumber::Hardened256(index), ChildNumber::Hardened(ChildIndex::new_const(5))),
             (ChildNumber::Normal256(index), ChildNumber::Normal(ChildIndex::new_const(5))),
         ] {
-            let child_256_bit = master.ckd_priv(child_256_bit).expect("child");
-            let child_32_bit = master.ckd_priv(child_32_bit).expect("child");
+            let child_256_bit = account.ckd_priv(child_256_bit).expect("child");
+            let child_32_bit = account.ckd_priv(child_32_bit).expect("child");
             assert_ne!(
                 child_256_bit.secret_key().public_key(),
                 child_32_bit.secret_key().public_key()
