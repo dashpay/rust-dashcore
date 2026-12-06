@@ -22,6 +22,7 @@ bincode = [
 bls = ["dash-pkc/bls", "dash-pkc/portable", "dep:tracing"]
 eddsa = ["dash-pkc/eddsa"]
 ml-dsa = ["dep:ml-dsa"]
+ml-kem = ["dep:ml-kem"]
 rand = ["bitcoin-crypto/rand"]
 serde = [
     "dep:serde",
@@ -47,6 +48,9 @@ hex-conservative = { workspace = true }
 internals = { workspace = true }
 # Exact pins: a release that derives, signs or verifies differently would split wallets from Dash Platform.
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"], optional = true }
+# Exact pin, as `ml-dsa` is. It fixes `ml-kem` only: `module-lattice`, `sha3` and `shake` follow
+# caret requirements, so the tests pin the key of a seed, the ciphertext, the secret and the key check.
+ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"], optional = true }
 serde = { workspace = true, features = ["derive", "alloc"], optional = true }
 # Exact pin, as `ml-dsa` is. Key generation from chosen seeds is also a hidden function of this release.
 slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"], optional = true }
