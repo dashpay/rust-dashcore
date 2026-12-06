@@ -2,6 +2,9 @@
 //! SLIP-0010 derives Ed25519, for the Platform keys BIP32 cannot derive. It has no extended public
 //! keys, so a watch-only wallet cannot derive these keys or their addresses.
 
+use dashcore_crypto::ecdsa_p384::{
+    private_key_from_extra_random_bits, ECDSA_P384_EXTRA_RANDOM_BITS_LEN, ECDSA_P384_SECRET_KEY_LEN,
+};
 use dashcore_hashes::bitcoin_hashes::hkdf::Hkdf;
 use dashcore_hashes::{sha256, sha512, Hash, HashEngine, Hmac, HmacEngine};
 use zeroize::Zeroizing;
@@ -15,9 +18,9 @@ const MASTER_HMAC_KEY: &[u8] = b"PQ seed";
 
 const SECRET_LEN: usize = 32;
 
-/// Returns the private key at `key_path`, from a BIP39 `seed`, in the form Dash Platform takes it.
-///
-/// For every key type this is the 32-byte seed the scheme's key generation takes.
+/// Returns the private key at `key_path`, from a BIP39 `seed`, in the form Dash Platform takes it:
+/// the seed of the scheme's key generation, or for the composite the ML-DSA-65 seed followed by the
+/// P-384 scalar.
 pub fn derive_private_key(
     seed: &[u8; 64],
     key_path: &HardenedKeyPath,
@@ -27,15 +30,6 @@ pub fn derive_private_key(
         node = node.child(*child)?;
     }
     node.private_key(key_path.key_type())
-}
-
-/// Returns the HKDF info a key of `key_type` is expanded under, and the length of the key.
-fn leaf(key_type: HardenedKeyType) -> (&'static [u8], usize) {
-    match key_type {
-        HardenedKeyType::MlDsa65 => (b"Dash hardened ML_DSA_65", 32),
-        HardenedKeyType::SlhDsaSha2128s => (b"Dash hardened SLH_DSA_SHA2_128S", 32),
-        HardenedKeyType::MlDsa65Hash256 => (b"Dash hardened ML_DSA_65_HASH256", 32),
-    }
 }
 
 /// A node of the tree: the HMAC-SHA512 output it came from, its secret followed by its chain code.
@@ -66,13 +60,48 @@ impl Node {
         Ok(Self::from_engine(engine))
     }
 
+    /// The composite's halves are expanded under labels of their own, so neither is ever a
+    /// standalone ML-DSA-65 or P-384 key, as RFC 10073 requires.
     fn private_key(&self, key_type: HardenedKeyType) -> Result<Zeroizing<Vec<u8>>> {
-        let (info, len) = leaf(key_type);
+        match key_type {
+            HardenedKeyType::MlDsa65 => self.expand(b"Dash hardened ML_DSA_65", 32),
+            HardenedKeyType::MlKem768 => self.expand(b"Dash hardened ML_KEM_768", 64),
+            HardenedKeyType::MlKem1024 => self.expand(b"Dash hardened ML_KEM_1024", 64),
+            HardenedKeyType::SlhDsaSha2128s => self.expand(b"Dash hardened SLH_DSA_SHA2_128S", 32),
+            HardenedKeyType::MlDsa65Hash256 => self.expand(b"Dash hardened ML_DSA_65_HASH256", 32),
+            HardenedKeyType::MlDsa65EcdsaP384 => {
+                let ml_dsa_seed =
+                    self.expand(b"Dash hardened ML_DSA_65_ECDSA_P384 ML_DSA_65", 32)?;
+                let scalar =
+                    self.p384_private_key(b"Dash hardened ML_DSA_65_ECDSA_P384 ECDSA_P384")?;
+                let mut key = Zeroizing::new(Vec::with_capacity(
+                    ml_dsa_seed.len() + ECDSA_P384_SECRET_KEY_LEN,
+                ));
+                key.extend_from_slice(&ml_dsa_seed);
+                key.extend_from_slice(scalar.as_slice());
+                Ok(key)
+            }
+        }
+    }
+
+    fn expand(&self, label: &[u8], len: usize) -> Result<Zeroizing<Vec<u8>>> {
         let mut key = Zeroizing::new(vec![0; len]);
-        Hkdf::<sha256::HashEngine>::new(&[], self.secret())
-            .expand(info, &mut key)
-            .map_err(|e| Error::KeyError(e.to_string()))?;
+        self.expand_into(label, &mut key)?;
         Ok(key)
+    }
+
+    /// Returns the P-384 scalar `(c mod (n - 1)) + 1` of FIPS 186-5 A.2.1, `c` being 72 expanded
+    /// bytes.
+    fn p384_private_key(&self, label: &[u8]) -> Result<Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>> {
+        let mut random_bits = Zeroizing::new([0; ECDSA_P384_EXTRA_RANDOM_BITS_LEN]);
+        self.expand_into(label, random_bits.as_mut_slice())?;
+        Ok(private_key_from_extra_random_bits(&random_bits))
+    }
+
+    fn expand_into(&self, label: &[u8], out: &mut [u8]) -> Result<()> {
+        Hkdf::<sha256::HashEngine>::new(&[], self.secret())
+            .expand(label, out)
+            .map_err(|e| Error::KeyError(e.to_string()))
     }
 
     fn from_engine(engine: HmacEngine<sha512::HashEngine>) -> Self {
@@ -92,6 +121,8 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use dashcore_crypto::ml_dsa::MlDsa65SecretKey;
+    use dashcore_crypto::ml_dsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
+    use dashcore_crypto::ml_kem::{encapsulation_key_from_seed, MlKemParameterSet};
     use dashcore_crypto::slh_dsa::SlhDsaSha2128sSecretKey;
     use hex_conservative::DisplayHex;
     use test_case::test_case;
@@ -134,23 +165,44 @@ mod tests {
     }
 
     fn public_key_hash(key_type: HardenedKeyType, private_key: &[u8]) -> String {
-        let seed = private_key.try_into().expect("32-byte seed");
         let public_key = match key_type {
             HardenedKeyType::MlDsa65 | HardenedKeyType::MlDsa65Hash256 => {
-                MlDsa65SecretKey::from_seed(seed).public_key().to_bytes().to_vec()
+                MlDsa65SecretKey::from_seed(private_key.try_into().expect("32-byte seed"))
+                    .public_key()
+                    .to_bytes()
+                    .to_vec()
             }
-            HardenedKeyType::SlhDsaSha2128s => SlhDsaSha2128sSecretKey::from_seed(seed)
-                .expect("generate the key")
-                .public_key()
-                .to_bytes()
-                .to_vec(),
+            HardenedKeyType::MlKem768 | HardenedKeyType::MlKem1024 => {
+                let parameter_set = if key_type == HardenedKeyType::MlKem768 {
+                    MlKemParameterSet::MlKem768
+                } else {
+                    MlKemParameterSet::MlKem1024
+                };
+                encapsulation_key_from_seed(
+                    parameter_set,
+                    private_key.try_into().expect("64-byte seed"),
+                )
+            }
+            HardenedKeyType::SlhDsaSha2128s => {
+                SlhDsaSha2128sSecretKey::from_seed(private_key.try_into().expect("32-byte seed"))
+                    .expect("generate the key")
+                    .public_key()
+                    .to_bytes()
+                    .to_vec()
+            }
+            HardenedKeyType::MlDsa65EcdsaP384 => {
+                MlDsa65EcdsaP384SecretKey::from_bytes(private_key.try_into().expect("80 bytes"))
+                    .expect("valid scalar")
+                    .public_key()
+                    .to_bytes()
+                    .to_vec()
+            }
         };
         sha256::Hash::hash(&public_key).to_string()
     }
 
-    /// The values were checked against a separate implementation: Python's `hmac` and `hashlib`
-    /// for the nodes and private keys, and OpenSSL 4.1.0 `genpkey` from each seed for the public
-    /// keys.
+    /// The values were checked against a separate implementation: Python's `hmac`, `hashlib`
+    /// and integers for the nodes and private keys, and OpenSSL 4.1.0 for the public keys.
     #[test]
     fn master_node_matches_the_pinned_vector() {
         let master = Node::master(&seed());
@@ -261,6 +313,62 @@ mod tests {
         "f99758e86619e4ea836d331051a974489b821b0d3fff9550a26e5802b6dd6455";
         "Platform address SLH-DSA-SHA2-128s key"
     )]
+    #[test_case(
+        identity_key(Network::Mainnet, HardenedKeyType::MlDsa65EcdsaP384, 0, 0),
+        "m/9'/5'/5'/0'/11'/0'/0'",
+        "9271046c352311876afd3fe7fd179b323350839ca1fceb7b6bb2d71c6f34468f",
+        "2f73e99f4d64286a70ca770739ea6dc874173925e63690d369057da0fc42c99c",
+        "691fe6336c332b8b4e4c15e7e1deb170c0c80a4e3b3adac05f1f612a2ffbb2b9b71ef91d32ae3c6763af3897275b4b701e0d2fdf1c2a88b362ccdf8bacba63efbc458bdf52a09d7d6863cf0bc8216fe9",
+        "77e579d9cf70a599ab17567bcee87141a21c60aa641f142d16e2180e8dd6ba82";
+        "identity composite key"
+    )]
+    #[test_case(
+        HardenedKeyPath::application_encryption(
+            Network::Mainnet,
+            HardenedKeyType::MlKem768,
+            IDENTITY_ID,
+            CONTRACT_ID,
+            ApplicationKeyPurpose::Encryption,
+            ChildIndex::ZERO,
+        ),
+        "m/9'/5'/5'/7'/6'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x3333333333333333333333333333333333333333333333333333333333333333'/1'/0'",
+        "624121bf50653b18c9f3378969b062be7d5d1918d436495233e4c6eb96a796d6",
+        "487b381a491bc172b78dd396f1fe09f9386c487126b8f6901ef0cc05adf29403",
+        "11ca9e9a3ed25c694e737aff0b4ceb3af65c91876a7b978bfbf28d891ae2e85a7510a939b70983cddfe4ccabe72b99ebad09884a3aadaccfa47ec7c916ad3952",
+        "10205f7de97adf6e94af898b5d98de6a87dfadf8ecb6ed8a507d1cee72df951d";
+        "application encryption ML-KEM-768 key"
+    )]
+    #[test_case(
+        HardenedKeyPath::application_encryption(
+            Network::Testnet,
+            HardenedKeyType::MlKem1024,
+            IDENTITY_ID,
+            CONTRACT_ID,
+            ApplicationKeyPurpose::Decryption,
+            ChildIndex::new_const(1),
+        ),
+        "m/9'/1'/5'/7'/7'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x3333333333333333333333333333333333333333333333333333333333333333'/2'/1'",
+        "0d4e4463765360b508e6e83fdd9da97edb9fa36d248b39342e0e91267d650e74",
+        "e734ec51bcdeb33cad5529bfb7161ca0a0511b879647b39c47218443b75386a2",
+        "a57666fb62341ef717fdb100b71f14d0f4bc457a1da05a1d8e9c3fa154ec2f2929f073b3670124aae5235f6c0f1484aad6b4a32a32ab899f3b0775c7c544aa43",
+        "2a0613ed8720c80d92825c3f677c41fe4dde65867bc29283ab2f192722d77786";
+        "application decryption ML-KEM-1024 key"
+    )]
+    #[test_case(
+        HardenedKeyPath::platform_payment(
+            Network::Mainnet,
+            ChildIndex::ZERO,
+            ChildIndex::ZERO,
+            HardenedKeyType::MlDsa65EcdsaP384,
+            ChildIndex::ZERO,
+        ),
+        "m/9'/5'/17'/0'/0'/11'/0'",
+        "905ffd4a50a73683e1d7d258a5f0b801a6be5fa4f8b0143a4cac840ac621a298",
+        "3d354173d469e3e3d38d1abe5ff8dc86cbf65877b365310860913eefd02adfde",
+        "e04eeeb3c2bca8ab8647c0233bae861cf8d32f2d3a910a45ce125976cfb8fb61200b6fb6baeb20b04bbb0380c32951addae6591c407ec81c7a525a6f658ccdd6b4f4260c70c4d28bc383a7b775ea0354",
+        "2c95f8b2129d9bc8a3874c671edde5efa6e4d86cd7314db9cb436474e865f139";
+        "Platform address composite key"
+    )]
     fn key_path_matches_the_pinned_vector(
         key_path: HardenedKeyPath,
         path: &str,
@@ -276,6 +384,15 @@ mod tests {
         let derived = derive_private_key(&seed(), &key_path).expect("derive the key");
         assert_eq!(derived.to_lower_hex_string(), private_key);
         assert_eq!(public_key_hash(key_path.key_type(), &derived), public_key_sha256);
+    }
+
+    /// RFC 10073 forbids using either half of a composite key as a standalone key.
+    #[test]
+    fn composite_ml_dsa_half_differs_from_the_standalone_key_at_the_same_node() {
+        let node = Node::master(&seed());
+        let composite = node.private_key(HardenedKeyType::MlDsa65EcdsaP384).expect("expand");
+        let ml_dsa = node.private_key(HardenedKeyType::MlDsa65).expect("expand");
+        assert_ne!(composite[..32], ml_dsa[..]);
     }
 
     #[test]

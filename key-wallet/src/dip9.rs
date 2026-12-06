@@ -498,11 +498,18 @@ impl From<ApplicationKeyPurpose> for u32 {
 pub enum HardenedKeyType {
     /// ML-DSA-65 of FIPS 204, Platform's `ML_DSA_65`.
     MlDsa65 = 5,
+    /// ML-KEM-768 of FIPS 203, Platform's `ML_KEM_768`.
+    MlKem768 = 6,
+    /// ML-KEM-1024 of FIPS 203, Platform's `ML_KEM_1024`.
+    MlKem1024 = 7,
     /// SLH-DSA-SHA2-128s of FIPS 205, Platform's `SLH_DSA_SHA2_128S`.
     SlhDsaSha2128s = 8,
     /// ML-DSA-65 of FIPS 204 with the public key stored as its SHA-256, Platform's
     /// `ML_DSA_65_HASH256`. Its own key type level makes it a different key from `MlDsa65`.
     MlDsa65Hash256 = 9,
+    /// The ML-DSA-65 and ECDSA P-384 composite of RFC 10073, Platform's `ML_DSA_65_ECDSA_P384`.
+    /// The number is provisional until Platform adds the key type.
+    MlDsa65EcdsaP384 = 11,
 }
 
 impl From<HardenedKeyType> for u32 {
