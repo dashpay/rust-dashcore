@@ -30,10 +30,10 @@ pub fn derive_extended_private_key(
     Ok(key)
 }
 
-/// A P-384 private key and its chain code.
+/// A P-384 private key and its chain code. Both are zeroized when it is dropped.
 pub struct P384ExtendedPrivKey {
     secret_key: EcdsaP384SecretKey,
-    chain_code: [u8; CHAIN_CODE_LEN],
+    chain_code: Zeroizing<[u8; CHAIN_CODE_LEN]>,
 }
 
 impl P384ExtendedPrivKey {
@@ -71,7 +71,7 @@ impl P384ExtendedPrivKey {
 
     /// Returns the extended public key, which derives the same non-hardened children.
     pub fn to_extended_pub_key(&self) -> P384ExtendedPubKey {
-        P384ExtendedPubKey::new(self.secret_key.public_key(), self.chain_code)
+        P384ExtendedPubKey::new(self.secret_key.public_key(), *self.chain_code)
     }
 }
 
@@ -101,7 +101,7 @@ impl P384ExtendedPubKey {
             child_tweak(&self.chain_code, &[&self.public_key.to_bytes()], child);
         Ok(Self {
             public_key: self.public_key.add_tweak(&tweak).map_err(key_error)?,
-            chain_code,
+            chain_code: *chain_code,
         })
     }
 
@@ -127,7 +127,7 @@ fn child_tweak(
     chain_code: &[u8; CHAIN_CODE_LEN],
     key_data: &[&[u8]],
     child: ChildNumber,
-) -> (Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, [u8; CHAIN_CODE_LEN]) {
+) -> (Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, Zeroizing<[u8; CHAIN_CODE_LEN]>) {
     let index_32_bit = u32::from(child).to_be_bytes();
     let index: &[u8] = match &child {
         ChildNumber::Normal256(index) | ChildNumber::Hardened256(index) => index,
@@ -144,7 +144,7 @@ fn child_tweak(
 fn hmac_sha512_wide(
     key: &[u8],
     data: &[&[u8]],
-) -> (Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, [u8; CHAIN_CODE_LEN]) {
+) -> (Zeroizing<[u8; ECDSA_P384_SECRET_KEY_LEN]>, Zeroizing<[u8; CHAIN_CODE_LEN]>) {
     let mut output = Zeroizing::new([0; 2 * sha512::Hash::LEN]);
     let (blocks, _) = output.as_chunks_mut::<{ sha512::Hash::LEN }>();
     for (counter, block) in [1, 2].into_iter().zip(blocks) {
@@ -158,7 +158,7 @@ fn hmac_sha512_wide(
     }
     let mut random_bits = Zeroizing::new([0; ECDSA_P384_EXTRA_RANDOM_BITS_LEN]);
     random_bits.copy_from_slice(&output[..ECDSA_P384_EXTRA_RANDOM_BITS_LEN]);
-    let mut chain_code = [0; CHAIN_CODE_LEN];
+    let mut chain_code = Zeroizing::new([0; CHAIN_CODE_LEN]);
     chain_code.copy_from_slice(&output[ECDSA_P384_EXTRA_RANDOM_BITS_LEN..][..CHAIN_CODE_LEN]);
     (private_key_from_extra_random_bits(&random_bits), chain_code)
 }
