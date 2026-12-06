@@ -18,6 +18,8 @@ pub extern crate dashcore_hashes as hashes;
 pub extern crate serde;
 
 pub mod bls;
+#[cfg(feature = "bls24-509")]
+pub mod bls24_509;
 pub mod ecdsa;
 #[cfg(feature = "ecdsa-p384")]
 pub mod ecdsa_p384;

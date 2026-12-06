@@ -20,6 +20,7 @@ bincode = [
     "dash-network/bincode",
 ]
 bls = ["dash-pkc/bls", "dash-pkc/portable", "dep:tracing"]
+bls24-509 = []
 ecdsa-p384 = ["dep:p384"]
 eddsa = ["dash-pkc/eddsa"]
 ml-dsa = ["dep:ml-dsa"]
