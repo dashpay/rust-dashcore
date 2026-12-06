@@ -491,18 +491,26 @@ impl From<ApplicationKeyPurpose> for u32 {
 }
 
 /// The key type level of a path in the Dash hardened tree: Dash Platform's number for the key
-/// type. ECDSA `0` and BLS `1` of [`KeyDerivationType`] use the same numbers but derive with BIP32.
+/// type. ECDSA `0` and BLS `1` of [`KeyDerivationType`] use the same numbers but derive with BIP32,
+/// and ECDSA P-384 `10` derives in the P-384 tree of [`P384KeyPath`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
 #[non_exhaustive]
 #[repr(u32)]
 pub enum HardenedKeyType {
     /// ML-DSA-65 of FIPS 204, Platform's `ML_DSA_65`.
     MlDsa65 = 5,
+    /// ML-KEM-768 of FIPS 203, Platform's `ML_KEM_768`.
+    MlKem768 = 6,
+    /// ML-KEM-1024 of FIPS 203, Platform's `ML_KEM_1024`.
+    MlKem1024 = 7,
     /// SLH-DSA-SHA2-128s of FIPS 205, Platform's `SLH_DSA_SHA2_128S`.
     SlhDsaSha2128s = 8,
     /// ML-DSA-65 of FIPS 204 with the public key stored as its SHA-256, Platform's
     /// `ML_DSA_65_HASH256`. Its own key type level makes it a different key from `MlDsa65`.
     MlDsa65Hash256 = 9,
+    /// The ML-DSA-65 and ECDSA P-384 composite of RFC 10073, Platform's `ML_DSA_65_ECDSA_P384`.
+    /// The number is provisional until Platform adds the key type.
+    MlDsa65EcdsaP384 = 11,
 }
 
 impl From<HardenedKeyType> for u32 {
@@ -637,6 +645,77 @@ impl HardenedKeyPath {
             key_type,
             path: DerivationPath::from(root).extend(children),
         }
+    }
+}
+
+/// The key type level of the P-384 tree's paths: Dash Platform's number for `ECDSA_P384`, which
+/// is provisional until Platform adds the key type.
+const ECDSA_P384_KEY_TYPE: ChildNumber = ChildNumber::Hardened(ChildIndex::new_const(10));
+
+/// The path of a key in the Dash P-384 tree. No DIP defines these layouts yet.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct P384KeyPath(DerivationPath);
+
+impl P384KeyPath {
+    /// Returns `m/9'/coin_type'/5'/0'/10'/identity_index'/key_index'` in the P-384 tree.
+    pub fn identity_authentication(
+        network: Network,
+        identity_index: ChildIndex,
+        key_index: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
+            _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
+        };
+        Self(DerivationPath::from(root).extend([
+            ECDSA_P384_KEY_TYPE,
+            ChildNumber::Hardened(identity_index),
+            ChildNumber::Hardened(key_index),
+        ]))
+    }
+
+    /// Returns `m/9'/coin_type'/17'/account'/key_class'/10'` in the P-384 tree. The address keys
+    /// are its non-hardened children, so its extended public key derives the addresses.
+    pub fn platform_payment_account(
+        network: Network,
+        account: ChildIndex,
+        key_class: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => PLATFORM_PAYMENT_ROOT_PATH_MAINNET,
+            _ => PLATFORM_PAYMENT_ROOT_PATH_TESTNET,
+        };
+        Self(DerivationPath::from(root).extend([
+            ChildNumber::Hardened(account),
+            ChildNumber::Hardened(key_class),
+            ECDSA_P384_KEY_TYPE,
+        ]))
+    }
+
+    /// Returns `m/9'/coin_type'/15'/account'/10'/user_identity_id/friend_identity_id` in the P-384
+    /// tree, the ids being non-hardened 256-bit children. The contact gets its extended public key
+    /// and derives our addresses as its non-hardened children.
+    pub fn dashpay_receiving_funds(
+        network: Network,
+        account: ChildIndex,
+        user_identity_id: [u8; 32],
+        friend_identity_id: [u8; 32],
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => DASHPAY_ROOT_PATH_MAINNET,
+            _ => DASHPAY_ROOT_PATH_TESTNET,
+        };
+        Self(DerivationPath::from(root).extend([
+            ChildNumber::Hardened(account),
+            ECDSA_P384_KEY_TYPE,
+            ChildNumber::Normal256(user_identity_id),
+            ChildNumber::Normal256(friend_identity_id),
+        ]))
+    }
+
+    /// Returns the path. It names a node of the P-384 tree, not of the BIP32 tree.
+    pub fn path(&self) -> &DerivationPath {
+        &self.0
     }
 }
 
