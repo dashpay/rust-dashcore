@@ -4,9 +4,10 @@ REPO_DIR=$(git rev-parse --show-toplevel)
 
 listAllTargetFiles() {
   pushd "$REPO_DIR/fuzz" > /dev/null || exit 1
-  # List dash targets first, then hashes
+  # List dash targets first, then hashes, then crypto
   find fuzz_targets/dash -type f -name "*.rs" 2>/dev/null
   find fuzz_targets/hashes -type f -name "*.rs" 2>/dev/null
+  find fuzz_targets/crypto -type f -name "*.rs" 2>/dev/null
   popd > /dev/null || exit 1
 }
 
