@@ -262,22 +262,21 @@ mod tests {
                 }
 
                 #[test]
-                fn signing_is_deterministic() {
-                    let (secret_key, _) = key_pair();
-                    assert_eq!(
-                        secret_key.sign(MESSAGE, CONTEXT),
-                        secret_key.sign(MESSAGE, CONTEXT)
-                    );
-                }
-
-                #[test]
-                fn signature_verifies_only_under_its_context() {
-                    let (secret_key, public_key) = key_pair();
+                fn decoded_key_verifies_a_signature_only_under_its_context() {
+                    let (secret_key, encoded_key) = key_pair();
+                    let encoded_key = encoded_key.to_bytes();
+                    let public_key = $PublicKey::from_bytes(&encoded_key).expect("decode the key");
                     let signature =
                         secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
                     let under_no_context =
                         secret_key.sign(MESSAGE, &[]).expect("sign under no context");
 
+                    assert_eq!(public_key.to_bytes(), encoded_key);
+                    assert_eq!(
+                        secret_key.sign(MESSAGE, CONTEXT),
+                        Ok(signature),
+                        "signing is deterministic"
+                    );
                     assert_eq!(public_key.verify(MESSAGE, CONTEXT, &signature), Ok(()));
                     assert_eq!(public_key.verify(MESSAGE, &[], &under_no_context), Ok(()));
                     for (context, signature) in [
