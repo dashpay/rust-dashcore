@@ -145,6 +145,14 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         Ok(ancestors)
     }
 
+    /// Sets the tip segment's locator ancestors from storage, logging a failure.
+    async fn refresh_tip_ancestors(&mut self) {
+        match self.locator_ancestors().await {
+            Ok(ancestors) => self.pipeline.set_tip_ancestors(ancestors),
+            Err(e) => tracing::warn!("Failed to refresh the tip locator: {}", e),
+        }
+    }
+
     /// Sync the headers below the lowest stored one, down to [`Self::floor`].
     ///
     /// Splits the range at the checkpoints below the lowest stored header, down to the
@@ -453,11 +461,10 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
                 });
             }
         }
-        if !events.is_empty() {
-            match self.locator_ancestors().await {
-                Ok(ancestors) => self.pipeline.set_tip_ancestors(ancestors),
-                Err(e) => tracing::warn!("Failed to refresh the tip locator: {}", e),
-            }
+        // The ancestors from `start_sync` stay valid during the initial sync, and a refresh
+        // reads storage segments across the whole chain.
+        if !events.is_empty() && self.state() == SyncState::Synced {
+            self.refresh_tip_ancestors().await;
         }
 
         // Last, and without failing, as the batches above already left the pipeline
@@ -512,6 +519,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
 
         // Synced to the tip and no pending announcements, finalize and emit event
         let tip = self.tip().await?;
+        self.refresh_tip_ancestors().await;
         self.progress.update_target_height(tip.height());
         self.progress.set_state(SyncState::Synced);
         tracing::info!("Headers sync complete at height {}", tip.height());
@@ -1256,6 +1264,47 @@ mod tests {
             "GetHeaders on reconnect must use the preserved current_tip_hash"
         );
         assert_ne!(resumed_locator, initial_locator);
+    }
+
+    /// Returns the locator of the only `getheaders` sent, and clears it.
+    async fn sent_locator(mock: &MockNetworkManager) -> Vec<BlockHash> {
+        let sent = mock.sent_messages().await;
+        mock.clear_sent().await;
+        match sent.as_slice() {
+            [NetworkMessage::GetHeaders(msg)] => msg.locator_hashes.clone(),
+            other => panic!("expected one GetHeaders, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tip_locator_refreshes_from_storage_only_once_synced() {
+        let mut manager = create_test_manager().await;
+        let genesis = *manager.tip().await.unwrap().hash();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let peers = |best_height| NetworkEvent::PeersUpdated {
+            addresses: vec![test_socket_address(1)],
+            best_height,
+        };
+        manager.handle_network_event(&peers(2), &network).await.unwrap();
+        assert_eq!(sent_locator(&mock).await, vec![genesis]);
+
+        let chain = Header::dummy_chain(2, genesis);
+        let (first, second) = (chain[0].block_hash(), chain[1].block_hash());
+        for (header, locator) in chain.into_iter().zip([vec![first], vec![second]]) {
+            manager
+                .handle_headers_pipeline(test_socket_address(1), &[header.into()], &network)
+                .await
+                .unwrap();
+            mock.release_requests_in_play().await;
+            assert_eq!(sent_locator(&mock).await, locator);
+        }
+
+        manager.handle_headers_pipeline(test_socket_address(1), &[], &network).await.unwrap();
+        assert_eq!(manager.state(), SyncState::Synced);
+        mock.clear_sent().await;
+        manager.handle_network_event(&peers(3), &network).await.unwrap();
+        assert_eq!(sent_locator(&mock).await, vec![second, first, genesis]);
     }
 
     #[tokio::test]
