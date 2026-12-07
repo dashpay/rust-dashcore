@@ -576,6 +576,11 @@ impl<W: WalletInterface> MempoolManager<W> {
         let mut removed = Vec::new();
         for txid in txids {
             if let Some(state) = self.broadcasts.remove(txid) {
+                tracing::warn!(
+                    "Broadcast {} confirmed after {:.1?} with no verified InstantSend lock since dispatch",
+                    txid,
+                    state.created_at.elapsed()
+                );
                 if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
                     events.push(SyncEvent::TransactionBroadcastResult {
                         txid: *txid,
@@ -611,8 +616,12 @@ impl<W: WalletInterface> MempoolManager<W> {
         let txid = instant_lock.txid;
         let mut events = Vec::new();
         if let Some(state) = self.broadcasts.remove(&txid) {
+            tracing::info!(
+                "Broadcast {} InstantSend-locked after {:.1?}",
+                txid,
+                state.created_at.elapsed()
+            );
             if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
-                tracing::info!("Broadcast {} accepted (InstantSend lock received)", txid);
                 events.push(SyncEvent::TransactionBroadcastResult {
                     txid,
                     result: BroadcastResult::Accepted {
@@ -660,7 +669,17 @@ impl<W: WalletInterface> MempoolManager<W> {
 
         // Prune old broadcast tracking states
         if let Some(cutoff) = Instant::now().checked_sub(timeout) {
-            self.broadcasts.retain(|_, state| state.created_at > cutoff);
+            self.broadcasts.retain(|txid, state| {
+                if state.created_at > cutoff {
+                    return true;
+                }
+                tracing::warn!(
+                    "Broadcast {} dropped from tracking after {:.1?} with no verified InstantSend lock or block since dispatch",
+                    txid,
+                    state.created_at.elapsed()
+                );
+                false
+            });
         }
 
         if !expired_txids.is_empty() {
