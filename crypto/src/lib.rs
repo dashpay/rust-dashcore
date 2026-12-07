@@ -19,6 +19,21 @@ pub extern crate serde;
 
 pub mod bls;
 pub mod ecdsa;
+#[cfg(feature = "ecdsa-p384")]
+pub mod ecdsa_p384;
 pub mod eddsa;
 pub mod key;
+#[cfg(feature = "ml-dsa")]
+pub mod ml_dsa;
+#[cfg(feature = "ml-dsa-ecdsa-p384")]
+pub mod ml_dsa_ecdsa_p384;
+#[cfg(feature = "ml-kem")]
+pub mod ml_kem;
+pub mod platform_address;
 pub mod sighash;
+#[cfg(feature = "slh-dsa")]
+pub mod slh_dsa;
+
+/// The longest context string FIPS 204 and FIPS 205 sign under.
+#[cfg(any(feature = "ml-dsa", feature = "slh-dsa"))]
+const MAX_CONTEXT_LEN: usize = 255;
