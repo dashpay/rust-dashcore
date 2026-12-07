@@ -446,10 +446,11 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// the timeout and be reported as `Uncertain` while the network had in
     /// fact accepted it seconds earlier.
     fn preexisting_acceptance(&self, txid: &Txid) -> Option<&'static str> {
-        if self.has_instant_lock(txid) {
+        if self.pending_is_locks.contains_key(txid) {
             return Some("InstantSend lock arrived before the broadcast");
         }
         match self.transactions.get(txid) {
+            Some(tx) if tx.is_instant_send => Some("mempool entry is already InstantSend-locked"),
             // Present in our mempool view without a local broadcast behind it means a peer
             // relayed it to us — the same proof of propagation the echo threshold waits for.
             Some(_) => Some("already relayed to us by a peer"),
@@ -464,12 +465,6 @@ impl<W: WalletInterface> MempoolManager<W> {
                 .is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
                 .then_some("already received from a peer"),
         }
-    }
-
-    /// Whether an InstantSend lock for `txid` has arrived in this session.
-    fn has_instant_lock(&self, txid: &Txid) -> bool {
-        self.pending_is_locks.contains_key(txid)
-            || self.transactions.get(txid).is_some_and(|tx| tx.is_instant_send)
     }
 
     /// Begin tracking a self-originated transaction and send it to the
@@ -494,7 +489,6 @@ impl<W: WalletInterface> MempoolManager<W> {
         let known_acceptance = self.preexisting_acceptance(&txid);
 
         let mut state = TxBroadcastState::new(tx.clone(), Instant::now());
-        state.locked_before_dispatch = self.has_instant_lock(&txid);
         let peers: Vec<SocketAddr> = self.peers.keys().copied().collect();
         let holdout_count = self.broadcast_config.holdout.count_for(peers.len());
         state.holdout = peers
@@ -582,13 +576,11 @@ impl<W: WalletInterface> MempoolManager<W> {
         let mut removed = Vec::new();
         for txid in txids {
             if let Some(state) = self.broadcasts.remove(txid) {
-                if !state.locked_before_dispatch {
-                    tracing::warn!(
-                        "Broadcast {} confirmed after {:.1?} with no verified InstantSend lock since dispatch",
-                        txid,
-                        state.created_at.elapsed()
-                    );
-                }
+                tracing::warn!(
+                    "Broadcast {} confirmed after {:.1?} with no verified InstantSend lock since dispatch",
+                    txid,
+                    state.created_at.elapsed()
+                );
                 if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
                     events.push(SyncEvent::TransactionBroadcastResult {
                         txid: *txid,
@@ -681,13 +673,11 @@ impl<W: WalletInterface> MempoolManager<W> {
                 if state.created_at > cutoff {
                     return true;
                 }
-                if !state.locked_before_dispatch {
-                    tracing::warn!(
-                        "Broadcast {} dropped from tracking after {:.1?} with no verified InstantSend lock or block since dispatch",
-                        txid,
-                        state.created_at.elapsed()
-                    );
-                }
+                tracing::warn!(
+                    "Broadcast {} dropped from tracking after {:.1?} with no verified InstantSend lock or block since dispatch",
+                    txid,
+                    state.created_at.elapsed()
+                );
                 false
             });
         }
@@ -2109,8 +2099,6 @@ mod tests {
             "handle_tx must forward the verdict, otherwise the waiter never sees it: {:?}",
             events
         );
-        // The lock seen before dispatch spares the broadcast the no-lock warnings.
-        assert!(manager.broadcasts[&txid].locked_before_dispatch);
     }
 
     fn test_transaction(version: u16) -> Transaction {
@@ -2544,18 +2532,5 @@ mod tests {
 
         assert!(manager.broadcasts.contains_key(&fresh_txid));
         assert!(!manager.broadcasts.contains_key(&stale_txid));
-    }
-
-    #[tokio::test]
-    async fn test_broadcast_of_relayed_locked_transaction_is_locked_before_dispatch() {
-        let (mut manager, requests, _wallet) = create_relevant_manager();
-        let tx = test_transaction(46);
-        let txid = tx.txid();
-        manager.handle_tx(tx.clone(), test_socket_address(1), &requests).await.unwrap();
-        manager.process_instant_send(dummy_instant_lock(txid)).await;
-        assert!(manager.transactions[&txid].is_instant_send);
-        manager.handle_tx(tx, LOCAL_SENTINEL, &requests).await.unwrap();
-
-        assert!(manager.broadcasts[&txid].locked_before_dispatch);
     }
 }

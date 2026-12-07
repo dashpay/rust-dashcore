@@ -131,8 +131,6 @@ pub(crate) struct TxBroadcastState {
     pub last_broadcast: Instant,
     /// Current lifecycle status.
     pub status: BroadcastStatus,
-    /// Whether the InstantSend lock arrived before the broadcast was dispatched.
-    pub locked_before_dispatch: bool,
 }
 
 impl TxBroadcastState {
@@ -145,7 +143,6 @@ impl TxBroadcastState {
             created_at: now,
             last_broadcast: now,
             status: BroadcastStatus::Pending,
-            locked_before_dispatch: false,
         }
     }
 }
