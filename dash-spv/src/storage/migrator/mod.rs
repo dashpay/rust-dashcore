@@ -242,7 +242,14 @@ fn check_no_gaps<I: Persistable>(
                 sentinel_found = true;
             }
         } else if sentinel_found {
-            let height = segment_id * I::ITEMS_PER_SEGMENT + offset as u32;
+            let Some(height) = segment_id
+                .checked_mul(I::ITEMS_PER_SEGMENT)
+                .and_then(|start| start.checked_add(offset as u32))
+            else {
+                return Err(corruption(format!(
+                    "segment {segment_id} lies past the highest height"
+                )));
+            };
 
             return Err(corruption(format!("an empty slot below the item at height {height}")));
         } else {
@@ -359,6 +366,17 @@ mod tests {
         let data: Vec<u8> = items.iter().flat_map(consensus::serialize).collect();
 
         let result = check_no_gaps::<FilterHeader>(Path::new("segment"), 0, &data, true, true);
+        assert!(matches!(result, Err(MigratorError::Corruption(_))));
+    }
+
+    #[test]
+    fn test_check_no_gaps_rejects_segment_past_the_highest_height() {
+        let mut items = FilterHeader::dummy_batch(0..10);
+        items[5] = *FilterHeader::sentinel();
+        let data: Vec<u8> = items.iter().flat_map(consensus::serialize).collect();
+
+        let result =
+            check_no_gaps::<FilterHeader>(Path::new("segment"), u32::MAX, &data, true, true);
         assert!(matches!(result, Err(MigratorError::Corruption(_))));
     }
 
