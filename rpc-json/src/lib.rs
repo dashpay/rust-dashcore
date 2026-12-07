@@ -2215,7 +2215,11 @@ impl<'de> Deserialize<'de> for DMNPayout {
         #[serde(rename = "DMNPayout")]
         struct Entry {
             address: Option<String>,
-            #[serde(rename = "pqAddress")]
+            #[serde(
+                default,
+                rename = "pqAddress",
+                deserialize_with = "deserialize_non_empty_string"
+            )]
             pq_address: Option<String>,
             script: ScriptBuf,
             reward: u16,
@@ -2239,7 +2243,7 @@ impl<'de> Deserialize<'de> for DMNPayout {
         }
         Ok(Self {
             address,
-            pq_address: pq_address.filter(|pq_address| !pq_address.is_empty()),
+            pq_address,
             script,
             reward,
         })
@@ -2272,7 +2276,11 @@ pub struct DMNState {
     pub payout_address: Option<Address<NetworkUnchecked>>,
     /// Single owner payout address when the payout is a post-quantum output
     /// (`pqPayoutAddress`). Only Core builds that support post-quantum outputs print it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_empty_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pq_payout_address: Option<String>,
     /// Owner payout list, which replaces [`payout_address`](Self::payout_address) from the
     /// extended-address ProTx version on.
@@ -2285,7 +2293,11 @@ pub struct DMNState {
     pub operator_payout_address: Option<Address<NetworkUnchecked>>,
     /// Operator payout address when the payout is a post-quantum output
     /// (`pqOperatorPayoutAddress`). Only Core builds that support post-quantum outputs print it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_empty_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pq_operator_payout_address: Option<String>,
     #[serde(default, rename = "platformNodeID", deserialize_with = "deserialize_platform_node_id")]
     pub platform_node_id: Option<[u8; 20]>,
@@ -2434,8 +2446,7 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
                 Address::from_str(address).map(Some)
             })
             .transpose()?;
-        // An empty post-quantum address reads as none, and an empty operator one as cleared.
-        let pq_payout_address = pq_payout_address.filter(|address| !address.is_empty());
+        // An empty post-quantum operator address reads as cleared.
         let (operator_payout_address, pq_operator_payout_address) = match pq_operator_payout_address
         {
             Some(address) => (
@@ -3302,7 +3313,7 @@ pub struct DMNStateDiffIntermediate {
     pub legacy_platform_http_port: Option<u32>,
     #[serde(default)]
     pub payout_address: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_non_empty_string")]
     pub pq_payout_address: Option<String>,
     #[serde(default)]
     pub payouts: Option<Vec<DMNPayout>>,
@@ -3618,6 +3629,14 @@ where
         .map(HashOrString::into_hex_hash)
         .transpose()
         .map_err(D::Error::custom)
+}
+
+/// Reads an optional string, with an empty string read as none.
+fn deserialize_non_empty_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|string| !string.is_empty()))
 }
 
 fn deserialize_address_optional<'de, D>(deserializer: D) -> Result<Option<[u8; 20]>, D::Error>
@@ -5519,6 +5538,17 @@ mod tests {
             serde_json::from_value(json!({"script": PQ_SCRIPT, "reward": 10000, "newField": 1}))
                 .expect("a payout without an address must deserialize");
         assert_eq!((entry.address, entry.pq_address), (None, None));
+
+        // An empty post-quantum address reads as none, in a payout entry and in a full state.
+        let mut json = core_pq_draft_listdiff_json();
+        let added = &mut json["addedMNs"];
+        added[0]["state"]["payouts"][0]["pqAddress"] = json!("");
+        added[0]["state"]["pqOperatorPayoutAddress"] = json!("");
+        added[1]["state"]["pqPayoutAddress"] = json!("");
+        let listdiff: MasternodeListDiff = serde_json::from_value(json).unwrap();
+        assert_eq!(listdiff.added_mns[0].state.payouts.as_ref().unwrap()[0].pq_address, None);
+        assert_eq!(listdiff.added_mns[0].state.pq_operator_payout_address, None);
+        assert_eq!(listdiff.added_mns[1].state.pq_payout_address, None);
     }
 
     #[test]
