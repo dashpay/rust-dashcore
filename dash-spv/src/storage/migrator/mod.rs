@@ -5,7 +5,6 @@ mod v4;
 mod v5;
 mod v6;
 
-use std::any;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -209,15 +208,16 @@ async fn verify_folder<I: Persistable>(folder: &Path) -> Result<(), MigratorErro
     }
 
     for_each_file_blocking(segments, move |(id, path)| {
-        let data = ChecksummedFile::<I>::new(path).verify_blocking()?;
-        check_no_gaps::<I>(id, &data, id == lowest, id == highest)
+        let data = ChecksummedFile::<I>::new(path.clone()).verify_blocking()?;
+        check_no_gaps::<I>(&path, id, &data, id == lowest, id == highest)
     })
     .await
 }
 
-/// Returns `MigratorError::Corruption` if `data`, the encoded segment `segment_id`, has an
-/// empty slot where an item must be
+/// Returns `MigratorError::Corruption` if `data`, the encoded segment `segment_id` read from
+/// `path`, has an empty slot where an item must be
 fn check_no_gaps<I: Persistable>(
+    path: &Path,
     segment_id: u32,
     data: &[u8],
     lowest: bool,
@@ -229,8 +229,7 @@ fn check_no_gaps<I: Persistable>(
 
     let sentinel = consensus::serialize(I::sentinel());
 
-    let corruption =
-        |reason: String| MigratorError::Corruption(format!("{}: {reason}", any::type_name::<I>()));
+    let corruption = |reason: String| MigratorError::Corruption(format!("{path:?}: {reason}"));
 
     let mut item_found = false;
     let mut sentinel_found = false;
@@ -359,7 +358,7 @@ mod tests {
         items[5] = *FilterHeader::sentinel();
         let data: Vec<u8> = items.iter().flat_map(consensus::serialize).collect();
 
-        let result = check_no_gaps::<FilterHeader>(0, &data, true, true);
+        let result = check_no_gaps::<FilterHeader>(Path::new("segment"), 0, &data, true, true);
         assert!(matches!(result, Err(MigratorError::Corruption(_))));
     }
 
