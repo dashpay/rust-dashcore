@@ -2363,7 +2363,9 @@ pub struct DMNStateDiff {
     pub voting_address: Option<[u8; 20]>,
     /// Setting it clears the other owner payout fields on [`DMNState::apply_diff`].
     pub payout_address: Option<Address<NetworkUnchecked>>,
-    /// Setting it clears the other owner payout fields on [`DMNState::apply_diff`].
+    /// Setting it clears the other owner payout fields on [`DMNState::apply_diff`]. A diff that
+    /// moves the owner payout to a post-quantum output sets only this field, so a caller that
+    /// acts on owner payout changes must read it.
     pub pq_payout_address: Option<String>,
     /// Setting it clears the other owner payout fields on [`DMNState::apply_diff`], and takes
     /// precedence over them.
