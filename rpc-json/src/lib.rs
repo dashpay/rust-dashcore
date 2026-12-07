@@ -2209,7 +2209,7 @@ impl<'de> Deserialize<'de> for DMNPayout {
         #[derive(Deserialize)]
         #[serde(rename = "DMNPayout")]
         struct Entry {
-            address: Option<Address<NetworkUnchecked>>,
+            address: Option<String>,
             script: ScriptBuf,
             reward: u16,
         }
@@ -2219,6 +2219,12 @@ impl<'de> Deserialize<'de> for DMNPayout {
             script,
             reward,
         } = Entry::deserialize(deserializer)?;
+        let address = address
+            .as_deref()
+            .filter(|address| !address.is_empty())
+            .map(Address::from_str)
+            .transpose()
+            .map_err(D::Error::custom)?;
         if address.as_ref().is_some_and(|address| !address.payload().matches_script_pubkey(&script))
         {
             return Err(D::Error::custom("payout address does not match script"));
@@ -5111,12 +5117,19 @@ mod tests {
         for json in [
             json!({"script": "6a", "reward": 10000}),
             json!({"address": null, "script": "6a", "reward": 10000}),
+            json!({"address": "", "script": "6a", "reward": 10000}),
         ] {
             let payout: DMNPayout = serde_json::from_value(json).unwrap();
             assert_eq!(payout.address, None);
             assert_eq!(payout.script.as_bytes(), &[0x6a]);
             assert_eq!(payout.reward, 10000);
         }
+    }
+
+    #[test]
+    fn multipart_payout_rejects_a_malformed_address() {
+        let payout = json!({"address": "not-an-address", "script": "6a", "reward": 10000});
+        assert!(serde_json::from_value::<DMNPayout>(payout).is_err());
     }
 
     #[test]
