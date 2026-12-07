@@ -201,7 +201,7 @@ async fn verify_folder<I: Persistable>(folder: &Path) -> Result<(), MigratorErro
         return Ok(());
     };
 
-    if I::CONTIGUOUS && highest - lowest + 1 != segments.len() as u32 {
+    if I::CONTIGUOUS && highest - lowest != segments.len() as u32 - 1 {
         return Err(MigratorError::Corruption(format!(
             "{folder:?}: a segment between {lowest} and {highest} is missing"
         )));
@@ -380,14 +380,23 @@ mod tests {
         assert!(matches!(result, Err(MigratorError::Corruption(_))));
     }
 
+    #[test_case(None ; "missing segment")]
+    #[test_case(Some(u32::MAX) ; "segment at the highest id")]
     #[tokio::test]
-    async fn test_verify_folder_rejects_missing_segment() {
+    async fn test_verify_folder_rejects_missing_segment(moved_to: Option<u32>) {
         let tmp_dir = TempDir::new().unwrap();
         let items = FilterHeader::dummy_batch(0..3 * FilterHeader::ITEMS_PER_SEGMENT);
         let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
         cache.store_items_at_height(&items, 0).await.unwrap();
         cache.persist(tmp_dir.path()).await;
-        fs::remove_file(tmp_dir.path().join(FilterHeader::segment_file_name(1))).unwrap();
+        let segment = tmp_dir.path().join(FilterHeader::segment_file_name(1));
+        match moved_to {
+            Some(id) => {
+                fs::rename(&segment, tmp_dir.path().join(FilterHeader::segment_file_name(id)))
+            }
+            None => fs::remove_file(&segment),
+        }
+        .unwrap();
 
         let result = verify_folder::<FilterHeader>(tmp_dir.path()).await;
         assert!(matches!(result, Err(MigratorError::Corruption(_))));
