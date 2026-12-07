@@ -42,10 +42,6 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
-        // Honest peers relay InstantLocks only once we enable relay, which waits for the headers.
-        if !self.block_headers_synced {
-            return Ok(vec![]);
-        }
         match &*msg {
             NetworkMessage::ISLock(instantlock) => self.process_instantlock(instantlock).await,
             NetworkMessage::Inv(inv) => {
@@ -80,13 +76,6 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
         // completes a sync cycle after reconnect.
         if self.state() == SyncState::WaitingForConnections {
             return Ok(vec![]);
-        }
-
-        if let SyncEvent::BlockHeaderSyncComplete {
-            ..
-        } = event
-        {
-            self.block_headers_synced = true;
         }
 
         // Validate pending InstantLocks when masternode state is updated

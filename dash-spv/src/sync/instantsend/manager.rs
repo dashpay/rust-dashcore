@@ -125,9 +125,6 @@ pub struct InstantSendManager<H: BlockHeaderStorage> {
     /// next `MasternodeStateUpdated` event, which for a freshly broadcast
     /// transaction may not arrive until the block that mines it.
     pub(super) last_validated_engine_height: Option<u32>,
-    /// Whether block headers have reached the tip. Peers relay no InstantLock before we
-    /// enable relay after that, so a lock's cycle block must then be in the chain.
-    pub(super) block_headers_synced: bool,
 }
 
 impl<H: BlockHeaderStorage> InstantSendManager<H> {
@@ -139,7 +136,6 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
             instantlocks: HashMap::new(),
             pending_instantlocks: Vec::new(),
             last_validated_engine_height: None,
-            block_headers_synced: false,
         }
     }
 
@@ -653,27 +649,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_instantlocks_are_ignored_until_headers_are_synced() {
+    async fn a_lock_of_a_stored_cycle_is_queued_before_headers_are_synced() {
         let mut manager = create_test_manager();
         let network = no_op_network();
-        let peer = test_socket_address(0);
         let islock = create_test_instantlock(Txid::from_byte_array([1; 32]));
 
         manager
-            .handle_message(peer, NetworkMessage::ISLock(islock.clone()).into(), &network)
+            .handle_message(test_socket_address(0), NetworkMessage::ISLock(islock).into(), &network)
             .await
             .unwrap();
-        assert_eq!(manager.pending_count(), 0);
 
-        let synced = SyncEvent::BlockHeaderSyncComplete {
-            tip_height: 0,
-        };
-        manager.handle_sync_event(&synced, &network).await.unwrap();
-        manager.on_disconnect();
-        manager
-            .handle_message(peer, NetworkMessage::ISLock(islock).into(), &network)
-            .await
-            .unwrap();
         assert_eq!(manager.pending_count(), 1);
     }
 
