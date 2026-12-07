@@ -185,10 +185,7 @@ impl<
                 // Record per-wallet processing so a future scan can give a
                 // late-added wallet its own pass at this block via the
                 // `tracker.track` residual.
-                let pass = self.tracker.record_processed(*height, *block_hash, wallets);
-
-                // Check if this block is part of our tracked blocks
-                let tracked = self.tracker.finish_in_flight(block_hash, wallets);
+                let (pass, tracked) = self.tracker.report_pass(*height, *block_hash, wallets);
                 if let Some((_, batch_start)) = tracked {
                     if let Some(batch) = self.active_batches.get_mut(&batch_start) {
                         batch.decrement_pending_blocks();
