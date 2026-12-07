@@ -1254,6 +1254,10 @@ mod tests {
     /// peer's other requests. A `cfilter` leaves its batch on the wire. A reply no request of the
     /// peer awaits is no progress, so the stalled peer is still blamed.
     #[test_case(get_cfheaders(1), "cfheaders", "queued", false; "an answer")]
+    #[test_case(get_headers(1), "headers", "queued", false; "plain headers")]
+    #[test_case(get_headers(1), "headers2", "queued", false; "compressed headers")]
+    #[test_case(NetworkMessage::GetData(vec![block(1)]), "block", "queued", false; "a block")]
+    #[test_case(get_mnlistdiff(1), "mnlistdiff", "queued", false; "a masternode list diff")]
     #[test_case(get_cfilters(1), "cfilter", "on_wire", false; "a filter")]
     #[test_case(get_cfheaders(1), "tx", "on_wire", true; "a message no request awaits")]
     #[tokio::test(start_paused = true)]
@@ -1295,6 +1299,7 @@ mod tests {
 
         broker.undecodable(peer.id(), "cfheaders").await;
         assert_eq!(broker.state_of(&first).await, Some("on_wire"), "failed at its last attempt");
+        assert_eq!(broker.state_of(&second).await, Some("on_wire"), "the oldest one answered");
         broker.undecodable(peer.id(), "cfheaders").await;
         assert_eq!(broker.state_of(&second).await, Some("queued"));
     }

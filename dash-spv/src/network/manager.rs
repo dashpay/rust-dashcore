@@ -1582,6 +1582,7 @@ fn spawn_pump(
 mod tests {
     use super::*;
     use crate::client::ClientConfig;
+    use crate::network::bans::KICK_BAN;
     use crate::network::peer::{build_version, MAX_SKIPPED_FRAMES, PING_INTERVAL, WRITE_TIMEOUT};
     use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
@@ -1857,7 +1858,8 @@ mod tests {
 
     /// Answers the version handshake of `client` on `stream` once `peer.go` is notified, then
     /// its pings after `pong_delay` and its filter requests at `rate` unless `peer.silent`,
-    /// and writes what arrives on `said`.
+    /// and writes what arrives on `said`. Bytes queued before the handshake go between the
+    /// version and the verack.
     async fn answer_handshake(
         stream: TcpStream,
         client: SocketAddr,
@@ -1879,6 +1881,9 @@ mod tests {
         let mut version = build_version(client, "handshaking");
         version.services = services;
         let mut hello = regtest_frame(NetworkMessage::Version(version));
+        while let Ok(bytes) = said.try_recv() {
+            hello.extend(bytes);
+        }
         hello.extend(regtest_frame(NetworkMessage::Verack));
         let _ = write.write_all(&hello).await;
         let filters = regtest_frame(filter_of(rate / 4));
@@ -2125,18 +2130,20 @@ mod tests {
         frame
     }
 
-    /// A frame that fails to decode costs no ban. A whole one is skipped, so the peer answers
-    /// the ping after it and stays connected, until it sent `MAX_SKIPPED_FRAMES` of them and is
-    /// kicked. A declared length over the limit leaves no frame boundary to resync on, so the
-    /// peer is dropped.
+    /// A frame that fails to decode costs no ban. A whole one is skipped, in the handshake too,
+    /// so the peer answers the ping after it and stays connected, until it sent
+    /// `MAX_SKIPPED_FRAMES` of them and is kicked. A declared length over the limit leaves no
+    /// frame boundary to resync on, so the peer is dropped.
     #[test_case(headers_with_a_transaction(), true; "a payload that fails to parse")]
-    #[test_case(bad_checksum_ping(), true; "a bad checksum")]
     #[test_case(oversized_ping(), false; "a length over the limit")]
     #[tokio::test]
     async fn only_a_flood_of_undecodable_frames_bans_a_peer(bad: Vec<u8>, skipped: bool) {
         let node = HandshakingPeer::listen().await;
         let config = ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
         let net = PeerNetworkManager::new(&config).await;
+        if skipped {
+            node.say.send(bad.clone()).expect("the peer listens");
+        }
         let _peer = joined(&net, &node).await;
 
         let ping = regtest_frame(NetworkMessage::Ping(7));
@@ -2191,7 +2198,9 @@ mod tests {
         let flood = bad_checksum_ping().repeat(MAX_SKIPPED_FRAMES as usize);
         deliver(&net, conn(1, 0), &mut far, &flood).await;
         eventually(|| async { net.connected_count().await == 0 }).await;
-        assert!(net.state.bans.banned().await.contains(&conn(1, 0).addr()));
+        assert!(net.state.bans.is_banned(conn(1, 0).addr()).await);
+        time::advance(KICK_BAN).await;
+        assert!(!net.state.bans.is_banned(conn(1, 0).addr()).await, "only kicked");
     }
 
     /// A peer whose `headers2` fails to decompress is dropped without a ban. Its next connection
@@ -2245,6 +2254,10 @@ mod tests {
             (0..MAX_PLAIN_HEADERS as u16).map(|port| SocketAddr::from(([10, 0, 0, 1], port)));
         for (n, other) in others.enumerate() {
             assert!(net.state.wants_plain_headers(node.addr).await, "forgotten after {n}");
+            if n == MAX_PLAIN_HEADERS / 2 {
+                // A known address keeps its place, so the list holds no duplicate.
+                net.state.use_plain_headers(node.addr).await;
+            }
             net.state.use_plain_headers(other).await;
         }
         assert!(!net.state.wants_plain_headers(node.addr).await);

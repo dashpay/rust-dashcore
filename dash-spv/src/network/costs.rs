@@ -435,33 +435,35 @@ mod tests {
     }
 
     /// A reply that failed to decode is an answer and settles the oldest owed reply of its
-    /// command. A `cfilter` leaves its batch owed, and a reply nothing waits for settles nothing.
-    #[test_case(get_cfheaders(1), get_cfheaders(2), "cfheaders", true; "filter headers")]
-    #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers2", true; "compressed headers")]
-    #[test_case(get_cfilters(1), get_cfilters(2), "cfilter", false; "a filter")]
-    #[test_case(get_cfheaders(1), get_cfheaders(2), "block", false; "a reply nothing waits for")]
+    /// command, and its size trains the estimate of a kind the costs record. A `cfilter` leaves
+    /// its batch owed, and a reply nothing waits for settles nothing.
+    #[test_case(get_cfheaders(1), get_cfheaders(2), "cfheaders", 1, true, false; "filter headers")]
+    #[test_case(NetworkMessage::GetHeaders(locator()), NetworkMessage::GetHeaders(locator()), "headers", 1, true, false; "plain headers")]
+    #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers2", 1, true, false; "compressed headers")]
+    #[test_case(get_block(BlockHash::dummy(1)), get_block(BlockHash::dummy(2)), "block", 1, true, true; "a block")]
+    #[test_case(get_cfilters(1), get_cfilters(2), "cfilter", 2, true, false; "a filter")]
+    #[test_case(get_cfheaders(1), get_cfheaders(2), "tx", 2, false, false; "a reply nothing waits for")]
     #[tokio::test(start_paused = true)]
     async fn an_undecodable_reply_settles_the_oldest_owed_one(
         first: NetworkMessage,
         second: NetworkMessage,
         command: &str,
-        settles: bool,
+        owed: u64,
+        answered: bool,
+        recorded: bool,
     ) {
         let costs = Arc::new(ResponseCosts::new());
         let ledger = Ledger::new(costs.clone());
         ledger.charge(&first).await;
+        let each = ledger.in_flight_bytes();
         ledger.charge(&second).await;
+        let estimate = costs.cost(&first);
         time::advance(Duration::from_secs(1)).await;
 
-        ledger.settle_undecodable(command, 100).await;
-        let owed = costs.cost(&second)
-            + if settles {
-                0
-            } else {
-                costs.cost(&first)
-            };
-        assert_eq!(ledger.in_flight_bytes(), owed);
-        assert_eq!(ledger.silent_for().await.is_zero(), command != "block");
+        ledger.settle_undecodable(command, 1 << 20).await;
+        assert_eq!(ledger.in_flight_bytes(), owed * each);
+        assert_eq!(ledger.silent_for().await.is_zero(), answered);
+        assert_eq!(costs.cost(&first) > estimate, recorded);
     }
 
     #[tokio::test(start_paused = true)]
