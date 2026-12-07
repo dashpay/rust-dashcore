@@ -81,6 +81,7 @@ impl Node {
                 key.extend_from_slice(scalar.as_slice());
                 Ok(key)
             }
+            HardenedKeyType::MlDsa44 => self.expand(b"Dash hardened ML_DSA_44", 32),
         }
     }
 
@@ -120,7 +121,7 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
-    use dashcore_crypto::ml_dsa::MlDsa65SecretKey;
+    use dashcore_crypto::ml_dsa::{MlDsa44SecretKey, MlDsa65SecretKey};
     use dashcore_crypto::ml_dsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
     use dashcore_crypto::ml_kem::{encapsulation_key_from_seed, MlKemParameterSet};
     use dashcore_crypto::slh_dsa::SlhDsaSha2128sSecretKey;
@@ -193,6 +194,12 @@ mod tests {
             HardenedKeyType::MlDsa65EcdsaP384 => {
                 MlDsa65EcdsaP384SecretKey::from_bytes(private_key.try_into().expect("80 bytes"))
                     .expect("valid scalar")
+                    .public_key()
+                    .to_bytes()
+                    .to_vec()
+            }
+            HardenedKeyType::MlDsa44 => {
+                MlDsa44SecretKey::from_seed(private_key.try_into().expect("32-byte seed"))
                     .public_key()
                     .to_bytes()
                     .to_vec()
@@ -368,6 +375,30 @@ mod tests {
         "e04eeeb3c2bca8ab8647c0233bae861cf8d32f2d3a910a45ce125976cfb8fb61200b6fb6baeb20b04bbb0380c32951addae6591c407ec81c7a525a6f658ccdd6b4f4260c70c4d28bc383a7b775ea0354",
         "2c95f8b2129d9bc8a3874c671edde5efa6e4d86cd7314db9cb436474e865f139";
         "Platform address composite key"
+    )]
+    #[test_case(
+        identity_key(Network::Mainnet, HardenedKeyType::MlDsa44, 0, 0),
+        "m/9'/5'/5'/0'/12'/0'/0'",
+        "3aaeaf20c8da499104b92be0509fadcf57f0d226f529bed89e782d793c383bc0",
+        "e9efaee3d265525d5b7acb57b4b086ad1606fb4514d6893d78353adcae18e43c",
+        "eeebfe568a0e12facfe364ef6da072a4b2d40db9ee546d67a1471eea05cbf155",
+        "745357017ce93e20c8910e97002b77ec0c252e324880e0afae30f203d070a5f7";
+        "identity ML-DSA-44 key"
+    )]
+    #[test_case(
+        HardenedKeyPath::platform_payment(
+            Network::Testnet,
+            ChildIndex::ZERO,
+            ChildIndex::ZERO,
+            HardenedKeyType::MlDsa44,
+            ChildIndex::new_const(2),
+        ),
+        "m/9'/1'/17'/0'/0'/12'/2'",
+        "6f4c188cdb3bfa2e81b3b17ddae4143218cdd1cd65c3dc95cdc61b9125c6d391",
+        "60cd760425afc1f78cb0fd3c87fc998a99161fe8df008baaacac92fa3846e393",
+        "3cee1df40ef5081cb78901e09751f843068c22fc095246d35b6d8c4051b5d39a",
+        "aa7143dc3ab23845d19f8089f480ab5ed5077cff5a5c50f6c4d419d55af14ebb";
+        "Platform address ML-DSA-44 key"
     )]
     fn key_path_matches_the_pinned_vector(
         key_path: HardenedKeyPath,

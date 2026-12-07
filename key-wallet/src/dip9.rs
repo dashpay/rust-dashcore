@@ -511,6 +511,8 @@ pub enum HardenedKeyType {
     /// The ML-DSA-65 and ECDSA P-384 composite of RFC 10073, Platform's `ML_DSA_65_ECDSA_P384`.
     /// The number is provisional until Platform adds the key type.
     MlDsa65EcdsaP384 = 11,
+    /// ML-DSA-44 of FIPS 204. The number is provisional until Platform adds the key type.
+    MlDsa44 = 12,
 }
 
 impl From<HardenedKeyType> for u32 {
