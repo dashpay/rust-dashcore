@@ -2446,7 +2446,8 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
                 Address::from_str(address).map(Some)
             })
             .transpose()?;
-        // An empty post-quantum operator address reads as cleared.
+        // An empty post-quantum address reads as none, and an empty operator one as cleared.
+        let pq_payout_address = pq_payout_address.filter(|address| !address.is_empty());
         let (operator_payout_address, pq_operator_payout_address) = match pq_operator_payout_address
         {
             Some(address) => (
@@ -3313,7 +3314,7 @@ pub struct DMNStateDiffIntermediate {
     pub legacy_platform_http_port: Option<u32>,
     #[serde(default)]
     pub payout_address: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_non_empty_string")]
+    #[serde(default)]
     pub pq_payout_address: Option<String>,
     #[serde(default)]
     pub payouts: Option<Vec<DMNPayout>>,
@@ -5581,6 +5582,10 @@ mod tests {
 
         let mut classical: DMNState =
             serde_json::from_str(CORE_V24_LEGACY_EVO_STATE).expect("expected to deserialize json");
+        let classical_payout = classical.payout_address.clone();
+        classical.apply_diff(core_diff(json!({"pqPayoutAddress": ""})));
+        assert_eq!(classical.payout_address, classical_payout, "an empty address changes nothing");
+        assert_eq!(classical.pq_payout_address, None);
         classical.apply_diff(core_diff(json!({"pqPayoutAddress": PQ_ADDRESS})));
         assert_eq!(classical.payout_address, None);
         assert_eq!(classical.pq_payout_address.as_deref(), Some(PQ_ADDRESS));
