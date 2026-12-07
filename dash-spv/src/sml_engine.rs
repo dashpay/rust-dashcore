@@ -972,11 +972,16 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         }
 
         for (quorum, status) in qualified_last_commitment_per_index.iter().zip(&statuses) {
-            self.set_quorum_status(
-                quorum.quorum_entry.llmq_type,
-                quorum.quorum_entry.quorum_hash,
-                status.clone(),
-            );
+            let (llmq_type, quorum_hash) =
+                (quorum.quorum_entry.llmq_type, quorum.quorum_entry.quorum_hash);
+            // A skip means this QRInfo lacked an input, not that an earlier check was wrong.
+            if matches!(status, LLMQEntryVerificationStatus::Skipped(_))
+                && self.quorum_status(llmq_type, quorum_hash)
+                    == LLMQEntryVerificationStatus::Verified
+            {
+                continue;
+            }
+            self.set_quorum_status(llmq_type, quorum_hash, status.clone());
         }
         let fully_verified_count = statuses
             .iter()
@@ -2525,6 +2530,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A feed that cannot check a quorum again, as when a read of its block fails, keeps the
+    /// quorum's earlier verification.
+    #[tokio::test]
+    async fn a_skipped_quorum_keeps_its_earlier_verification() {
+        let (mut engine, qr_info) = load_qrinfo_2240504_fixture().await;
+        engine.feed_qr_info(qr_info.clone()).await.expect("the QRInfo feeds");
+        let quorum = &qr_info.last_commitment_per_index[0];
+        let verified = LLMQEntryVerificationStatus::Verified;
+        assert_eq!(engine.quorum_status(quorum.llmq_type, quorum.quorum_hash), verified);
+        let unreadable = BlockHash::from_byte_array(quorum.quorum_hash.to_byte_array());
+        let (_, reads) = feed_with_reads_failing(&engine, &qr_info, unreadable, usize::MAX).await;
+
+        let mut fed = 0;
+        for readable in 0..reads {
+            let mut failing = with_reads_failing(&engine, unreadable, readable);
+            if failing.feed_qr_info(qr_info.clone()).await.is_ok() {
+                fed += 1;
+                let status = failing.quorum_status(quorum.llmq_type, quorum.quorum_hash);
+                assert_eq!(status, verified, "reads failing from {readable} on");
+            }
+        }
+        assert!(fed > 0, "some failing read only informs the feed");
     }
 
     /// Stopping the client, as following a fork does, aborts a manager task
