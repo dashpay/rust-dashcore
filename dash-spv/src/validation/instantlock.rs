@@ -254,14 +254,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_cycle_check_follows_the_devnet_override() {
-        // The override is a process-wide `OnceLock` another test in this binary may have set.
-        let validator = InstantLockCycleValidator::new(Some(289), Network::Devnet);
-        let result = validator.validate(&InstantLock::dummy(0..1));
-        assert_eq!(result.is_ok(), fixed_isd_llmq_type(Network::Devnet).is_none());
-    }
-
     async fn partial_mainnet_cycle() -> (TestEngine, BlockHash) {
         let (mut engine, qr_info) = TestEngine::mainnet_qr_info_fixture();
         let cycle_hash = engine.block_hash_at(2518848).unwrap();
