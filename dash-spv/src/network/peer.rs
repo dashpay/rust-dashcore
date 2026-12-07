@@ -660,7 +660,7 @@ impl DisconnectedPeer {
         }
 
         // A peer below the last checkpoint cannot serve the checkpoint segments, and its empty
-        // answer would end one early.
+        // answer would mark the tip segment above them complete with no headers.
         let last_checkpoint = CheckpointManager::for_network(self.network)
             .last_checkpoint_before_height(u32::MAX)
             .map_or(0, Checkpoint::height);
