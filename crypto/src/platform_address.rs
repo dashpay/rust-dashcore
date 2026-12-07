@@ -22,6 +22,9 @@ pub const PLATFORM_KEY_TYPE_ML_DSA_65: u8 = 5;
 /// Platform's key type number of an SLH-DSA-SHA2-128s key.
 pub const PLATFORM_KEY_TYPE_SLH_DSA_SHA2_128S: u8 = 8;
 
+/// Platform's key type number of an ML-DSA-65 and ECDSA P-384 composite key.
+pub const PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384: u8 = 11;
+
 /// The tag of a [`P2pqkhHash`].
 pub struct P2pqkhTag;
 
