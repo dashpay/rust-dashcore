@@ -556,7 +556,7 @@ impl ManagedAccountCollection {
     }
 
     /// Create a ManagedPlatformAccount from an Account for Platform Payment accounts
-    fn create_managed_platform_account_from_account(
+    pub(crate) fn create_managed_platform_account_from_account(
         account: &Account,
         key: &PlatformPaymentAccountKey,
     ) -> Result<ManagedPlatformAccount, crate::error::Error> {

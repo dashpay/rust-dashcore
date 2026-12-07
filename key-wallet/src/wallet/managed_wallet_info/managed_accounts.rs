@@ -3,6 +3,7 @@
 //! This module contains the implementation of ManagedAccountOperations trait for ManagedWalletInfo.
 
 use super::{managed_account_operations::ManagedAccountOperations, ManagedWalletInfo};
+use crate::account::account_collection::PlatformPaymentAccountKey;
 #[cfg(feature = "bls")]
 use crate::account::BLSAccount;
 #[cfg(feature = "eddsa")]
@@ -10,6 +11,7 @@ use crate::account::EdDSAAccount;
 use crate::account::{Account, AccountType, ManagedCoreFundsAccount};
 use crate::bip32::ExtendedPubKey;
 use crate::error::{Error, Result};
+use crate::managed_account::managed_account_collection::ManagedAccountCollection;
 #[cfg(any(feature = "bls", feature = "eddsa"))]
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::managed_account::{ManagedCoreKeysAccount, OwnedManagedCoreAccount};
@@ -65,15 +67,42 @@ impl ManagedAccountOperations for ManagedWalletInfo {
             ))
         })?;
 
+        let network = self.network;
+        let already_exists = || {
+            Error::InvalidParameter(format!(
+                "Managed account type {:?} already exists for network {:?}",
+                account_type, network
+            ))
+        };
+
+        if let AccountType::PlatformPayment {
+            account: account_index,
+            key_class,
+        } = account_type
+        {
+            if self.has_platform_payment_account(account_index, key_class) {
+                return Err(already_exists());
+            }
+            let key = PlatformPaymentAccountKey {
+                account: account_index,
+                key_class,
+            };
+            let platform_account =
+                ManagedAccountCollection::create_managed_platform_account_from_account(
+                    account, &key,
+                )?;
+            // Platform payment addresses are never matched against core blocks, so the
+            // sync checkpoint has nothing to rescan for them.
+            self.accounts.insert_platform_account(platform_account);
+            return Ok(());
+        }
+
         // Wrap as the right managed-account variant for the account type.
         let managed_account = owned_from_account(account)?;
 
         // Check if managed account already exists
         if self.accounts.contains_managed_account_type(managed_account.managed_account_type()) {
-            return Err(Error::InvalidParameter(format!(
-                "Managed account type {:?} already exists for network {:?}",
-                account_type, self.network
-            )));
+            return Err(already_exists());
         }
 
         // Insert into the collection
