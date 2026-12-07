@@ -2194,16 +2194,47 @@ fn parse_host_port(addr: &str) -> Option<(String, u32)> {
 }
 
 /// One entry of a masternode's owner payout list.
-#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct DMNPayout {
-    /// Hash of the payout address: the key hash of a P2PKH script or the script hash of a P2SH
-    /// script. Only [`script`](Self::script) tells the two apart.
-    #[serde(deserialize_with = "deserialize_address")]
-    pub address: [u8; 20],
-    /// The payout script, P2PKH or P2SH.
+    /// Destination supplied with the payout. When present it must match [`script`](Self::script).
+    pub address: Option<Address<NetworkUnchecked>>,
+    /// Script bytes supplied with the payout.
     pub script: ScriptBuf,
     /// Share of the owner reward in basis points; the entries of a list sum to 10000.
     pub reward: u16,
+}
+
+impl<'de> Deserialize<'de> for DMNPayout {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename = "DMNPayout")]
+        struct Entry {
+            address: Option<String>,
+            script: ScriptBuf,
+            reward: u16,
+        }
+
+        let Entry {
+            address,
+            script,
+            reward,
+        } = Entry::deserialize(deserializer)?;
+        let address = address
+            .as_deref()
+            .filter(|address| !address.is_empty())
+            .map(Address::from_str)
+            .transpose()
+            .map_err(D::Error::custom)?;
+        if address.as_ref().is_some_and(|address| !address.payload().matches_script_pubkey(&script))
+        {
+            return Err(D::Error::custom("payout address does not match script"));
+        }
+        Ok(Self {
+            address,
+            script,
+            reward,
+        })
+    }
 }
 
 #[serde_as]
@@ -2221,28 +2252,22 @@ pub struct DMNState {
     pub pose_ban_height: Option<u32>,
     pub revocation_reason: u32,
     /// `None` for a shared masternode, whose owners are its share holders.
-    #[serde(default, deserialize_with = "deserialize_address_optional")]
+    #[serde(default, deserialize_with = "deserialize_optional_address_or_hash")]
     pub owner_address: Option<[u8; 20]>,
-    #[serde(deserialize_with = "deserialize_address")]
+    #[serde(deserialize_with = "deserialize_address_or_hash")]
     pub voting_address: [u8; 20],
     /// Single owner payout address. Core prints at most one of `payoutAddress` and `payouts`,
     /// and neither for a shared masternode; [`apply_diff`](Self::apply_diff) keeps at most one
     /// of `payout_address` and [`payouts`](Self::payouts) set.
-    #[serde(default, deserialize_with = "deserialize_address_optional")]
-    pub payout_address: Option<[u8; 20]>,
+    pub payout_address: Option<Address<NetworkUnchecked>>,
     /// Owner payout list, which replaces [`payout_address`](Self::payout_address) from the
     /// extended-address ProTx version on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub payouts: Option<Vec<DMNPayout>>,
     #[serde(with = "serde_hex")]
     pub pub_key_operator: Vec<u8>,
-    #[serde(default, deserialize_with = "deserialize_address_optional")]
-    pub operator_payout_address: Option<[u8; 20]>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_hex_to_address_optional",
-        rename = "platformNodeID"
-    )]
+    pub operator_payout_address: Option<Address<NetworkUnchecked>>,
+    #[serde(default, rename = "platformNodeID", deserialize_with = "deserialize_platform_node_id")]
     pub platform_node_id: Option<[u8; 20]>,
     /// `None` when absent or negative: Core prints `-1` for an Evo with no addresses.
     #[deprecated(note = "Core 23+ nested addresses.platform_p2p should be used instead")]
@@ -2255,7 +2280,7 @@ pub struct DMNState {
     /// Nested addresses; `None` when the source predates them (Core before 23, or a state
     /// rebuilt from stored ports). [`apply_diff`](Self::apply_diff) merges a diff's per-purpose
     /// `addresses` into them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub addresses: Option<MasternodeAddresses>,
 }
 
@@ -2317,15 +2342,15 @@ pub struct DMNStateDiff {
     pub owner_address: Option<[u8; 20]>,
     pub voting_address: Option<[u8; 20]>,
     /// Setting it clears [`DMNState::payouts`] on [`DMNState::apply_diff`].
-    pub payout_address: Option<[u8; 20]>,
-    /// Setting it clears [`DMNState::payout_address`] on [`DMNState::apply_diff`].
+    pub payout_address: Option<Address<NetworkUnchecked>>,
+    /// Setting it clears the legacy payout address on [`DMNState::apply_diff`].
     pub payouts: Option<Vec<DMNPayout>>,
     pub pub_key_operator: Option<Vec<u8>>,
     /// `None` = unchanged, `Some(None)` = cleared, `Some(Some(_))` = set. Core prints no field
     /// when it empties the payout (an operator key change, a revocation, a ProUpServTx without
     /// one), so from Core that change reads as `None`; `Some(None)` comes from an empty string
     /// or from [`DMNState::compare_to_newer_dmn_state`].
-    pub operator_payout_address: Option<Option<[u8; 20]>>,
+    pub operator_payout_address: Option<Option<Address<NetworkUnchecked>>>,
     pub platform_node_id: Option<[u8; 20]>,
     #[deprecated(note = "Core 23+ nested addresses.platform_p2p should be used instead")]
     pub legacy_platform_p2p_port: Option<u32>,
@@ -2362,64 +2387,23 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
             addresses,
         } = value;
 
-        let owner_address = owner_address
-            .map(|address| {
-                let address = Address::from_str(address.as_str())?;
-                address.payload_to_vec().try_into().map_err(|_| encode::Error::InvalidVectorSize {
-                    expected: 20,
-                    actual: address.payload_to_vec().len(),
-                })
-            })
-            .transpose()?;
-        let voting_address = voting_address
-            .map(|address| {
-                let address = Address::from_str(address.as_str())?;
-                address.payload_to_vec().try_into().map_err(|_| encode::Error::InvalidVectorSize {
-                    expected: 20,
-                    actual: address.payload_to_vec().len(),
-                })
-            })
-            .transpose()?;
-        let payout_address = payout_address
-            .map(|address| {
-                let address = match Address::from_str(address.as_str()) {
-                    Ok(address) => address,
-                    Err(e) => return Err(e.into()),
-                };
-                address.payload_to_vec().try_into().map_err(|_| encode::Error::InvalidVectorSize {
-                    expected: 20,
-                    actual: address.payload_to_vec().len(),
-                })
-            })
-            .transpose()?;
+        let owner_address = owner_address.as_deref().map(decode_address_hash).transpose()?;
+        let voting_address = voting_address.as_deref().map(decode_address_hash).transpose()?;
+        let payout_address = payout_address.as_deref().map(Address::from_str).transpose()?;
         // Core prints no field when it empties the operator payout. An empty string reads as
         // cleared rather than failing the whole list diff.
         let operator_payout_address = operator_payout_address
+            .as_deref()
             .map(|address| {
                 if address.is_empty() {
                     return Ok(None);
                 }
-                let address = Address::from_str(address.as_str())?;
-                address.payload_to_vec().try_into().map(Some).map_err(|_| {
-                    encode::Error::InvalidVectorSize {
-                        expected: 20,
-                        actual: address.payload_to_vec().len(),
-                    }
-                })
+                Address::from_str(address).map(Some)
             })
             .transpose()?;
 
-        let platform_node_id = platform_node_id
-            .map(|address| {
-                let address = hex_conservative::decode_to_vec(&address)
-                    .map_err(|_| encode::Error::ParseFailed("invalid hex in platform node id"))?;
-                let len = address.len();
-                address.try_into().map_err(|_| encode::Error::InvalidVectorSize {
-                    expected: 20,
-                    actual: len,
-                })
-            })
-            .transpose()?;
+        let platform_node_id =
+            platform_node_id.as_deref().map(decode_platform_node_id).transpose()?;
 
         Ok(DMNStateDiff {
             service,
@@ -2486,8 +2470,8 @@ impl DMNState {
     /// when they match.
     ///
     /// A field that goes from `Some` to `None` with nothing replacing it (the legacy platform
-    /// ports, `owner_address`, `platform_node_id`, `pose_revived_height`, or both payout fields
-    /// at once) cannot be expressed: the diff leaves it out and applying it keeps the old value.
+    /// ports, `owner_address`, `platform_node_id`, `pose_revived_height`, or the entire owner
+    /// payout) cannot be expressed: the diff leaves it out and applying it keeps the old value.
     /// Core makes none of those transitions except on revoking an extended-address Evo, whose
     /// printed ports turn to `-1`, and Core's own diff does not print that change either.
     pub fn compare_to_newer_dmn_state(&self, newer: &DMNState) -> Option<DMNStateDiff> {
@@ -2540,7 +2524,7 @@ impl DMNState {
             },
             payout_address: if self.payout_address != newer.payout_address {
                 has_diff = true;
-                newer.payout_address
+                newer.payout_address.clone()
             } else {
                 None
             },
@@ -2560,7 +2544,7 @@ impl DMNState {
                 != newer.operator_payout_address
             {
                 has_diff = true;
-                Some(newer.operator_payout_address)
+                Some(newer.operator_payout_address.clone())
             } else {
                 None
             },
@@ -2660,14 +2644,12 @@ impl DMNState {
         if let Some(voting_address) = voting_address {
             self.voting_address = voting_address;
         }
-        // A payout address and a payout list are alternatives: setting one clears the other.
-        if let Some(payout_address) = payout_address {
-            self.payout_address = Some(payout_address);
-            self.payouts = None;
-        }
         if let Some(payouts) = payouts {
             self.payouts = Some(payouts);
             self.payout_address = None;
+        } else if let Some(payout_address) = payout_address {
+            self.payout_address = Some(payout_address);
+            self.payouts = None;
         }
         if let Some(operator_payout_address) = operator_payout_address {
             self.operator_payout_address = operator_payout_address;
@@ -3467,24 +3449,6 @@ where
     }
 }
 
-fn deserialize_hex_to_address_optional<'de, D>(
-    deserializer: D,
-) -> Result<Option<[u8; 20]>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    match String::deserialize(deserializer) {
-        Ok(s) => match hex_conservative::decode_to_vec(&s) {
-            Ok(v) => match v.clone().try_into() {
-                Ok(array) => Ok(Some(array)),
-                Err(_) => Err(D::Error::custom(ArrayConversionError(v))),
-            },
-            Err(err) => Err(D::Error::custom(HexError::from(err))),
-        },
-        Err(e) => Err(e),
-    }
-}
-
 #[derive(Debug)]
 pub struct CustomAddressError(address::Error);
 
@@ -3513,23 +3477,75 @@ impl Display for ArrayConversionError {
 
 impl Error for ArrayConversionError {}
 
-fn deserialize_address<'de, D>(deserializer: D) -> Result<[u8; 20], D::Error>
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HashOrString {
+    Hash([u8; 20]),
+    String(String),
+}
+
+impl HashOrString {
+    fn into_address_hash(self) -> Result<[u8; 20], encode::Error> {
+        match self {
+            Self::Hash(hash) => Ok(hash),
+            Self::String(address) => decode_address_hash(&address),
+        }
+    }
+
+    fn into_hex_hash(self) -> Result<[u8; 20], encode::Error> {
+        match self {
+            Self::Hash(hash) => Ok(hash),
+            Self::String(hex) => decode_platform_node_id(&hex),
+        }
+    }
+}
+
+fn decode_address_hash(address: &str) -> Result<[u8; 20], encode::Error> {
+    let bytes = Address::from_str(address)?.payload_to_vec();
+    let actual = bytes.len();
+    bytes.try_into().map_err(|_| encode::Error::InvalidVectorSize {
+        expected: 20,
+        actual,
+    })
+}
+
+fn decode_platform_node_id(hex: &str) -> Result<[u8; 20], encode::Error> {
+    let bytes = hex_conservative::decode_to_vec(hex)
+        .map_err(|_| encode::Error::ParseFailed("invalid hex in platform node id"))?;
+    let actual = bytes.len();
+    bytes.try_into().map_err(|_| encode::Error::InvalidVectorSize {
+        expected: 20,
+        actual,
+    })
+}
+
+fn deserialize_address_or_hash<'de, D>(deserializer: D) -> Result<[u8; 20], D::Error>
 where
     D: Deserializer<'de>,
 {
-    match String::deserialize(deserializer) {
-        Ok(s) => match Address::from_str(s.as_str()) {
-            Ok(address) => {
-                let v: Vec<u8> = address.payload_to_vec();
-                match v.clone().try_into() {
-                    Ok(array) => Ok(array),
-                    Err(_) => Err(D::Error::custom(ArrayConversionError(v))),
-                }
-            }
-            Err(err) => Err(D::Error::custom(CustomAddressError::from(err))),
-        },
-        Err(e) => Err(e),
-    }
+    HashOrString::deserialize(deserializer)?.into_address_hash().map_err(D::Error::custom)
+}
+
+fn deserialize_optional_address_or_hash<'de, D>(
+    deserializer: D,
+) -> Result<Option<[u8; 20]>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<HashOrString>::deserialize(deserializer)?
+        .map(HashOrString::into_address_hash)
+        .transpose()
+        .map_err(D::Error::custom)
+}
+
+fn deserialize_platform_node_id<'de, D>(deserializer: D) -> Result<Option<[u8; 20]>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<HashOrString>::deserialize(deserializer)?
+        .map(HashOrString::into_hex_hash)
+        .transpose()
+        .map_err(D::Error::custom)
 }
 
 fn deserialize_address_optional<'de, D>(deserializer: D) -> Result<Option<[u8; 20]>, D::Error>
@@ -3695,7 +3711,8 @@ mod tests {
     use std::collections::HashMap;
     use std::net::SocketAddr;
 
-    use dashcore::{PubkeyHash, ScriptBuf, ScriptHash};
+    use dashcore::address::Payload;
+    use dashcore::{Address, Network, PubkeyHash, ScriptBuf, ScriptHash};
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
@@ -4353,17 +4370,18 @@ mod tests {
         assert_eq!(diff.operator_payout_address, Some(None));
 
         let mut state = core_v24_listdiff().added_mns[1].state.clone();
-        state.operator_payout_address = Some([0x77; 20]);
+        state.operator_payout_address = Some(LEGACY_P2SH_PAYOUT.parse().unwrap());
         state.apply_diff(diff);
         assert_eq!(state.operator_payout_address, None);
     }
 
     #[test]
     fn dmn_state_diff_rejects_a_malformed_operator_payout_address() {
-        let diff = serde_json::from_value::<DMNStateDiff>(
-            json!({"operatorPayoutAddress": "not-an-address"}),
-        );
-        assert!(diff.is_err(), "a malformed operator payout address must not read as absent");
+        for invalid in ["none", "not-an-address"] {
+            let diff =
+                serde_json::from_value::<DMNStateDiff>(json!({"operatorPayoutAddress": invalid}));
+            assert!(diff.is_err(), "a malformed operator payout address must not read as absent");
+        }
     }
 
     #[test]
@@ -4913,17 +4931,18 @@ mod tests {
     }
 
     fn p2pkh_payout(key_hash: [u8; 20], reward: u16) -> DMNPayout {
-        DMNPayout {
-            address: key_hash,
-            script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(key_hash)),
-            reward,
-        }
+        payout(Payload::PubkeyHash(PubkeyHash::from_byte_array(key_hash)), reward)
     }
 
     fn p2sh_payout(script_hash: [u8; 20], reward: u16) -> DMNPayout {
+        payout(Payload::ScriptHash(ScriptHash::from_byte_array(script_hash)), reward)
+    }
+
+    fn payout(payload: Payload, reward: u16) -> DMNPayout {
+        let script = payload.script_pubkey();
         DMNPayout {
-            address: script_hash,
-            script: ScriptBuf::new_p2sh(&ScriptHash::from_byte_array(script_hash)),
+            address: Some(Address::new(Network::Testnet, payload)),
+            script,
             reward,
         }
     }
@@ -4958,7 +4977,6 @@ mod tests {
             Some(hash160("1ba1ae9799af495a38619dad703a079919a48144"))
         );
 
-        // A P2SH payout's address is its script hash; only the script tells it from a key hash.
         let two_payouts = &added[2].state;
         assert_eq!(two_payouts.payout_address, None);
         assert_eq!(
@@ -5013,11 +5031,11 @@ mod tests {
         let (_, diff) = &listdiff.updated_mns[0];
         let mut state: DMNState =
             serde_json::from_str(CORE_V24_LEGACY_EVO_STATE).expect("expected to deserialize json");
-        let legacy_payout = state.payout_address.expect("a legacy masternode has a payout address");
+        let legacy_payout = state.payout_address.as_ref().unwrap();
 
         // Core clears the legacy payout script, which prints no `payoutAddress`.
         assert_eq!(diff.payout_address, None);
-        assert_eq!(diff.payouts, Some(vec![p2pkh_payout(legacy_payout, 10000)]));
+        assert_eq!(diff.payouts, Some(vec![payout(legacy_payout.payload().clone(), 10000)]));
 
         state.apply_diff(diff.clone());
         assert_eq!(state.payout_address, None, "payouts replace the payout address");
@@ -5049,7 +5067,7 @@ mod tests {
             serde_json::from_value(json!({"payoutAddress": "yVetSeT3tL4R2FmxqWAYgc1rZpmqbMcFhL"}))
                 .expect("expected to deserialize json");
         state.apply_diff(diff);
-        assert_eq!(state.payout_address, Some([0x66; 20]));
+        assert_eq!(state.payout_address, p2pkh_payout([0x66; 20], 10000).address);
         assert_eq!(state.payouts, None);
     }
 
@@ -5058,6 +5076,160 @@ mod tests {
         let mut applied = older.clone();
         applied.apply_diff(diff);
         assert_eq!(&applied, newer);
+    }
+
+    const LEGACY_P2PKH_PAYOUT: &str = "yX4Ve7Q8Y4jscV4LZJD8HVCHKyePzR3MhA";
+    const LEGACY_P2SH_PAYOUT: &str = "8qAWVyLGdEfrf3BrbXuZcKG6AwUG3o5bqC";
+    const LEGACY_PAYOUT_HASH: &str = "75d57974b6e29a4a70df57a3b11195ce0a0dc817";
+    const LEGACY_P2PKH_SCRIPT: &str = "76a91475d57974b6e29a4a70df57a3b11195ce0a0dc81788ac";
+    const LEGACY_P2SH_SCRIPT: &str = "a91475d57974b6e29a4a70df57a3b11195ce0a0dc81787";
+
+    fn legacy_state_with_payout(payout: &str) -> DMNState {
+        let mut state: serde_json::Value = serde_json::from_str(CORE_V24_LEGACY_EVO_STATE).unwrap();
+        state["payoutAddress"] = json!(payout);
+        serde_json::from_value(state).unwrap()
+    }
+
+    #[test]
+    fn replacing_the_legacy_payout_address_keeps_state_json_readable() {
+        let mut state = legacy_state_with_payout(LEGACY_P2PKH_PAYOUT);
+        state.payout_address = Some("yVetSeT3tL4R2FmxqWAYgc1rZpmqbMcFhL".parse().unwrap());
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["payoutAddress"], "yVetSeT3tL4R2FmxqWAYgc1rZpmqbMcFhL");
+        assert_eq!(serde_json::from_value::<DMNState>(json).unwrap(), state);
+    }
+
+    #[test]
+    fn multipart_payout_rejects_an_address_that_disagrees_with_its_script() {
+        for (address, script) in [
+            (LEGACY_P2PKH_PAYOUT, LEGACY_P2SH_SCRIPT),
+            ("yVetSeT3tL4R2FmxqWAYgc1rZpmqbMcFhL", LEGACY_P2PKH_SCRIPT),
+            (LEGACY_P2SH_PAYOUT, "6a"),
+        ] {
+            let payout = json!({ "address": address, "script": script, "reward": 10000 });
+            let error = serde_json::from_value::<DMNPayout>(payout).unwrap_err();
+            assert!(error.to_string().contains("payout address does not match script"));
+        }
+    }
+
+    #[test]
+    fn multipart_payout_reads_a_script_without_an_address() {
+        for json in [
+            json!({"script": "6a", "reward": 10000}),
+            json!({"address": null, "script": "6a", "reward": 10000}),
+            json!({"address": "", "script": "6a", "reward": 10000}),
+        ] {
+            let payout: DMNPayout = serde_json::from_value(json).unwrap();
+            assert_eq!(payout.address, None);
+            assert_eq!(payout.script.as_bytes(), &[0x6a]);
+            assert_eq!(payout.reward, 10000);
+        }
+    }
+
+    #[test]
+    fn multipart_payout_rejects_a_malformed_address() {
+        let payout = json!({"address": "not-an-address", "script": "6a", "reward": 10000});
+        assert!(serde_json::from_value::<DMNPayout>(payout).is_err());
+    }
+
+    #[test]
+    fn same_hash_legacy_payout_script_change_produces_a_diff() {
+        let older = legacy_state_with_payout(LEGACY_P2PKH_PAYOUT);
+        let newer = legacy_state_with_payout(LEGACY_P2SH_PAYOUT);
+        assert_ne!(older.payout_address, newer.payout_address);
+        assert!(older.compare_to_newer_dmn_state(&older).is_none());
+        assert_compare_then_apply_round_trips(&older, &newer);
+
+        let expected = core_diff(json!({"payoutAddress": LEGACY_P2SH_PAYOUT}));
+        assert_eq!(older.compare_to_newer_dmn_state(&newer), Some(expected.clone()));
+        assert_eq!(applied(older, [expected]), newer);
+    }
+
+    #[test]
+    fn legacy_payout_address_preserves_the_script_type_in_states_and_diffs() {
+        let hash = hash160(LEGACY_PAYOUT_HASH);
+        for (address, script_hex) in
+            [(LEGACY_P2PKH_PAYOUT, LEGACY_P2PKH_SCRIPT), (LEGACY_P2SH_PAYOUT, LEGACY_P2SH_SCRIPT)]
+        {
+            let script = ScriptBuf::from_hex(script_hex).unwrap();
+            let state = legacy_state_with_payout(address);
+            let diff = core_diff(json!({"payoutAddress": address}));
+            assert_eq!(state.payout_address, diff.payout_address);
+            let address = state.payout_address.unwrap();
+            assert_eq!(address.payload_to_vec(), hash);
+            assert_eq!(address.payload().script_pubkey(), script);
+        }
+
+        for json in [json!({}), json!({"payoutAddress": null})] {
+            let diff = core_diff(json);
+            assert_eq!(diff.payout_address, None);
+        }
+    }
+
+    #[test]
+    fn dmn_state_json_round_trips_payouts_as_core_address_strings() {
+        let mut state = legacy_state_with_payout(LEGACY_P2SH_PAYOUT);
+        state.operator_payout_address = Some(LEGACY_P2PKH_PAYOUT.parse().unwrap());
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["payoutAddress"], LEGACY_P2SH_PAYOUT);
+        assert_eq!(json["operatorPayoutAddress"], LEGACY_P2PKH_PAYOUT);
+        assert_eq!(serde_json::from_value::<DMNState>(json).unwrap(), state);
+
+        let listdiff = core_v24_listdiff();
+        for item in &listdiff.added_mns {
+            let json = serde_json::to_value(&item.state).unwrap();
+            assert_eq!(serde_json::from_value::<DMNState>(json).unwrap(), item.state);
+        }
+    }
+
+    #[test]
+    fn legacy_payout_rejects_invalid_addresses_and_hash_arrays() {
+        let mut json: serde_json::Value = serde_json::from_str(CORE_V24_LEGACY_EVO_STATE).unwrap();
+        for invalid in [
+            json!(""),
+            json!("none"),
+            json!("1BoatSLRHtKNngkdXEeobR76b53LETtpyT"),
+            json!(hash160(LEGACY_PAYOUT_HASH)),
+        ] {
+            json["payoutAddress"] = invalid.clone();
+            assert!(serde_json::from_value::<DMNState>(json.clone()).is_err());
+            assert!(
+                serde_json::from_value::<DMNStateDiff>(json!({"payoutAddress": invalid})).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn applying_a_diff_with_both_payout_forms_keeps_the_payout_list() {
+        let older = legacy_state_with_payout(LEGACY_P2PKH_PAYOUT);
+        let mut conflicting = core_diff(json!({"payoutAddress": LEGACY_P2SH_PAYOUT}));
+        conflicting.payouts = Some(vec![p2pkh_payout([0x66; 20], 10000)]);
+        let applied_payouts = applied(older, [conflicting.clone()]);
+        assert_eq!(applied_payouts.payouts, conflicting.payouts);
+        assert_eq!(applied_payouts.payout_address, None);
+    }
+
+    #[test]
+    fn operator_payout_diff_distinguishes_script_type_and_explicit_clears() {
+        let mut older = legacy_state_with_payout(LEGACY_P2PKH_PAYOUT);
+        older.operator_payout_address = Some(LEGACY_P2PKH_PAYOUT.parse().unwrap());
+
+        for json in [json!({}), json!({"operatorPayoutAddress": null})] {
+            let diff = core_diff(json);
+            assert_eq!(diff.operator_payout_address, None);
+            assert_eq!(applied(older.clone(), [diff]), older);
+        }
+
+        let mut newer = older.clone();
+        newer.operator_payout_address = Some(LEGACY_P2SH_PAYOUT.parse().unwrap());
+        let diff = core_diff(json!({"operatorPayoutAddress": LEGACY_P2SH_PAYOUT}));
+        assert_eq!(older.compare_to_newer_dmn_state(&newer), Some(diff.clone()));
+        assert_eq!(applied(older.clone(), [diff]), newer);
+
+        newer.operator_payout_address = None;
+        let diff = older.compare_to_newer_dmn_state(&newer).unwrap();
+        assert_eq!(diff.operator_payout_address, Some(None));
+        assert_eq!(applied(older, [diff]), newer);
     }
 
     #[test]
