@@ -4,7 +4,13 @@
 //! generation, usage tracking, and discovery.
 
 #[cfg(feature = "bincode")]
+use bincode::de::Decoder;
+#[cfg(feature = "bincode")]
+use bincode::error::DecodeError;
+#[cfg(feature = "bincode")]
 use bincode_derive::{Decode, Encode};
+#[cfg(feature = "bincode")]
+use core::result;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -298,7 +304,8 @@ impl AddressInfo {
 /// Address pool for managing HD wallet addresses
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "bincode", derive(Encode, Decode))]
+#[cfg_attr(feature = "serde", serde(try_from = "StoredAddressPool"))]
+#[cfg_attr(feature = "bincode", derive(Encode))]
 pub struct AddressPool {
     /// Base derivation path for this pool
     base_path: DerivationPath,
@@ -315,6 +322,73 @@ pub struct AddressPool {
     /// Reverse lookup: script pubkey -> index
     script_pubkey_index: HashMap<ScriptBuf, u32>,
 }
+
+/// `AddressPool` as stored, before its invariants are checked.
+#[cfg(feature = "serde")]
+#[derive(Deserialize)]
+#[serde(rename = "AddressPool")]
+#[cfg_attr(test, derive(Serialize))]
+#[cfg_attr(feature = "bincode", derive(Decode))]
+#[cfg_attr(all(test, feature = "bincode"), derive(Encode))]
+struct StoredAddressPool {
+    base_path: DerivationPath,
+    pool_type: AddressPoolType,
+    gap_limit: u32,
+    network: Network,
+    addresses: BTreeMap<u32, AddressInfo>,
+    address_index: HashMap<Address, u32>,
+    script_pubkey_index: HashMap<ScriptBuf, u32>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<StoredAddressPool> for AddressPool {
+    type Error = Error;
+
+    /// Rebuilds the pool through `new_without_generation` and `insert`, so stored data gets the
+    /// same gap limit clamp and address checks as a pool built in memory.
+    fn try_from(stored: StoredAddressPool) -> Result<Self> {
+        let StoredAddressPool {
+            base_path,
+            pool_type,
+            gap_limit,
+            network,
+            addresses,
+            address_index,
+            script_pubkey_index,
+        } = stored;
+        // `insert` rebuilds both lookup maps, so free the stored ones before it allocates.
+        drop(address_index);
+        drop(script_pubkey_index);
+        let mut pool = Self::new_without_generation(base_path, pool_type, gap_limit, network);
+        for (index, info) in addresses {
+            if info.index != index {
+                return Err(Error::InvalidParameter(format!(
+                    "address {} with index {} is stored under index {index}",
+                    info.address, info.index
+                )));
+            }
+            if !info.address.as_unchecked().is_valid_for_network(network) {
+                return Err(Error::InvalidAddress(format!(
+                    "{} is not valid for the pool network {network}",
+                    info.address
+                )));
+            }
+            pool.insert(info)?;
+        }
+        Ok(pool)
+    }
+}
+
+#[cfg(feature = "bincode")]
+impl<C> bincode::Decode<C> for AddressPool {
+    fn decode<D: Decoder<Context = C>>(decoder: &mut D) -> result::Result<Self, DecodeError> {
+        let stored: StoredAddressPool = bincode::Decode::decode(decoder)?;
+        Self::try_from(stored).map_err(|err| DecodeError::OtherString(err.to_string()))
+    }
+}
+
+#[cfg(feature = "bincode")]
+bincode::impl_borrow_decode!(AddressPool);
 
 impl AddressPool {
     /// Create a new address pool and generate addresses up to the gap limit
@@ -784,6 +858,9 @@ impl AddressPool {
 mod tests {
     use super::*;
     use crate::mnemonic::Mnemonic;
+    #[cfg(feature = "bincode")]
+    use serde_test::{assert_de_tokens_error, Token};
+    use test_case::test_case;
 
     fn test_key_source() -> KeySource {
         let mnemonic = Mnemonic::from_phrase("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
@@ -1124,6 +1201,147 @@ mod tests {
         // A fresh hand-out on the restored pool skips the still-reserved address.
         let next = restored.next_unused_and_reserve(&key_source, 12_346).unwrap();
         assert_ne!(next, reserved);
+    }
+
+    /// Returns a generated pool with one used and one reserved address.
+    fn populated_pool() -> AddressPool {
+        let base_path = DerivationPath::from(vec![ChildNumber::Normal(ChildIndex::ZERO)]);
+        let mut pool = AddressPool::new(
+            base_path,
+            AddressPoolType::External,
+            5,
+            Network::Testnet,
+            &test_key_source(),
+        )
+        .unwrap();
+        pool.mark_used(&pool.address_at_index(1).unwrap());
+        pool.reserve(&pool.address_at_index(2).unwrap(), 100);
+        pool
+    }
+
+    #[cfg(feature = "bincode")]
+    fn stored_pool(pool: &AddressPool) -> StoredAddressPool {
+        let bytes = bincode::encode_to_vec(pool, bincode::config::standard()).unwrap();
+        bincode::decode_from_slice(&bytes, bincode::config::standard()).unwrap().0
+    }
+
+    /// Decodes `stored` as an `AddressPool` with serde and with bincode.
+    #[cfg(feature = "bincode")]
+    fn decode_stored(stored: &StoredAddressPool) -> [result::Result<AddressPool, String>; 2] {
+        let json = serde_json::to_string(stored).unwrap();
+        let bytes = bincode::encode_to_vec(stored, bincode::config::standard()).unwrap();
+        [
+            serde_json::from_str(&json).map_err(|err| err.to_string()),
+            bincode::decode_from_slice(&bytes, bincode::config::standard())
+                .map(|(pool, _)| pool)
+                .map_err(|err| err.to_string()),
+        ]
+    }
+
+    /// The stored JSON of a pool with one address reserved at 100, pinned so the format stays readable.
+    #[cfg(feature = "bincode")]
+    const PREVIOUS_POOL_JSON: &str = r#"{"base_path":"m/0","pool_type":"External","gap_limit":1,"network":"testnet","addresses":{"0":{"address":"yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt","public_key":{"ECDSA":[2,167,69,19,149,115,83,105,242,236,223,200,41,192,247,116,232,142,241,48,61,254,91,47,4,219,170,179,10,83,93,253,214]},"index":0,"path":"m/0/0","state":{"Reserved":{"at":100}}}},"address_index":{"yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt":0},"script_pubkey_index":{"76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac":0}}"#;
+    /// The same pool in bincode with the standard config.
+    #[cfg(feature = "bincode")]
+    const PREVIOUS_POOL_BINCODE: &str = "0100000001010100227952643446685866564748587073755a58504e6b4d7266443947566a3436706e6a7401002102a7451395735369f2ecdfc829c0f774e88ef1303dfe5b2f04dbaab30a535dfdd6000200000000016401227952643446685866564748587073755a58504e6b4d7266443947566a3436706e6a7400011976a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac00";
+
+    #[cfg(feature = "bincode")]
+    #[test]
+    fn test_valid_pool_keeps_previous_format() {
+        let base_path = DerivationPath::from(vec![ChildNumber::Normal(ChildIndex::ZERO)]);
+        let mut pool = AddressPool::new(
+            base_path,
+            AddressPoolType::External,
+            1,
+            Network::Testnet,
+            &test_key_source(),
+        )
+        .unwrap();
+        pool.reserve(&pool.address_at_index(0).unwrap(), 100);
+        let previous_bytes = hex_conservative::decode_to_vec(PREVIOUS_POOL_BINCODE).unwrap();
+
+        assert_eq!(serde_json::to_string(&pool).unwrap(), PREVIOUS_POOL_JSON);
+        assert_eq!(
+            bincode::encode_to_vec(&pool, bincode::config::standard()).unwrap(),
+            previous_bytes
+        );
+
+        let from_json: AddressPool = serde_json::from_str(PREVIOUS_POOL_JSON).unwrap();
+        let (from_bincode, _): (AddressPool, usize) =
+            bincode::decode_from_slice(&previous_bytes, bincode::config::standard()).unwrap();
+
+        for restored in [from_json, from_bincode] {
+            assert_eq!(restored.base_path(), pool.base_path());
+            assert_eq!(restored.pool_type(), pool.pool_type());
+            assert_eq!(restored.gap_limit(), pool.gap_limit());
+            assert_eq!(restored.network(), pool.network());
+            assert_eq!(format!("{:?}", restored.addresses()), format!("{:?}", pool.addresses()));
+            assert_eq!(restored.address_index, pool.address_index);
+            assert_eq!(restored.script_pubkey_index, pool.script_pubkey_index);
+        }
+
+        // Formats that record struct names must read the name the writer uses.
+        assert_de_tokens_error::<AddressPool>(
+            &[
+                Token::Struct {
+                    name: "AddressPool",
+                    len: 7,
+                },
+                Token::StructEnd,
+            ],
+            "missing field `base_path`",
+        );
+    }
+
+    #[cfg(feature = "bincode")]
+    #[test_case(0, 1; "zero")]
+    #[test_case(u32::MAX, MAX_GAP_LIMIT; "above the maximum")]
+    fn test_decode_clamps_gap_limit_and_rebuilds_lookups(stored_gap_limit: u32, gap_limit: u32) {
+        let original = populated_pool();
+        let mut stored = stored_pool(&original);
+        stored.gap_limit = stored_gap_limit;
+        stored.address_index.clear();
+        stored.script_pubkey_index.clear();
+
+        for decoded in decode_stored(&stored) {
+            let mut pool = decoded.expect("decodes");
+            assert_eq!(pool.gap_limit(), gap_limit);
+            assert_eq!(pool.address_index, original.address_index);
+            assert_eq!(pool.script_pubkey_index, original.script_pubkey_index);
+            pool.maintain_gap_limit(&test_key_source()).unwrap();
+            assert_eq!(pool.highest_generated(), Some(4.max(1 + gap_limit)));
+        }
+    }
+
+    #[cfg(feature = "bincode")]
+    #[test_case(|stored| {
+        let address = stored.addresses[&0].address.clone();
+        stored.addresses.get_mut(&1).unwrap().address = address;
+    }, "is already stored at another index"; "duplicate address")]
+    #[test_case(|stored| {
+        stored.addresses.remove(&1);
+    }, "leaves a gap"; "index gap")]
+    #[test_case(|stored| {
+        stored.pool_type = AddressPoolType::AbsentHardened;
+        let mut info = stored.addresses.remove(&4).unwrap();
+        info.index = 1 << 31;
+        stored.addresses.insert(info.index, info);
+    }, "is invalid (not within"; "hardened index")]
+    #[test_case(|stored| {
+        stored.addresses.get_mut(&4).unwrap().index = 3;
+    }, "is stored under index"; "entry under another index")]
+    #[test_case(|stored| {
+        let info = stored.addresses.get_mut(&4).unwrap();
+        info.address = Address::new(Network::Mainnet, info.address.payload().clone());
+    }, "is not valid for the pool network"; "address for another network")]
+    fn test_decode_refuses_invalid_pool(corrupt: fn(&mut StoredAddressPool), expected: &str) {
+        let mut stored = stored_pool(&populated_pool());
+        corrupt(&mut stored);
+
+        for decoded in decode_stored(&stored) {
+            let err = decoded.unwrap_err();
+            assert!(err.contains(expected), "{err}");
+        }
     }
 
     #[test]
