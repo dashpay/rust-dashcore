@@ -104,7 +104,7 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
                 confirmed_txids,
             });
 
-            events.extend(self.reapply_blocks(result.reapply_heights).await);
+            events.extend(self.reapply_blocks(result.reapply_heights).await?);
         }
 
         // Check if pipeline is empty
@@ -169,23 +169,16 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
     async fn reapply_blocks(
         &mut self,
         reapply: BTreeMap<WalletId, BTreeSet<u32>>,
-    ) -> Vec<SyncEvent> {
+    ) -> SyncResult<Vec<SyncEvent>> {
         let mut events = Vec::new();
         let mut queue: BTreeSet<(u32, WalletId)> = reapply
             .into_iter()
             .flat_map(|(wallet_id, heights)| heights.into_iter().map(move |h| (h, wallet_id)))
             .collect();
         while let Some((height, wallet_id)) = queue.pop_first() {
-            let block = match self.block_storage.read().await.load_block(height).await {
-                Ok(Some(block)) => block,
-                Ok(None) => {
-                    tracing::warn!("Cannot re-apply block at height {}: not in storage", height);
-                    continue;
-                }
-                Err(e) => {
-                    tracing::warn!("Cannot re-apply block at height {}: {}", height, e);
-                    continue;
-                }
+            let Some(block) = self.block_storage.read().await.load_block(height).await? else {
+                tracing::warn!("Cannot re-apply block at height {}: not in storage", height);
+                continue;
             };
             let wallets = BTreeSet::from([wallet_id]);
             let result = self.apply_block(&block, height, &wallets).await;
@@ -203,7 +196,7 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
                 confirmed_txids,
             });
         }
-        events
+        Ok(events)
     }
 }
 
@@ -221,16 +214,17 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> std::fmt::Debug
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{StorageError, SyncError};
     use crate::network::MessageType;
     use crate::storage::{
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentBlockStorage, StorageManager,
     };
     use crate::sync::{ManagerIdentifier, SyncEvent, SyncManagerProgress};
-    use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use crate::test_utils::{get_block, test_socket_address, MockNetworkManager};
     use crate::types::HashedBlock;
+    use test_case::test_case;
 
     use dashcore::network::message::NetworkMessage;
-    use dashcore::network::message_blockdata::Inventory;
     use dashcore::{Address, Block, BlockHash, Network};
     use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
     use key_wallet_manager::FilterMatchKey;
@@ -244,6 +238,48 @@ mod tests {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         let wallet = Arc::new(RwLock::new(MockWallet::new()));
         BlocksManager::new(wallet, storage.block_headers(), storage.blocks()).await
+    }
+
+    /// A storage corruption met while reading a stored block is reported, both when the wallet
+    /// asks to re-apply it and when it is needed again.
+    #[test_case(Some(200), 2_100; "reapply")]
+    #[test_case(None, 200; "needed block")]
+    #[tokio::test]
+    async fn test_corrupted_block_storage_is_reported(reapply: Option<u32>, needed: u32) {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let mut wallet = MockWallet::new();
+        if let Some(height) = reapply {
+            wallet.set_reapply_heights(needed, BTreeSet::from([height]));
+        }
+        let mut manager: TestBlocksManager = BlocksManager::new(
+            Arc::new(RwLock::new(wallet)),
+            storage.block_headers(),
+            storage.blocks(),
+        )
+        .await;
+        {
+            let blocks = storage.blocks();
+            let mut blocks = blocks.write().await;
+            for height in [200, 1_100, 2_100] {
+                blocks.store_block(height, HashedBlock::dummy(height, vec![])).await.unwrap();
+            }
+        }
+        storage.corrupt_file("blocks/segment_000000.dat");
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        let result = manager
+            .handle_sync_event(
+                &SyncEvent::BlocksNeeded {
+                    blocks: BTreeMap::from([(
+                        FilterMatchKey::new(needed, *HashedBlock::dummy(needed, vec![]).hash()),
+                        BTreeSet::from([MOCK_WALLET_ID]),
+                    )]),
+                },
+                &network,
+            )
+            .await;
+
+        assert!(matches!(result, Err(SyncError::Storage(StorageError::Corruption(_)))));
     }
 
     #[tokio::test]
@@ -279,10 +315,6 @@ mod tests {
         }
     }
 
-    fn getdata(hash: BlockHash) -> NetworkMessage {
-        NetworkMessage::GetData(vec![Inventory::Block(hash)])
-    }
-
     #[tokio::test]
     async fn test_blocks_manager_handle_blocks_needed_event() {
         let mut manager = create_test_manager().await;
@@ -298,12 +330,12 @@ mod tests {
         // Should queue the block
         assert_eq!(manager.state(), SyncState::Syncing);
         assert!(events.is_empty());
-        assert_eq!(mock.sent_messages().await, vec![getdata(block_hash)]);
+        assert_eq!(mock.sent_messages().await, vec![get_block(block_hash)]);
 
         // The first key is not released yet, as for a block that arrived but is not handled.
         let other_hash = BlockHash::dummy(1);
         manager.handle_sync_event(&blocks_needed(101, other_hash), &network).await.unwrap();
-        assert_eq!(mock.sent_messages().await, vec![getdata(block_hash), getdata(other_hash)]);
+        assert_eq!(mock.sent_messages().await, vec![get_block(block_hash), get_block(other_hash)]);
     }
 
     #[tokio::test]
@@ -315,14 +347,14 @@ mod tests {
         let invalid = Block::dummy(100, vec![]);
         let hash = invalid.block_hash();
         manager.handle_sync_event(&blocks_needed(100, hash), &network).await.unwrap();
-        assert_eq!(mock.sent_messages().await, vec![getdata(hash)]);
+        assert_eq!(mock.sent_messages().await, vec![get_block(hash)]);
 
         let peer = test_socket_address(1);
         let result =
             manager.handle_message(peer, NetworkMessage::Block(invalid).into(), &network).await;
         assert!(result.is_err(), "{result:?}");
         assert_eq!(mock.banned_peers().await, vec![peer]);
-        assert_eq!(mock.sent_messages().await, vec![getdata(hash), getdata(hash)]);
+        assert_eq!(mock.sent_messages().await, vec![get_block(hash), get_block(hash)]);
     }
 
     /// `process_buffered_blocks` must call `process_block_for_wallets` with

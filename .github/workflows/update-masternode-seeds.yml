@@ -27,11 +27,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
+      - name: Resolve dependencies into the cache key
+        run: cargo generate-lockfile
+
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: "masternode-seeds-fetcher"
 
-      - uses: taiki-e/install-action@v2.90.5
+      - uses: taiki-e/install-action@v2.90.8
         with:
           tool: just
 

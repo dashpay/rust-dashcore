@@ -6,6 +6,7 @@ on:
       - main
       - dev
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
     inputs:
       os:
@@ -19,8 +20,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  draft-gate:
+    name: Draft Gate
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: $/.github/workflows/draft-gate.yml
+
   pre-commit:
     name: Pre-commit (${{ matrix.os }})
+    needs: draft-gate
+    if: needs.draft-gate.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -35,6 +45,9 @@ jobs:
         uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
+
+      - name: Resolve dependencies into the cache key
+        run: cargo generate-lockfile
 
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@v2.9.3

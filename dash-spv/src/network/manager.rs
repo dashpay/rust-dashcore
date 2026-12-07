@@ -487,7 +487,7 @@ const CAP_PROBE_BYTES_PER_SEC: f64 = 32.0 * 1024.0;
 /// Share per second of its excess over the target that a bound peer's cap gives back.
 const CAP_DECAY_PER_SEC: f64 = 0.5;
 
-/// Ticks a peer must have been bandwidth bound before its rate is compared, and the
+/// Ticks a peer must have served all it can before its rate is compared, and the
 /// span its serving rate is averaged over, so a momentary dip never condemns it.
 const SERVING_SAMPLE_TICKS: u32 = 120;
 
@@ -539,16 +539,17 @@ impl ByteLimiter {
             || (in_flight >= MIN_CAP_BYTES && in_flight as f64 > self.rate * TARGET_QUEUE_SECS)
     }
 
-    /// One tick with the cumulative bytes received and the bytes in flight now. A stall
-    /// of our own link says nothing about the peer, so it leaves the cap alone.
-    fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> u64 {
+    /// One tick with the cumulative bytes received and the bytes in flight now. Returns the
+    /// new cap and whether the peer served all it can. A stall of our own link says nothing
+    /// about the peer, so it leaves the cap alone and never counts as serving all.
+    fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> (u64, bool) {
         let tick_s = FLOW_TICK.as_secs_f64();
         let got = bytes.saturating_sub(self.last_bytes) as f64 / tick_s;
         self.last_bytes = bytes;
         self.rate += FLOW_EMA_ALPHA * (got - self.rate);
         self.in_flight += FLOW_EMA_ALPHA * (in_flight as f64 - self.in_flight);
         if link_stalled {
-            return self.cap as u64;
+            return (self.cap as u64, false);
         }
 
         let serving_all = self.serving_all(in_flight);
@@ -566,11 +567,11 @@ impl ByteLimiter {
             self.cap -= (self.cap - target).max(0.0) * CAP_DECAY_PER_SEC * tick_s;
         }
         self.cap = self.cap.max(MIN_CAP_BYTES as f64);
-        self.cap as u64
+        (self.cap as u64, serving_all)
     }
 }
 
-/// A peer's limiter plus how fast it serves while bandwidth bound, for eviction.
+/// A peer's limiter plus how fast it serves while serving all it can, for eviction.
 struct PeerFlow {
     limiter: ByteLimiter,
     serving_rate: f64,
@@ -589,11 +590,10 @@ impl PeerFlow {
     /// One tick with the peer's cumulative bytes received, its bytes in flight now and
     /// whether our link is stalled. Returns its new cap.
     fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> u64 {
-        let bound = self.limiter.bound(in_flight);
-        let cap = self.limiter.tick(bytes, in_flight, link_stalled);
+        let (cap, serving_all) = self.limiter.tick(bytes, in_flight, link_stalled);
         // A stall of our own link says nothing about the peer and would drag its average
-        // for 30 s, so ticks are skipped once the timeout monitor sees one.
-        if bound && !link_stalled {
+        // for 30 s, so the limiter never counts it as serving all.
+        if serving_all {
             self.serving_ticks += 1;
             let alpha = 1.0 / self.serving_ticks.min(SERVING_SAMPLE_TICKS) as f64;
             self.serving_rate += alpha * (self.limiter.rate - self.serving_rate);
@@ -614,7 +614,7 @@ impl PeerFlow {
 
 /// Sizes the byte cap of every peer with a [`ByteLimiter`] on its own throughput. Each cap
 /// follows its peer's share of the client's link, so a full link needs no cap of its own.
-/// Also reports how fast each peer serves while bandwidth bound, for [`underserving_peer`].
+/// Also reports how fast each peer serves while serving all it can, for [`underserving_peer`].
 fn spawn_flow_controller(state: Arc<NetworkState>, shutdown: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
         let NetworkState {
@@ -826,13 +826,27 @@ impl Supervisor {
         let mut discoverer = self.state.discoverer.lock().await;
         let mut skip: HashSet<SocketAddr> =
             self.state.connected.read().await.iter().map(|p| p.addr()).collect();
+        let stranded = skip.is_empty();
         skip.extend(self.state.bans.banned().await);
         if swap {
             let mut swapped_out = self.swapped_out.lock().await;
             swapped_out.retain(|_, at| at.elapsed() < SWAP_BACK_AFTER);
             skip.extend(swapped_out.keys());
         }
-        discoverer.get(want, &skip).await
+        discoverer.get(want, &skip, stranded, self.bad_lag_ms()).await
+    }
+
+    /// The handshake ping from which a candidate is turned away.
+    fn bad_lag_ms(&self) -> u32 {
+        self.best_lag_ms
+            .load(Ordering::Relaxed)
+            .saturating_mul(BAD_LAG_MULTIPLIER)
+            .max(BAD_LAG_FLOOR_MS)
+    }
+
+    /// Whether a handshake ping turns a candidate away. A missing one (0) does.
+    fn is_bad_lag(&self, lag: u32) -> bool {
+        lag == 0 || lag >= self.bad_lag_ms()
     }
 
     /// Closes probed-but-unused peers and remembers them for the next round.
@@ -915,16 +929,12 @@ impl Supervisor {
             if lag > 0 {
                 self.best_lag_ms.fetch_min(lag, Ordering::Relaxed);
             }
-            let bad_lag = self
-                .best_lag_ms
-                .load(Ordering::Relaxed)
-                .saturating_mul(BAD_LAG_MULTIPLIER)
-                .max(BAD_LAG_FLOOR_MS);
+            let turned_away = self.is_bad_lag(lag);
             // A late pong is a measurement, stall or not.
-            if held_back && lag < bad_lag {
+            if held_back && (lag == 0 || !turned_away) {
                 self.state.swap_wanted.store(true, Ordering::Relaxed);
             }
-            if lag == 0 || lag >= bad_lag {
+            if turned_away {
                 leftover.push(peer);
                 continue;
             }
@@ -1052,7 +1062,7 @@ fn link_silent(peers: impl IntoIterator<Item = (u64, u64)>) -> bool {
 }
 
 /// The connected peer clearly underserving the rest, if any: serving bytes at a small
-/// fraction of the best connected peer's rate while bandwidth bound. Relative, so a slow
+/// fraction of the best connected peer's rate while serving all it can. Relative, so a slow
 /// client link (every peer slow alike) never condemns anyone.
 fn underserving_peer(peers: &[ConnectedPeer]) -> Option<SlowPeer> {
     let measured: Vec<(SocketAddr, u64)> = peers
@@ -1542,12 +1552,12 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::build_version;
-    use crate::test_utils::test_socket_address;
+    use crate::test_utils::{get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
-    use dashcore::network::message_filter::{CFilter, GetCFilters};
+    use dashcore::network::message_filter::CFilter;
     use dashcore::{BlockHash, Network};
     use futures::{poll, FutureExt};
     use std::sync::atomic::AtomicUsize;
@@ -1560,14 +1570,6 @@ mod tests {
     use tokio::task;
     use tokio::time;
     use tokio_util::codec::FramedRead;
-
-    fn get_cfilters(start: u32) -> NetworkMessage {
-        NetworkMessage::GetCFilters(GetCFilters {
-            filter_type: 0,
-            start_height: start,
-            stop_hash: BlockHash::dummy(start),
-        })
-    }
 
     fn block(n: u32) -> Inventory {
         Inventory::Block(BlockHash::dummy(n))
@@ -1693,22 +1695,27 @@ mod tests {
                 sent: 0,
             });
         }
-        feed(net, &mut feeders, SERVING_SAMPLE_TICKS * 2).await;
+        feed(net, &mut feeders, SERVING_SAMPLE_TICKS * 2, |cap| cap).await;
         let measured = net.state.connected.read().await.iter().all(|p| p.serving_rate() > 0);
         assert!(measured, "every peer has a serving rate");
         feeders
     }
 
-    /// Feeds every peer at its rate for `ticks` flow controller ticks, with work up to its
-    /// cap, as bulk download keeps it.
-    async fn feed(net: &PeerNetworkManager, feeders: &mut [Feeder], ticks: u32) {
+    /// Feeds every peer at its rate for `ticks` flow controller ticks, sending requests while
+    /// it has less than `work(cap)` in flight. Bulk download keeps it at its cap.
+    async fn feed(
+        net: &PeerNetworkManager,
+        feeders: &mut [Feeder],
+        ticks: u32,
+        work: impl Fn(u64) -> u64,
+    ) {
         let frame = serialize(&RawNetworkMessage {
             magic: Network::Regtest.magic(),
             payload: filter_of(32 * 1024),
         });
         for _ in 0..ticks {
             for feeder in feeders.iter() {
-                while feeder.handle.in_flight_bytes() < feeder.handle.cap() {
+                while feeder.handle.in_flight_bytes() < work(feeder.handle.cap()) {
                     let _ = feeder.handle.send(&get_cfilters(0)).await;
                 }
             }
@@ -1940,19 +1947,19 @@ mod tests {
         }
     }
 
-    /// Only a peer serving all the work its caps allow is compared. Small replies at the
-    /// tip measure the round trip, so a far peer must not look slow for them.
+    /// Only a peer serving all it can is compared. Small replies at the tip measure the round
+    /// trip, so a far peer must not look slow for them.
     #[test_case(1_000_000, true => None; "latency bound replies at the tip")]
     #[test_case(100_000, false => Some(1); "a slow peer at its own cap")]
     #[tokio::test]
-    async fn only_bandwidth_bound_service_condemns_a_peer(
+    async fn only_a_peer_serving_all_it_can_is_condemned(
         second_rate: u64,
         then_idle: bool,
     ) -> Option<usize> {
         let mut served = [Served::new(), Served::new()];
         for (s, rate) in served.iter_mut().zip([1_000_000, second_rate]) {
             s.bulk(rate, SERVING_SAMPLE_TICKS * 10);
-            assert!(s.flow.serving_rate() > 0, "a bandwidth bound peer is measured");
+            assert!(s.flow.serving_rate() > 0, "a peer at its cap is measured");
         }
         if then_idle {
             served[0].replies(1, 50);
@@ -1966,6 +1973,29 @@ mod tests {
         }
         let slow = underserving_peer(&peers)?;
         peers.iter().position(|p| p.addr() == slow.addr)
+    }
+
+    /// A burst at 20 MB/s lifts a measured peer's cap far above the work it has in flight, then
+    /// it serves that backlog at 100 KB/s. Its published rate follows the slowdown while the cap
+    /// is still above the backlog, not only once the cap has decayed enough to bind it.
+    #[tokio::test(start_paused = true)]
+    async fn a_backlogged_peer_is_measured_below_its_cap() {
+        let net = broker().await;
+        let mut feeders = measured_peers(&net, &[1 << 20]).await;
+        feeders[0].rate = 20_000_000;
+        feed(&net, &mut feeders, 2, |_| 0).await;
+        let before = serving_rates(&net).await[0];
+
+        feeders[0].rate = 100_000;
+        for _ in 0..SERVING_SAMPLE_TICKS {
+            if serving_rates(&net).await[0] != before {
+                break;
+            }
+            feed(&net, &mut feeders, 1, |_| 0).await;
+        }
+        let (cap, in_flight) = (feeders[0].handle.cap(), feeders[0].handle.in_flight_bytes());
+        assert!(serving_rates(&net).await[0] < before, "the rate never followed the slowdown");
+        assert!(cap > in_flight, "measured only once bound: cap {cap}, in flight {in_flight}");
     }
 
     /// A node that cannot serve compact filters is banned on the spot, not only backed
@@ -2113,7 +2143,8 @@ mod tests {
             .expect("the pump is running");
         settle().await;
 
-        let known = net.state.discoverer.lock().await.get(10, &HashSet::new()).await;
+        let known =
+            net.state.discoverer.lock().await.get(10, &HashSet::new(), false, u32::MAX).await;
         let known: Vec<SocketAddr> = known.iter().map(|p| p.addr()).collect();
         assert_eq!(known, [serves]);
     }
@@ -2480,6 +2511,35 @@ mod tests {
         }
         assert_eq!(net.state.connected.len().await, 3);
         assert_eq!(dials(), 3);
+    }
+
+    /// Candidates turned away for their ping do not keep an untried one from filling a slot.
+    #[tokio::test(start_paused = true)]
+    async fn rejected_candidates_do_not_hide_another() {
+        let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
+        let late = Duration::from_millis(2 * BAD_LAG_FLOOR_MS as u64);
+        let mut nodes = HandshakingPeer::filtering(&[SLOW; 2]).await;
+        for _ in 0..1 + DIAL_MARGIN {
+            nodes.push(HandshakingPeer::answering(services, Some(late), SLOW).await);
+        }
+        nodes.extend(HandshakingPeer::filtering(&[SLOW]).await);
+        let (net, mut events) = started(&nodes, 3).await;
+
+        // The last node answers no handshake until the late ones have all been turned away.
+        let rejected = |node: &HandshakingPeer| node.closed.load(Ordering::SeqCst) > 0;
+        let end = Instant::now() + SWAP_COOLDOWN;
+        while !nodes[2..5].iter().all(rejected) && Instant::now() < end {
+            work(&net, &mut events, &nodes[..5]).await;
+        }
+        assert_eq!(net.state.connected.len().await, 2);
+        assert!(nodes[2..5].iter().all(rejected));
+
+        let end = Instant::now() + SWAP_COOLDOWN * 2;
+        while net.state.connected.len().await < 3 && Instant::now() < end {
+            work(&net, &mut events, &nodes).await;
+        }
+        let joined = net.state.connected.read().await.iter().any(|p| p.addr() == nodes[5].addr);
+        assert!(joined, "the slot was not refilled by the candidate that answers in time");
     }
 
     #[test]
@@ -3016,7 +3076,7 @@ mod tests {
         advance_silent(start_at).await;
         if burst {
             // The second tick is the first to see bytes.
-            feed(&net, &mut feeders[..1], 2).await;
+            feed(&net, &mut feeders[..1], 2, |cap| cap).await;
         }
         net.start().await;
         settle().await;
@@ -3041,7 +3101,7 @@ mod tests {
         // ahead.
         replacement.go.notify_one();
         for _ in 0..8 * 4 {
-            feed(&net, &mut feeders, 1).await;
+            feed(&net, &mut feeders, 1, |cap| cap).await;
             if slow.is_closed() {
                 break;
             }
@@ -3118,7 +3178,7 @@ mod tests {
             let second = tick as f64 * tick_s;
             let in_flight = work(second, caps[caps.len() - 1]);
             bytes += serve(second, in_flight as f64) * tick_s;
-            caps.push(limiter.tick(bytes as u64, in_flight, false));
+            caps.push(limiter.tick(bytes as u64, in_flight, false).0);
         }
         caps
     }
@@ -3204,17 +3264,17 @@ mod tests {
         let mut cap = MIN_CAP_BYTES;
         for _ in 0..40 {
             bytes += delivered;
-            cap = limiter.tick(bytes, cap, false);
+            cap = limiter.tick(bytes, cap, false).0;
         }
         let earned = cap;
 
         for _ in 0..ticks {
             bytes += per_tick;
-            assert_eq!(limiter.tick(bytes, in_flight, false), earned);
+            assert_eq!(limiter.tick(bytes, in_flight, false).0, earned);
         }
         for _ in 0..40 {
             bytes += delivered;
-            cap = limiter.tick(bytes, cap, false);
+            cap = limiter.tick(bytes, cap, false).0;
             assert!(cap as f64 > earned as f64 * 0.9, "{cap} fell from {earned}");
         }
     }
@@ -3237,16 +3297,16 @@ mod tests {
         let mut cap = MIN_CAP_BYTES;
         for _ in 0..40 {
             bytes += delivered;
-            cap = limiter.tick(bytes, cap, false);
+            cap = limiter.tick(bytes, cap, false).0;
         }
         let earned = cap;
 
         for _ in 0..40 {
-            cap = limiter.tick(bytes, cap, true);
+            cap = limiter.tick(bytes, cap, true).0;
         }
         assert_eq!(cap, earned);
         assert!(
-            limiter.tick(bytes + delivered, cap, false) > earned / 2,
+            limiter.tick(bytes + delivered, cap, false).0 > earned / 2,
             "the rate is still known"
         );
     }
