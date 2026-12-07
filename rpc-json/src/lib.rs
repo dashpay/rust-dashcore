@@ -2197,7 +2197,12 @@ fn parse_host_port(addr: &str) -> Option<(String, u32)> {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct DMNPayout {
     /// Destination supplied with the payout. When present it must match [`script`](Self::script).
+    /// `None` for a post-quantum output, which has a [`pq_address`](Self::pq_address) instead.
     pub address: Option<Address<NetworkUnchecked>>,
+    /// Address of a post-quantum payout output (`pqAddress`). Only Core builds that support
+    /// post-quantum outputs print it.
+    #[serde(rename = "pqAddress", skip_serializing_if = "Option::is_none")]
+    pub pq_address: Option<String>,
     /// Script bytes supplied with the payout.
     pub script: ScriptBuf,
     /// Share of the owner reward in basis points; the entries of a list sum to 10000.
@@ -2210,12 +2215,15 @@ impl<'de> Deserialize<'de> for DMNPayout {
         #[serde(rename = "DMNPayout")]
         struct Entry {
             address: Option<String>,
+            #[serde(rename = "pqAddress")]
+            pq_address: Option<String>,
             script: ScriptBuf,
             reward: u16,
         }
 
         let Entry {
             address,
+            pq_address,
             script,
             reward,
         } = Entry::deserialize(deserializer)?;
@@ -2231,6 +2239,7 @@ impl<'de> Deserialize<'de> for DMNPayout {
         }
         Ok(Self {
             address,
+            pq_address: pq_address.filter(|pq_address| !pq_address.is_empty()),
             script,
             reward,
         })
@@ -2256,17 +2265,28 @@ pub struct DMNState {
     pub owner_address: Option<[u8; 20]>,
     #[serde(deserialize_with = "deserialize_address_or_hash")]
     pub voting_address: [u8; 20],
-    /// Single owner payout address. Core prints at most one of `payoutAddress` and `payouts`,
-    /// and neither for a shared masternode; [`apply_diff`](Self::apply_diff) keeps at most one
-    /// of `payout_address` and [`payouts`](Self::payouts) set.
+    /// Single owner payout address. Core prints at most one of `payoutAddress`,
+    /// `pqPayoutAddress` and `payouts`, and none for a shared masternode;
+    /// [`apply_diff`](Self::apply_diff) keeps at most one of `payout_address`,
+    /// [`pq_payout_address`](Self::pq_payout_address) and [`payouts`](Self::payouts) set.
     pub payout_address: Option<Address<NetworkUnchecked>>,
+    /// Single owner payout address when the payout is a post-quantum output
+    /// (`pqPayoutAddress`). Only Core builds that support post-quantum outputs print it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pq_payout_address: Option<String>,
     /// Owner payout list, which replaces [`payout_address`](Self::payout_address) from the
     /// extended-address ProTx version on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payouts: Option<Vec<DMNPayout>>,
     #[serde(with = "serde_hex")]
     pub pub_key_operator: Vec<u8>,
+    /// Operator payout address. Core prints at most one of `operatorPayoutAddress` and
+    /// `pqOperatorPayoutAddress`.
     pub operator_payout_address: Option<Address<NetworkUnchecked>>,
+    /// Operator payout address when the payout is a post-quantum output
+    /// (`pqOperatorPayoutAddress`). Only Core builds that support post-quantum outputs print it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pq_operator_payout_address: Option<String>,
     #[serde(default, rename = "platformNodeID", deserialize_with = "deserialize_platform_node_id")]
     pub platform_node_id: Option<[u8; 20]>,
     /// `None` when absent or negative: Core prints `-1` for an Evo with no addresses.
@@ -2341,16 +2361,25 @@ pub struct DMNStateDiff {
     pub revocation_reason: Option<u32>,
     pub owner_address: Option<[u8; 20]>,
     pub voting_address: Option<[u8; 20]>,
-    /// Setting it clears [`DMNState::payouts`] on [`DMNState::apply_diff`].
+    /// Setting it clears the other owner payout fields on [`DMNState::apply_diff`].
     pub payout_address: Option<Address<NetworkUnchecked>>,
-    /// Setting it clears the legacy payout address on [`DMNState::apply_diff`].
+    /// Setting it clears the other owner payout fields on [`DMNState::apply_diff`].
+    pub pq_payout_address: Option<String>,
+    /// Setting it clears the other owner payout fields on [`DMNState::apply_diff`], and takes
+    /// precedence over them.
     pub payouts: Option<Vec<DMNPayout>>,
     pub pub_key_operator: Option<Vec<u8>>,
     /// `None` = unchanged, `Some(None)` = cleared, `Some(Some(_))` = set. Core prints no field
     /// when it empties the payout (an operator key change, a revocation, a ProUpServTx without
-    /// one), so from Core that change reads as `None`; `Some(None)` comes from an empty string
-    /// or from [`DMNState::compare_to_newer_dmn_state`].
+    /// one), so from Core that change reads as `None`; `Some(None)` comes from an empty string,
+    /// from a diff that sets [`pq_operator_payout_address`](Self::pq_operator_payout_address),
+    /// or from [`DMNState::compare_to_newer_dmn_state`]. Setting or clearing it clears
+    /// [`DMNState::pq_operator_payout_address`].
     pub operator_payout_address: Option<Option<Address<NetworkUnchecked>>>,
+    /// A post-quantum operator payout replaces the classical one, so a diff read from Core or
+    /// built by [`DMNState::compare_to_newer_dmn_state`] that sets it also clears
+    /// [`operator_payout_address`](Self::operator_payout_address).
+    pub pq_operator_payout_address: Option<String>,
     pub platform_node_id: Option<[u8; 20]>,
     #[deprecated(note = "Core 23+ nested addresses.platform_p2p should be used instead")]
     pub legacy_platform_p2p_port: Option<u32>,
@@ -2381,9 +2410,11 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
             legacy_platform_p2p_port,
             legacy_platform_http_port,
             payout_address,
+            pq_payout_address,
             payouts,
             pub_key_operator,
             operator_payout_address,
+            pq_operator_payout_address,
             addresses,
         } = value;
 
@@ -2401,6 +2432,16 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
                 Address::from_str(address).map(Some)
             })
             .transpose()?;
+        // An empty post-quantum address reads as none, and an empty operator one as cleared.
+        let pq_payout_address = pq_payout_address.filter(|address| !address.is_empty());
+        let (operator_payout_address, pq_operator_payout_address) = match pq_operator_payout_address
+        {
+            Some(address) => (
+                operator_payout_address.or(Some(None)),
+                Some(address).filter(|address| !address.is_empty()),
+            ),
+            None => (operator_payout_address, None),
+        };
 
         let platform_node_id =
             platform_node_id.as_deref().map(decode_platform_node_id).transpose()?;
@@ -2417,9 +2458,11 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
             owner_address,
             voting_address,
             payout_address,
+            pq_payout_address,
             payouts,
             pub_key_operator,
             operator_payout_address,
+            pq_operator_payout_address,
             platform_node_id,
             #[allow(deprecated)]
             legacy_platform_p2p_port,
@@ -2475,7 +2518,9 @@ impl DMNState {
     /// Core makes none of those transitions except on revoking an extended-address Evo, whose
     /// printed ports turn to `-1`, and Core's own diff does not print that change either.
     pub fn compare_to_newer_dmn_state(&self, newer: &DMNState) -> Option<DMNStateDiff> {
-        let mut has_diff = false;
+        let operator_payout_changed = self.operator_payout_address != newer.operator_payout_address
+            || self.pq_operator_payout_address != newer.pq_operator_payout_address;
+        let mut has_diff = operator_payout_changed;
         let diff = DMNStateDiff {
             service: if self.service != newer.service {
                 has_diff = true;
@@ -2528,6 +2573,12 @@ impl DMNState {
             } else {
                 None
             },
+            pq_payout_address: if self.pq_payout_address != newer.pq_payout_address {
+                has_diff = true;
+                newer.pq_payout_address.clone()
+            } else {
+                None
+            },
             payouts: if self.payouts != newer.payouts {
                 has_diff = true;
                 newer.payouts.clone()
@@ -2540,11 +2591,13 @@ impl DMNState {
             } else {
                 None
             },
-            operator_payout_address: if self.operator_payout_address
-                != newer.operator_payout_address
-            {
-                has_diff = true;
+            operator_payout_address: if operator_payout_changed {
                 Some(newer.operator_payout_address.clone())
+            } else {
+                None
+            },
+            pq_operator_payout_address: if operator_payout_changed {
+                newer.pq_operator_payout_address.clone()
             } else {
                 None
             },
@@ -2611,9 +2664,11 @@ impl DMNState {
             owner_address,
             voting_address,
             payout_address,
+            pq_payout_address,
             payouts,
             pub_key_operator,
             operator_payout_address,
+            pq_operator_payout_address,
             platform_node_id,
             #[allow(deprecated)]
             legacy_platform_p2p_port,
@@ -2644,15 +2699,26 @@ impl DMNState {
         if let Some(voting_address) = voting_address {
             self.voting_address = voting_address;
         }
+        // The owner payout fields are alternatives: setting one clears the others.
         if let Some(payouts) = payouts {
             self.payouts = Some(payouts);
             self.payout_address = None;
+            self.pq_payout_address = None;
         } else if let Some(payout_address) = payout_address {
             self.payout_address = Some(payout_address);
+            self.pq_payout_address = None;
+            self.payouts = None;
+        } else if let Some(pq_payout_address) = pq_payout_address {
+            self.pq_payout_address = Some(pq_payout_address);
+            self.payout_address = None;
             self.payouts = None;
         }
-        if let Some(operator_payout_address) = operator_payout_address {
+        if let Some(pq_operator_payout_address) = pq_operator_payout_address {
+            self.pq_operator_payout_address = Some(pq_operator_payout_address);
+            self.operator_payout_address = None;
+        } else if let Some(operator_payout_address) = operator_payout_address {
             self.operator_payout_address = operator_payout_address;
+            self.pq_operator_payout_address = None;
         }
         if let Some(platform_node_id) = platform_node_id {
             self.platform_node_id = Some(platform_node_id);
@@ -3235,11 +3301,15 @@ pub struct DMNStateDiffIntermediate {
     #[serde(default)]
     pub payout_address: Option<String>,
     #[serde(default)]
+    pub pq_payout_address: Option<String>,
+    #[serde(default)]
     pub payouts: Option<Vec<DMNPayout>>,
     #[serde(default, deserialize_with = "deserialize_hex_opt")]
     pub pub_key_operator: Option<Vec<u8>>,
     #[serde(default)]
     pub operator_payout_address: Option<String>,
+    #[serde(default)]
+    pub pq_operator_payout_address: Option<String>,
     // Three-state: missing field = None, `null` = Some(None), object = Some(Some(_)).
     #[serde(default, deserialize_with = "deserialize_addresses_2opt")]
     pub addresses: Option<Option<MasternodeAddresses>>,
@@ -4155,9 +4225,11 @@ mod tests {
             owner_address: None,
             voting_address: None,
             payout_address: None,
+            pq_payout_address: None,
             payouts: None,
             pub_key_operator: None,
             operator_payout_address: None,
+            pq_operator_payout_address: None,
             platform_node_id: None,
             #[allow(deprecated)]
             legacy_platform_p2p_port: None,
@@ -4373,6 +4445,11 @@ mod tests {
         state.operator_payout_address = Some(LEGACY_P2SH_PAYOUT.parse().unwrap());
         state.apply_diff(diff);
         assert_eq!(state.operator_payout_address, None);
+
+        let diff: DMNStateDiff = serde_json::from_value(json!({"pqOperatorPayoutAddress": ""}))
+            .expect("an empty post-quantum operator payout address must not fail the diff");
+        assert_eq!(diff.operator_payout_address, Some(None));
+        assert_eq!(diff.pq_operator_payout_address, None);
     }
 
     #[test]
@@ -4862,16 +4939,16 @@ mod tests {
         assert_eq!(diff.updated_mns.len(), 2);
     }
 
-    /// `protx info` for a `CORE_V24_LISTDIFF` added masternode: the listdiff entry plus
-    /// confirmations and meta info.
+    /// `protx info` for a `CORE_V24_LISTDIFF` added masternode.
     fn core_v24_protx_info(added_index: usize) -> ProTxInfo {
-        serde_json::from_value(core_v24_protx_info_json(added_index))
+        serde_json::from_value(protx_info_json(CORE_V24_LISTDIFF, added_index))
             .expect("Core v24 protx info must deserialize")
     }
 
-    fn core_v24_protx_info_json(added_index: usize) -> serde_json::Value {
-        let listdiff: serde_json::Value =
-            serde_json::from_str(CORE_V24_LISTDIFF).expect("valid json");
+    /// `protx info` for a masternode a listdiff adds: its listdiff entry plus confirmations
+    /// and meta info.
+    fn protx_info_json(listdiff: &str, added_index: usize) -> serde_json::Value {
+        let listdiff: serde_json::Value = serde_json::from_str(listdiff).expect("valid json");
         let mut info = listdiff["addedMNs"][added_index].clone();
         info["confirmations"] = json!(50);
         info["metaInfo"] = json!({
@@ -4904,7 +4981,7 @@ mod tests {
 
     #[test]
     fn protx_info_decodes_fractional_operator_reward() {
-        let mut info = core_v24_protx_info_json(1);
+        let mut info = protx_info_json(CORE_V24_LISTDIFF, 1);
         info["operatorReward"] = json!(12.5);
         let info: ProTxInfo = serde_json::from_value(info).unwrap();
         assert_eq!(info.operator_reward, 12.5);
@@ -4942,6 +5019,7 @@ mod tests {
         let script = payload.script_pubkey();
         DMNPayout {
             address: Some(Address::new(Network::Testnet, payload)),
+            pq_address: None,
             script,
             reward,
         }
@@ -5175,8 +5253,8 @@ mod tests {
         assert_eq!(json["operatorPayoutAddress"], LEGACY_P2PKH_PAYOUT);
         assert_eq!(serde_json::from_value::<DMNState>(json).unwrap(), state);
 
-        let listdiff = core_v24_listdiff();
-        for item in &listdiff.added_mns {
+        for item in core_v24_listdiff().added_mns.iter().chain(&core_pq_draft_listdiff().added_mns)
+        {
             let json = serde_json::to_value(&item.state).unwrap();
             assert_eq!(serde_json::from_value::<DMNState>(json).unwrap(), item.state);
         }
@@ -5281,6 +5359,215 @@ mod tests {
         assert_eq!(diff.payout_address, None);
         assert_eq!(diff.payouts, None);
         assert_compare_then_apply_round_trips(&older, &newer);
+    }
+
+    /// A post-quantum output's script and regtest address, from Dash Core's address tests.
+    const PQ_SCRIPT: &str = "5220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const PQ_ADDRESS: &str = "dsrt1zqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sc02u38";
+    const OTHER_PQ_SCRIPT: &str =
+        "5220469005860639b70e270dcf9b76691037b25ebbcc1864c7a969407d018c76416a";
+    const OTHER_PQ_ADDRESS: &str =
+        "dsrt1zg6gqtpsx8xmsufcde7dhv6gsx7e9aw7vrpjv02tfgp7srrrkg94qvcw5m7";
+
+    /// `protx listdiff` as a Dash Core draft with post-quantum outputs prints it. A payout to
+    /// such an output has `pqAddress`, `pqPayoutAddress` or `pqOperatorPayoutAddress` in place
+    /// of the classical field, and a masternode with post-quantum keys has a `pq` object.
+    fn core_pq_draft_listdiff_json() -> serde_json::Value {
+        json!({
+          "baseHeight": 1300,
+          "blockHeight": 1310,
+          "addedMNs": [
+            {
+              "type": "Regular",
+              "proTxHash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "collateralHash": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+              "collateralIndex": 0,
+              "pqCollateralAddress": OTHER_PQ_ADDRESS,
+              "operatorReward": 0,
+              "state": {
+                "version": 3,
+                "service": "192.0.2.50:9999",
+                "addresses": {"core_p2p": ["192.0.2.50:9999"]},
+                "registeredHeight": 1300,
+                "lastPaidHeight": 0,
+                "consecutivePayments": 0,
+                "PoSePenalty": 0,
+                "PoSeRevivedHeight": -1,
+                "PoSeBanHeight": -1,
+                "revocationReason": 0,
+                "ownerAddress": "yPBWCdMRY5PsS3hJzs7csbdWQVRR85yxUz",
+                "votingAddress": "ySM11LUD65Bi4p1gm68XLkdWc65TBKRzvQ",
+                "payouts": [
+                  {"pqAddress": PQ_ADDRESS, "script": PQ_SCRIPT, "reward": 6000},
+                  {
+                    "address": "yU6eWaARyKMxSAEVSD5PibXjf8A3TH4gqJ",
+                    "script": "76a914555555555555555555555555555555555555555588ac",
+                    "reward": 4000
+                  }
+                ],
+                "pubKeyOperator": "8ed3f0c208efbcfc815cbfb94490dc68cf2e29d44dd9f8a91e20e06057aa110d7062c8ab7ccc85a9ff0c88760157f563",
+                "pqOperatorPayoutAddress": OTHER_PQ_ADDRESS,
+                "pq": {
+                  "ownerKeyId": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+                  "votingKeyId": "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e",
+                  "classicalAuthHeight": 1300,
+                  "withdrawalAddressSet": false
+                }
+              }
+            },
+            {
+              "type": "Regular",
+              "proTxHash": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+              "collateralHash": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "collateralIndex": 1,
+              "collateralAddress": "yNqYnF9sHURjwRmhZMLFGQ3WjC5DZNJMUi",
+              "operatorReward": 5,
+              "state": {
+                "version": 2,
+                "service": "192.0.2.51:9999",
+                "addresses": {"core_p2p": ["192.0.2.51:9999"]},
+                "registeredHeight": 1305,
+                "lastPaidHeight": 0,
+                "consecutivePayments": 0,
+                "PoSePenalty": 0,
+                "PoSeRevivedHeight": -1,
+                "PoSeBanHeight": -1,
+                "revocationReason": 0,
+                "ownerAddress": "yPBWCdMRY5PsS3hJzs7csbdWQVRR85yxUz",
+                "votingAddress": "ySM11LUD65Bi4p1gm68XLkdWc65TBKRzvQ",
+                "pqPayoutAddress": PQ_ADDRESS,
+                "pubKeyOperator": "a792ce1af5f7bb9281053b3934cb8b08d00d075a56498e1a525388ce467f188e8a80911fd96a20982baa9b9678452534",
+                "operatorPayoutAddress": "yVetSeT3tL4R2FmxqWAYgc1rZpmqbMcFhL"
+              }
+            }
+          ],
+          "removedMNs": [],
+          "updatedMNs": []
+        })
+    }
+
+    /// The next `protx listdiff` of the same draft, which changes the masternodes that
+    /// [`core_pq_draft_listdiff_json`] adds.
+    fn core_pq_draft_update_listdiff() -> MasternodeListDiff {
+        serde_json::from_value(json!({
+          "baseHeight": 1310,
+          "blockHeight": 1320,
+          "addedMNs": [],
+          "removedMNs": [],
+          "updatedMNs": [
+            {
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1": {
+                "payouts": [
+                  {"pqAddress": OTHER_PQ_ADDRESS, "script": OTHER_PQ_SCRIPT, "reward": 10000}
+                ]
+              }
+            },
+            {
+              "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1": {
+                "payoutAddress": "yX4Ve7Q8Y4jscV4LZJD8HVCHKyePzR3MhA",
+                "pqOperatorPayoutAddress": OTHER_PQ_ADDRESS
+              }
+            }
+          ]
+        }))
+        .expect("a listdiff with post-quantum payouts must deserialize")
+    }
+
+    fn core_pq_draft_listdiff() -> MasternodeListDiff {
+        serde_json::from_value(core_pq_draft_listdiff_json())
+            .expect("a listdiff with post-quantum payouts must deserialize")
+    }
+
+    fn pq_payout(pq_address: &str, script: &str, reward: u16) -> DMNPayout {
+        DMNPayout {
+            address: None,
+            pq_address: Some(pq_address.to_string()),
+            script: ScriptBuf::from_hex(script).expect("valid hex"),
+            reward,
+        }
+    }
+
+    #[test]
+    fn post_quantum_payouts_have_no_classical_address() {
+        let listdiff = core_pq_draft_listdiff();
+
+        let extended = &listdiff.added_mns[0].state;
+        assert_eq!(
+            extended.payouts,
+            Some(vec![pq_payout(PQ_ADDRESS, PQ_SCRIPT, 6000), p2pkh_payout([0x55; 20], 4000)])
+        );
+        assert_eq!(extended.operator_payout_address, None);
+        assert_eq!(extended.pq_operator_payout_address.as_deref(), Some(OTHER_PQ_ADDRESS));
+        assert_eq!(listdiff.added_mns[0].collateral_address, None);
+
+        let legacy = &listdiff.added_mns[1].state;
+        assert_eq!(legacy.payout_address, None);
+        assert_eq!(legacy.pq_payout_address.as_deref(), Some(PQ_ADDRESS));
+        assert_eq!(legacy.payouts, None);
+        assert_eq!(legacy.operator_payout_address, p2pkh_payout([0x66; 20], 10000).address);
+        assert_eq!(legacy.pq_operator_payout_address, None);
+
+        let info: ProTxInfo =
+            serde_json::from_value(protx_info_json(&core_pq_draft_listdiff_json().to_string(), 0))
+                .expect("protx info with post-quantum payouts must deserialize");
+        assert_eq!(&info.state, extended);
+
+        // An entry of a kind that has neither address still reads, as do fields not modelled.
+        let entry: DMNPayout =
+            serde_json::from_value(json!({"script": PQ_SCRIPT, "reward": 10000, "newField": 1}))
+                .expect("a payout without an address must deserialize");
+        assert_eq!((entry.address, entry.pq_address), (None, None));
+    }
+
+    #[test]
+    fn post_quantum_payout_diffs_replace_the_classical_payouts() {
+        let mut list: HashMap<_, _> = core_pq_draft_listdiff()
+            .added_mns
+            .into_iter()
+            .map(|item| (item.pro_tx_hash, item.state))
+            .collect();
+        let update = core_pq_draft_update_listdiff();
+        let [(extended_hash, _), (legacy_hash, legacy_diff)] = &update.updated_mns[..] else {
+            panic!("two updated masternodes");
+        };
+        // A caller that reads only the classical field sees the operator payout cleared.
+        assert_eq!(legacy_diff.operator_payout_address, Some(None));
+        for (pro_tx_hash, diff) in update.updated_mns.iter().cloned() {
+            list.get_mut(&pro_tx_hash).expect("listed").apply_diff(diff);
+        }
+
+        assert_eq!(
+            list[extended_hash].payouts,
+            Some(vec![pq_payout(OTHER_PQ_ADDRESS, OTHER_PQ_SCRIPT, 10000)])
+        );
+
+        let legacy = &list[legacy_hash];
+        assert_eq!(legacy.payout_address, Some(LEGACY_P2PKH_PAYOUT.parse().unwrap()));
+        assert_eq!(legacy.pq_payout_address, None);
+        assert_eq!(legacy.operator_payout_address, None);
+        assert_eq!(legacy.pq_operator_payout_address.as_deref(), Some(OTHER_PQ_ADDRESS));
+
+        let mut classical: DMNState =
+            serde_json::from_str(CORE_V24_LEGACY_EVO_STATE).expect("expected to deserialize json");
+        classical.apply_diff(core_diff(json!({"pqPayoutAddress": PQ_ADDRESS})));
+        assert_eq!(classical.payout_address, None);
+        assert_eq!(classical.pq_payout_address.as_deref(), Some(PQ_ADDRESS));
+    }
+
+    #[test]
+    fn compare_then_apply_round_trips_post_quantum_payouts() {
+        let post_quantum_owner = core_pq_draft_listdiff().added_mns[1].state.clone();
+        let mut post_quantum_operator = post_quantum_owner.clone();
+        post_quantum_operator.payout_address = p2pkh_payout([0x66; 20], 10000).address;
+        post_quantum_operator.pq_payout_address = None;
+        post_quantum_operator.operator_payout_address = None;
+        post_quantum_operator.pq_operator_payout_address = Some(OTHER_PQ_ADDRESS.to_string());
+        let mut no_operator_payout = post_quantum_operator.clone();
+        no_operator_payout.pq_operator_payout_address = None;
+
+        assert_compare_then_apply_round_trips(&post_quantum_owner, &post_quantum_operator);
+        assert_compare_then_apply_round_trips(&post_quantum_operator, &post_quantum_owner);
+        assert_compare_then_apply_round_trips(&post_quantum_operator, &no_operator_payout);
     }
 
     // Network fields of a diff as Core's diff emitter prints them (`CDeterministicMNStateDiff::
