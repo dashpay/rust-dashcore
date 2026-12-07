@@ -90,10 +90,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the whole BIP324 handshake, from sending our key to the peer's version packet.
 const V2_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const PING_INTERVAL: Duration = Duration::from_secs(120);
-/// How many undecodable messages one connection may send in one [`PING_INTERVAL`] before it is
-/// kicked. Even a message type we cannot parse comes this often only in a flood.
-pub(super) const MAX_SKIPPED_FRAMES: u32 = 100;
+const PING_INTERVAL: Duration = Duration::from_secs(120);
 /// A new peer's in-flight byte cap until the controller has measured it.
 pub const INITIAL_CAP_BYTES: u64 = 2 * HEADERS2_RESP_BYTES;
 
@@ -147,7 +144,6 @@ impl Decoder for SizedCodec {
                     Err(error) if src.len() < before => Ok(Some(Frame::Skipped {
                         command: command
                             .and_then(|c| CommandString::consensus_decode(&mut &c[..]).ok()),
-                        size: (before - src.len()) as u64,
                         error,
                     })),
                     Err(e) => Err(e),
@@ -291,7 +287,7 @@ pub enum PeerEvent {
     Message(PeerId, InboundMessage),
     /// Requests the peer skipped, sent just before the message that proves it.
     Skipped(PeerId, Vec<RequestKey>),
-    /// A message with this command failed to decode.
+    /// A message with this command failed to decode, and the peer owed such a reply.
     Undecodable(PeerId, CommandString),
     Disconnected(PeerId),
 }
@@ -687,8 +683,8 @@ impl DisconnectedPeer {
 
         // Announce sendheaders only after the handshake is fully complete, compressed
         // (DIP-25, ~half the bytes) if the peer advertises it.
-        let headers2 = version.services.has(NODE_HEADERS_COMPRESSED)
-            && !state.wants_plain_headers(self.addr).await;
+        let headers2 =
+            version.services.has(NODE_HEADERS_COMPRESSED) && !state.wants_plain_headers();
         let announce = if headers2 {
             NetworkMessage::SendHeaders2
         } else {
@@ -776,12 +772,12 @@ fn spawn_reader(
             tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
         let mut last_ping = None;
         let mut last_seen = tokio::time::Instant::now();
-        let mut skipped = 0;
+        let mut warned = false;
         loop {
             let next = tokio::select! {
                 _ = shutdown.cancelled() => break,
                 _ = ping.tick() => {
-                    skipped = 0;
+                    warned = false;
                     if last_ping.is_some_and(|sent| last_seen < sent) {
                         tracing::warn!("NETWORK: {} did not answer a ping in {}s", addr, PING_INTERVAL.as_secs());
                         break;
@@ -805,12 +801,11 @@ fn spawn_reader(
                 }
                 Some(Ok(Frame::Skipped {
                     command,
-                    size,
                     error,
                 })) => {
-                    skipped += 1;
                     let name = command.as_ref().map_or("unnamed", AsRef::as_ref);
-                    if skipped == 1 {
+                    if !warned {
+                        warned = true;
                         tracing::warn!(
                             target: "dash_spv::network",
                             "skipped a {:?} message from {} that failed to decode: {}",
@@ -827,26 +822,19 @@ fn spawn_reader(
                             error
                         );
                     }
-                    if skipped == MAX_SKIPPED_FRAMES {
-                        tracing::warn!(
-                            target: "dash_spv::network",
-                            "kicking {} after {} messages that failed to decode",
-                            addr,
-                            skipped
-                        );
-                        state.bans.ban(addr.addr(), Ban::Kicked).await;
+                    let Some(command) = command else {
+                        continue;
+                    };
+                    let Some(refused) = ledger.settle_undecodable(command.as_ref()).await else {
+                        continue;
+                    };
+                    if !refused.is_empty()
+                        && inbound.send(PeerEvent::Skipped(addr, refused)).is_err()
+                    {
                         break;
                     }
-                    if let Some(command) = command {
-                        let refused = ledger.settle_undecodable(command.as_ref(), size).await;
-                        if !refused.is_empty()
-                            && inbound.send(PeerEvent::Skipped(addr, refused)).is_err()
-                        {
-                            break;
-                        }
-                        if inbound.send(PeerEvent::Undecodable(addr, command)).is_err() {
-                            break;
-                        }
+                    if inbound.send(PeerEvent::Undecodable(addr, command)).is_err() {
+                        break;
                     }
                 }
                 Some(Ok(Frame::Message(raw, size))) => {
@@ -880,16 +868,15 @@ fn spawn_reader(
                                         break;
                                     }
                                 }
-                                // Our decompression can be the one at fault, so the peer is not
-                                // banned. Dash Core keeps sending headers2 on this connection.
+                                // Dash Core keeps sending headers2 on this connection.
                                 Ok(Err(e)) => {
                                     tracing::warn!(
                                         target: "dash_spv::network",
-                                        "headers2 from {} failed to decompress, its next connection asks for plain headers: {}",
+                                        "headers2 from {} failed to decompress: {}",
                                         addr,
                                         e
                                     );
-                                    state.use_plain_headers(addr.addr()).await;
+                                    state.headers2_failed(addr.addr()).await;
                                     break;
                                 }
                                 Err(e) => {

@@ -58,10 +58,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// trip alone can eat most of [`REQUEST_TIMEOUT`], leaving no room to queue work there.
 const REQUEST_TIMEOUT_LAGS: u32 = 6;
 
-/// How many addresses [`NetworkState::use_plain_headers`] remembers. Far more than a client
-/// connects to, and a forgotten one only costs another failed `headers2`.
-const MAX_PLAIN_HEADERS: usize = 256;
-
 /// The request timeout for a peer with handshake ping `lag_ms`.
 fn request_timeout(lag_ms: u32) -> Duration {
     REQUEST_TIMEOUT.max(Duration::from_millis(lag_ms as u64) * REQUEST_TIMEOUT_LAGS)
@@ -220,8 +216,8 @@ pub struct NetworkState {
     pub required_services: ServiceFlags,
     pub user_agent: String,
     pub transport_preference: TransportPreference,
-    /// Addresses whose `headers2` failed to decompress, the oldest first.
-    plain_headers: Mutex<VecDeque<SocketAddr>>,
+    /// How many `headers2` messages failed to decompress, over all peers.
+    headers2_failures: AtomicU32,
     /// Whether the timeout monitor sees our own link stalled.
     link_stalled: AtomicBool,
     /// Whether the flow controller's last tick saw our own link silent.
@@ -237,22 +233,17 @@ impl NetworkState {
         self.link_silent.load(Ordering::Relaxed) || self.link_stalled.load(Ordering::Relaxed)
     }
 
-    /// Makes the next connections to `addr` ask for plain headers, since a live connection
-    /// cannot switch. Past [`MAX_PLAIN_HEADERS`] addresses the oldest one is forgotten.
-    pub(crate) async fn use_plain_headers(&self, addr: SocketAddr) {
-        let mut plain = self.plain_headers.lock().await;
-        if plain.contains(&addr) {
-            return;
+    /// Records that a `headers2` from `addr` failed to decompress. Only the first failure kicks
+    /// its peer. A second one, despite that kick, points at our own decompression.
+    pub(crate) async fn headers2_failed(&self, addr: SocketAddr) {
+        if self.headers2_failures.fetch_add(1, Ordering::Relaxed) == 0 {
+            self.bans.ban(addr, Ban::Kicked).await;
         }
-        if plain.len() == MAX_PLAIN_HEADERS {
-            plain.pop_front();
-        }
-        plain.push_back(addr);
     }
 
-    /// Whether connections to `addr` ask for plain headers instead of `headers2`.
-    pub(crate) async fn wants_plain_headers(&self, addr: SocketAddr) -> bool {
-        self.plain_headers.lock().await.contains(&addr)
+    /// Whether new connections ask for plain headers instead of `headers2`.
+    pub(crate) fn wants_plain_headers(&self) -> bool {
+        self.headers2_failures.load(Ordering::Relaxed) > 1
     }
 }
 
@@ -302,7 +293,7 @@ impl PeerNetworkManager {
             required_services,
             user_agent: config.user_agent.clone(),
             transport_preference: config.transport_preference,
-            plain_headers: Mutex::default(),
+            headers2_failures: AtomicU32::new(0),
             link_stalled: AtomicBool::new(false),
             link_silent: AtomicBool::new(false),
             swap_wanted: AtomicBool::new(false),
@@ -1582,8 +1573,7 @@ fn spawn_pump(
 mod tests {
     use super::*;
     use crate::client::ClientConfig;
-    use crate::network::bans::KICK_BAN;
-    use crate::network::peer::{build_version, MAX_SKIPPED_FRAMES, PING_INTERVAL, WRITE_TIMEOUT};
+    use crate::network::peer::{build_version, WRITE_TIMEOUT};
     use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
@@ -2118,12 +2108,6 @@ mod tests {
         })
     }
 
-    fn bad_checksum_ping() -> Vec<u8> {
-        let mut frame = regtest_frame(NetworkMessage::Ping(1));
-        frame[20] ^= 0xff;
-        frame
-    }
-
     fn oversized_ping() -> Vec<u8> {
         let mut frame = regtest_frame(NetworkMessage::Ping(1));
         frame[16..20].copy_from_slice(&(MAX_MSG_SIZE as u32 + 1).to_le_bytes());
@@ -2131,13 +2115,12 @@ mod tests {
     }
 
     /// A frame that fails to decode costs no ban. A whole one is skipped, in the handshake too,
-    /// so the peer answers the ping after it and stays connected, until it sent
-    /// `MAX_SKIPPED_FRAMES` of them and is kicked. A declared length over the limit leaves no
-    /// frame boundary to resync on, so the peer is dropped.
+    /// so the peer answers the ping after it and stays connected. A declared length over the
+    /// limit leaves no frame boundary to resync on, so the peer is dropped.
     #[test_case(headers_with_a_transaction(), true; "a payload that fails to parse")]
     #[test_case(oversized_ping(), false; "a length over the limit")]
     #[tokio::test]
-    async fn only_a_flood_of_undecodable_frames_bans_a_peer(bad: Vec<u8>, skipped: bool) {
+    async fn an_undecodable_frame_costs_no_ban(bad: Vec<u8>, skipped: bool) {
         let node = HandshakingPeer::listen().await;
         let config = ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
         let net = PeerNetworkManager::new(&config).await;
@@ -2147,120 +2130,77 @@ mod tests {
         let _peer = joined(&net, &node).await;
 
         let ping = regtest_frame(NetworkMessage::Ping(7));
-        node.say.send([bad.clone(), ping].concat()).expect("the peer listens");
+        node.say.send([bad, ping].concat()).expect("the peer listens");
 
         if skipped {
             eventually(|| async { node.heard.lock().await.contains(&NetworkMessage::Pong(7)) })
                 .await;
             assert_eq!(net.connected_count().await, 1);
-            assert!(net.state.bans.banned().await.is_empty());
-
-            let flood = bad.repeat(MAX_SKIPPED_FRAMES as usize - 1);
-            node.say.send(flood).expect("the peer listens");
-            eventually(|| async { net.connected_count().await == 0 }).await;
-            assert!(net.state.bans.banned().await.contains(&node.addr));
         } else {
             eventually(|| async { net.connected_count().await == 0 }).await;
-            assert!(net.state.bans.banned().await.is_empty());
         }
-    }
-
-    /// Undecodable frames count per ping interval. A peer that keeps sending a message type we
-    /// cannot parse at a normal rate stays, and only a flood within one interval kicks it.
-    #[tokio::test(start_paused = true)]
-    async fn undecodable_frames_count_per_ping_interval() {
-        let net = broker().await;
-        let session = net.session.lock().await.clone();
-        let (peer, mut far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
-        let admitted = net
-            .state
-            .connected
-            .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
-            .await;
-        assert!(matches!(admitted, Admission::Joined));
-        let mut headers = net.subscribe(&[MessageType::Headers]).await;
-        let below_flood = [
-            bad_checksum_ping().repeat(MAX_SKIPPED_FRAMES as usize - 1),
-            regtest_frame(NetworkMessage::Headers(Vec::new())),
-        ]
-        .concat();
-
-        for _ in 0..3 {
-            deliver(&net, conn(1, 0), &mut far, &below_flood).await;
-            let reached = time::timeout(Duration::from_secs(1), headers.recv()).await;
-            assert!(matches!(reached, Ok(Some(_))), "the frames after the skipped ones were read");
-            time::advance(PING_INTERVAL).await;
-            settle().await;
-        }
-        assert_eq!(net.connected_count().await, 1);
         assert!(net.state.bans.banned().await.is_empty());
-
-        let flood = bad_checksum_ping().repeat(MAX_SKIPPED_FRAMES as usize);
-        deliver(&net, conn(1, 0), &mut far, &flood).await;
-        eventually(|| async { net.connected_count().await == 0 }).await;
-        assert!(net.state.bans.is_banned(conn(1, 0).addr()).await);
-        time::advance(KICK_BAN).await;
-        assert!(!net.state.bans.is_banned(conn(1, 0).addr()).await, "only kicked");
     }
 
-    /// A peer whose `headers2` fails to decompress is dropped without a ban. Its next connection
-    /// asks for plain headers, and the plain reply settles the request and reaches the sync layer.
-    /// Its address is forgotten once `MAX_PLAIN_HEADERS` newer ones failed.
+    /// The first `headers2` that fails to decompress kicks its peer, and new connections still
+    /// ask for `headers2`. After the second failure they ask for plain headers, and the plain
+    /// reply settles the request and reaches the sync layer. A configured peer is never kicked,
+    /// so both failures can be its own.
+    #[test_case(false; "from two peers")]
+    #[test_case(true; "from one configured peer")]
     #[tokio::test]
-    async fn a_headers2_failure_falls_back_to_plain_headers() {
+    async fn a_second_headers2_failure_switches_to_plain_headers(configured: bool) {
         let services = ServiceFlags::NETWORK
             | ServiceFlags::COMPACT_FILTERS
             | ServiceFlags::BLOOM
             | NODE_HEADERS_COMPRESSED;
-        let node = HandshakingPeer::serving(services, true).await;
-        let config = ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
+        let first = HandshakingPeer::serving(services, true).await;
+        let mut config =
+            ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
+        let second = if configured {
+            config.add_peer(first.addr);
+            first.clone()
+        } else {
+            HandshakingPeer::serving(services, true).await
+        };
         let net = PeerNetworkManager::new(&config).await;
-
-        let compressed = joined(&net, &node).await;
-        eventually(|| async { node.heard.lock().await.contains(&NetworkMessage::SendHeaders2) })
-            .await;
-        drop(compressed);
         // A compressed first header refers to a previous header the message does not carry.
         let mut state = CompressionState::default();
         state.compress(&Header::dummy(1));
         let undecodable = Headers2Message::new(vec![state.compress(&Header::dummy(1))]);
-        node.say.send(regtest_frame(NetworkMessage::Headers2(undecodable))).expect("listens");
-        eventually(|| async { node.closed.load(Ordering::SeqCst) == 1 }).await;
-        assert_eq!(net.connected_count().await, 0);
-        assert!(net.state.bans.banned().await.is_empty());
+        let undecodable = regtest_frame(NetworkMessage::Headers2(undecodable));
 
-        node.heard.lock().await.clear();
-        let plain = joined(&net, &node).await;
+        for node in [&first, &second] {
+            node.heard.lock().await.clear();
+            joined(&net, node).await;
+            eventually(|| async {
+                node.heard.lock().await.contains(&NetworkMessage::SendHeaders2)
+            })
+            .await;
+            node.say.send(undecodable.clone()).expect("listens");
+            eventually(|| async { net.connected_count().await == 0 }).await;
+        }
+        assert_eq!(net.state.bans.is_banned(first.addr).await, !configured);
+        assert!(!net.state.bans.is_banned(second.addr).await);
+
+        second.heard.lock().await.clear();
+        let plain = joined(&net, &second).await;
         let mut headers = net.subscribe(&[MessageType::Headers]).await;
         let locator = GetHeadersMessage::new(vec![BlockHash::dummy(0)], BlockHash::dummy(0));
         plain.send(&NetworkMessage::GetHeaders(locator)).await.expect("loopback send");
         eventually(|| async {
-            node.heard.lock().await.iter().any(|m| matches!(m, NetworkMessage::GetHeaders(_)))
+            second.heard.lock().await.iter().any(|m| matches!(m, NetworkMessage::GetHeaders(_)))
         })
         .await;
-        let heard = node.heard.lock().await.clone();
+        let heard = second.heard.lock().await.clone();
         assert!(heard.contains(&NetworkMessage::SendHeaders));
-        assert!(!heard
-            .iter()
-            .any(|m| matches!(m, NetworkMessage::SendHeaders2 | NetworkMessage::GetHeaders2(_))));
+        assert!(!heard.contains(&NetworkMessage::SendHeaders2));
 
         let reply = NetworkMessage::Headers(vec![Header::dummy(1)]);
-        node.say.send(regtest_frame(reply.clone())).expect("listens");
+        second.say.send(regtest_frame(reply.clone())).expect("listens");
         let (_, delivered) = headers.recv().await.expect("the pump is running");
         assert_eq!(**delivered, reply);
         assert_eq!(plain.in_flight_bytes(), 0);
-
-        let others =
-            (0..MAX_PLAIN_HEADERS as u16).map(|port| SocketAddr::from(([10, 0, 0, 1], port)));
-        for (n, other) in others.enumerate() {
-            assert!(net.state.wants_plain_headers(node.addr).await, "forgotten after {n}");
-            if n == MAX_PLAIN_HEADERS / 2 {
-                // A known address keeps its place, so the list holds no duplicate.
-                net.state.use_plain_headers(node.addr).await;
-            }
-            net.state.use_plain_headers(other).await;
-        }
-        assert!(!net.state.wants_plain_headers(node.addr).await);
     }
 
     /// The supervisor's candidates leave out the live peers and the banned ones before
@@ -3046,6 +2986,36 @@ mod tests {
         assert_eq!(in_flight, cost, "sent again");
         assert_eq!(net.connected_count().await, 2);
         assert!(net.state.bans.banned().await.is_empty());
+    }
+
+    /// A garbled `headers2` is no reply to a plain `getheaders`, so the request is not sent again.
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_message_the_peer_does_not_owe_requeues_nothing() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (peer, mut far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let handle = peer.handle();
+        let admitted = net
+            .state
+            .connected
+            .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+            .await;
+        assert!(matches!(admitted, Admission::Joined));
+        let locator = GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0));
+        let request = NetworkMessage::GetHeaders(locator);
+        handle.send(&request).await.expect("loopback send");
+        net.state.broker.mark_on_wire(&request, conn(1, 0)).await;
+        let charged = handle.in_flight_bytes();
+
+        let garbled = regtest_frame(NetworkMessage::Unknown {
+            command: CommandString::try_from_static("headers2").expect("a command"),
+            payload: Vec::new(),
+        });
+        deliver(&net, conn(1, 0), &mut far, &garbled).await;
+        for _ in 0..10 {
+            settle().await;
+        }
+        assert_eq!(handle.in_flight_bytes(), charged);
     }
 
     /// A peer kicked beside a witness is banned while still in the set, then closed and

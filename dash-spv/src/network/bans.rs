@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 const MAX_DIAL_BACKOFF: Duration = Duration::from_secs(60);
-pub(super) const KICK_BAN: Duration = Duration::from_secs(10 * 60);
+const KICK_BAN: Duration = Duration::from_secs(10 * 60);
 const MISBEHAVIOUR_BAN: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub enum Ban {

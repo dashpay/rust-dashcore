@@ -18,8 +18,6 @@ pub(crate) enum Frame {
     Skipped {
         /// Its command, unless that failed to decode too.
         command: Option<CommandString>,
-        /// The bytes it took on the wire.
-        size: u64,
         error: encode::Error,
     },
 }

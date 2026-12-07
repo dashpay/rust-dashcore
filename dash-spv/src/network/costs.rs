@@ -291,29 +291,28 @@ impl Ledger {
                 i
             }
         };
-        self.complete(&mut awaited, i)
+        let (settled, skipped) = self.complete(&mut awaited, i);
+        self.costs.record(&settled.reply, settled.bytes);
+        skipped
     }
 
-    /// Settles the oldest reply owed for `command` with a message of `size` bytes that failed
-    /// to decode, and returns the requests it proves skipped. Its hash is unknown, so the oldest
-    /// owed reply of its kind is taken. A `cfilter` is one of many replies to its request, so it
-    /// only counts as an answer.
-    pub async fn settle_undecodable(&self, command: &str, size: u64) -> Vec<RequestKey> {
+    /// Settles the oldest reply owed for `command` with a message that failed to decode, and
+    /// returns the requests it proves skipped, or `None` if no such reply was owed. A `cfilter`
+    /// is one of many replies to its request, so it only counts as an answer. The size of a bad
+    /// message says nothing about a good one, so the costs do not record it.
+    pub async fn settle_undecodable(&self, command: &str) -> Option<Vec<RequestKey>> {
         let mut awaited = self.awaited.lock().await;
-        let Some(i) = awaited.iter().position(|a| a.reply.command() == command) else {
-            return Vec::new();
-        };
+        let i = awaited.iter().position(|a| a.reply.command() == command)?;
         *self.last_answer.lock().await = Instant::now();
-        awaited[i].bytes += size;
         if matches!(awaited[i].reply, Reply::CFilters(_)) {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        self.complete(&mut awaited, i)
+        Some(self.complete(&mut awaited, i).1)
     }
 
-    /// Removes the owed reply at `i`, and the earlier ones it proves skipped, and releases
-    /// their charges. Returns the skipped requests the peer owes no later copy of.
-    fn complete(&self, awaited: &mut Vec<Awaited>, i: usize) -> Vec<RequestKey> {
+    /// Removes and returns the owed reply at `i`, with the skipped requests the peer owes no later
+    /// copy of. Releases its charge and those of the earlier ones it proves skipped.
+    fn complete(&self, awaited: &mut Vec<Awaited>, i: usize) -> (Awaited, Vec<RequestKey>) {
         let mut a = awaited.remove(i);
         let mut keys = Vec::new();
         if a.reply.in_order() {
@@ -339,12 +338,11 @@ impl Ledger {
             }
         }
         self.release(a.cost);
-        self.costs.record(&a.reply, a.bytes);
         let ns = a.sent.elapsed().as_nanos() as u64;
         self.latency_ns.fetch_add(ns, Ordering::Relaxed);
         self.latency_count.fetch_add(1, Ordering::Relaxed);
         self.latency_max_ns.fetch_max(ns, Ordering::Relaxed);
-        keys
+        (a, keys)
     }
 
     fn release(&self, cost: u64) {
@@ -435,14 +433,15 @@ mod tests {
     }
 
     /// A reply that failed to decode is an answer and settles the oldest owed reply of its
-    /// command, and its size trains the estimate of a kind the costs record. A `cfilter` leaves
-    /// its batch owed, and a reply nothing waits for settles nothing.
-    #[test_case(get_cfheaders(1), get_cfheaders(2), "cfheaders", 1, true, false; "filter headers")]
-    #[test_case(NetworkMessage::GetHeaders(locator()), NetworkMessage::GetHeaders(locator()), "headers", 1, true, false; "plain headers")]
-    #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers2", 1, true, false; "compressed headers")]
-    #[test_case(get_block(BlockHash::dummy(1)), get_block(BlockHash::dummy(2)), "block", 1, true, true; "a block")]
-    #[test_case(get_cfilters(1), get_cfilters(2), "cfilter", 2, true, false; "a filter")]
-    #[test_case(get_cfheaders(1), get_cfheaders(2), "tx", 2, false, false; "a reply nothing waits for")]
+    /// command without training the estimates. A `cfilter` leaves its batch owed, and a reply
+    /// nothing waits for settles nothing.
+    #[test_case(get_cfheaders(1), get_cfheaders(2), "cfheaders", 1, true; "filter headers")]
+    #[test_case(NetworkMessage::GetHeaders(locator()), NetworkMessage::GetHeaders(locator()), "headers", 1, true; "plain headers")]
+    #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers2", 1, true; "compressed headers")]
+    #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers", 2, false; "a plain announcement")]
+    #[test_case(get_block(BlockHash::dummy(1)), get_block(BlockHash::dummy(2)), "block", 1, true; "a block")]
+    #[test_case(get_cfilters(1), get_cfilters(2), "cfilter", 2, true; "a filter")]
+    #[test_case(get_cfheaders(1), get_cfheaders(2), "tx", 2, false; "a reply nothing waits for")]
     #[tokio::test(start_paused = true)]
     async fn an_undecodable_reply_settles_the_oldest_owed_one(
         first: NetworkMessage,
@@ -450,7 +449,6 @@ mod tests {
         command: &str,
         owed: u64,
         answered: bool,
-        recorded: bool,
     ) {
         let costs = Arc::new(ResponseCosts::new());
         let ledger = Ledger::new(costs.clone());
@@ -460,10 +458,10 @@ mod tests {
         let estimate = costs.cost(&first);
         time::advance(Duration::from_secs(1)).await;
 
-        ledger.settle_undecodable(command, 1 << 20).await;
+        assert_eq!(ledger.settle_undecodable(command).await.is_some(), answered);
         assert_eq!(ledger.in_flight_bytes(), owed * each);
         assert_eq!(ledger.silent_for().await.is_zero(), answered);
-        assert_eq!(costs.cost(&first) > estimate, recorded);
+        assert_eq!(costs.cost(&first), estimate);
     }
 
     #[tokio::test(start_paused = true)]

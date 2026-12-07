@@ -108,7 +108,6 @@ impl Decoder for V2Decoder {
                         .and_then(|(command, _)| CommandString::try_from(command).ok());
                     return Ok(Some(Frame::Skipped {
                         command,
-                        size: total_len as u64,
                         error,
                     }));
                 }
@@ -186,14 +185,12 @@ mod tests {
 
         let Some(Frame::Skipped {
             command,
-            size,
             ..
         }) = decoder.decode(&mut src).unwrap()
         else {
             panic!("the truncated ping was not skipped");
         };
         assert_eq!(command.as_ref().map(AsRef::as_ref), Some("ping"));
-        assert_eq!(size, packet.len() as u64);
         let Some(Frame::Message(raw, _)) = decoder.decode(&mut src).unwrap() else {
             panic!("the packet after the skipped one did not decode");
         };
