@@ -4,9 +4,11 @@ mod snapshot_codec;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
+use std::ops::Bound;
 use std::sync::Arc;
 
-use crate::error::{StorageError, StorageResult};
+use crate::error::{StorageError, StorageResult, SyncError};
 use crate::storage::BlockHeaderStorage;
 use crate::validation::MasternodeListValidator;
 use dashcore::bls_sig_utils::{BLSSignature, BlsScheme};
@@ -15,7 +17,9 @@ use dashcore::network::message_qrinfo::{QRInfo, QuorumSnapshot};
 use dashcore::network::message_sml::MnListDiff;
 use dashcore::prelude::CoreBlockHeight;
 use dashcore::sml::error::SmlError;
-use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
+use dashcore::sml::llmq_entry_verification::{
+    LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
+};
 use dashcore::sml::llmq_type::devnet_isd_type_override;
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
@@ -105,6 +109,15 @@ impl FeedError<SmlError> {
                 | SmlError::IncompleteSignatureSet
                 | SmlError::CoinbaseCommitmentMismatch(_),
             ) => false,
+        }
+    }
+}
+
+impl<E: Display> FeedError<E> {
+    pub(crate) fn into_sync_error(self) -> SyncError {
+        match self {
+            FeedError::HeaderStorage(e) => SyncError::Storage(e),
+            FeedError::Refused(e) => SyncError::MasternodeSyncFailed(e.to_string()),
         }
     }
 }
@@ -394,7 +407,10 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     ) -> (Option<&MasternodeList>, Option<&MasternodeList>) {
         (
             self.masternode_lists.range(..=height).next_back().map(|(_, list)| list),
-            self.masternode_lists.range(height + 1..).next().map(|(_, list)| list),
+            self.masternode_lists
+                .range((Bound::Excluded(height), Bound::Unbounded))
+                .next()
+                .map(|(_, list)| list),
         )
     }
 
@@ -418,37 +434,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     }
 
     /// The `(base, target)` diffs that bring the work-block list of every
-    /// non-rotating quorum of the newest list still to validate, oldest first.
+    /// non-rotating quorum of every list still to validate, oldest first.
     /// A retired quorum type is never validated, so it needs none. Fails when
     /// the header storage cannot read a block it looks up.
-    #[cfg(test)]
-    pub async fn missing_work_block_list_requests(
+    pub(crate) async fn missing_work_block_list_requests(
         &self,
     ) -> StorageResult<Vec<(BlockHash, BlockHash)>> {
-        match self.scan_missing_work_block_lists().await {
-            (_, Some(e)) => Err(e),
-            (requests, None) => Ok(requests),
-        }
-    }
-
-    /// [`Self::missing_work_block_list_requests`] leaving out the quorums whose
-    /// blocks the header storage cannot read. The failures are logged.
-    pub(crate) async fn readable_missing_work_block_list_requests(
-        &self,
-    ) -> Vec<(BlockHash, BlockHash)> {
-        self.scan_missing_work_block_lists().await.0
-    }
-
-    /// [`Self::readable_missing_work_block_list_requests`] with the first
-    /// header storage failure met, if any.
-    async fn scan_missing_work_block_lists(
-        &self,
-    ) -> (Vec<(BlockHash, BlockHash)>, Option<StorageError>) {
-        let (work_heights, unread_heights) =
-            self.work_heights_awaiting_validation(|_, _| true).await;
-        let (requests, unread_blocks) =
-            self.work_block_list_requests(work_heights.into_keys()).await;
-        (requests, unread_heights.or(unread_blocks))
+        let work_heights = self.work_heights_awaiting_validation(|_, _| true).await?;
+        self.work_block_list_requests(work_heights.into_keys()).await
     }
 
     /// [`Self::missing_work_block_list_requests`] for only the quorums `diff`
@@ -460,14 +453,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     pub(crate) async fn missing_work_block_list_requests_for(
         &self,
         diff: &MnListDiff,
-    ) -> Vec<(BlockHash, BlockHash)> {
+    ) -> StorageResult<Vec<(BlockHash, BlockHash)>> {
         let added: BTreeSet<(LLMQType, QuorumHash)> =
             diff.new_quorums.iter().map(|quorum| (quorum.llmq_type, quorum.quorum_hash)).collect();
-        let (mut work_heights, _) = self
+        let mut work_heights = self
             .work_heights_awaiting_validation(|llmq_type, quorum_hash| {
                 added.contains(&(*llmq_type, *quorum_hash))
             })
-            .await;
+            .await?;
         let blocks = match (
             self.height_if_known(&diff.base_block_hash).await,
             self.height_if_known(&diff.block_hash).await,
@@ -496,25 +489,26 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         }
         work_heights.retain(|_, quorums| !quorums.is_empty());
 
-        self.work_block_list_requests(work_heights.into_keys()).await.0
+        self.work_block_list_requests(work_heights.into_keys()).await
     }
 
-    /// The work heights of the newest list's non-rotating quorums still to
-    /// validate that `wanted` selects, with the quorums waiting on each, and
-    /// the first header storage failure met. A quorum whose block cannot be
-    /// read is left out.
+    /// The work heights of the non-rotating quorums of every list still to
+    /// validate that `wanted` selects, with the quorums waiting on each. Fails
+    /// when the header storage cannot read a quorum's block.
     async fn work_heights_awaiting_validation(
         &self,
         wanted: impl Fn(&LLMQType, &QuorumHash) -> bool,
-    ) -> (BTreeMap<CoreBlockHeight, BTreeSet<(LLMQType, QuorumHash)>>, Option<StorageError>) {
+    ) -> StorageResult<BTreeMap<CoreBlockHeight, BTreeSet<(LLMQType, QuorumHash)>>> {
         let mut work_heights: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-        let mut unread = None;
-        let Some(newest) = self.latest_masternode_list() else {
-            return (work_heights, unread);
+        let Some(tip) = self.latest_masternode_list().map(|list| list.known_height) else {
+            return Ok(work_heights);
         };
-        for (llmq_type, quorums) in newest.quorums.iter() {
+        let mut seen = BTreeSet::new();
+        for (llmq_type, quorums) in
+            self.masternode_lists.values().flat_map(|list| list.quorums.iter())
+        {
             if llmq_type.is_rotating_quorum_type()
-                || self.network.should_skip_quorum_type(llmq_type, newest.known_height)
+                || self.network.should_skip_quorum_type(llmq_type, tip)
             {
                 continue;
             }
@@ -523,39 +517,35 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     quorum.verified,
                     LLMQEntryVerificationStatus::Unknown | LLMQEntryVerificationStatus::Skipped(_)
                 );
-                if !awaits_validation || !wanted(llmq_type, quorum_hash) {
+                if !awaits_validation
+                    || !wanted(llmq_type, quorum_hash)
+                    || !seen.insert((*llmq_type, *quorum_hash))
+                {
                     continue;
                 }
-                match self.height_of(quorum_hash).await {
-                    Ok(Some(height)) => {
-                        work_heights
-                            .entry(height.saturating_sub(QUORUM_MEMBER_LIST_OFFSET))
-                            .or_default()
-                            .insert((*llmq_type, *quorum_hash));
-                    }
-                    Ok(None) => tracing::warn!("No height for quorum {quorum_hash}, skipping it"),
-                    Err(e) => {
-                        tracing::warn!("Could not look up quorum {quorum_hash}, skipping it: {e}");
-                        unread.get_or_insert(e);
-                    }
-                }
+                let Some(height) = self.height_of(quorum_hash).await? else {
+                    tracing::warn!("No height for quorum {quorum_hash}, skipping it");
+                    continue;
+                };
+                work_heights
+                    .entry(height.saturating_sub(QUORUM_MEMBER_LIST_OFFSET))
+                    .or_default()
+                    .insert((*llmq_type, *quorum_hash));
             }
         }
-        (work_heights, unread)
+        Ok(work_heights)
     }
 
     /// The `(base, target)` diffs that bring the lists at
     /// `work_heights` the engine lacks, each from the nearest lower list it
-    /// holds, and the first header storage failure met. A work height whose
-    /// block cannot be read is left out. A list held without its coinbase
+    /// holds. Fails when the header storage cannot read a work block. A list held without its coinbase
     /// ChainLock, as after a restart, is asked for from its own block, which
     /// Dash Core serves (`src/evo/smldiff.cpp:181-183`).
     async fn work_block_list_requests(
         &self,
         work_heights: impl IntoIterator<Item = CoreBlockHeight>,
-    ) -> (Vec<(BlockHash, BlockHash)>, Option<StorageError>) {
+    ) -> StorageResult<Vec<(BlockHash, BlockHash)>> {
         let mut requests = Vec::new();
-        let mut unread = None;
         for height in work_heights {
             if let Some(list) = self.masternode_lists.get(&height) {
                 if self.coinbase_chain_lock(height, &list.block_hash).is_none() {
@@ -563,17 +553,9 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                 }
                 continue;
             }
-            let target = match self.hash_at(height).await {
-                Ok(Some(target)) => target,
-                Ok(None) => {
-                    tracing::warn!("No block at work height {height}, skipping it");
-                    continue;
-                }
-                Err(e) => {
-                    tracing::warn!("Could not read the block at work height {height}: {e}");
-                    unread.get_or_insert(e);
-                    continue;
-                }
+            let Some(target) = self.hash_at(height).await? else {
+                tracing::warn!("No block at work height {height}, skipping it");
+                continue;
             };
             let base = self
                 .masternode_lists
@@ -582,7 +564,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                 .map_or(BlockHash::all_zeros(), |(_, list)| list.block_hash);
             requests.push((base, target));
         }
-        (requests, unread)
+        Ok(requests)
     }
 
     /// The coinbase ChainLock recorded for the block `block_hash` at `height`:
@@ -1003,7 +985,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
         let complete_cycle_height =
             cycle.filter(|(key, _)| self.is_cycle_fully_verified(key)).map(|(_, height)| height);
-        self.verify_newest_quorums().await;
+        self.verify_listed_quorums().await;
         Ok(QRInfoFeedResult {
             rotated_quorum_count,
             expected_rotated_quorum_count: rotation_quorum_type.active_quorum_count() as usize,
@@ -1013,14 +995,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         })
     }
 
-    /// Applies a diff, then verifies the newest list's non-rotating quorums: the
+    /// Applies a diff, then verifies the non-rotating quorums of every list: the
     /// diff may have brought one, or the work-block list one needs.
     pub async fn apply_diff(
         &mut self,
         masternode_list_diff: MnListDiff,
     ) -> Result<(), FeedError<SmlError>> {
         self.apply_and_prune(masternode_list_diff).await?;
-        self.verify_newest_quorums().await;
+        self.verify_listed_quorums().await;
         Ok(())
     }
 
@@ -1063,25 +1045,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             None => None,
         };
 
-        if base_height == 0 {
-            let masternode_list =
-                MasternodeList::from_diff(masternode_list_diff, diff_end_height, self.network)?;
-
-            if let (Some(validator), Some(coinbase_tx)) = (&self.validator, &coinbase_tx) {
-                validator.validate_coinbase_roots(&masternode_list, coinbase_tx)?;
-            }
-
-            self.masternode_lists.insert(diff_end_height, masternode_list);
-            self.coinbase_chain_locks.insert(diff_end_height, chain_lock);
-            self.observe_coinbase_if_higher(coinbase_tx);
-            return Ok(());
-        }
-
-        let Some(base_masternode_list) = self.masternode_lists.get(&base_height) else {
-            return Err(SmlError::MissingStartMasternodeList(base_block_hash).into());
+        let masternode_list = if base_height == 0 {
+            MasternodeList::from_diff(masternode_list_diff, diff_end_height, self.network)?
+        } else {
+            let Some(base_masternode_list) = self.masternode_lists.get(&base_height) else {
+                return Err(SmlError::MissingStartMasternodeList(base_block_hash).into());
+            };
+            base_masternode_list.apply_diff(masternode_list_diff, diff_end_height, self.network)?
         };
-        let masternode_list =
-            base_masternode_list.apply_diff(masternode_list_diff, diff_end_height, self.network)?;
 
         if let (Some(validator), Some(coinbase_tx)) = (&self.validator, &coinbase_tx) {
             validator.validate_coinbase_roots(&masternode_list, coinbase_tx)?;
@@ -1124,27 +1095,42 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         self.latest_coinbase = Some(payload);
     }
 
-    /// Verifies the newest list's unverified non-rotating quorums against their
-    /// work-block lists (DIP-6). Rotated ones are verified per QRInfo.
-    async fn verify_newest_quorums(&mut self) {
-        let Some(list) = self.latest_masternode_list() else {
-            return;
-        };
+    /// Verifies the unverified non-rotating quorums of every list against their
+    /// work-block lists (DIP-6). A lookup serves quorums from any list, not only
+    /// the newest. Rotated ones are verified per QRInfo.
+    async fn verify_listed_quorums(&mut self) {
+        let mut seen = BTreeSet::new();
         let mut changes = Vec::new();
-        for (quorum_type, quorums) in list.quorums.iter() {
-            if quorum_type.is_rotating_quorum_type() {
-                continue;
-            }
-            for (quorum_hash, quorum) in quorums {
-                if quorum.verified == LLMQEntryVerificationStatus::Verified {
+        for list in self.masternode_lists.values() {
+            for (quorum_type, quorums) in list.quorums.iter() {
+                if quorum_type.is_rotating_quorum_type() {
                     continue;
                 }
-                let status = match self.validate_quorum(quorum).await {
-                    Ok(()) => LLMQEntryVerificationStatus::Verified,
-                    Err(e) => e.into(),
-                };
-                if status != quorum.verified {
-                    changes.push((*quorum_type, *quorum_hash, status));
+                for (quorum_hash, quorum) in quorums {
+                    if quorum.verified == LLMQEntryVerificationStatus::Verified
+                        || !seen.insert((*quorum_type, *quorum_hash))
+                    {
+                        continue;
+                    }
+                    let status = match self.validate_quorum(quorum).await {
+                        Ok(()) => LLMQEntryVerificationStatus::Verified,
+                        Err(e) => e.into(),
+                    };
+                    // A pruned work-block list or an unreadable header says nothing new
+                    // about an `Invalid` quorum.
+                    let loses_invalid = matches!(
+                        (&quorum.verified, &status),
+                        (
+                            LLMQEntryVerificationStatus::Invalid(_),
+                            LLMQEntryVerificationStatus::Skipped(
+                                LLMQEntryVerificationSkipStatus::MissedList(_)
+                                    | LLMQEntryVerificationSkipStatus::UnknownBlock(_)
+                            )
+                        )
+                    );
+                    if status != quorum.verified && !loses_invalid {
+                        changes.push((*quorum_type, *quorum_hash, status));
+                    }
                 }
             }
         }
@@ -2873,11 +2859,10 @@ mod tests {
         );
     }
 
-    /// A quorum whose block our header storage cannot read is left out of the
-    /// work-block lists a scan asks for, while the others still are. Only a
-    /// scan that has to tell what is no longer needed fails instead.
+    /// A quorum whose block our header storage cannot read fails the scan for the work-block
+    /// lists to ask for.
     #[tokio::test]
-    async fn a_quorum_whose_block_does_not_read_leaves_the_others_asked_for() {
+    async fn a_quorum_whose_block_does_not_read_fails_the_scan() {
         let work = |mined: CoreBlockHeight| mined - QUORUM_MEMBER_LIST_OFFSET;
         let (tip, unreadable, readable) = (2_000_000, 1_999_008, 1_999_208);
         let blocks: Vec<_> = [unreadable, work(unreadable), readable, work(readable), tip]
@@ -2897,10 +2882,6 @@ mod tests {
         );
         let failing = with_reads_failing(&engine, BlockHash::dummy(unreadable), 0);
 
-        assert_eq!(
-            failing.readable_missing_work_block_list_requests().await,
-            vec![(BlockHash::all_zeros(), BlockHash::dummy(work(readable)))]
-        );
         assert!(failing.missing_work_block_list_requests().await.is_err());
     }
 
@@ -2996,7 +2977,10 @@ mod tests {
         );
 
         assert_eq!(
-            engine.missing_work_block_list_requests_for(&tip_update(one_block, tip, &added)).await,
+            engine
+                .missing_work_block_list_requests_for(&tip_update(one_block, tip, &added))
+                .await
+                .unwrap(),
             vec![
                 (BlockHash::dummy(older_list), BlockHash::dummy(work(mined[0]))),
                 (BlockHash::dummy(older_list), BlockHash::dummy(work(other_type))),
@@ -3009,7 +2993,8 @@ mod tests {
         assert_eq!(
             engine
                 .missing_work_block_list_requests_for(&tip_update(two_intervals, tip, &added))
-                .await,
+                .await
+                .unwrap(),
             vec![
                 (BlockHash::dummy(older_list), BlockHash::dummy(work(mined[2]))),
                 (BlockHash::dummy(held), BlockHash::dummy(work(mined[0]))),
@@ -3019,7 +3004,8 @@ mod tests {
         );
         let requests = engine
             .missing_work_block_list_requests_for(&tip_update(ten_intervals, tip, &added))
-            .await;
+            .await
+            .unwrap();
         assert_eq!(
             requests.len(),
             4,
@@ -3050,6 +3036,44 @@ mod tests {
         );
     }
 
+    /// A list built from the empty list takes the status other lists hold
+    /// for its quorums, so validating its copy never undoes a `Verified`.
+    #[tokio::test]
+    async fn a_list_from_the_empty_list_keeps_a_verified_quorum_verified() {
+        let llmq_type = LLMQType::Llmqtype100_67;
+        let (below, older_list, tip, mined) = (1_998_995, 1_999_000, 2_000_000, 1_998_992);
+        let quorum_hash = BlockHash::dummy(mined);
+        let mut engine = engine_with_tip_quorums(
+            &[(llmq_type, mined, LLMQEntryVerificationStatus::Verified)],
+            older_list,
+            tip,
+            &[below],
+        );
+        let complete = MnListDiff::dummy(0, 1);
+
+        engine
+            .apply_diff(MnListDiff {
+                base_block_hash: BlockHash::all_zeros(),
+                merkle_hashes: complete.merkle_hashes,
+                new_masternodes: complete.new_masternodes,
+                quorums_chainlock_signatures: vec![QuorumCLSigObject {
+                    signature: BLSSignature::from([1; 96]),
+                    index_set: vec![0],
+                }],
+                ..tip_update(0, below, &[(llmq_type, mined)])
+            })
+            .await
+            .expect("the list below applies");
+
+        for height in [below, tip] {
+            assert_eq!(
+                engine.masternode_lists[&height].quorums[&llmq_type][&quorum_hash].verified,
+                LLMQEntryVerificationStatus::Verified,
+                "at {height}"
+            );
+        }
+    }
+
     /// A quorum the work-block list a tip update asked for shows `Invalid`
     /// stays `Invalid` on later tip updates: it is never served, and never
     /// degrades to a missed list.
@@ -3059,12 +3083,14 @@ mod tests {
         let (older_list, tip, mined) = (1_999_000, 2_000_000, 1_999_992);
         let work = mined - QUORUM_MEMBER_LIST_OFFSET;
         let quorum_hash = BlockHash::dummy(mined);
-        let next_tips = [tip + 1, tip + 2];
+        // The last tip update prunes the work-block list, but not the tip list.
+        let retention = engine_with_tip_quorums(&[], older_list, tip, &[]).retention_window();
+        let next_tips = [tip + 1, tip + 2, tip + retention];
         let mut engine = engine_with_tip_quorums(
             &[(llmq_type, mined, LLMQEntryVerificationStatus::Unknown)],
             older_list,
             tip,
-            &[tip - 1, next_tips[0], next_tips[1]],
+            &[tip - 1, next_tips[0], next_tips[1], next_tips[2]],
         );
         // Well formed and ChainLock-signed, so only its signers decide: the
         // work-block list has no members, so its signature cannot verify.
@@ -3096,7 +3122,8 @@ mod tests {
                     tip,
                     &[(llmq_type, mined)]
                 ))
-                .await,
+                .await
+                .unwrap(),
             vec![(BlockHash::dummy(older_list), BlockHash::dummy(work))]
         );
         engine.apply_diff(MnListDiff::dummy_between(older_list, work)).await.expect("work list");
@@ -3116,12 +3143,11 @@ mod tests {
                 status(&engine)
             );
             assert!(
-                engine
-                    .quorum_entry_for_hash_at_or_before_height(llmq_type, quorum_hash, next)
-                    .is_none(),
+                engine.quorum_entry_at_height(llmq_type, quorum_hash, next).is_none(),
                 "at {next}: an invalid quorum is never served"
             );
         }
+        assert!(!engine.masternode_lists.contains_key(&work), "the work-block list is pruned");
     }
 
     #[test_case(FeedError::HeaderStorage(StorageError::ReadFailed("unreadable".into())) => false; "header storage")]
@@ -3177,6 +3203,42 @@ mod tests {
             }
             other => panic!("a coinbase payload, got {other:?}"),
         }
+    }
+
+    /// A `Llmqtype100_67` quorum of the 2240504 fixture. Its DKG starts at
+    /// 2239488, so its commitment is mined by 2239506, and its work block is
+    /// 2239480. The 2240056 list holds it, the 2240504 list no longer does.
+    const RETIRED_QUORUM: &str = "00000000000000158b3785cad03b0c6ea72ff0e9f65a15e5948c5ef5541963d5";
+
+    /// A quorum retired before the newest list still waits for its work-block
+    /// list and verifies once it arrives. A lookup after it was mined, above
+    /// the nearest list, resolves it from the next list.
+    #[tokio::test]
+    async fn a_quorum_retired_before_the_newest_list_verifies_and_resolves() {
+        let quorum_hash: QuorumHash = RETIRED_QUORUM.parse().expect("a quorum hash");
+        let mut diffs = fixture_diffs();
+        let mut engine = TestEngine::knowing(
+            Network::Mainnet,
+            fixture_heights(include_bytes!(
+                "../../dash/tests/data/test_DML_diffs/block_container_2240504.dat"
+            )),
+        );
+        for key in [(0, 2227096), (2227096, 2240056), (2227096, 2240504)] {
+            engine.apply_diff(diffs.remove(&key).expect("a fixture diff")).await.expect("applies");
+        }
+        let work_heights = engine.work_heights_awaiting_validation(|_, _| true).await.unwrap();
+        assert!(work_heights[&2239480].contains(&(LLMQType::Llmqtype100_67, quorum_hash)));
+
+        engine
+            .apply_diff(diffs.remove(&(2227096, 2239480)).expect("the work-block diff"))
+            .await
+            .expect("the work-block list applies");
+
+        let (height, quorum) = engine
+            .quorum_entry_at_height(LLMQType::Llmqtype100_67, quorum_hash, 2239520)
+            .expect("the quorum resolves");
+        assert_eq!(height, 2240056);
+        assert_eq!(quorum.verified, LLMQEntryVerificationStatus::Verified);
     }
 
     /// The ChainLock in the coinbase of the fixture diff `key`.
@@ -3301,7 +3363,7 @@ mod tests {
         engine.validator = None;
 
         let work_diff = &diffs[&COINBASE_QUORUM_WORK_DIFF];
-        engine.verify_newest_quorums().await;
+        engine.verify_listed_quorums().await;
         assert_eq!(
             coinbase_quorum_status(&engine),
             LLMQEntryVerificationStatus::Skipped(
