@@ -210,7 +210,9 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     fn synced_height(&self) -> CoreBlockHeight;
 
     /// Return the current generation of the wallet's account set — a counter
-    /// bumped on every account addition and every rewind of `synced_height`.
+    /// bumped on every core account addition and every rewind of `synced_height`.
+    /// A Platform payment account does not bump it, because its addresses are
+    /// not part of the core block scan.
     /// Filter-sync layers snapshot it at scan time and refuse to certify
     /// coverage at commit time when it has changed, since the scan did not
     /// include the added account's scripts or skipped the heights the rewind
