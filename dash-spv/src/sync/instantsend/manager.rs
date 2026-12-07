@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::hash_types::InstantSendLockHash;
+use dashcore::hash_types::{CycleHash, InstantSendLockHash};
 use dashcore::Txid;
 use tokio::sync::RwLock;
 
@@ -160,10 +160,13 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
 
         let cycle = {
             let engine = self.engine.read().await;
-            InstantLockCycleValidator::new(
-                engine.height_of(&instantlock.cyclehash).await?,
-                engine.network(),
-            )
+            // `height_of` reads the all-zero hash as genesis, which no lock names.
+            let height = if instantlock.cyclehash == CycleHash::all_zeros() {
+                None
+            } else {
+                engine.height_of(&instantlock.cyclehash).await?
+            };
+            InstantLockCycleValidator::new(height, engine.network())
         };
         // A malformed lock is dropped before it is queued or cached, so it can
         // neither stay pending nor shadow the genuine lock for its txid.
@@ -467,15 +470,24 @@ mod tests {
             version: 1,
             inputs: vec![OutPoint::new(Txid::from_byte_array([2u8; 32]), 0)],
             txid,
-            cyclehash: CycleHash::all_zeros(),
+            cyclehash: BlockHash::dummy(CYCLE_START),
             signature: BLSSignature::from([1u8; 96]), // Non-zero signature
         }
     }
 
     type TestInstantSendManager = InstantSendManager<MockHeaderStorage>;
 
+    /// A height that starts a DKG cycle on mainnet and testnet.
+    const CYCLE_START: u32 = 288;
+
+    fn engine_knowing_the_cycle(network: Network) -> TestEngine {
+        let mut engine = TestEngine::empty(network);
+        engine.feed_block_height(CYCLE_START, BlockHash::dummy(CYCLE_START));
+        engine
+    }
+
     fn create_test_manager() -> TestInstantSendManager {
-        let engine = TestEngine::empty(dashcore::Network::Testnet);
+        let engine = engine_knowing_the_cycle(Network::Testnet);
         InstantSendManager::new(Arc::new(RwLock::new(engine)))
     }
 
@@ -592,10 +604,10 @@ mod tests {
 
     #[tokio::test]
     async fn should_queue_distinct_locks_once_while_cycle_is_missing() {
-        let engine = Arc::new(RwLock::new(TestEngine::empty(Network::Mainnet)));
+        let engine = Arc::new(RwLock::new(engine_knowing_the_cycle(Network::Mainnet)));
         let mut manager = InstantSendManager::new(engine);
         let mut genuine = mainnet_fixture_is_lock();
-        genuine.cyclehash = CycleHash::all_zeros();
+        genuine.cyclehash = BlockHash::dummy(CYCLE_START);
         let mut forged = genuine.clone();
         forged.inputs[0].vout += 1;
         for lock in [&forged, &genuine, &genuine] {
@@ -619,6 +631,12 @@ mod tests {
         let mut unknown_cycle = create_test_instantlock(Txid::from_byte_array([12; 32]));
         unknown_cycle.cyclehash = CycleHash::from_byte_array([9; 32]);
         manager.process_instantlock(&unknown_cycle).await.unwrap();
+        assert_eq!(manager.pending_count(), 1);
+
+        // Diffs use the all-zero hash for genesis, but no lock names it.
+        let mut zero_cycle = create_test_instantlock(Txid::from_byte_array([13; 32]));
+        zero_cycle.cyclehash = CycleHash::all_zeros();
+        manager.process_instantlock(&zero_cycle).await.unwrap();
         assert_eq!(manager.pending_count(), 1);
 
         // Large locks a peer can send without signing them are capped by their inputs.
