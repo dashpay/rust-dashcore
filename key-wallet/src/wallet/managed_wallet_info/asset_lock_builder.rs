@@ -843,6 +843,40 @@ mod tests {
         result.err().expect("an unrelayable asset lock must be refused")
     }
 
+    /// An asset lock that final coins make too large, but a waiting coin would fund, reports
+    /// the waiting funds.
+    #[tokio::test]
+    async fn an_asset_lock_too_large_on_final_coins_reports_the_waiting_ones() {
+        let (wallet, mut info) = test_wallet_and_info();
+        for txid_byte in 0..90 {
+            insert_funded_utxo(&mut info, &wallet, txid_byte, 10_000, true);
+        }
+        insert_funded_utxo(&mut info, &wallet, 90, 1_000_000, false);
+        info.update_last_processed_height(1100);
+
+        let result = info
+            .build_asset_lock(
+                &wallet,
+                &[AccountTypePreference::BIP44],
+                ChildIndex::ZERO,
+                test_credit_outputs(&[2_500; 300]),
+                1000,
+                false,
+            )
+            .await;
+
+        let error = result.err().expect("final coins alone cannot fund a relayable asset lock");
+        assert!(
+            matches!(
+                error,
+                AssetLockError::Builder(BuilderError::FundsAwaitingFinality {
+                    waiting: 1_000_000
+                })
+            ),
+            "got {error:?}"
+        );
+    }
+
     /// A drain build requires exactly one credit output — anything else is
     /// rejected before any wallet state is touched.
     #[tokio::test]

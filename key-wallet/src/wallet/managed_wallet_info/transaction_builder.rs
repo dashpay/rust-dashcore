@@ -478,6 +478,9 @@ impl TransactionBuilder {
                 | BuilderError::CoinSelection(_)
                 | BuilderError::TooManyInputs {
                     ..
+                }
+                | BuilderError::TransactionTooLarge {
+                    ..
                 }),
             ) => {
                 if let Ok((_, inputs)) = trial.prepare() {
