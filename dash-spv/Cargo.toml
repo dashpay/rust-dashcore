@@ -87,7 +87,6 @@ criterion = { workspace = true, features = ["async_tokio"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 test-case = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 [[bench]]
 name = "storage"
