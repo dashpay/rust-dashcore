@@ -297,18 +297,13 @@ impl ManagedWalletInfo {
             return Ok(());
         }
 
-        // Wrap as the right managed-account variant for the account type.
         let managed_account = owned_from_account(account)?;
-
-        // Check if managed account already exists
         if self.accounts.contains_managed_account_type(managed_account.managed_account_type()) {
             return Err(already_exists());
         }
-
-        // Insert into the collection
         self.accounts.insert(managed_account)?;
-        // A newly added account has no filter coverage, so the sync certificate
-        // must be invalidated or pruning could reopen #649 for its coins.
+        // A new core account has no filter coverage yet, so the synced height no longer
+        // holds for the wallet and must not let pruning drop spends its coins still need.
         self.rewind_sync_checkpoint_for_new_account();
         Ok(())
     }
