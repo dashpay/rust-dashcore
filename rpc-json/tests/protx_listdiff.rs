@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use dashcore_rpc_json::dashcore::ProTxHash;
-use dashcore_rpc_json::dashcore::hashes::hash160;
+use dashcore_rpc_json::dashcore::address::NetworkUnchecked;
+use dashcore_rpc_json::dashcore::{Address, ProTxHash};
 use dashcore_rpc_json::{DMNState, DMNStateDiff, MasternodeListDiff};
 use serde_json::Value;
 
@@ -119,26 +119,9 @@ impl Recording {
             .expect("expected a recorded pro tx hash")
     }
 
-    /// The 20-byte hash Core pays to for a recorded payout address: the key hash inside a
-    /// P2PKH `scriptPubKey`, or the hash of a P2SH redeem script.
-    fn address_hash(&self, label: &str) -> [u8; 20] {
-        let address = &self.metadata()["addresses"][label];
-        if let Some(script) = address["scriptPubKey"].as_str() {
-            let script =
-                hex_conservative::decode_to_vec(script).expect("expected a hex scriptPubKey");
-            assert!(
-                script.len() == 25
-                    && script.starts_with(&[0x76, 0xa9, 0x14])
-                    && script.ends_with(&[0x88, 0xac]),
-                "expected a P2PKH scriptPubKey for {label}"
-            );
-            script[3..23].try_into().expect("20 bytes")
-        } else {
-            let redeem_script = address["redeemScript"].as_str().expect("expected a redeem script");
-            let redeem_script = hex_conservative::decode_to_vec(redeem_script)
-                .expect("expected a hex redeem script");
-            hash160::Hash::hash(&redeem_script).to_byte_array()
-        }
+    fn payout_address(&self, label: &str) -> Address<NetworkUnchecked> {
+        serde_json::from_value(self.metadata()["addresses"][label]["address"].clone())
+            .expect("expected a recorded payout address")
     }
 
     fn full_list(&self, height: u32) -> MasternodeList {
@@ -173,7 +156,8 @@ impl Recording {
                 let pro_tx_hash = self.masternode(masternode);
                 let previous_payout =
                     masternode_state(&self.full_list(height - 1), &pro_tx_hash, self.version)
-                        .operator_payout_address;
+                        .operator_payout_address
+                        .clone();
                 list.get_mut(&pro_tx_hash).expect("listed").operator_payout_address =
                     previous_payout;
             }
@@ -217,7 +201,7 @@ fn a_block_diff_carries_the_operator_payout_a_pro_up_serv_tx_sets() {
         {
             assert_eq!(
                 updated_entry(&diff, &recording.masternode(masternode)).operator_payout_address,
-                Some(Some(recording.address_hash(label))),
+                Some(Some(recording.payout_address(label))),
                 "{} {masternode}",
                 recording.version
             );
@@ -226,12 +210,12 @@ fn a_block_diff_carries_the_operator_payout_a_pro_up_serv_tx_sets() {
 }
 
 #[test]
-fn a_block_diff_carries_a_p2sh_operator_payout_as_its_script_hash() {
+fn a_block_diff_preserves_a_p2sh_operator_payout_address() {
     for recording in recordings() {
         let diff = recording.block_diff(304);
         assert_eq!(
             updated_entry(&diff, &recording.masternode("MN1")).operator_payout_address,
-            Some(Some(recording.address_hash("mn1_operator_payout_p2sh"))),
+            Some(Some(recording.payout_address("mn1_operator_payout_p2sh"))),
             "{}",
             recording.version
         );
@@ -244,11 +228,15 @@ fn a_revive_diff_carries_the_new_operators_payout_with_the_revived_height() {
         let diff = recording.block_diff(MN1_REVIVE_HEIGHT);
         let entry = updated_entry(&diff, &recording.masternode("MN1"));
         assert_eq!(
-            (entry.pose_revived_height, entry.pose_ban_height, entry.operator_payout_address),
+            (
+                entry.pose_revived_height,
+                entry.pose_ban_height,
+                entry.operator_payout_address.clone()
+            ),
             (
                 Some(MN1_REVIVE_HEIGHT),
                 Some(None),
-                Some(Some(recording.address_hash("mn1_new_operator_payout_p2pkh")))
+                Some(Some(recording.payout_address("mn1_new_operator_payout_p2pkh")))
             ),
             "{}",
             recording.version
@@ -290,7 +278,8 @@ fn a_block_diff_cannot_show_an_operator_payout_reset_so_the_last_payout_stays() 
             let pro_tx_hash = recording.masternode(masternode);
             let previous_payout =
                 masternode_state(&recording.full_list(height - 1), &pro_tx_hash, &context)
-                    .operator_payout_address;
+                    .operator_payout_address
+                    .clone();
             assert!(previous_payout.is_some(), "{context}");
             assert_eq!(
                 masternode_state(&recording.full_list(height), &pro_tx_hash, &context)
