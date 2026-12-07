@@ -662,10 +662,8 @@ impl DisconnectedPeer {
         // A peer below the last checkpoint cannot serve the checkpoint segments, and its empty
         // answer would end one early.
         let last_checkpoint = CheckpointManager::for_network(self.network)
-            .checkpoints()
-            .map(Checkpoint::height)
-            .max()
-            .unwrap_or(0);
+            .last_checkpoint_before_height(u32::MAX)
+            .map_or(0, Checkpoint::height);
 
         if (version.start_height.max(0) as u32) < last_checkpoint {
             tracing::warn!(
