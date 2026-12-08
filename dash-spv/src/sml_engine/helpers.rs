@@ -124,7 +124,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         &self.quorum_statuses
     }
 
-    pub(super) fn set_quorum_status(
+    pub(crate) fn set_quorum_status(
         &mut self,
         llmq_type: LLMQType,
         quorum_hash: QuorumHash,
