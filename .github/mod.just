@@ -29,11 +29,9 @@ tested-crates:
 [script("bash")]
 check-crates:
     set -euo pipefail
-    crates=$(cargo metadata --no-deps --format-version 1 | {{ python }} -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]))')
-    untested=" {{ untested_crates }} "
+    crates=$({{ just_executable() }} gha::tested-crates)
     failed=0
     for crate in $crates; do
-        [[ "$untested" == *" $crate "* ]] && continue
         echo "::group::Checking $crate"
         ok=1
         cargo check -p "$crate" --all-features || ok=0
