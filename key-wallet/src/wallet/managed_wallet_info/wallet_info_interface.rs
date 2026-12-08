@@ -104,6 +104,10 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     /// Get cached scriptPubKeys for every monitored address.
     fn monitored_script_pubkeys(&self) -> Vec<ScriptBuf>;
 
+    /// Returns how many scripts [`Self::monitored_script_pubkeys`] returns. It grows
+    /// whenever the wallet starts watching an address. Polled often, so it must build no script.
+    fn monitored_script_count(&self) -> usize;
+
     /// Get the scriptPubKeys worth matching in a forward compact-filter scan.
     ///
     /// Returns the full monitored set, CoinJoin addresses included, however
@@ -271,6 +275,11 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     /// Record that the durable wallet sync checkpoint has advanced to `current_height`.
     fn update_synced_height(&mut self, current_height: u32);
 
+    /// Lowers the durable wallet sync checkpoint to `height`, because a block above it
+    /// changed the wallet after the checkpoint covered that block. Separate from
+    /// [`Self::update_synced_height`], so a wrapper can tell a rewind from an advance.
+    fn rewind_synced_height(&mut self, height: CoreBlockHeight);
+
     /// Drop what the wallet recorded from blocks above `height`, as if they were
     /// never processed: their transactions, the UTXOs they created, the spends
     /// observed in them, and the sync heights past `height`. The coins those
@@ -437,6 +446,15 @@ impl WalletInfoInterface for ManagedWalletInfo {
         scripts
     }
 
+    fn monitored_script_count(&self) -> usize {
+        self.accounts
+            .all_accounts()
+            .into_iter()
+            .flat_map(|account| account.managed_account_type().address_pools())
+            .map(|pool| pool.addresses().len())
+            .sum()
+    }
+
     fn monitored_filter_elements(&self) -> Vec<Vec<u8>> {
         let mut elements = Vec::new();
         for account in self.accounts.all_accounts() {
@@ -570,6 +588,12 @@ impl WalletInfoInterface for ManagedWalletInfo {
         // A newly committed checkpoint can lift the finality boundary when the
         // chainlock was already ahead of the old synced_height.
         self.prune_finalized_observed_spends();
+    }
+
+    fn rewind_synced_height(&mut self, height: CoreBlockHeight) {
+        if height < self.metadata.synced_height {
+            self.update_synced_height(height);
+        }
     }
 
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<Truncation, Error> {

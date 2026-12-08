@@ -17,7 +17,9 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::broadcast::error::TryRecvError;
 use tokio::sync::{broadcast, watch, RwLock};
+use tokio::time::{self, Instant};
 
 use dash_spv::test_utils::SYNC_TIMEOUT;
 
@@ -124,6 +126,49 @@ pub(super) async fn get_spendable_balance(
 ) -> u64 {
     let wallet_read = wallet.read().await;
     wallet_read.get_wallet_balance(wallet_id).expect("Failed to get wallet balance").spendable()
+}
+
+/// Asserts that a host reads `expected` as the wallet's `(synced_height, spendable)` at each
+/// `SyncComplete` and whenever the progress reads synced, once the block at that height was
+/// applied again and until that held for two seconds. Exactly one `SyncComplete` must arrive.
+pub(super) async fn assert_synced_only_at(
+    client: &mut ClientHandle,
+    wallet: &Arc<RwLock<WalletManager<ManagedWalletInfo>>>,
+    wallet_id: &WalletId,
+    expected: (u32, u64),
+) {
+    let (mut applied, mut completions) = (false, 0);
+    let mut synced_since: Option<Instant> = None;
+    let deadline = Instant::now() + SYNC_TIMEOUT;
+    let settled = |since: Instant| since.elapsed() > Duration::from_secs(2);
+    while Instant::now() < deadline && !synced_since.is_some_and(settled) {
+        let completed = completions;
+        loop {
+            match client.sync_event_receiver.try_recv() {
+                Ok(SyncEvent::BlockProcessed {
+                    height,
+                    ..
+                }) => applied |= height == expected.0,
+                Ok(SyncEvent::SyncComplete {
+                    ..
+                }) if applied => completions += 1,
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => break,
+                Err(e) => panic!("sync events lost: {e}"),
+            }
+        }
+        let synced = applied && client.progress_receiver.borrow().is_synced();
+        if synced || completions > completed {
+            let guard = wallet.read().await;
+            let info = guard.get_wallet_info(wallet_id).expect("wallet info");
+            let read = (info.synced_height(), info.balance().spendable());
+            assert_eq!(read, expected, "(synced_height, spendable) when synced");
+        }
+        synced_since = synced.then(|| synced_since.unwrap_or_else(Instant::now));
+        time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(synced_since.is_some(), "not synced within {SYNC_TIMEOUT:?}");
+    assert_eq!(completions, 1, "SyncComplete events");
 }
 
 /// Wait for a specific wallet's `synced_height` to reach `target`. Used to

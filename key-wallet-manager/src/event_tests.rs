@@ -430,11 +430,14 @@ async fn test_block_confirming_known_mempool_tx_emits_updated_record() {
 
     // Seen in mempool first
     manager.process_mempool_transaction(&tx, None).await;
+    // Confirmed only after the checkpoint passed its block.
+    manager.update_wallet_synced_height(&wallet_id, 200);
 
     let mut rx = manager.subscribe_events();
     let block = make_block(vec![tx.clone()], 0xdd, 2000);
     let wallets = BTreeSet::from([wallet_id]);
     manager.process_block_for_wallets(&block, block.block_hash(), 200, &wallets).await;
+    assert_eq!(manager.wallet_synced_height(&wallet_id), 199);
 
     let events = drain_events(&mut rx);
     assert_eq!(events.len(), 1, "one BlockProcessed expected, got {:?}", events);
@@ -1213,7 +1216,9 @@ async fn test_block_processed_carries_matured_coinbase_record() {
         .await;
 
     // Advance to maturity height. With coinbase_height = 100, maturity is at
-    // height 200. Processing block 200 must surface the matured record.
+    // height 200. Processing block 200 must surface the matured record, and
+    // below the checkpoint the maturing coin alone keeps the checkpoint.
+    manager.update_wallet_synced_height(&wallet_id, 300);
     let mut rx = manager.subscribe_events();
     let mature_block = make_block(Vec::new(), 0xc1, 5000);
     manager
@@ -1251,6 +1256,7 @@ async fn test_block_processed_carries_matured_coinbase_record() {
         }
         _ => unreachable!(),
     }
+    assert_eq!(manager.wallet_synced_height(&wallet_id), 300);
 }
 
 #[tokio::test]
@@ -1656,9 +1662,11 @@ async fn test_block_processed_names_a_lock_that_changes_nothing_else() {
     manager.process_block_for_wallets(&block, block.block_hash(), 101, &wallets).await;
     let info = manager.get_wallet_info_mut(&wallet_id).expect("wallet info");
     assert!(info.unlock_outpoint(&collateral));
+    manager.update_wallet_synced_height(&wallet_id, 150);
     let mut rx = manager.subscribe_events();
 
     manager.process_block_for_wallets(&block, block.block_hash(), 101, &wallets).await;
+    assert_eq!(manager.wallet_synced_height(&wallet_id), 100, "the lock alone lowers it");
 
     let events = drain_events(&mut rx);
     assert_eq!(events.len(), 1, "one BlockProcessed expected, got {:?}", events);
@@ -2677,7 +2685,12 @@ async fn late_funding_block_publishes_spender_correction() {
         assert_eq!(account.transactions()[&spender.txid()].net_amount, record.net_amount);
         assert!(!account.utxos.contains_key(&OutPoint::new(funding.txid(), 0)));
 
+        // Both blocks are committed. Delivering one again changes nothing, so the
+        // checkpoint stands.
+        manager.update_wallet_synced_height(&wallet_id, 2);
+        drain_events(&mut rx);
         manager.process_block_for_wallets(&fund_block, fund_block.block_hash(), 1, &wallets).await;
         assert_no_events(&mut rx);
+        assert_eq!(manager.wallet_synced_height(&wallet_id), 2);
     }
 }
