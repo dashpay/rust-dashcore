@@ -4,13 +4,6 @@ use crate::sml::llmq_type::{
     devnet_isd_type_override, devnet_platform_type_override,
 };
 
-/// The InstantSend DIP24 quorum type `network` fixes, `None` on a devnet without an
-/// override, where the quorums peers serve decide it.
-pub fn fixed_isd_llmq_type(network: Network) -> Option<LLMQType> {
-    (network != Network::Devnet || devnet_isd_type_override().is_some())
-        .then(|| network.isd_llmq_type())
-}
-
 /// Extension trait for Network to add LLMQ-specific methods
 pub trait NetworkLLMQExt {
     fn isd_llmq_type(&self) -> LLMQType;

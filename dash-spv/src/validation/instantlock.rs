@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::constants::MAX_BLOCK_SIZE;
 use dashcore::prelude::CoreBlockHeight;
-use dashcore::sml::llmq_type::network::fixed_isd_llmq_type;
+use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::message_verification_error::MessageVerificationError;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
 use dashcore::{InstantLock, Network, QuorumSigningRequestId};
@@ -95,9 +95,7 @@ impl Validator<&InstantLock> for InstantLockCycleValidator {
             )));
         };
 
-        if fixed_isd_llmq_type(self.network)
-            .is_some_and(|llmq_type| llmq_type.get_cycle_base_height(height) != height)
-        {
+        if self.network.isd_llmq_type().get_cycle_base_height(height) != height {
             return Err(ValidationError::InvalidInstantLock(format!(
                 "InstantLock cycle at height {height} does not start a DKG cycle"
             )));

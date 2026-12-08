@@ -20,7 +20,7 @@ use dashcore::sml::error::SmlError;
 use dashcore::sml::llmq_entry_verification::{
     LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
 };
-use dashcore::sml::llmq_type::network::{fixed_isd_llmq_type, NetworkLLMQExt};
+use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
 use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
@@ -802,16 +802,22 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         Ok(Some(VerifyingChainLockSignaturesType::Rotating([h3, h2, h1, h0])))
     }
 
-    /// The configured rotation type, or on a devnet without an override, the
-    /// rotating type the peer serves.
-    fn rotation_quorum_type(&self, served: &[QuorumEntry]) -> LLMQType {
-        fixed_isd_llmq_type(self.network).unwrap_or_else(|| {
-            served
-                .iter()
-                .map(|quorum| quorum.llmq_type)
-                .find(|llmq_type| llmq_type.is_rotating_quorum_type())
-                .unwrap_or(self.network.isd_llmq_type())
-        })
+    /// Returns the network's InstantSend DIP24 type, the only type Dash Core serves in
+    /// an active set. Refuses with [`QuorumValidationError::UnexpectedRotationQuorumType`]
+    /// a served commitment of another type.
+    fn rotation_quorum_type(
+        &self,
+        served: &[QuorumEntry],
+    ) -> Result<LLMQType, QuorumValidationError> {
+        let expected = self.network.isd_llmq_type();
+        match served.iter().find(|quorum| quorum.llmq_type != expected) {
+            Some(quorum) => Err(QuorumValidationError::UnexpectedRotationQuorumType {
+                quorum_hash: quorum.quorum_hash,
+                expected,
+                served: quorum.llmq_type,
+            }),
+            None => Ok(expected),
+        }
     }
 
     /// The hash and height of the newest cycle base in an active set. A failed DKG
@@ -897,7 +903,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
         let can_verify_previous = quorum_snapshot_and_mn_list_diff_at_h_minus_4c.is_some();
         let h_block_hash = mn_list_diff_h.block_hash;
-        let rotation_quorum_type = self.rotation_quorum_type(&last_commitment_per_index);
+        let rotation_quorum_type = self.rotation_quorum_type(&last_commitment_per_index)?;
         let rotated_quorum_count = last_commitment_per_index.len();
 
         let mut snapshots = BTreeMap::new();
@@ -1472,7 +1478,6 @@ mod tests {
     use dashcore::sml::llmq_entry_verification::{
         LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
     };
-    use dashcore::sml::llmq_type::devnet_isd_type_override;
     use dashcore::sml::llmq_type::network::NetworkLLMQExt;
     use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
     use dashcore::sml::masternode_list::MasternodeList;
@@ -1512,38 +1517,22 @@ mod tests {
         )
     }
 
-    /// Which rotation type an active set is keyed by decides which quorum
-    /// indices exist at all, so a wrong one rejects genuine commitments. It
-    /// comes from configuration wherever the deployment fixes it, and only a
-    /// devnet that was never told its type reads it off the commitments.
-    #[test]
-    fn rotation_quorum_type_reads_the_served_type_only_on_an_unconfigured_devnet() {
-        let served =
-            [quorum_entry(LLMQType::LlmqtypeTestDIP0024, QuorumHash::all_zeros(), Some(0))];
-        let non_rotating =
-            [quorum_entry(LLMQType::Llmqtype50_60, QuorumHash::all_zeros(), Some(0))];
+    /// Dash Core serves only its InstantSend DIP24 type in an active set, so a commitment of
+    /// another type is refused before any diff is applied.
+    #[test_case(LLMQType::LlmqtypeDevnetDIP0024; "another rotating type")]
+    #[test_case(LLMQType::Llmqtype50_60; "a non-rotating type")]
+    #[tokio::test]
+    async fn a_commitment_of_another_type_than_the_network_is_refused(served: LLMQType) {
+        let (mut engine, mut qr_info) = load_qrinfo_2518986_fixture();
+        let commitment = &mut qr_info.last_commitment_per_index[ALTERED_INDEX];
+        commitment.llmq_type = served;
+        let refusal = QuorumValidationError::UnexpectedRotationQuorumType {
+            quorum_hash: commitment.quorum_hash,
+            expected: engine.network.isd_llmq_type(),
+            served,
+        };
 
-        for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
-            let engine = TestEngine::empty(network);
-            assert_eq!(
-                engine.rotation_quorum_type(&served),
-                network.isd_llmq_type(),
-                "a network with a deployed type must ignore what a peer serves"
-            );
-        }
-
-        // The devnet override is a process-wide `OnceLock` another test in
-        // this binary may have set, so the expectation follows it.
-        let engine = TestEngine::empty(Network::Devnet);
-        assert_eq!(
-            engine.rotation_quorum_type(&served),
-            devnet_isd_type_override().unwrap_or(LLMQType::LlmqtypeTestDIP0024)
-        );
-        assert_eq!(
-            engine.rotation_quorum_type(&non_rotating),
-            Network::Devnet.isd_llmq_type(),
-            "only a rotating type may be adopted from the wire"
-        );
+        assert_refused(&mut engine, qr_info, refusal).await;
     }
 
     #[test]
