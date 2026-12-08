@@ -918,6 +918,7 @@ const fn predict_weight_internal(
 mod tests {
 
     use super::*;
+    use crate::Block;
     use crate::blockdata::constants::WITNESS_SCALE_FACTOR;
     use crate::blockdata::transaction::special_transaction::provider_dissolve::ProviderDissolvePayload;
     use crate::blockdata::transaction::special_transaction::provider_update_share::ProviderUpdateSharePayload;
@@ -1154,6 +1155,30 @@ mod tests {
         assert_eq!(Transaction::consensus_decode(&mut cursor).unwrap(), unknown);
         assert_eq!(Transaction::consensus_decode(&mut cursor).unwrap(), classic);
         assert_eq!(cursor.position() as usize, bytes.len());
+    }
+
+    #[test]
+    fn provider_update_pq_stays_raw_and_keeps_the_next_block_transaction_aligned() {
+        let tx_type = TransactionType::Unknown(19);
+        let mut payload = vec![0xab; 20_029];
+        payload[..2].copy_from_slice(&1u16.to_le_bytes());
+        let unknown = raw_tx(tx_type, payload);
+        let bytes = serialize(&unknown);
+        assert_eq!(&bytes[2..4], &[19, 0]);
+        let decoded: Transaction = deserialize(&bytes).unwrap();
+        assert_eq!(decoded.tx_type(), tx_type);
+        assert_eq!(decoded.special_transaction_payload, unknown.special_transaction_payload);
+        assert_eq!(serialize(&decoded), bytes);
+        assert_eq!(decoded.txid(), Txid::from_raw_hash(sha256d::Hash::hash(&bytes)));
+
+        let classic = Transaction {
+            special_transaction_payload: None,
+            ..unknown.clone()
+        };
+        let block = Block::dummy(1, vec![unknown, classic]);
+        let block_bytes = serialize(&block);
+        let decoded_block: Block = deserialize(&block_bytes).unwrap();
+        assert_eq!(decoded_block, block);
     }
 
     /// The bytes of a ProUpRevTx payload, a known type.

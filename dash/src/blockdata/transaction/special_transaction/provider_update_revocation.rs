@@ -40,7 +40,9 @@
 use bincode::{Decode, Encode};
 use hashes::{HashEngine, sha256d};
 
-use crate::blockdata::transaction::special_transaction::SpecialTransactionBasePayloadEncodable;
+use super::provider_payload_prefix::decode_with_trailing_bytes;
+use super::{SpecialTransactionBasePayloadEncodable, TransactionPayload, TransactionType};
+use crate::Transaction;
 use crate::bls_sig_utils::BLSSignature;
 use crate::consensus::{Decodable, Encodable, encode};
 use crate::hash_types::{InputsHash, SpecialTransactionPayloadHash, Txid};
@@ -61,6 +63,23 @@ pub struct ProviderUpdateRevocationPayload {
 }
 
 impl ProviderUpdateRevocationPayload {
+    /// Returns the provider payload as a read-only view of its known fields.
+    /// When trailing bytes are present, `base_payload_hash` excludes them and
+    /// re-encoding emits only the known prefix.
+    pub fn from_provider_update_revocation_tx(tx: &Transaction) -> Option<Self> {
+        match &tx.special_transaction_payload {
+            Some(TransactionPayload::ProviderUpdateRevocationPayloadType(payload)) => {
+                Some(payload.clone())
+            }
+            Some(TransactionPayload::RawPayloadType(tx_type, bytes))
+                if *tx_type == TransactionType::ProviderUpdateRevocation.to_u16() =>
+            {
+                decode_with_trailing_bytes(bytes)
+            }
+            _ => None,
+        }
+    }
+
     /// Latest spec version of the ProUpRevTx payload.
     pub const CURRENT_VERSION: u16 = 2;
 
@@ -132,12 +151,15 @@ impl Decodable for ProviderUpdateRevocationPayload {
 
 #[cfg(test)]
 mod tests {
-
-    use crate::Txid;
+    use super::ProviderUpdateRevocationPayload;
+    use crate::blockdata::transaction::special_transaction::provider_payload_prefix::tests::{
+        assert_prefix_reader, auth_section,
+    };
     use crate::bls_sig_utils::BLSSignature;
     use crate::consensus::Encodable;
     use crate::hash_types::InputsHash;
-    use crate::transaction::special_transaction::provider_update_revocation::ProviderUpdateRevocationPayload;
+    use crate::transaction::TransactionPayload;
+    use crate::{Transaction, TxIn, Txid};
 
     #[test]
     fn size() {
@@ -152,5 +174,29 @@ mod tests {
         let actual = payload.consensus_encode(&mut Vec::new()).unwrap();
         assert_eq!(payload.size(), want);
         assert_eq!(actual, want);
+    }
+
+    #[test]
+    fn revocation_with_trailing_auth_preserves_wire_bytes() {
+        let payload = ProviderUpdateRevocationPayload::new(
+            Txid::from_byte_array([1; 32]),
+            1,
+            InputsHash::from_byte_array([2; 32]),
+            BLSSignature::from([3; 96]),
+        );
+        let tx = Transaction {
+            version: 3,
+            input: vec![TxIn::default()],
+            special_transaction_payload: Some(
+                TransactionPayload::ProviderUpdateRevocationPayloadType(payload.clone()),
+            ),
+            ..Transaction::dummy_empty()
+        };
+        assert_prefix_reader(
+            &tx,
+            &payload,
+            &auth_section(),
+            ProviderUpdateRevocationPayload::from_provider_update_revocation_tx,
+        );
     }
 }
