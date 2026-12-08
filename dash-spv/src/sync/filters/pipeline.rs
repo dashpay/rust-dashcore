@@ -145,13 +145,28 @@ impl FiltersPipeline {
             return Ok(0);
         }
 
+        // Draining ranges sorted by start, and the highest end of each prefix. The ranges of two
+        // rescans can overlap, so the end of the last range alone is not enough.
+        let mut draining: Vec<(u32, u32)> =
+            self.draining.values().map(|range| (*range.start(), *range.end())).collect();
+        draining.sort_unstable();
+        let max_ends: Vec<u32> = draining
+            .iter()
+            .scan(0, |max_end, &(_, end)| {
+                *max_end = end.max(*max_end);
+                Some(*max_end)
+            })
+            .collect();
+        let overlaps_draining = |start: u32, end: u32| {
+            let below = draining.partition_point(|&(old_start, _)| old_start <= end);
+            below > 0 && max_ends[below - 1] >= start
+        };
         let uncached: Vec<(u32, u32)> = self
             .batch_trackers
             .iter()
             .map(|(&start, tracker)| (start, tracker.end_height()))
-            .filter(|(start, end)| {
-                !self.batch_stops.contains_key(start)
-                    && !self.draining.values().any(|old| start <= old.end() && old.start() <= end)
+            .filter(|&(start, end)| {
+                !self.batch_stops.contains_key(&start) && !overlaps_draining(start, end)
             })
             .collect();
         // Cache the stops only once every read succeeded. A stop cached but never declared would
