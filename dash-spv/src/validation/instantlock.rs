@@ -236,6 +236,7 @@ mod tests {
 
     #[test_case(Some(288), Network::Mainnet, None; "cycle start")]
     #[test_case(Some(289), Network::Mainnet, Some("does not start a DKG cycle"); "inside a cycle")]
+    #[test_case(Some(289), Network::Devnet, Some("does not start a DKG cycle"); "inside a devnet cycle")]
     #[test_case(None, Network::Mainnet, Some("is not a known block"); "unknown block")]
     fn the_cycle_check_accepts_only_known_cycle_starts(
         height: Option<u32>,
