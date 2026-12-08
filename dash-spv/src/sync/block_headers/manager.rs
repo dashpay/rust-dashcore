@@ -669,6 +669,40 @@ mod tests {
         assert_eq!(manager.tip().await.unwrap().height(), 6_500);
     }
 
+    /// A reply that fails a checkpoint stores none of its headers, not even those below it.
+    #[tokio::test]
+    async fn a_reply_failing_a_checkpoint_stores_none_of_its_headers() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = HashedBlockHeader::from(&Header::dummy_batch(0..1)[0]);
+        let chain: Vec<_> = iter::once(genesis.clone())
+            .chain(Header::dummy_chain(100, *genesis.hash()).iter().map(HashedBlockHeader::from))
+            .collect();
+        storage.store_headers(&chain[..1]).await.unwrap();
+        let other: Vec<_> = Header::dummy_chain(50, BlockHash::dummy(7))
+            .iter()
+            .map(HashedBlockHeader::from)
+            .collect();
+        let checkpoint = Checkpoint::new(50, other[50 - CHECKPOINT_HEADERS..].to_vec()).unwrap();
+        let checkpoints = Box::leak(Box::new(CheckpointManager::new(vec![checkpoint])));
+        let mut manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            storage.metadata(),
+            checkpoints,
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        manager.start_sync(&network).await.unwrap();
+
+        let result =
+            manager.handle_headers_pipeline(test_socket_address(1), &chain[1..=50], &network).await;
+        assert!(matches!(result, Err(SyncError::Validation(_))));
+        manager.tick(&network).await.unwrap();
+
+        assert_eq!(manager.tip().await.unwrap().height(), 0);
+    }
+
     #[test_case(None, 5, Some(5); "no ChainLock")]
     #[test_case(Some(6), 5, None; "below the ChainLock")]
     #[test_case(Some(5), 5, Some(5); "at the ChainLock")]
