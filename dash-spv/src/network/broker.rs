@@ -329,7 +329,7 @@ impl Broker {
                 _ => None,
             })
             .min_by_key(|(sent, ..)| *sent);
-        let Some((_, attempts, key)) = oldest else {
+        let Some((sent, attempts, key)) = oldest else {
             return;
         };
         self.progress(peer).await;
@@ -339,7 +339,10 @@ impl Broker {
         if attempts < KICKING_ATTEMPTS {
             self.requeue(|k, o| *k == key && o.peer == peer, Requeue::Refused).await;
         } else if let Some(ReqState::OnWire(o)) = self.requests.lock().await.get_mut(&key) {
-            o.failed = true;
+            // The key may have been released and sent again while the lock was dropped.
+            if o.peer == peer && o.sent == sent {
+                o.failed = true;
+            }
         }
     }
 
