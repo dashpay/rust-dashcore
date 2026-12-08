@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
+use dashcore::network::message_sml::GetMnListDiff;
 use dashcore::BlockHash;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, Mutex, RwLock};
@@ -48,6 +49,14 @@ pub fn get_cfheaders(stop: u32) -> NetworkMessage {
 /// Returns a `getdata` for the block `hash`.
 pub fn get_block(hash: BlockHash) -> NetworkMessage {
     NetworkMessage::GetData(vec![Inventory::Block(hash)])
+}
+
+/// Requests the diff from block `base` to block 4.
+pub fn get_mnlistdiff(base: u32) -> NetworkMessage {
+    NetworkMessage::GetMnListD(GetMnListDiff {
+        base_block_hash: BlockHash::dummy(base),
+        block_hash: BlockHash::dummy(4),
+    })
 }
 
 struct Subscriber {
