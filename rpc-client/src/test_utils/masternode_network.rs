@@ -21,9 +21,9 @@ use tempfile::TempDir;
 use tokio::time;
 use tracing::{debug, info, warn};
 
-use super::fs_helpers::copy_dir;
+use super::fs_helpers::{RetainedTempDir, copy_dir};
 use super::node::{DashCoreConfig, find_available_port};
-use super::{DashCoreNode, WalletFile, retain_test_dir};
+use super::{DashCoreNode, WalletFile};
 
 /// Metadata for a pre-generated masternode network, deserialized from network.json.
 #[derive(Debug, Deserialize)]
@@ -80,6 +80,8 @@ pub struct MasternodeTestContext {
     pub expected_height: u32,
     /// Current mock time used for DKG phase orchestration.
     mocktime: u64,
+    /// The nodes' datadirs, retained and removed after the nodes above have stopped.
+    datadirs: Vec<RetainedTempDir>,
 }
 
 impl MasternodeTestContext {
@@ -133,6 +135,9 @@ impl MasternodeTestContext {
         shared_args.push("-debuglogfile=debug.log".to_string());
 
         let controller_temp = TempDir::new().expect("failed to create controller temp dir");
+        // Declared before the nodes, so a node stops before its datadir is retained and removed,
+        // also after a panic during setup.
+        let mut datadirs = Vec::new();
         copy_dir(&mn_datadir.join(&metadata.controller.datadir), controller_temp.path())
             .expect("failed to copy controller datadir");
         let controller_config = DashCoreConfig {
@@ -145,6 +150,7 @@ impl MasternodeTestContext {
         };
         let mut controller = DashCoreNode::with_config(controller_config);
         let controller_addr = controller.start().await;
+        datadirs.push(RetainedTempDir::new(controller_temp, "controller".to_string()));
 
         // Every masternode test path mines blocks (DKG cycles, ISLOCK, mocktime
         // bumps), so a dashd binary without the RPC miner cannot run any of
@@ -156,17 +162,11 @@ impl MasternodeTestContext {
             return None;
         }
 
-        // Keep the temp dir so debug.log is accessible after the test.
-        let controller_path = controller_temp.keep();
-        info!(
-            "Controller started at {} | debug.log: {}/regtest/debug.log",
-            controller_addr,
-            controller_path.display()
-        );
+        info!("Controller started at {}", controller_addr);
 
         let mut masternodes = Vec::new();
         if !controller_only {
-            for mn_info in &metadata.masternodes {
+            for (idx, mn_info) in metadata.masternodes.iter().enumerate() {
                 let mn_temp = TempDir::new().expect("failed to create mn temp dir");
                 copy_dir(&mn_datadir.join(&mn_info.datadir), mn_temp.path())
                     .expect("failed to copy masternode datadir");
@@ -177,7 +177,7 @@ impl MasternodeTestContext {
 
                 let mn_config = DashCoreConfig {
                     dashd_path: dashd_path.clone(),
-                    datadir: mn_temp.keep(),
+                    datadir: mn_temp.path().to_path_buf(),
                     wallet: "".to_string(),
                     p2p_port: find_available_port(),
                     rpc_port: find_available_port(),
@@ -185,13 +185,10 @@ impl MasternodeTestContext {
                 };
                 let mut node = DashCoreNode::with_config(mn_config);
                 let addr = node.start().await;
-                info!(
-                    "Masternode {} started at {} | debug.log: {}/regtest/debug.log",
-                    mn_info.datadir,
-                    addr,
-                    node.datadir().display()
-                );
+                info!("Masternode {} started at {}", mn_info.datadir, addr);
 
+                let label = format!("masternode-{}-{}", idx, node.rpc_port());
+                datadirs.push(RetainedTempDir::new(mn_temp, label));
                 masternodes.push(node);
             }
 
@@ -256,7 +253,6 @@ impl MasternodeTestContext {
             mn.set_mocktime(mocktime);
         }
 
-        // Built before the waits because `Drop` retains the test data when one of them panics.
         let ctx = MasternodeTestContext {
             controller,
             masternodes,
@@ -265,9 +261,11 @@ impl MasternodeTestContext {
             wallet,
             expected_height,
             mocktime,
+            datadirs,
         };
         ctx.wait_for_sync();
         ctx.wait_for_masternodes_ready().await;
+        ctx.force_finish_mnsync();
 
         info!("Network ready: controller at height {}, mocktime={}", expected_height, mocktime);
 
@@ -341,6 +339,39 @@ impl MasternodeTestContext {
                 );
                 time::sleep(Duration::from_millis(100)).await;
             }
+        }
+    }
+
+    /// Switches every node's masternode sync to finished, as Dash Core's functional tests do.
+    ///
+    /// Masternodes sign ChainLocks only after the blockchain sync step. dashd ends that step
+    /// only after a quiet period without new blocks, and the tests mine too often for one.
+    fn force_finish_mnsync(&self) {
+        // `BLOCKCHAIN` and `GOVERNANCE` are the only steps before `FINISHED`.
+        const MAX_SWITCHES: usize = 2;
+        for node in iter::once(&self.controller).chain(&self.masternodes) {
+            let client = node.rpc_client_for_wallet("");
+            let read_status = || {
+                client.mnsync_status().unwrap_or_else(|e| {
+                    panic!("mnsync status failed on {}: {}", node.datadir().display(), e)
+                })
+            };
+            let mut status = read_status();
+            for _ in 0..MAX_SWITCHES {
+                if status.is_synced {
+                    break;
+                }
+                if let Err(e) = client.mnsync_next() {
+                    panic!("mnsync next failed on {}: {}", node.datadir().display(), e);
+                }
+                status = read_status();
+            }
+            assert!(
+                status.is_synced,
+                "{} masternode sync not finished, last status: {:?}",
+                node.datadir().display(),
+                status
+            );
         }
     }
 
@@ -1077,20 +1108,12 @@ impl MasternodeTestContext {
                     .expect("getblock height");
                 info!("ChainLock found at height {}", height);
                 last_chainlocked_height = Some(height);
+            } else {
+                warn!("ChainLock for {} not received within {}s", block_hash, timeout_secs);
             }
         }
 
         last_chainlocked_height
-    }
-}
-
-impl Drop for MasternodeTestContext {
-    fn drop(&mut self) {
-        retain_test_dir(self.controller.datadir(), "controller");
-        for (idx, masternode) in self.masternodes.iter().enumerate() {
-            let label = format!("masternode-{}-{}", idx, masternode.rpc_port());
-            retain_test_dir(masternode.datadir(), &label);
-        }
     }
 }
 

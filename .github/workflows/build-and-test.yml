@@ -27,63 +27,64 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ["core wallet rpc", "spv"]
+        include:
+          - group: others
+            flags: core,wallet,rpc
+          - group: spv
+            flags: spv
     env:
       RUST_BACKTRACE: 1
       CACHE_DIR: ${{ github.workspace }}/.rust-dashcore-test
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Resolve dependencies into the cache key
+        run: cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: "test-${{ inputs.os }}-${{ matrix.group }}"
           prefix-key: "v1-rust"
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.90.11
         with:
           tool: just
 
       - name: Install cargo-llvm-cov
         if: inputs.coverage
-        uses: taiki-e/install-action@v2.90.8
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-llvm-cov
 
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install pyyaml
 
-      # Set up dashd and test data for groups that need it
       - name: Cache dashd and test data
-        if: contains(matrix.group, 'rpc') || matrix.group == 'spv'
         uses: actions/cache@v6.1.0
         with:
           path: .rust-dashcore-test
           key: rust-dashcore-test-${{ inputs.os }}-${{ env.DASHVERSION }}-${{ env.TEST_DATA_REPO }}-${{ env.TEST_DATA_VERSION }}
 
       - name: Run tests
-        id: tests
         env:
-          CI_OS: ${{ inputs.os }}
-          DASHD_TEST_RETAIN_DIR: ${{ (contains(matrix.group, 'rpc') || matrix.group == 'spv') && format('{0}/dashd-test-logs', runner.temp) || '' }}
+          DASHD_TEST_RETAIN_DIR: ${{ runner.temp }}/dashd-test-logs
         run: just ${{ inputs.coverage && 'coverage' || 'test' }} ${{ matrix.group }}
 
       - name: Generate coverage report
-        if: inputs.coverage && steps.tests.outputs.crate_flags
+        if: inputs.coverage
         run: cargo llvm-cov report --lcov --output-path lcov.info
 
       - name: Upload coverage to Codecov
-        if: inputs.coverage && steps.tests.outputs.crate_flags
+        if: inputs.coverage
         uses: codecov/codecov-action@v7.1.1
         with:
           files: lcov.info
-          flags: ${{ steps.tests.outputs.crate_flags }}
+          flags: ${{ matrix.flags }}
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: true
 
       - name: Upload failed dashd test logs
-        if: failure() && (contains(matrix.group, 'rpc') || matrix.group == 'spv')
+        if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.group }}-test-logs-${{ inputs.os }}

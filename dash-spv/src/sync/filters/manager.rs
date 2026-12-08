@@ -13,7 +13,7 @@ use dashcore::ScriptBuf;
 use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::FiltersPipeline;
-use crate::error::{StorageResult, SyncResult};
+use crate::error::SyncResult;
 use crate::network::{NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
 use crate::sync::filters::util::get_prev_filter_header;
@@ -197,7 +197,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         filter_header_storage: Arc<RwLock<FH>>,
         filter_storage: Arc<RwLock<F>>,
         sync_floor: u32,
-    ) -> StorageResult<Self> {
+    ) -> SyncResult<Self> {
         let committed_height = wallet.read().await.synced_height();
         let checks_derived_addresses = wallet.read().await.checks_derived_addresses();
         let stored_height = filter_storage.read().await.filter_tip_height().await?;
@@ -1477,7 +1477,7 @@ mod tests {
 
     /// Store `count` headers starting at `anchor`, so `get_start_height`
     /// reports `anchor`. That is the value the scan floor is read from.
-    async fn anchor_headers_at(
+    pub(super) async fn anchor_headers_at(
         storage: &Arc<RwLock<PersistentBlockHeaderStorage>>,
         anchor: u32,
         count: u32,

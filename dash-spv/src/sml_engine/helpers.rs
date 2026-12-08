@@ -11,7 +11,7 @@ use dashcore::QuorumHash;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// Active windows [`MasternodeListEngine::quorum_entry_for_hash_at_or_before_height`]
+/// Active windows [`MasternodeListEngine::quorum_entry_at_height`]
 /// walks back. Platform selects a signing quorum about 4.5 DKG intervals back,
 /// more than one window, and four bound a miss with a wide margin.
 const QUORUM_WALK_BACK_ACTIVE_WINDOWS: u32 = 4;
@@ -147,11 +147,13 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         }
     }
 
-    /// The quorum as the newest list at or below `height` still holding it has
-    /// it, with that list's height. A retired quorum is gone from later lists,
-    /// so the walk goes back, up to `QUORUM_WALK_BACK_ACTIVE_WINDOWS`.
-    /// `Invalid` entries are skipped.
-    pub fn quorum_entry_for_hash_at_or_before_height(
+    /// The quorum as the engine knows it at `height`, with the height of the
+    /// list it is read from. The newest list at or below `height` still holding
+    /// it answers. A retired quorum is gone from later lists, so the walk goes
+    /// back, up to `QUORUM_WALK_BACK_ACTIVE_WINDOWS`. The lists are sparse, so
+    /// the next list above answers last, as for ChainLocks. `Invalid` entries
+    /// are skipped.
+    pub fn quorum_entry_at_height(
         &self,
         llmq_type: LLMQType,
         quorum_hash: QuorumHash,
@@ -160,14 +162,20 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         let floor = height.saturating_sub(
             llmq_type.active_window().saturating_mul(QUORUM_WALK_BACK_ACTIVE_WINDOWS),
         );
+        let (_, next_above) = self.masternode_lists_around_height(height);
 
-        self.masternode_lists.range(floor..=height).rev().find_map(|(_, list)| {
-            list.quorum_entry_of_type_for_quorum_hash(llmq_type, quorum_hash)
-                .filter(|quorum| {
-                    !matches!(quorum.verified, LLMQEntryVerificationStatus::Invalid(_))
-                })
-                .map(|quorum| (list.known_height, quorum))
-        })
+        self.masternode_lists
+            .range(floor..=height)
+            .rev()
+            .map(|(_, list)| list)
+            .chain(next_above)
+            .find_map(|list| {
+                list.quorum_entry_of_type_for_quorum_hash(llmq_type, quorum_hash)
+                    .filter(|quorum| {
+                        !matches!(quorum.verified, LLMQEntryVerificationStatus::Invalid(_))
+                    })
+                    .map(|quorum| (list.known_height, quorum))
+            })
     }
 }
 
@@ -237,26 +245,29 @@ mod tests {
 
         // The walk resolves it from the earlier retained list, returning that list's height.
         let (resolved_height, resolved) = engine
-            .quorum_entry_for_hash_at_or_before_height(PLATFORM_TYPE, retired_hash, 208)
+            .quorum_entry_at_height(PLATFORM_TYPE, retired_hash, 208)
             .expect("retired quorum resolves from earlier list");
         assert_eq!(resolved_height, 148);
         assert_eq!(resolved.quorum_entry.quorum_public_key, retired.quorum_entry.quorum_public_key);
     }
 
-    /// While still in the active set the quorum resolves from the nearest list directly.
+    /// While still in the active set the quorum resolves from the nearest list directly,
+    /// and below every list from the next list above.
     #[test]
     fn resolves_active_quorum_from_nearest_list() {
         let hash = QuorumHash::from_byte_array([0xAB; 32]);
         let mut engine = TestEngine::empty(Network::Mainnet);
         engine.masternode_lists.insert(148, list_with_quorums(148, &[quorum_entry(hash, 7)]));
 
-        let (resolved_height, _) = engine
-            .quorum_entry_for_hash_at_or_before_height(PLATFORM_TYPE, hash, 148)
-            .expect("active quorum resolves");
-        assert_eq!(resolved_height, 148);
+        for height in [148, 100] {
+            let (resolved_height, _) = engine
+                .quorum_entry_at_height(PLATFORM_TYPE, hash, height)
+                .expect("active quorum resolves");
+            assert_eq!(resolved_height, 148, "at {height}");
+        }
     }
 
-    /// A lookup below every retained list, or for an unknown hash, finds nothing.
+    /// A lookup for an unknown hash, or at the highest height, finds nothing.
     #[test]
     fn returns_none_when_not_present() {
         let hash = QuorumHash::from_byte_array([0xAB; 32]);
@@ -264,15 +275,9 @@ mod tests {
         engine.masternode_lists.insert(148, list_with_quorums(148, &[quorum_entry(hash, 7)]));
 
         assert!(engine
-            .quorum_entry_for_hash_at_or_before_height(PLATFORM_TYPE, hash, 100)
+            .quorum_entry_at_height(PLATFORM_TYPE, QuorumHash::from_byte_array([0xEE; 32]), 208)
             .is_none());
-        assert!(engine
-            .quorum_entry_for_hash_at_or_before_height(
-                PLATFORM_TYPE,
-                QuorumHash::from_byte_array([0xEE; 32]),
-                208
-            )
-            .is_none());
+        assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, CoreBlockHeight::MAX).is_none());
     }
 
     /// An `Invalid` entry is skipped, even when it is the only list holding the hash.
@@ -286,9 +291,7 @@ mod tests {
         let mut engine = TestEngine::empty(Network::Mainnet);
         engine.masternode_lists.insert(148, list_with_quorums(148, &[invalid]));
 
-        assert!(engine
-            .quorum_entry_for_hash_at_or_before_height(PLATFORM_TYPE, hash, 208)
-            .is_none());
+        assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, 208).is_none());
     }
 
     /// The walk is floored at a few active windows below the lookup height: a quorum that only
@@ -313,14 +316,12 @@ mod tests {
             .insert(floor - 100, list_with_quorums(floor - 100, &[quorum_entry(below_hash, 9)]));
 
         let (resolved_height, _) = engine
-            .quorum_entry_for_hash_at_or_before_height(PLATFORM_TYPE, within_hash, height)
+            .quorum_entry_at_height(PLATFORM_TYPE, within_hash, height)
             .expect("quorum within the window resolves");
         assert_eq!(resolved_height, floor + 100);
 
         assert!(
-            engine
-                .quorum_entry_for_hash_at_or_before_height(PLATFORM_TYPE, below_hash, height)
-                .is_none(),
+            engine.quorum_entry_at_height(PLATFORM_TYPE, below_hash, height).is_none(),
             "quorum below the floor must not be walked to"
         );
     }
@@ -366,7 +367,7 @@ mod shared_map_tests {
         insert_quorum(&mut engine, TIP, quorum_entry(quorum_hash, 1));
         assert!(!engine.masternode_lists.contains_key(&(quorum_height - 8)));
 
-        engine.verify_newest_quorums().await.unwrap();
+        engine.verify_listed_quorums().await.unwrap();
 
         assert_eq!(
             engine.masternode_lists[&TIP].quorums[&PLATFORM_TYPE][&quorum_hash].verified,
