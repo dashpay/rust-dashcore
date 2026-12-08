@@ -1995,14 +1995,12 @@ mod tests {
         );
     }
 
-    /// Feeds `qr_info`, expects it refused with `CommitmentNotInList` for
-    /// `quorum_hash` at the QRInfo's tip, and expects the engine as it was.
-    async fn assert_refused_as_not_in_list(
+    /// Feeds `qr_info`, expects it refused with `expected`, and expects the engine as it was.
+    async fn assert_refused(
         engine: &mut TestEngine,
         qr_info: QRInfo,
-        quorum_hash: QuorumHash,
+        expected: QuorumValidationError,
     ) {
-        let tip_hash = qr_info.mn_list_diff_tip.block_hash;
         let lists = engine.masternode_lists.clone();
         let cycles = engine.rotated_quorums_per_cycle.clone();
         let chain_locks = engine.coinbase_chain_locks.clone();
@@ -2010,14 +2008,8 @@ mod tests {
         let result = engine.feed_qr_info(qr_info).await;
 
         assert!(
-            matches!(
-                result,
-                Err(FeedError::Refused(QuorumValidationError::CommitmentNotInList {
-                    quorum_hash: refused,
-                    block_hash,
-                })) if refused == quorum_hash && block_hash == tip_hash
-            ),
-            "expected {quorum_hash} refused as not in the list at {tip_hash}, got {result:?}"
+            matches!(&result, Err(FeedError::Refused(refused)) if *refused == expected),
+            "expected {expected:?}, got {result:?}"
         );
         assert!(engine.masternode_lists == lists, "a refused QRInfo leaves the lists as they were");
         assert!(engine.rotated_quorums_per_cycle == cycles, "and the stored cycles");
@@ -2055,7 +2047,11 @@ mod tests {
         let quorum_hash = previous.quorum_hash;
         qr_info.last_commitment_per_index[ALTERED_INDEX] = previous;
 
-        assert_refused_as_not_in_list(&mut engine, qr_info, quorum_hash).await;
+        let refusal = QuorumValidationError::CommitmentNotInList {
+            quorum_hash,
+            block_hash: qr_info.mn_list_diff_tip.block_hash,
+        };
+        assert_refused(&mut engine, qr_info, refusal).await;
     }
 
     /// A served entry that differs from the listed one is refused, also when a
@@ -2087,7 +2083,11 @@ mod tests {
         qr_info.last_commitment_per_index[ALTERED_INDEX].quorum_vvec_hash =
             QuorumVVecHash::all_zeros();
 
-        assert_refused_as_not_in_list(&mut engine, qr_info, quorum_hash).await;
+        let refusal = QuorumValidationError::CommitmentNotInList {
+            quorum_hash,
+            block_hash: qr_info.mn_list_diff_tip.block_hash,
+        };
+        assert_refused(&mut engine, qr_info, refusal).await;
     }
 
     /// Returns an engine and the `qrinfo` dashd v23.1.8 served at regtest H=597 to a cold start.
