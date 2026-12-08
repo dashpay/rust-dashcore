@@ -235,14 +235,14 @@ impl NetworkState {
 
     /// Records that a `headers2` from `addr` failed to parse or decompress. Only the first failure
     /// kicks its peer. A second one, despite that kick, points at our own decoding.
-    pub(crate) async fn headers2_failed(&self, addr: SocketAddr) {
+    pub(super) async fn headers2_failed(&self, addr: SocketAddr) {
         if self.headers2_failures.fetch_add(1, Ordering::Relaxed) == 0 {
             self.bans.ban(addr, Ban::Kicked).await;
         }
     }
 
     /// Whether new connections ask for plain headers instead of `headers2`.
-    pub(crate) fn wants_plain_headers(&self) -> bool {
+    pub(super) fn wants_plain_headers(&self) -> bool {
         self.headers2_failures.load(Ordering::Relaxed) > 1
     }
 }

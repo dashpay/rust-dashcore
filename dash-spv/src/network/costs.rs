@@ -304,7 +304,10 @@ impl Ledger {
     /// returns the broker's key of the request it answers, with the requests it proves skipped.
     /// A `cfilter` is one of many replies to its request, so it only counts as an answer. The size
     /// of a bad message says nothing about a good one, so the costs do not record it.
-    pub async fn settle_undecodable(&self, command: &str) -> (Option<RequestKey>, Vec<RequestKey>) {
+    pub(super) async fn settle_undecodable(
+        &self,
+        command: &str,
+    ) -> (Option<RequestKey>, Vec<RequestKey>) {
         let mut awaited = self.awaited.lock().await;
         let Some(i) = awaited.iter().position(|a| a.reply.command() == command) else {
             return (None, Vec::new());

@@ -303,7 +303,7 @@ impl Broker {
     /// Retries elsewhere the request with `key`, whose reply from `peer` failed to decode. A
     /// filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`] stays until
     /// [`Self::expire`] retries it, so a reply all peers garble is not resent at once.
-    pub async fn undecodable(&self, peer: PeerId, key: RequestKey) {
+    pub(super) async fn undecodable(&self, peer: PeerId, key: RequestKey) {
         let (sent, attempts) = match self.requests.lock().await.get(&key) {
             Some(ReqState::OnWire(o)) if o.peer == peer => (o.sent, o.retry.attempts),
             _ => return,
