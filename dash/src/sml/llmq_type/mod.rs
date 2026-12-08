@@ -447,7 +447,7 @@ mod tests {
     use super::*;
     use crate::Network;
     use crate::consensus::{deserialize, serialize};
-    use crate::sml::llmq_type::network::NetworkLLMQExt;
+    use crate::sml::llmq_type::network::{NetworkLLMQExt, fixed_isd_llmq_type};
 
     /// A commitment hashes into its coinbase's quorum root as Dash Core
     /// serialized it, so a type byte has to encode back to itself, a byte no
@@ -704,11 +704,14 @@ mod tests {
     fn test_devnet_isd_override_lifecycle() {
         assert!(devnet_isd_type_override().is_none());
         assert_eq!(Network::Devnet.isd_llmq_type(), LLMQType::LlmqtypeDevnetDIP0024);
+        assert_eq!(fixed_isd_llmq_type(Network::Devnet), None);
+        assert_eq!(fixed_isd_llmq_type(Network::Mainnet), Some(LLMQType::Llmqtype60_75));
 
         set_devnet_isd_type(LLMQType::Llmqtype60_75).expect("rotating registered type accepted");
 
         assert_eq!(devnet_isd_type_override(), Some(LLMQType::Llmqtype60_75));
         assert_eq!(Network::Devnet.isd_llmq_type(), LLMQType::Llmqtype60_75);
+        assert_eq!(fixed_isd_llmq_type(Network::Devnet), Some(LLMQType::Llmqtype60_75));
         assert_eq!(
             Network::Mainnet.isd_llmq_type(),
             LLMQType::Llmqtype60_75,
