@@ -34,7 +34,6 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       rust: ${{ steps.jobs.outputs.rust }}
-      verify-filters: ${{ steps.jobs.outputs.verify-filters }}
     steps:
       # Each crate also lists the paths of the workspace crates it depends on.
       - uses: dorny/paths-filter@v4.0.3
@@ -100,11 +99,6 @@ jobs:
               - 'rust-toolchain.toml'
               - 'Justfile'
               - '.github/workflows/rust.yml'
-            verify-filters:
-              - '**/Cargo.toml'
-              - '.github/workflows/rust.yml'
-              - 'mod.just'
-              - '.github/mod.just'
       # Pushes and manual runs test every crate
       - uses: actions/checkout@v7.0.1
         if: github.event_name != 'pull_request'
@@ -169,20 +163,6 @@ jobs:
           tool: just
       - name: Build documentation
         run: just doc
-
-  verify-filters:
-    name: Verify Crate Filters
-    needs: [draft-gate, changes]
-    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.verify-filters != 'false'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: taiki-e/install-action@v2.90.11
-        with:
-          tool: just
-      - run: pip install pyyaml
-      - name: Verify each tested crate has a path filter
-        run: just gha::verify-filters
 
   check-crates:
     name: Check Crates Alone

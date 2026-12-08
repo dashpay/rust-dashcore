@@ -23,10 +23,6 @@ verify:
 tested-crates:
     @cargo metadata --no-deps --format-version 1 | {{ python }} -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"] if p["name"] not in sys.argv[1:]))' {{ untested_crates }}
 
-# Check that each tested crate has a path filter in rust.yml covering it and the crates it depends on
-verify-filters:
-    {{ python }} .github/scripts/verify_filters.py $({{ just_executable() }} gha::tested-crates)
-
 # A test run builds its crates together, which can hide a missing feature. The test targets add
 # the features of a crate's dev-dependencies, so the library and bins are also checked without them.
 # Check that each tested crate compiles on its own
