@@ -17,6 +17,7 @@
 //!   pubkey field for the wallet to match against.
 
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
+use crate::test_utils::provider_tx_with_optional_section;
 use crate::transaction_checking::transaction_router::AccountTypeToCheck;
 use crate::transaction_checking::wallet_checker::WalletTransactionChecker;
 use crate::transaction_checking::{BlockInfo, TransactionContext};
@@ -48,6 +49,7 @@ use dashcore::crypto::ecdsa::EcdsaRecSignature;
 use dashcore::sml::masternode_list_entry::net_info::ExtNetInfo;
 use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
 use dashcore::{BlockHash, Txid};
+use test_case::test_case;
 
 const TEST_NETWORK: Network = Network::Testnet;
 const ASSET_LOCK_VALUE: u64 = 100_000_000; // 1 DASH
@@ -301,7 +303,11 @@ fn prov_reg_tx(
         }],
         special_transaction_payload: Some(TransactionPayload::ProviderRegistrationPayloadType(
             ProviderRegistrationPayload {
-                version: 1,
+                version: if platform_node_id.is_some() {
+                    2
+                } else {
+                    1
+                },
                 masternode_type,
                 masternode_mode: 0,
                 collateral_outpoint: OutPoint {
@@ -333,8 +339,10 @@ fn derive_pubkey_hash(addr: &dashcore::Address) -> dashcore::PubkeyHash {
     *addr.payload().as_pubkey_hash().expect("provider account uses P2PKH")
 }
 
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_registration_with_owner_key_hash_matches_provider_owner_keys() {
+async fn provider_registration_with_owner_key_hash_matches_provider_owner_keys(with_section: bool) {
     let (mut wallet, mut info) = make_wallet();
     let (mut _other_wallet, mut other_info) = make_wallet();
 
@@ -362,14 +370,19 @@ async fn provider_registration_with_owner_key_hash_matches_provider_owner_keys()
         ScriptBuf::new(),
         None,
     );
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
     assert_matched_account_type(&result, AccountTypeToCheck::ProviderOwnerKeys);
 }
 
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_registration_with_voting_key_hash_matches_provider_voting_keys() {
+async fn provider_registration_with_voting_key_hash_matches_provider_voting_keys(
+    with_section: bool,
+) {
     let (mut wallet, mut info) = make_wallet();
     let (_other_wallet, mut other_info) = make_wallet();
 
@@ -397,6 +410,7 @@ async fn provider_registration_with_voting_key_hash_matches_provider_voting_keys
         ScriptBuf::new(),
         None,
     );
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
@@ -404,8 +418,12 @@ async fn provider_registration_with_voting_key_hash_matches_provider_voting_keys
 }
 
 #[cfg(feature = "bls")]
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_registration_with_operator_public_key_matches_provider_operator_keys() {
+async fn provider_registration_with_operator_public_key_matches_provider_operator_keys(
+    with_section: bool,
+) {
     let (mut wallet, mut info) = make_wallet();
     let (_other_wallet, mut other_info) = make_wallet();
 
@@ -433,6 +451,7 @@ async fn provider_registration_with_operator_public_key_matches_provider_operato
         ScriptBuf::new(),
         None,
     );
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
@@ -531,8 +550,12 @@ async fn provider_registration_extends_operator_key_gap_limit() {
 }
 
 #[cfg(feature = "eddsa")]
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_registration_with_platform_node_id_matches_provider_platform_keys() {
+async fn provider_registration_with_platform_node_id_matches_provider_platform_keys(
+    with_section: bool,
+) {
     let (mut wallet, mut info) = make_wallet();
     let (_other_wallet, mut other_info) = make_wallet();
 
@@ -571,6 +594,7 @@ async fn provider_registration_with_platform_node_id_matches_provider_platform_k
         ScriptBuf::new(),
         Some(platform_node_id),
     );
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
@@ -581,8 +605,12 @@ async fn provider_registration_with_platform_node_id_matches_provider_platform_k
 // ProviderUpdateRegistrar → voting / operator key changes
 // ---------------------------------------------------------------------------
 
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_update_registrar_with_voting_key_change_matches_provider_voting_keys() {
+async fn provider_update_registrar_with_voting_key_change_matches_provider_voting_keys(
+    with_section: bool,
+) {
     let (mut wallet, mut info) = make_wallet();
 
     let voting_addr = info
@@ -629,6 +657,7 @@ async fn provider_update_registrar_with_voting_key_change_matches_provider_votin
             },
         )),
     };
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
@@ -636,8 +665,12 @@ async fn provider_update_registrar_with_voting_key_change_matches_provider_votin
 }
 
 #[cfg(feature = "bls")]
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_update_registrar_with_operator_key_change_matches_provider_operator_keys() {
+async fn provider_update_registrar_with_operator_key_change_matches_provider_operator_keys(
+    with_section: bool,
+) {
     let (mut wallet, mut info) = make_wallet();
 
     // Voting addr from a fresh wallet so it doesn't double-match.
@@ -683,6 +716,7 @@ async fn provider_update_registrar_with_operator_key_change_matches_provider_ope
             },
         )),
     };
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
@@ -770,8 +804,10 @@ fn payout(script_payout: ScriptBuf, reward: u16) -> MasternodePayoutShare {
     }
 }
 
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_registration_v3_payout_to_bip44_address_matches() {
+async fn provider_registration_v3_payout_to_bip44_address_matches(with_section: bool) {
     let (mut wallet, mut info) = make_wallet();
     let script = next_bip44_receive_script(&wallet, &mut info);
 
@@ -797,14 +833,17 @@ async fn provider_registration_v3_payout_to_bip44_address_matches() {
     reg.payouts = Some(vec![payout(ScriptBuf::from_bytes(vec![0x51]), 4000), payout(script, 6000)]);
     reg.shared_collateral = Some(SharedCollateral::default());
 
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
     assert_matched_account_type(&result, AccountTypeToCheck::StandardBIP44);
 }
 
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_registration_share_refund_to_bip44_address_matches() {
+async fn provider_registration_share_refund_to_bip44_address_matches(with_section: bool) {
     let (mut wallet, mut info) = make_wallet();
     let script = next_bip44_receive_script(&wallet, &mut info);
 
@@ -840,14 +879,17 @@ async fn provider_registration_share_refund_to_bip44_address_matches() {
         ..SharedCollateral::default()
     });
 
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
     assert_matched_account_type(&result, AccountTypeToCheck::StandardBIP44);
 }
 
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_update_registrar_v3_payout_to_bip44_address_matches() {
+async fn provider_update_registrar_v3_payout_to_bip44_address_matches(with_section: bool) {
     let (mut wallet, mut info) = make_wallet();
     let script = next_bip44_receive_script(&wallet, &mut info);
 
@@ -865,6 +907,7 @@ async fn provider_update_registrar_v3_payout_to_bip44_address_matches() {
         Some(vec![payout(ScriptBuf::from_bytes(vec![0x51]), 4000), payout(script, 6000)]);
     let tx = with_payload(TransactionPayload::ProviderUpdateRegistrarPayloadType(payload));
 
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
@@ -893,8 +936,10 @@ async fn provider_update_share_reward_to_bip44_address_matches() {
     assert_matched_account_type(&result, AccountTypeToCheck::StandardBIP44);
 }
 
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn provider_update_service_payout_to_bip44_change_address_matches() {
+async fn provider_update_service_payout_to_bip44_change_address_matches(with_section: bool) {
     let (mut wallet, mut info) = make_wallet();
     let xpub = wallet
         .accounts
@@ -923,6 +968,7 @@ async fn provider_update_service_payout_to_bip44_change_address_matches() {
         ),
     ));
 
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let result =
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 

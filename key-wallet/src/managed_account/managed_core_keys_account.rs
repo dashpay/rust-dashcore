@@ -24,6 +24,8 @@ use crate::transaction_checking::transaction_router::TransactionType;
 use crate::transaction_checking::{BlockInfo, TransactionContext};
 use crate::Network;
 use dashcore::prelude::CoreBlockHeight;
+#[cfg(not(feature = "keep-finalized-transactions"))]
+use dashcore::transaction::TransactionType as SpecialTransactionType;
 use dashcore::{Transaction, Txid};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -174,8 +176,6 @@ impl ManagedCoreKeysAccount {
     /// provider payload. See [`Self::drop_finalized_transaction`].
     #[cfg(not(feature = "keep-finalized-transactions"))]
     fn retains_provider_payload_record(&self, txid: &Txid) -> bool {
-        use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
-
         let is_provider_keys_account = matches!(
             self.managed_account_type,
             ManagedAccountType::ProviderVotingKeys { .. }
@@ -189,13 +189,11 @@ impl ManagedCoreKeysAccount {
 
         self.transactions.get(txid).is_some_and(|record| {
             matches!(
-                record.transaction.special_transaction_payload,
-                Some(
-                    TransactionPayload::ProviderRegistrationPayloadType(_)
-                        | TransactionPayload::ProviderUpdateServicePayloadType(_)
-                        | TransactionPayload::ProviderUpdateRegistrarPayloadType(_)
-                        | TransactionPayload::ProviderUpdateRevocationPayloadType(_)
-                )
+                record.transaction.tx_type(),
+                SpecialTransactionType::ProviderRegistration
+                    | SpecialTransactionType::ProviderUpdateService
+                    | SpecialTransactionType::ProviderUpdateRegistrar
+                    | SpecialTransactionType::ProviderUpdateRevocation
             )
         })
     }

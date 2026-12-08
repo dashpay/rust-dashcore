@@ -3,7 +3,7 @@
 
 use super::ManagedWalletInfo;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderRegistrationPayload;
 use dashcore::{OutPoint, Transaction, Txid};
 use std::collections::BTreeSet;
 
@@ -13,11 +13,7 @@ use std::collections::BTreeSet;
 /// its own output at `collateralIndex`. An index past its outputs names no coin
 /// (Core rejects such a registration), so it yields `None`.
 pub fn masternode_collateral(tx: &Transaction) -> Option<OutPoint> {
-    let Some(TransactionPayload::ProviderRegistrationPayloadType(registration)) =
-        &tx.special_transaction_payload
-    else {
-        return None;
-    };
+    let registration = ProviderRegistrationPayload::from_provider_registration_tx(tx)?;
     let named = registration.collateral_outpoint;
     if named.txid != Txid::all_zeros() {
         return Some(named);
@@ -192,7 +188,9 @@ impl ManagedWalletInfo {
 #[cfg(test)]
 mod tests {
     use super::masternode_collateral;
+    use crate::test_utils::provider_tx_with_optional_section;
     use dashcore::{Address, Network, OutPoint, PubkeyHash, Transaction, TxOut, Txid};
+    use test_case::test_case;
 
     /// A ProRegTx naming `collateral`, with `outputs` outputs of its own.
     fn registration(collateral: OutPoint, outputs: usize) -> Transaction {
@@ -209,15 +207,21 @@ mod tests {
         )
     }
 
-    #[test]
-    fn an_external_collateral_is_the_outpoint_the_registration_names() {
+    #[test_case(false; "typed payload")]
+    #[test_case(true; "trailing section")]
+    fn an_external_collateral_is_the_outpoint_the_registration_names(with_section: bool) {
         let named = OutPoint::new(Txid::from_byte_array([0x19; 32]), 3);
-        assert_eq!(masternode_collateral(&registration(named, 1)), Some(named));
+        let tx = provider_tx_with_optional_section(registration(named, 1), with_section);
+        assert_eq!(masternode_collateral(&tx), Some(named));
     }
 
-    #[test]
-    fn a_null_collateral_txid_names_the_registrations_own_output() {
-        let tx = registration(OutPoint::new(Txid::all_zeros(), 1), 2);
+    #[test_case(false; "typed payload")]
+    #[test_case(true; "trailing section")]
+    fn a_null_collateral_txid_names_the_registrations_own_output(with_section: bool) {
+        let tx = provider_tx_with_optional_section(
+            registration(OutPoint::new(Txid::all_zeros(), 1), 2),
+            with_section,
+        );
         assert_eq!(masternode_collateral(&tx), Some(OutPoint::new(tx.txid(), 1)));
     }
 

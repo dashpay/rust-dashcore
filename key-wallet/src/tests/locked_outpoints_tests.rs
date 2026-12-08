@@ -19,7 +19,7 @@ use test_case::test_case;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 #[cfg(feature = "serde")]
 use crate::managed_account::ManagedCoreFundsAccount;
-use crate::test_utils::TestWalletContext;
+use crate::test_utils::{provider_tx_with_optional_section, TestWalletContext};
 use crate::transaction_checking::transaction_router::TransactionRouter;
 use crate::transaction_checking::{BlockInfo, TransactionContext, WalletTransactionChecker};
 use crate::wallet::managed_wallet_info::asset_lock_builder::{
@@ -225,17 +225,21 @@ async fn the_wallets_own_registration_locks_its_collateral_whichever_arrives_fir
 
 /// Holding the collateral is enough: the registration may use keys and fee
 /// coins kept elsewhere.
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
 #[tokio::test]
-async fn a_registration_in_a_block_locks_a_collateral_the_wallet_holds() {
+async fn a_registration_in_a_block_locks_a_collateral_the_wallet_holds(with_section: bool) {
     let mut ctx = TestWalletContext::new_random();
     let collateral = receive(&mut ctx, COLLATERAL, 0x01, 100).await;
 
-    let registered =
-        ctx.check_transaction(&registration(collateral, vec![], 0xEE), block(101)).await;
+    let registration =
+        provider_tx_with_optional_section(registration(collateral, vec![], 0xEE), with_section);
+    let registered = ctx.check_transaction(&registration, block(101)).await;
 
     // No separate balance refresh: the check leaves the balance right.
     assert!(!registered.is_relevant, "nothing but the collateral ties it to this wallet");
     assert_eq!(registered.locked_outpoints, vec![collateral]);
+    assert!(ctx.managed_wallet.locked_outpoints().contains(&collateral));
     assert!(ctx.bip44_account().utxos[&collateral].is_locked);
     assert_eq!(ctx.managed_wallet.balance().locked(), COLLATERAL);
     assert!(is_out_of_coins(send(&mut ctx, DASH, SelectionStrategy::LargestFirst)));

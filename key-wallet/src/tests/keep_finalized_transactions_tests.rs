@@ -15,6 +15,8 @@
 //! [`crate::transaction_checking::TransactionContext::is_chain_locked`].
 //! IS-lock alone is **not** finality.
 
+#[cfg(not(feature = "keep-finalized-transactions"))]
+use crate::test_utils::provider_tx_with_optional_section;
 use crate::ChildIndex;
 use crate::{
     account::{AccountType, StandardAccountType},
@@ -36,6 +38,8 @@ use dashcore::ephemerealdata::chain_lock::ChainLock;
 #[cfg(not(feature = "keep-finalized-transactions"))]
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::{BlockHash, Transaction};
+#[cfg(not(feature = "keep-finalized-transactions"))]
+use test_case::test_case;
 
 fn bip44_account_type() -> AccountType {
     AccountType::Standard {
@@ -271,7 +275,7 @@ fn proreg_tx_and_owner_match() -> (Transaction, AccountMatch) {
     let tx = Transaction {
         version: 3,
         lock_time: 0,
-        input: vec![],
+        input: vec![dashcore::TxIn::default()],
         output: vec![],
         special_transaction_payload: Some(TransactionPayload::ProviderRegistrationPayloadType(
             payload,
@@ -392,10 +396,12 @@ fn test_provider_payload_record_dropped_on_non_provider_account() {
 /// path (`apply_chain_lock` promoting an `InBlock` record) with its
 /// context updated, and repeated chainlocks must be idempotent.
 #[cfg(not(feature = "keep-finalized-transactions"))]
-#[test]
-fn test_provider_payload_record_retained_through_apply_chain_lock() {
+#[test_case(false; "typed payload")]
+#[test_case(true; "trailing section")]
+fn test_provider_payload_record_retained_through_apply_chain_lock(with_section: bool) {
     let mut account = keys_account(AccountType::ProviderOwnerKeys);
     let (tx, account_match) = proreg_tx_and_owner_match();
+    let tx = provider_tx_with_optional_section(tx, with_section);
     let txid = tx.txid();
 
     let block_hash = BlockHash::from_slice(&[8u8; 32]).expect("hash");
@@ -411,6 +417,7 @@ fn test_provider_payload_record_retained_through_apply_chain_lock() {
     assert!(account.transaction_is_finalized(&txid));
     let record = account.transactions().get(&txid).expect("record retained");
     assert!(matches!(record.context, TransactionContext::InChainLockedBlock(_)));
+    assert_eq!(record.transaction, tx);
 
     // A later chainlock must not re-promote (or drop) the retained record.
     let promoted_again = account.apply_chain_lock(70);
