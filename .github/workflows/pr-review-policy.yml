@@ -11,6 +11,10 @@ on:
     types: [created, edited]
   pull_request_review:
     types: [submitted, edited, dismissed]
+  check_run:
+    # Manki's verdict is its check, which finishes after the review event that
+    # would otherwise be the last one this controller hears.
+    types: [completed]
   workflow_dispatch:
     inputs:
       scope:
@@ -48,7 +52,9 @@ jobs:
     # the pull request when a run happens, not from the event that started it,
     # so a comment that starts no run is still seen by the next one.
     if: >-
-      github.event_name != 'issue_comment' ||
+      (github.event_name == 'check_run' && github.event.check_run.name == 'Manki' &&
+      github.event.check_run.app.slug == 'manki-review') ||
+      (github.event_name != 'issue_comment' && github.event_name != 'check_run') ||
       contains(github.event.comment.body, '/self-review') ||
       contains(github.event.comment.body, '/selfreview') ||
       contains(github.event.comment.body, '/self review') ||

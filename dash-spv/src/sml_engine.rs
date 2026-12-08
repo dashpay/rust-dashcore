@@ -20,8 +20,7 @@ use dashcore::sml::error::SmlError;
 use dashcore::sml::llmq_entry_verification::{
     LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
 };
-use dashcore::sml::llmq_type::devnet_isd_type_override;
-use dashcore::sml::llmq_type::network::NetworkLLMQExt;
+use dashcore::sml::llmq_type::network::{fixed_isd_llmq_type, NetworkLLMQExt};
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
 use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
@@ -820,15 +819,13 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     /// The configured rotation type, or on a devnet without an override, the
     /// rotating type the peer serves.
     fn rotation_quorum_type(&self, served: &[QuorumEntry]) -> LLMQType {
-        let configured = self.network.isd_llmq_type();
-        if self.network != Network::Devnet || devnet_isd_type_override().is_some() {
-            return configured;
-        }
-        served
-            .iter()
-            .map(|quorum| quorum.llmq_type)
-            .find(|llmq_type| llmq_type.is_rotating_quorum_type())
-            .unwrap_or(configured)
+        fixed_isd_llmq_type(self.network).unwrap_or_else(|| {
+            served
+                .iter()
+                .map(|quorum| quorum.llmq_type)
+                .find(|llmq_type| llmq_type.is_rotating_quorum_type())
+                .unwrap_or(self.network.isd_llmq_type())
+        })
     }
 
     /// The hash and height of the newest cycle base in an active set. A failed DKG

@@ -19,14 +19,28 @@ setup:
 verify:
     gh actions-lock --verify
 
-# Check that every crate is in a CI test group and the matrix matches
-verify-groups:
-    {{ python }} .github/scripts/ci_config.py verify-groups
-
-# The test groups build their crates together, which can hide a missing feature
+# A test run builds its crates together, which can hide a missing feature. The test targets add
+# the features of a crate's dev-dependencies, so the library and bins are also checked without them.
 # Check that each tested crate compiles on its own
+[script("bash")]
 check-crates:
-    {{ python }} .github/scripts/ci_config.py check-crates
+    set -euo pipefail
+    crates=$(cargo metadata --no-deps --format-version 1 | {{ python }} -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]))')
+    untested=" {{ untested_crates }} "
+    failed=0
+    for crate in $crates; do
+        [[ "$untested" == *" $crate "* ]] && continue
+        echo "::group::Checking $crate"
+        ok=1
+        cargo check -p "$crate" --all-features || ok=0
+        cargo check -p "$crate" --all-features --all-targets || ok=0
+        echo "::endgroup::"
+        if [[ $ok == 0 ]]; then
+            echo "::error::$crate does not compile on its own. Is a feature of a dependency missing?"
+            failed=1
+        fi
+    done
+    exit $failed
 
 # Test the workflow scripts
 test-scripts:
