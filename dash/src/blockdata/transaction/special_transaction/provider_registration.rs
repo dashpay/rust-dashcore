@@ -906,6 +906,8 @@ mod tests {
     use crate::consensus::{Encodable, deserialize};
     use crate::hash_types::InputsHash;
     use crate::internal_macros::hex;
+    #[cfg(all(feature = "serde", feature = "bincode"))]
+    use crate::transaction::special_transaction::TransactionPayload;
     use crate::transaction::special_transaction::provider_registration::{
         ProviderMasternodeType, ProviderRegistrationPayload,
     };
@@ -1601,6 +1603,36 @@ mod tests {
     } ; "a join signature missing")]
     fn fails_to_encode(payload: ProviderRegistrationPayload) {
         assert!(payload.consensus_encode(&mut Vec::new()).is_err());
+    }
+
+    /// A transaction whose payload cannot be encoded has no txid, so it does not deserialize.
+    #[cfg(all(feature = "serde", feature = "bincode"))]
+    #[test_case::test_case(ProviderRegistrationPayload { payouts: None, ..v3_payload(false, 0) } ; "v3 without payouts")]
+    #[test_case::test_case({
+        let mut payload = v3_payload(false, 2);
+        payload.shared_collateral.as_mut().unwrap().join_sigs.pop();
+        payload
+    } ; "a join signature missing")]
+    fn a_transaction_with_an_unencodable_payload_does_not_deserialize(
+        payload: ProviderRegistrationPayload,
+    ) {
+        let tx = Transaction {
+            version: 3,
+            lock_time: 0,
+            input: vec![TxIn::default()],
+            output: vec![],
+            special_transaction_payload: Some(TransactionPayload::ProviderRegistrationPayloadType(
+                payload,
+            )),
+        };
+        let config = bincode::config::standard();
+
+        let json = serde_json::to_string(&tx).unwrap();
+        assert!(serde_json::from_str::<Transaction>(&json).is_err());
+        let bytes = bincode::serde::encode_to_vec(&tx, config).unwrap();
+        assert!(bincode::serde::decode_from_slice::<Transaction, _>(&bytes, config).is_err());
+        let bytes = bincode::encode_to_vec(&tx, config).unwrap();
+        assert!(bincode::decode_from_slice::<Transaction, _>(&bytes, config).is_err());
     }
 
     /// The shape `ProviderRegistrationPayload` had with derived serde and bincode before version 3.
