@@ -154,11 +154,12 @@ impl FiltersPipeline {
                     && !self.draining.values().any(|old| start <= old.end() && old.start() <= end)
             })
             .collect();
+        // Cache the stops only once every read succeeded. A stop cached but never declared would
+        // be waited on forever after a rescan.
+        let mut stops = Vec::with_capacity(uncached.len());
         for (start, batch_end) in uncached {
             match storage.get_header(batch_end).await? {
-                Some(h) => {
-                    self.batch_stops.insert(start, *h.hash());
-                }
+                Some(h) => stops.push((start, *h.hash())),
                 None => {
                     tracing::debug!(
                         "Header at height {} not yet available, deferring filter batch {}",
@@ -168,6 +169,7 @@ impl FiltersPipeline {
                 }
             }
         }
+        self.batch_stops.extend(stops);
 
         let mut ready: Vec<(u32, BlockHash)> = self
             .batch_stops
@@ -299,10 +301,12 @@ impl FiltersPipeline {
 mod tests {
     use super::*;
     use crate::storage::{PersistentBlockHeaderStorage, PersistentStorage};
+    use crate::test_utils::{FailingFrom, MockHeaderStorage, MockNetworkManager};
     use crate::types::HashedBlockHeader;
     use dashcore::block::Header;
     use dashcore::network::message::NetworkMessage;
     use key_wallet_manager::FilterMatchKey;
+    use std::sync::atomic::AtomicUsize;
     use tempfile::TempDir;
 
     /// Generate dummy filter data for testing.
@@ -614,8 +618,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_full_batch_lifecycle() {
-        use crate::test_utils::MockNetworkManager;
-
         let headers = Header::dummy_batch(0..100);
         let tmp_dir = TempDir::new().unwrap();
         let mut storage = PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap();
@@ -658,5 +660,28 @@ mod tests {
         let completed = pipeline.take_completed_batches();
         assert_eq!(completed.len(), 1);
         assert!(pipeline.completed_batches.is_empty());
+    }
+
+    /// A header read that fails partway through `send_pending` caches no stop, so a rescan right
+    /// after it does not wait for the reply to a batch that was never requested.
+    #[tokio::test]
+    async fn a_failed_header_read_caches_no_stop() {
+        let heights = [999, 1999].map(|h| (Header::dummy(h).block_hash(), h)).into();
+        let storage = FailingFrom {
+            inner: MockHeaderStorage::new(heights),
+            unreadable: Header::dummy(1999).block_hash(),
+            readable: 0,
+            reads: AtomicUsize::new(0),
+            hangs: false,
+        };
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let mut pipeline = FiltersPipeline::new();
+        pipeline.init(0, 1999);
+
+        assert!(pipeline.send_pending(&network, &storage).await.is_err());
+        pipeline.reset();
+        pipeline.init(0, 1999);
+
+        assert_eq!(pipeline.send_pending(&network, &storage.inner).await.unwrap(), 2);
     }
 }
