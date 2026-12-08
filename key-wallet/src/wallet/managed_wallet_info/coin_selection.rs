@@ -110,8 +110,9 @@ pub enum SelectionStrategy {
     OptimalConsolidation,
     /// Random selection for privacy
     Random,
-    /// Select EVERY spendable UTXO (drain / sweep an account empty). There is no change: the
-    /// single deliverable output is worth the total minus the fee to spend them all
+    /// Select every final UTXO, confirmed or InstantSend-locked (drain / sweep an account).
+    /// Coins still waiting for either stay in the account. There is no change: the single
+    /// deliverable output is worth the total minus the fee to spend them all
     All,
 }
 
