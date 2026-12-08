@@ -225,7 +225,7 @@ impl BlockHeaderStorage for PersistentBlockHeaderStorage {
 mod tests {
     use super::*;
     use crate::error::StorageError;
-    use crate::test_utils::corrupt_file;
+    use crate::test_utils::corrupt_header_tip;
     use tempfile::TempDir;
 
     fn hashed_batch(r: std::ops::Range<u32>) -> Vec<HashedBlockHeader> {
@@ -236,11 +236,7 @@ mod tests {
     async fn test_get_tip_reports_a_corrupted_tip_segment() {
         let tmp_dir = TempDir::new().unwrap();
         let mut storage = PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap();
-        storage.store_headers(&hashed_batch(0..20_001)).await.unwrap();
-        storage.persist(tmp_dir.path()).await.unwrap();
-        corrupt_file(&tmp_dir.path().join("block_headers/segment_000002.dat"));
-        // Reading the two lower segments evicts the tip segment from the cache.
-        storage.load_headers(0..20_000).await.unwrap();
+        corrupt_header_tip(&mut storage, tmp_dir.path()).await;
 
         assert!(matches!(storage.get_tip().await, Err(StorageError::Corruption(_))));
     }

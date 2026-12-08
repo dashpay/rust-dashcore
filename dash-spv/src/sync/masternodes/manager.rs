@@ -706,14 +706,18 @@ impl<H: BlockHeaderStorage> std::fmt::Debug for MasternodesManager<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{StorageError, SyncError};
     use crate::network::MessageType;
     use crate::sml_engine::test_support::TestEngine;
-    use crate::storage::{DiskStorageManager, PersistentBlockHeaderStorage, StorageManager};
+    use crate::storage::{
+        DiskStorageManager, PersistentBlockHeaderStorage, PersistentStorage, StorageManager,
+    };
     use crate::sync::sync_manager::SyncManager;
     use crate::sync::{ManagerIdentifier, SyncManagerProgress};
-    use crate::test_utils::MockNetworkManager;
+    use crate::test_utils::{corrupt_header_tip, MockNetworkManager};
     use dashcore::block::Header;
     use dashcore::sml::masternode_list::MasternodeList;
+    use tempfile::TempDir;
 
     type TestMasternodesManager = MasternodesManager<PersistentBlockHeaderStorage>;
 
@@ -1062,6 +1066,37 @@ mod tests {
             "the catch-up must send a `GetQRInfo`, got {:?}",
             sent
         );
+    }
+
+    /// A tip our header storage fails to read fails the QRInfo and tip diff requests.
+    #[tokio::test]
+    async fn a_tip_that_does_not_read_fails_the_requests_built_on_it() {
+        let tmp_dir = TempDir::new().unwrap();
+        let headers = Arc::new(RwLock::new(
+            PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap(),
+        ));
+        let mut engine =
+            MasternodeListEngine::new(dashcore::Network::Regtest, Arc::clone(&headers));
+        add_lists(&mut engine, &[(70, 1)]);
+        let mut manager = MasternodesManager::new(
+            Arc::clone(&headers),
+            Arc::new(RwLock::new(engine)),
+            dashcore::Network::Regtest,
+            None,
+        )
+        .await
+        .unwrap();
+        corrupt_header_tip(&mut *headers.write().await, tmp_dir.path()).await;
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        assert!(matches!(
+            manager.send_qrinfo_for_tip(&network).await,
+            Err(SyncError::Storage(StorageError::Corruption(_)))
+        ));
+        assert!(matches!(
+            manager.send_tip_mnlistdiff_update(Instant::now(), &network).await,
+            Err(SyncError::Storage(StorageError::Corruption(_)))
+        ));
     }
 
     #[tokio::test]

@@ -551,7 +551,9 @@ mod tests {
     use crate::sync::block_headers::pipeline::ACTIVE_SEGMENT_WINDOW;
     use crate::sync::block_headers::segment_state::SegmentState;
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
-    use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
+    use crate::test_utils::{
+        corrupt_header_tip, test_socket_address, FailingMetadataStorage, MockNetworkManager,
+    };
     use dashcore::network::message::NetworkMessage;
     use std::fs;
     use tempfile::TempDir;
@@ -902,6 +904,33 @@ mod tests {
             let stored = headers.read().await.get_header(height).await.unwrap();
             assert_eq!(stored.map(|header| *header.hash()), Some(*chain[height as usize].hash()));
         }
+    }
+
+    /// A tip our header storage fails to read is reported.
+    #[tokio::test]
+    async fn test_corrupted_header_tip_is_reported() {
+        let tmp_dir = TempDir::new().unwrap();
+        let headers = Arc::new(RwLock::new(
+            PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap(),
+        ));
+        let genesis: Vec<_> =
+            Header::dummy_batch(0..1).iter().map(HashedBlockHeader::from).collect();
+        headers.write().await.store_headers(&genesis).await.unwrap();
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let manager = BlockHeadersManager::new(
+            Arc::clone(&headers),
+            storage.metadata(),
+            create_test_checkpoint_manager(),
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        corrupt_header_tip(&mut *headers.write().await, tmp_dir.path()).await;
+
+        assert!(matches!(
+            manager.tip().await,
+            Err(SyncError::Storage(StorageError::Corruption(_)))
+        ));
     }
 
     /// A storage corruption met while looking up an announced block is reported.

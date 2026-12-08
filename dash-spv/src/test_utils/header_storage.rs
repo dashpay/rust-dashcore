@@ -1,13 +1,29 @@
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
 
 use async_trait::async_trait;
 use dashcore::block::Header as BlockHeader;
 use dashcore::{BlockHash, TxMerkleNode};
 
 use crate::error::StorageResult;
-use crate::storage::{BlockHeaderStorage, BlockHeaderTip};
+use crate::storage::{
+    BlockHeaderStorage, BlockHeaderTip, PersistentBlockHeaderStorage, PersistentStorage,
+};
+use crate::test_utils::corrupt_file;
 use crate::types::HashedBlockHeader;
+
+/// Stores headers 0 to 20000 in `storage`, persisted in `dir`, then corrupts the tip segment
+/// and evicts it from the cache, so reading the tip fails with `StorageError::Corruption`.
+pub async fn corrupt_header_tip(storage: &mut PersistentBlockHeaderStorage, dir: &Path) {
+    let headers: Vec<_> =
+        BlockHeader::dummy_batch(0..20_001).iter().map(HashedBlockHeader::from).collect();
+    storage.store_headers(&headers).await.unwrap();
+    storage.persist(dir).await.unwrap();
+    corrupt_file(&dir.join("block_headers/segment_000002.dat"));
+    // Reading the two lower segments evicts the tip segment from the cache.
+    storage.load_headers(0..20_000).await.unwrap();
+}
 
 /// A [`BlockHeaderStorage`] that answers hash and height lookups from a map
 /// and nothing else. A header it returns carries the mapped hash on a dummy
