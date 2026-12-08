@@ -16,6 +16,8 @@ pub(crate) enum Frame {
     Message(RawNetworkMessage, u64),
     /// A whole frame that failed to decode. The next frame starts right after it.
     Skipped {
+        /// The network magic of its frame.
+        magic: u32,
         /// Its command, unless that failed to decode too.
         command: Option<CommandString>,
         error: encode::Error,

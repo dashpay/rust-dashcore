@@ -3003,9 +3003,15 @@ mod tests {
         assert!(net.state.bans.banned().await.is_empty());
     }
 
-    /// A garbled `cfheaders` is no reply to a `getheaders`, so the request is not sent again.
+    /// A garbled `cfheaders` is no reply to a `getheaders`, and a garbled `headers` under another
+    /// network's magic is ignored, so the request is not sent again.
+    #[test_case(Network::Regtest, "cfheaders"; "a reply to another request")]
+    #[test_case(Network::Mainnet, "headers"; "a reply under another magic")]
     #[tokio::test(start_paused = true)]
-    async fn an_undecodable_message_the_peer_does_not_owe_requeues_nothing() {
+    async fn an_undecodable_message_the_peer_does_not_owe_requeues_nothing(
+        network: Network,
+        command: &'static str,
+    ) {
         let net = broker().await;
         let session = net.session.lock().await.clone();
         let (peer, mut far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
@@ -3022,9 +3028,12 @@ mod tests {
         net.state.broker.mark_on_wire(&request, conn(1, 0)).await;
         let charged = handle.in_flight_bytes();
 
-        let garbled = regtest_frame(NetworkMessage::Unknown {
-            command: CommandString::try_from_static("cfheaders").expect("a command"),
-            payload: Vec::new(),
+        let garbled = serialize(&RawNetworkMessage {
+            magic: network.magic(),
+            payload: NetworkMessage::Unknown {
+                command: CommandString::try_from_static(command).expect("a command"),
+                payload: Vec::new(),
+            },
         });
         deliver(&net, conn(1, 0), &mut far, &garbled).await;
         for _ in 0..10 {

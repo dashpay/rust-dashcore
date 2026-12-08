@@ -107,6 +107,7 @@ impl Decoder for V2Decoder {
                     let command = NetworkMessage::split_v2(contents)
                         .and_then(|(command, _)| CommandString::try_from(command).ok());
                     return Ok(Some(Frame::Skipped {
+                        magic: self.magic,
                         command,
                         error,
                     }));

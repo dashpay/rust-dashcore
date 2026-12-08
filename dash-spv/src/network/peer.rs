@@ -135,18 +135,22 @@ impl Decoder for SizedCodec {
         match self {
             SizedCodec::V1 => {
                 let before = src.len();
-                // Copied before the codec consumes the frame, to name the command of a bad one.
+                // Copied before the codec consumes the frame, to describe a bad one.
+                let magic = src.first_chunk::<4>().map(|m| u32::from_le_bytes(*m));
                 let command = src.get(V1_COMMAND).and_then(|c| <[u8; 12]>::try_from(c).ok());
-                match RawNetworkMessageCodec.decode(src) {
-                    Ok(raw) => Ok(raw.map(|raw| Frame::Message(raw, (before - src.len()) as u64))),
+                match (RawNetworkMessageCodec.decode(src), magic) {
+                    (Ok(raw), _) => {
+                        Ok(raw.map(|raw| Frame::Message(raw, (before - src.len()) as u64)))
+                    }
                     // The codec consumes a whole frame that fails to decode, so the stream is
                     // still in sync.
-                    Err(error) if src.len() < before => Ok(Some(Frame::Skipped {
+                    (Err(error), Some(magic)) if src.len() < before => Ok(Some(Frame::Skipped {
+                        magic,
                         command: command
                             .and_then(|c| CommandString::consensus_decode(&mut &c[..]).ok()),
                         error,
                     })),
-                    Err(e) => Err(e),
+                    (Err(e), _) => Err(e),
                 }
             }
             SizedCodec::V2(decoder) => decoder.decode(src),
@@ -800,9 +804,13 @@ fn spawn_reader(
                     break;
                 }
                 Some(Ok(Frame::Skipped {
+                    magic: frame_magic,
                     command,
                     error,
                 })) => {
+                    if frame_magic != magic {
+                        continue;
+                    }
                     let name = command.as_ref().map_or("unnamed", AsRef::as_ref);
                     if !warned {
                         warned = true;
