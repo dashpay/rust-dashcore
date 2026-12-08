@@ -1023,7 +1023,7 @@ mod tests {
 
     /// A dashd that never gets ready but logs a line every second for `logging` is waited for
     /// until its log has been silent for `READY_STALL_TIMEOUT`, or until `READY_TIMEOUT`.
-    #[test_case(READY_STALL_TIMEOUT * 2, StartFailure::Stalled; "log stops")]
+    #[test_case(READY_STALL_TIMEOUT / 2, StartFailure::Stalled; "log stops")]
     #[test_case(READY_TIMEOUT, StartFailure::TimedOut; "log keeps growing")]
     #[tokio::test(start_paused = true)]
     async fn ready_wait_lasts_while_debug_log_grows(logging: Duration, expected: StartFailure) {
@@ -1048,9 +1048,19 @@ mod tests {
             }
         });
 
+        // The writer's last line goes out one second before `logging` ends.
+        let deadline = if expected == StartFailure::Stalled {
+            logging - Duration::from_secs(1) + READY_STALL_TIMEOUT
+        } else {
+            READY_TIMEOUT
+        };
         assert_eq!(node.wait_for_ready().await, Err(expected));
         let elapsed = started.elapsed();
-        assert!(elapsed >= logging && elapsed <= logging + READY_STALL_TIMEOUT, "{:?}", elapsed);
+        assert!(
+            elapsed >= deadline && elapsed <= deadline + READY_CHECK_INTERVAL * 2,
+            "{:?}",
+            elapsed
+        );
     }
 
     #[test]
