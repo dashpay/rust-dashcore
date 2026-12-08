@@ -83,11 +83,13 @@ impl Reply {
     /// The broker's key of the request `msg` that awaits this reply, if the broker tracks it.
     fn key(&self, msg: &NetworkMessage) -> Option<RequestKey> {
         match self {
-            Reply::Headers | Reply::Headers2 => request_keys(msg).pop(),
-            Reply::CfHeaders(stop) => Some(RequestKey::CfHeaders(*stop)),
-            Reply::CFilters(stop) => Some(RequestKey::CFilters(*stop)),
+            Reply::Headers
+            | Reply::Headers2
+            | Reply::CfHeaders(_)
+            | Reply::CFilters(_)
+            | Reply::MnListDiff(_) => request_keys(msg).pop(),
+            // A `getdata` awaits one reply per block, and `request_keys` returns them all.
             Reply::Block(hash) => Some(RequestKey::Block(*hash)),
-            Reply::MnListDiff(hash) => Some(RequestKey::MnListDiff(*hash)),
             Reply::Tx(_) | Reply::InstantLock(_) | Reply::ChainLock(_) | Reply::QrInfo => None,
         }
     }
@@ -365,8 +367,9 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::broker::request_keys;
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilter_range, get_cfilters, get_mnlistdiff,
+    };
     use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
@@ -451,6 +454,7 @@ mod tests {
     #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers", 2, false; "a plain announcement")]
     #[test_case(get_block(BlockHash::dummy(1)), get_block(BlockHash::dummy(2)), "block", 1, true; "a block")]
     #[test_case(get_cfilters(1), get_cfilters(2), "cfilter", 2, true; "a filter")]
+    #[test_case(get_mnlistdiff(1), get_mnlistdiff(2), "mnlistdiff", 1, true; "a masternode list diff")]
     #[test_case(get_cfheaders(1), get_cfheaders(2), "tx", 2, false; "a reply nothing waits for")]
     #[tokio::test(start_paused = true)]
     async fn an_undecodable_reply_settles_the_oldest_owed_one(
