@@ -304,12 +304,21 @@ impl Broker {
     /// filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`] stays until
     /// [`Self::expire`] retries it, so a reply all peers garble is not resent at once.
     pub(super) async fn undecodable(&self, peer: PeerId, key: RequestKey) {
-        let sent = match self.requests.lock().await.get(&key) {
-            Some(ReqState::OnWire(o)) if o.peer == peer => o.sent,
+        let batch = matches!(key, RequestKey::CFilters(_));
+        let sent = match self.requests.lock().await.get_mut(&key) {
+            Some(ReqState::OnWire(o)) if o.peer == peer => Some(o.sent),
+            // The copy is lost, so the request stays with its peer and may be hedged again.
+            Some(ReqState::OnWire(o)) if !batch && o.hedges.contains(&peer) => {
+                o.hedges.retain(|hedge| *hedge != peer);
+                None
+            }
             _ => return,
         };
         self.progress(peer).await;
-        if matches!(key, RequestKey::CFilters(_)) {
+        let Some(sent) = sent else {
+            return;
+        };
+        if batch {
             return;
         }
         let retry = match self.requests.lock().await.get_mut(&key) {
@@ -1508,6 +1517,29 @@ mod tests {
         assert_eq!(broker.hedge_filters(&peers).await, Some(0));
         assert!(second.in_flight_bytes() > 0, "the peer that stays is asked");
         assert_eq!(first.in_flight_bytes(), charged);
+    }
+
+    /// A garbled reply to the copy of a block leaves the block with its own peer, and lets
+    /// another copy go out.
+    #[tokio::test(start_paused = true)]
+    async fn a_garbled_copy_of_a_block_is_hedged_again() {
+        let broker = Broker::new();
+        let holder = ConnectedPeer::for_test(conn(1, 0)).await.handle();
+        let garbling = ConnectedPeer::for_test(conn(2, 0)).await.handle();
+        let other = ConnectedPeer::for_test(conn(3, 0)).await.handle();
+        broker.enqueue(0, get_block(BlockHash::dummy(0))).await;
+        assert_eq!(broker.route(slice::from_ref(&holder), &ResponseCosts::new()).await, 1);
+        time::advance(HEDGE_AFTER).await;
+        let peers = [holder.clone(), garbling.clone(), other.clone()];
+        assert_eq!(broker.hedge(&peers).await, Some(0));
+        assert!(garbling.in_flight_bytes() > 0, "the first copy");
+        assert_eq!(broker.hedge(&peers).await, None, "a block is hedged once");
+
+        let key = RequestKey::Block(BlockHash::dummy(0));
+        broker.undecodable(garbling.id(), key.clone()).await;
+        assert_eq!(broker.carrier_of(&key).await, Some(holder.id()), "the request stays put");
+        assert_eq!(broker.hedge(&peers).await, Some(0));
+        assert!(other.in_flight_bytes() > 0, "another copy");
     }
 
     /// `frozen` keeps the rate it had, so ranking prefers it to `busy`, which has none yet.
