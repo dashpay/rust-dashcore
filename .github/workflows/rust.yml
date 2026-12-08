@@ -98,6 +98,8 @@ jobs:
               - 'deny.toml'
               - 'rust-toolchain.toml'
               - 'Justfile'
+              - 'mod.just'
+              - '.github/mod.just'
               - '.github/workflows/rust.yml'
       # Pushes and manual runs test every crate
       - uses: actions/checkout@v7.0.1
