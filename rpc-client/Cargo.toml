@@ -37,7 +37,7 @@ test-utils = ["dep:dashcore", "dashcore/test-utils", "dep:tempfile", "dep:tokio"
 
 [dev-dependencies]
 dashcore-rpc = { workspace = true, features = ["test-utils"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 test-case = { workspace = true }
 
 [lints]

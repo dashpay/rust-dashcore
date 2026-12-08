@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::process::Child;
 #[cfg(unix)]
 use tokio::process::Command;
-use tokio::time::{sleep, timeout};
+use tokio::time::{self, sleep, timeout};
 
 use super::fs_helpers::{copy_dir, copy_to_retain_dir};
 
@@ -150,8 +150,11 @@ impl DashCoreConfig {
     }
 }
 
-/// How long a launched dashd has to open its P2P port and answer RPC.
-const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a launched dashd has at most to open its P2P port and answer RPC.
+const READY_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a launched dashd may write nothing to its debug.log before its start counts as hung.
+/// On a loaded Windows runner, replaying the test chain's LevelDB logs alone has taken 25 s.
+const READY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often startup checks whether dashd is ready or has exited.
 const READY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 /// How long dashd gets to shut down after RPC `stop` before it is killed.
@@ -208,10 +211,11 @@ impl BindFailure {
 }
 
 /// Why one launch of dashd did not become ready.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum StartFailure {
     Exited(ExitStatus),
     TimedOut,
+    Stalled,
     /// dashd answered RPC, but its log shows it could not bind this port.
     BindFailed(BindFailure),
 }
@@ -403,11 +407,14 @@ impl DashCoreNode {
     }
 
     /// Waits for the P2P port to accept connections and RPC to answer, and notices within one
-    /// check interval if dashd exits first.
+    /// check interval if dashd exits first. Gives up once debug.log stops growing for
+    /// [`READY_STALL_TIMEOUT`], or after [`READY_TIMEOUT`] in all.
     async fn wait_for_ready(&mut self) -> Result<(), StartFailure> {
         let p2p_addr = SocketAddr::from(([127, 0, 0, 1], self.config.p2p_port));
         let result = timeout(READY_TIMEOUT, async {
             let mut p2p_open = false;
+            let mut log_len = self.debug_log_len();
+            let mut progressed = time::Instant::now();
             loop {
                 if let Some(status) = self.exit_status() {
                     return Err(StartFailure::Exited(status));
@@ -418,6 +425,13 @@ impl DashCoreNode {
                 // Wait for RPC to be fully responsive (not just "warming up")
                 if p2p_open && self.rpc_ready() {
                     return Ok(());
+                }
+                let len = self.debug_log_len();
+                if len != log_len {
+                    log_len = len;
+                    progressed = time::Instant::now();
+                } else if progressed.elapsed() >= READY_STALL_TIMEOUT {
+                    return Err(StartFailure::Stalled);
                 }
                 sleep(READY_CHECK_INTERVAL).await;
             }
@@ -472,6 +486,12 @@ impl DashCoreNode {
         let what = match failure {
             StartFailure::Exited(status) => format!("dashd exited during startup with {}", status),
             StartFailure::TimedOut => format!("dashd failed to start within {:?}", READY_TIMEOUT),
+            StartFailure::Stalled => {
+                format!(
+                    "dashd wrote nothing to debug.log for {:?} during startup",
+                    READY_STALL_TIMEOUT
+                )
+            }
             StartFailure::BindFailed(port) => {
                 format!("dashd could not bind its {} port", port.name())
             }
@@ -999,6 +1019,38 @@ mod tests {
             pid,
             String::from_utf8_lossy(&ps.stdout)
         );
+    }
+
+    /// A dashd that never gets ready but logs a line every second for `logging` is waited for
+    /// until its log has been silent for `READY_STALL_TIMEOUT`, or until `READY_TIMEOUT`.
+    #[test_case(READY_STALL_TIMEOUT * 2, StartFailure::Stalled; "log stops")]
+    #[test_case(READY_TIMEOUT, StartFailure::TimedOut; "log keeps growing")]
+    #[tokio::test(start_paused = true)]
+    async fn ready_wait_lasts_while_debug_log_grows(logging: Duration, expected: StartFailure) {
+        let datadir = tempfile::tempdir().unwrap();
+        fs::create_dir(datadir.path().join("regtest")).unwrap();
+        let mut node = DashCoreNode::with_config(DashCoreConfig {
+            dashd_path: PathBuf::new(),
+            datadir: datadir.path().to_path_buf(),
+            wallet: String::new(),
+            p2p_port: 0,
+            rpc_port: 0,
+            extra_args: Vec::new(),
+        });
+        let log_path = node.debug_log_path();
+        let started = time::Instant::now();
+        tokio::spawn(async move {
+            while started.elapsed() < logging {
+                let mut log =
+                    fs::OpenOptions::new().create(true).append(true).open(&log_path).unwrap();
+                writeln!(log, "init step").unwrap();
+                sleep(Duration::from_secs(1)).await;
+            }
+        });
+
+        assert_eq!(node.wait_for_ready().await, Err(expected));
+        let elapsed = started.elapsed();
+        assert!(elapsed >= logging && elapsed <= logging + READY_STALL_TIMEOUT, "{:?}", elapsed);
     }
 
     #[test]
