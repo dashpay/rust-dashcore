@@ -822,6 +822,14 @@ fn spawn_reader(
                             error
                         );
                     }
+                    // A `headers2` we cannot parse counts like one we cannot decompress. A bad
+                    // checksum is corruption on the wire, not our decoder.
+                    if command.as_ref().is_some_and(|c| c.as_ref() == "headers2")
+                        && !matches!(error, encode::Error::InvalidChecksum { .. })
+                    {
+                        state.headers2_failed(addr.addr()).await;
+                        break;
+                    }
                     let Some(command) = command else {
                         continue;
                     };

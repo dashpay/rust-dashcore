@@ -233,8 +233,8 @@ impl NetworkState {
         self.link_silent.load(Ordering::Relaxed) || self.link_stalled.load(Ordering::Relaxed)
     }
 
-    /// Records that a `headers2` from `addr` failed to decompress. Only the first failure kicks
-    /// its peer. A second one, despite that kick, points at our own decompression.
+    /// Records that a `headers2` from `addr` failed to parse or decompress. Only the first failure
+    /// kicks its peer. A second one, despite that kick, points at our own decoding.
     pub(crate) async fn headers2_failed(&self, addr: SocketAddr) {
         if self.headers2_failures.fetch_add(1, Ordering::Relaxed) == 0 {
             self.bans.ban(addr, Ban::Kicked).await;
@@ -2142,14 +2142,34 @@ mod tests {
         assert!(net.state.bans.banned().await.is_empty());
     }
 
-    /// The first `headers2` that fails to decompress kicks its peer, and new connections still
-    /// ask for `headers2`. After the second failure they ask for plain headers, and the plain
-    /// reply settles the request and reaches the sync layer. A configured peer is never kicked,
-    /// so both failures can be its own.
-    #[test_case(false; "from two peers")]
-    #[test_case(true; "from one configured peer")]
+    /// A `headers2` whose first compressed header refers to a previous header it does not carry.
+    fn undecompressable_headers2() -> Vec<u8> {
+        let mut state = CompressionState::default();
+        state.compress(&Header::dummy(1));
+        let headers = Headers2Message::new(vec![state.compress(&Header::dummy(1))]);
+        regtest_frame(NetworkMessage::Headers2(headers))
+    }
+
+    /// A `headers2` that announces one header and carries none.
+    fn truncated_headers2() -> Vec<u8> {
+        regtest_frame(NetworkMessage::Unknown {
+            command: CommandString::try_from_static("headers2").expect("a command"),
+            payload: vec![1],
+        })
+    }
+
+    /// The first `headers2` that fails to decompress or to parse kicks its peer, and new
+    /// connections still ask for `headers2`. After the second failure they ask for plain headers,
+    /// and the plain reply settles the request and reaches the sync layer. A configured peer is
+    /// never kicked, so both failures can be its own.
+    #[test_case(false, undecompressable_headers2(); "failing to decompress from two peers")]
+    #[test_case(true, undecompressable_headers2(); "failing to decompress from one configured peer")]
+    #[test_case(false, truncated_headers2(); "failing to parse from two peers")]
     #[tokio::test]
-    async fn a_second_headers2_failure_switches_to_plain_headers(configured: bool) {
+    async fn a_second_headers2_failure_switches_to_plain_headers(
+        configured: bool,
+        undecodable: Vec<u8>,
+    ) {
         let services = ServiceFlags::NETWORK
             | ServiceFlags::COMPACT_FILTERS
             | ServiceFlags::BLOOM
@@ -2164,11 +2184,6 @@ mod tests {
             HandshakingPeer::serving(services, true).await
         };
         let net = PeerNetworkManager::new(&config).await;
-        // A compressed first header refers to a previous header the message does not carry.
-        let mut state = CompressionState::default();
-        state.compress(&Header::dummy(1));
-        let undecodable = Headers2Message::new(vec![state.compress(&Header::dummy(1))]);
-        let undecodable = regtest_frame(NetworkMessage::Headers2(undecodable));
 
         for node in [&first, &second] {
             node.heard.lock().await.clear();
@@ -2988,7 +3003,7 @@ mod tests {
         assert!(net.state.bans.banned().await.is_empty());
     }
 
-    /// A garbled `headers2` is no reply to a plain `getheaders`, so the request is not sent again.
+    /// A garbled `cfheaders` is no reply to a `getheaders`, so the request is not sent again.
     #[tokio::test(start_paused = true)]
     async fn an_undecodable_message_the_peer_does_not_owe_requeues_nothing() {
         let net = broker().await;
@@ -3008,7 +3023,7 @@ mod tests {
         let charged = handle.in_flight_bytes();
 
         let garbled = regtest_frame(NetworkMessage::Unknown {
-            command: CommandString::try_from_static("headers2").expect("a command"),
+            command: CommandString::try_from_static("cfheaders").expect("a command"),
             payload: Vec::new(),
         });
         deliver(&net, conn(1, 0), &mut far, &garbled).await;
