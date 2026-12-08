@@ -1342,7 +1342,9 @@ mod tests {
         PersistentFilterHeaderStorage, PersistentFilterStorage, StorageManager,
     };
     use crate::sync::{BlocksManager, ManagerIdentifier, SyncManagerProgress};
-    use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use crate::test_utils::{
+        test_socket_address, FailingFrom, MockHeaderStorage, MockNetworkManager,
+    };
     use crate::types::{HashedBlock, HashedBlockHeader};
     use dashcore::bip158::BlockFilter;
     use dashcore::network::message::NetworkMessage;
@@ -1357,6 +1359,7 @@ mod tests {
     };
     use key_wallet_manager::WalletManager;
     use std::net::SocketAddr;
+    use std::sync::atomic::AtomicUsize;
 
     type TestFiltersManager = FiltersManager<
         PersistentBlockHeaderStorage,
@@ -4405,6 +4408,67 @@ mod tests {
             matches!(&sent[..], [NetworkMessage::GetCFilters(first), NetworkMessage::GetCFilters(second)]
                 if first.start_height == 200_000 && second.start_height == 201_000),
             "the batches the old reply overlapped are requested, got {sent:?}"
+        );
+    }
+
+    /// A stop filter whose height lookup fails releases its request, so a rescan right after
+    /// it must not wait for the rest of that reply.
+    #[tokio::test]
+    async fn rescan_does_not_wait_for_a_stop_whose_lookup_failed() {
+        let stop = |height: u32| Header::dummy(height).block_hash();
+        let heights = [999, 1_499, 1_999].map(|h| (stop(h), h)).into();
+        // The first read of the stop of 500..=1_499 requests it, the second one fails.
+        let header_storage = Arc::new(RwLock::new(FailingFrom {
+            inner: MockHeaderStorage::new(heights),
+            unreadable: stop(1_499),
+            readable: 1,
+            reads: AtomicUsize::new(0),
+            hangs: false,
+        }));
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        storage
+            .filter_headers()
+            .write()
+            .await
+            .store_filter_headers_at_height(&[FilterHeader::from_byte_array([1; 32]); 2_000], 0)
+            .await
+            .unwrap();
+        let mut wallet = MockWallet::new();
+        wallet.update_wallet_synced_height(&MOCK_WALLET_ID, 499);
+        let wallet = Arc::new(RwLock::new(wallet));
+        let mut manager = FiltersManager::new(
+            wallet.clone(),
+            header_storage,
+            storage.filter_headers(),
+            storage.filters(),
+            0,
+        )
+        .await
+        .unwrap();
+
+        let mock = Arc::new(MockNetworkManager::new());
+        let requests: Arc<dyn NetworkManager> = mock.clone();
+        manager.handle_new_filter_headers(1_999, &requests).await.unwrap();
+        // Batches 500..=1_499 and 1_500..=1_999 are on the wire.
+        assert_eq!(drain_getcfilters(&mock).await, 2);
+
+        let stop_filter = NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: stop(1_499),
+            filter: vec![0; 4],
+        });
+        let peer = test_socket_address(1);
+        assert!(manager.handle_message(peer, stop_filter.into(), &requests).await.is_err());
+        assert_eq!(mock.released_keys().await, vec![RequestKey::CFilters(stop(1_499))]);
+
+        wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert_eq!(manager.active_batches.keys().next(), Some(&0), "the scan restarted");
+        let sent = mock.sent_messages().await;
+        assert!(
+            matches!(&sent[..], [NetworkMessage::GetCFilters(get)] if get.start_height == 0),
+            "0..=999 overlaps only the released request, 1_000..=1_999 waits for 1_500..=1_999, \
+             got {sent:?}"
         );
     }
 

@@ -129,6 +129,7 @@ impl<
         if !matches!(height, Ok(Some(_))) {
             // This may be the last filter of its batch, which the pipeline will never see.
             network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+            self.filter_pipeline.forget_stop(&cfilter.block_hash);
         }
 
         let Some(h) = height? else {

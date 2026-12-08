@@ -115,6 +115,12 @@ impl FiltersPipeline {
         self.draining.remove(block_hash).is_some()
     }
 
+    /// Drops the cached stop `stop` after its request was released, so a rescan does not wait
+    /// for its reply. The next [`Self::send_pending`] reads the stop again.
+    pub(super) fn forget_stop(&mut self, stop: &BlockHash) {
+        self.batch_stops.retain(|_, cached| cached != stop);
+    }
+
     /// Extend the target height without resetting pipeline state.
     pub(super) fn extend_target(&mut self, new_target: u32) {
         if new_target <= self.target_height {
