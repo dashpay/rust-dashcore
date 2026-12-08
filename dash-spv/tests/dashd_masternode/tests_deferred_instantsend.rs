@@ -44,6 +44,9 @@ impl NetworkManager for HeldInstantLocksNetwork {
     async fn enqueue(&self, height: u32, msg: NetworkMessage) {
         self.peer.enqueue(height, msg).await;
     }
+    async fn enqueue_from(&self, peer: SocketAddr, msg: NetworkMessage) {
+        self.peer.enqueue_from(peer, msg).await;
+    }
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool {
         self.peer.send_to(addr, msg).await
     }
