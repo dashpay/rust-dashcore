@@ -433,9 +433,8 @@ impl Broker {
                 on_wire.push((msg, peer.id(), Instant::now(), overdue_after));
             } else {
                 tracing::warn!(target: "dash_spv::network", "router: send to {} failed", peer.addr());
-                // The failed write closed the connection, whose loss requeues what it carried.
                 if tracked {
-                    self.unsent_attempt(&msg, peer.id()).await;
+                    self.requeue_unsent(&msg, peer.id()).await;
                 } else {
                     unsent.push((height, msg));
                 }
@@ -506,17 +505,22 @@ impl Broker {
     }
 
     /// Takes back the attempt [`Broker::put_on_wire`] counted for `msg` at `peer`, as its write
-    /// failed. The loss of the connection may have requeued it already.
-    async fn unsent_attempt(&self, msg: &NetworkMessage, peer: PeerId) {
-        let mut reqs = self.requests.lock().await;
-        for key in request_keys(msg) {
-            let retry = match reqs.get_mut(&key) {
-                Some(ReqState::OnWire(o)) if o.peer == peer => &mut o.retry,
-                Some(ReqState::Queued(retry)) => retry,
-                _ => continue,
-            };
-            retry.attempts = retry.attempts.saturating_sub(1);
+    /// failed, and requeues `msg`. The loss of the peer can be handled before the write, and
+    /// then nothing else requeues it.
+    async fn requeue_unsent(&self, msg: &NetworkMessage, peer: PeerId) {
+        let keys = request_keys(msg);
+        {
+            let mut reqs = self.requests.lock().await;
+            for key in &keys {
+                let retry = match reqs.get_mut(key) {
+                    Some(ReqState::OnWire(o)) if o.peer == peer => &mut o.retry,
+                    Some(ReqState::Queued(retry)) => retry,
+                    _ => continue,
+                };
+                retry.attempts = retry.attempts.saturating_sub(1);
+            }
         }
+        self.requeue(|k, o| o.peer == peer && keys.contains(k), Requeue::Lost).await;
     }
 
     /// Whether a queued message would go out now: a peer with room does not refuse it.
@@ -1771,12 +1775,21 @@ mod tests {
         );
     }
 
-    /// A write that times out never reached its peer, so it spends no attempt: the next peer
-    /// the request stalls at is still blamed. `lost_first` requeues it before the write fails.
-    #[test_case(false; "lost after the write failed")]
-    #[test_case(true; "lost while it is written")]
+    /// When the loss of the peer a write fails at is handled.
+    enum Loss {
+        /// Before the write, while the router still holds the peer in its snapshot.
+        BeforeTheWrite,
+        WhileItIsWritten,
+        AfterTheWriteFailed,
+    }
+
+    /// A write that times out never reached its peer, so the request goes back to the queue
+    /// and spends no attempt: the next peer it stalls at is still blamed.
+    #[test_case(Loss::BeforeTheWrite, 0; "lost before the write")]
+    #[test_case(Loss::WhileItIsWritten, 1; "lost while it is written")]
+    #[test_case(Loss::AfterTheWriteFailed, 0; "lost after the write failed")]
     #[tokio::test(start_paused = true)]
-    async fn a_failed_write_spends_no_attempt(lost_first: bool) {
+    async fn a_failed_write_is_retried_without_spending_an_attempt(loss: Loss, requeued: usize) {
         let broker = Broker::new();
         let costs = ResponseCosts::new();
         let stuck = ConnectedPeer::for_test(conn(1, 0)).await.handle();
@@ -1784,18 +1797,22 @@ mod tests {
         let gone = HashSet::from([stuck.id()]);
         broker.enqueue(0, get_block(BlockHash::dummy(0))).await;
 
+        if matches!(loss, Loss::BeforeTheWrite) {
+            assert_eq!(broker.requeue_from(&gone).await, requeued);
+        }
         let writes = stuck.hold_writes().await;
         let mut route = pin!(broker.route(slice::from_ref(&stuck), &costs));
         assert_eq!(route.as_mut().now_or_never(), None, "the write is held");
-        if lost_first {
-            assert_eq!(broker.requeue_from(&gone).await, 1);
+        if matches!(loss, Loss::WhileItIsWritten) {
+            assert_eq!(broker.requeue_from(&gone).await, requeued);
         }
         time::advance(WRITE_TIMEOUT).await;
         assert_eq!(route.await, 0);
         drop(writes);
-        if !lost_first {
-            assert_eq!(broker.requeue_from(&gone).await, 1);
+        if matches!(loss, Loss::AfterTheWriteFailed) {
+            assert_eq!(broker.requeue_from(&gone).await, requeued);
         }
+        assert_eq!(broker.state_of(&RequestKey::Block(BlockHash::dummy(0))).await, Some("queued"));
 
         assert_eq!(broker.route(slice::from_ref(&other), &costs).await, 1);
         time::advance(Duration::from_millis(1)).await;
