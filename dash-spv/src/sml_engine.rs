@@ -2431,13 +2431,11 @@ mod tests {
         (result, reads)
     }
 
-    /// Our header storage failing, at whichever read of a QRInfo's feed, never
-    /// refuses the QRInfo, which would pass our failure off as the message's:
-    /// the feed fails with `HeaderStorage`, or the read only informed
-    /// and the feed goes on without it. That holds for a rotated quorum's
-    /// block and for the blocks a diff is applied from and to.
+    /// Our header storage failing, at whichever read of a QRInfo's feed, fails the feed with
+    /// `HeaderStorage`. Refusing the QRInfo would pass our failure off as the message's. That
+    /// holds for a rotated quorum's block and for the blocks a diff is applied from and to.
     #[tokio::test]
-    async fn a_header_storage_failure_never_refuses_a_qr_info() {
+    async fn a_header_storage_failure_fails_a_qr_info_feed() {
         let (engine, qr_info) = load_qrinfo_2240504_fixture().await;
         let target = qr_info.last_commitment_per_index[0].quorum_hash;
         let blocks = [
@@ -2455,9 +2453,9 @@ mod tests {
                 let (result, _) =
                     feed_with_reads_failing(&engine, &qr_info, unreadable, readable).await;
                 assert!(
-                    !matches!(result, Err(FeedError::Refused(_))),
-                    "reading {unreadable} failing from its read {readable} on refused the \
-                     QRInfo: {result:?}"
+                    matches!(result, Err(FeedError::HeaderStorage(_))),
+                    "reading {unreadable} failing from its read {readable} on must fail the \
+                     feed with HeaderStorage: {result:?}"
                 );
             }
         }
@@ -2467,7 +2465,7 @@ mod tests {
     /// proof is checked fails the feed with `HeaderStorage` rather than
     /// refusing the QRInfo, for every diff the QRInfo carries.
     #[tokio::test]
-    async fn a_header_storage_failure_never_refuses_a_validated_qr_info() {
+    async fn a_header_storage_failure_fails_a_validated_qr_info_feed() {
         let (engine, mut qr_info) = load_qrinfo_2518986_fixture();
         let blocks: Vec<BlockHash> =
             qr_info_diffs(&mut qr_info).iter().map(|diff| diff.block_hash).collect();
@@ -2487,9 +2485,9 @@ mod tests {
             for readable in 0..reads {
                 let result = validating(readable).feed_qr_info(qr_info.clone()).await;
                 assert!(
-                    !matches!(result, Err(FeedError::Refused(_))),
-                    "reading {unreadable} failing from its read {readable} on refused the \
-                     QRInfo: {result:?}"
+                    matches!(result, Err(FeedError::HeaderStorage(_))),
+                    "reading {unreadable} failing from its read {readable} on must fail the \
+                     feed with HeaderStorage: {result:?}"
                 );
             }
         }
@@ -2527,16 +2525,25 @@ mod tests {
         );
     }
 
-    /// Following a fork reports a rotated cycle base our header storage fails to read.
+    /// Following a fork, or pruning after a diff on the tip, reports a rotated cycle base our
+    /// header storage fails to read.
     #[tokio::test]
-    async fn a_fork_reports_a_rotated_cycle_base_that_cannot_be_read() {
+    async fn a_fork_and_a_prune_report_a_rotated_cycle_base_that_cannot_be_read() {
         let fork = 1_000_000;
-        let mut engine = TestEngine::dummy_with_lists(&[fork]);
+        // The next QRInfo's base survives a prune, so only the oldest list goes.
+        let (pruned, qr_info_base) = (fork - 200_000, fork - 100_000);
+        let mut engine = TestEngine::dummy_with_lists(&[pruned, qr_info_base, fork]);
         let base = fork - 24;
         engine.feed_block_height(base, BlockHash::dummy(base));
+        engine.feed_block_height(fork + 1, BlockHash::dummy(fork + 1));
         engine.rotated_quorums_per_cycle.insert(BlockHash::dummy(base), BTreeMap::new());
         let mut failing = with_reads_failing(&engine, BlockHash::dummy(base), 0);
 
+        assert!(matches!(
+            failing.apply_diff(tip_update(fork, fork + 1, &[])).await,
+            Err(FeedError::HeaderStorage(StorageError::ReadFailed(_)))
+        ));
+        let mut failing = with_reads_failing(&engine, BlockHash::dummy(base), 0);
         assert!(matches!(failing.truncate_above(fork).await, Err(StorageError::ReadFailed(_))));
     }
 
@@ -2836,13 +2843,14 @@ mod tests {
         );
     }
 
-    /// A quorum whose block our header storage cannot read fails the scan for the work-block
-    /// lists to ask for, and the verification of the listed quorums.
+    /// A block our header storage cannot read fails the scans for the work-block lists to ask
+    /// for, the verification of the listed quorums and the diff that triggers it.
     #[tokio::test]
-    async fn a_quorum_whose_block_does_not_read_fails_the_scan_and_the_verification() {
+    async fn a_block_that_does_not_read_fails_the_scans_the_verification_and_the_diff() {
         let work = |mined: CoreBlockHeight| mined - QUORUM_MEMBER_LIST_OFFSET;
         let (tip, unreadable, readable) = (2_000_000, 1_999_008, 1_999_208);
-        let blocks: Vec<_> = [unreadable, work(unreadable), readable, work(readable), tip]
+        let next = tip + 1;
+        let blocks: Vec<_> = [unreadable, work(unreadable), readable, work(readable), tip, next]
             .into_iter()
             .map(|height| (height, BlockHash::dummy(height)))
             .collect();
@@ -2861,6 +2869,15 @@ mod tests {
 
         assert!(failing.missing_work_block_list_requests().await.is_err());
         assert!(failing.verify_listed_quorums().await.is_err());
+        assert!(matches!(
+            failing.apply_diff(tip_update(tip, next, &[])).await,
+            Err(FeedError::HeaderStorage(_))
+        ));
+        let diff = tip_update(unreadable, tip, &[]);
+        assert!(failing.missing_work_block_list_requests_for(&diff).await.is_err());
+        let failing = with_reads_failing(&engine, BlockHash::dummy(tip), 0);
+        let diff = tip_update(readable, tip, &[]);
+        assert!(failing.missing_work_block_list_requests_for(&diff).await.is_err());
     }
 
     /// The tip list of an engine holding `quorums` (type, mined height,
