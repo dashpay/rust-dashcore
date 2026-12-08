@@ -2114,9 +2114,9 @@ mod tests {
         frame
     }
 
-    /// A frame that fails to decode costs no ban. A whole one is skipped, in the handshake too,
-    /// so the peer answers the ping after it and stays connected. A declared length over the
-    /// limit leaves no frame boundary to resync on, so the peer is dropped.
+    /// A frame other than `headers2` that fails to decode costs no ban. A whole one is skipped, in
+    /// the handshake too, so the peer answers the ping after it and stays connected. A declared
+    /// length over the limit leaves no frame boundary to resync on, so the peer is dropped.
     #[test_case(headers_with_a_transaction(), true; "a payload that fails to parse")]
     #[test_case(oversized_ping(), false; "a length over the limit")]
     #[tokio::test]
