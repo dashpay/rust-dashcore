@@ -8,7 +8,7 @@ shell `eval`, or with `-- <command>...`, runs the command with them set.
 
 Environment variables:
     DASHVERSION        - Dash Core version (default: 23.1.0)
-    TEST_DATA_VERSION  - Test data release version (default: v0.0.4)
+    TEST_DATA_VERSION  - Test data release version (default: v0.0.5)
     TEST_DATA_REPO     - GitHub repo for test data (default: dashpay/regtest-blockchain)
     CACHE_DIR          - Cache directory (default: ~/.rust-dashcore-test)
 """
@@ -24,7 +24,7 @@ import zipfile
 
 # Keep these defaults in sync with .github/workflows/build-and-test.yml
 DASHVERSION = os.environ.get("DASHVERSION", "23.1.0")
-TEST_DATA_VERSION = os.environ.get("TEST_DATA_VERSION", "v0.0.4")
+TEST_DATA_VERSION = os.environ.get("TEST_DATA_VERSION", "v0.0.5")
 TEST_DATA_REPO = os.environ.get("TEST_DATA_REPO", "dashpay/regtest-blockchain")
 
 
