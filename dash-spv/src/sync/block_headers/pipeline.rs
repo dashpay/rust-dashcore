@@ -465,6 +465,12 @@ mod tests {
         assert!(pipeline.is_initialized());
         // Should have segments: 0->500k, 500k->800k, 800k->1.1M, 1.1M->tip
         assert!(pipeline.segment_count() >= 3);
+
+        // Checkpoints above the target get no segment, so the tip segment starts below them.
+        pipeline.init(0, testnet_genesis_hash(), 600_000);
+        let up_to_target =
+            cm.checkpoints().filter(|cp| (1..=600_000).contains(&cp.height())).count();
+        assert_eq!(pipeline.segment_count(), up_to_target + 1);
     }
 
     #[test]
