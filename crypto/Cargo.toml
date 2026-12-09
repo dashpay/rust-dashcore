@@ -25,6 +25,7 @@ eddsa = ["dash-pkc/eddsa"]
 ml-dsa = ["dep:ml-dsa"]
 ml-dsa-ecdsa-p384 = ["ml-dsa", "ecdsa-p384"]
 ml-kem = ["dep:ml-kem"]
+ml-kem-ecdh-p384 = ["ml-kem", "dep:p384", "p384/ecdh", "dep:sha3"]
 rand = ["bitcoin-crypto/rand"]
 serde = [
     "dep:serde",
@@ -58,6 +59,8 @@ ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"],
 # `precomputed-tables` stays off: it needs `std` and `getrandom`, which break wasm32.
 p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"], optional = true }
 serde = { workspace = true, features = ["derive", "alloc"], optional = true }
+# Exact pin, as `ml-dsa` is. `zeroize` wipes the state the shared secrets were absorbed into.
+sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"], optional = true }
 # Exact pin, as `ml-dsa` is. Key generation from chosen seeds is also a hidden function of this release.
 slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"], optional = true }
 thiserror = { workspace = true }
