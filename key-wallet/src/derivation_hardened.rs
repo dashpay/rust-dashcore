@@ -69,18 +69,11 @@ impl Node {
             HardenedKeyType::MlKem1024 => self.expand(b"Dash hardened ML_KEM_1024", 64),
             HardenedKeyType::SlhDsaSha2128s => self.expand(b"Dash hardened SLH_DSA_SHA2_128S", 32),
             HardenedKeyType::MlDsa65Hash256 => self.expand(b"Dash hardened ML_DSA_65_HASH256", 32),
-            HardenedKeyType::MlDsa65EcdsaP384 => {
-                let ml_dsa_seed =
-                    self.expand(b"Dash hardened ML_DSA_65_ECDSA_P384 ML_DSA_65", 32)?;
-                let scalar =
-                    self.p384_private_key(b"Dash hardened ML_DSA_65_ECDSA_P384 ECDSA_P384")?;
-                let mut key = Zeroizing::new(Vec::with_capacity(
-                    ml_dsa_seed.len() + ECDSA_P384_SECRET_KEY_LEN,
-                ));
-                key.extend_from_slice(&ml_dsa_seed);
-                key.extend_from_slice(scalar.as_slice());
-                Ok(key)
-            }
+            HardenedKeyType::MlDsa65EcdsaP384 => self.composite_private_key(
+                b"Dash hardened ML_DSA_65_ECDSA_P384 ML_DSA_65",
+                32,
+                b"Dash hardened ML_DSA_65_ECDSA_P384 ECDSA_P384",
+            ),
             HardenedKeyType::MlDsa44 => self.expand(b"Dash hardened ML_DSA_44", 32),
         }
     }
@@ -88,6 +81,22 @@ impl Node {
     fn expand(&self, label: &[u8], len: usize) -> Result<Zeroizing<Vec<u8>>> {
         let mut key = Zeroizing::new(vec![0; len]);
         self.expand_into(label, &mut key)?;
+        Ok(key)
+    }
+
+    /// Returns `seed_len` bytes expanded under `seed_label`, followed by the P-384 scalar expanded
+    /// under `scalar_label`.
+    fn composite_private_key(
+        &self,
+        seed_label: &[u8],
+        seed_len: usize,
+        scalar_label: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        // The full capacity up front: growing would leave the seed in the freed buffer.
+        let mut key = Zeroizing::new(Vec::with_capacity(seed_len + ECDSA_P384_SECRET_KEY_LEN));
+        key.resize(seed_len, 0);
+        self.expand_into(seed_label, &mut key)?;
+        key.extend_from_slice(self.p384_private_key(scalar_label)?.as_slice());
         Ok(key)
     }
 
