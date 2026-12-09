@@ -478,9 +478,9 @@ const MIN_CAP_BYTES: u64 = INITIAL_CAP_BYTES;
 /// the round trip, or a peer limited by its cap cannot show it could serve more.
 const TARGET_QUEUE_SECS: f64 = 2.0;
 
-/// A peer owing replies that delivers less than this for [`HEDGE_AFTER`] is stalled. Pings
-/// and announcements stay well below it. A peer trickling a reply in slower ranks last on
-/// purpose, since a 2 MB block takes minutes at that pace.
+/// A peer owing replies that gets under a tick's share of this in every tick for
+/// [`HEDGE_AFTER`] is stalled. Pings and announcements stay well below it. One tick above it
+/// clears the count, so a burst keeps a peer's rank but a steady slower trickle does not.
 const STALLED_BELOW_BYTES_PER_SEC: f64 = 8.0 * 1024.0;
 
 /// Horizon of the served rate. A burst of `n` bytes raises the cap by about `n`.
