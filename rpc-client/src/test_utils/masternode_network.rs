@@ -200,6 +200,18 @@ impl MasternodeTestContext {
             // between masternodes would fail (dashd connects to registered addresses).
             update_mn_service_addresses(&controller, &masternodes, &metadata);
 
+            // Dash Core 24 discards a spork cache written by an older version, which leaves
+            // DKG, ChainLocks and InstantSend off. Sign the sporks the fixture was made with.
+            for spork in [
+                "SPORK_2_INSTANTSEND_ENABLED",
+                "SPORK_17_QUORUM_DKG_ENABLED",
+                "SPORK_19_CHAINLOCKS_ENABLED",
+            ] {
+                controller
+                    .try_rpc_call("sporkupdate", &[spork.into(), 0.into()])
+                    .unwrap_or_else(|| panic!("failed to enable {}", spork));
+            }
+
             // Disable `SPORK_21_QUORUM_ALL_CONNECTED` to match upstream Dash
             // Core functional tests (`p2p_instantsend.py`,
             // `feature_llmq_is_*.py`, `feature_llmq_rotation.py`) which all
@@ -223,7 +235,7 @@ impl MasternodeTestContext {
             {
                 warn!("Failed to disable SPORK_21_QUORUM_ALL_CONNECTED");
             }
-            // Mine one block so the updated spork value is gossiped to MNs
+            // Mine one block so the updated spork values are gossiped to MNs
             // before any signing session starts.
             {
                 let addr = controller.get_new_address();
