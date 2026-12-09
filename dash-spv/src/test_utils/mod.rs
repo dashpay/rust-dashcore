@@ -34,8 +34,8 @@ pub use event_handler::TestEventHandler;
 pub use header_storage::{FailingFrom, MockHeaderStorage};
 pub use metadata_storage::FailingMetadataStorage;
 pub use network::{
-    get_block, get_cfheaders, get_cfilter_range, get_cfilters, get_mnlistdiff, test_socket_address,
-    MockNetworkManager,
+    cipher_pair, get_block, get_cfheaders, get_cfilter_range, get_cfilters, get_mnlistdiff,
+    test_socket_address, MockNetworkManager,
 };
 pub use wallet::{
     create_test_wallet, default_test_account_options, init_test_logging,

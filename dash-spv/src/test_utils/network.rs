@@ -6,11 +6,14 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
+use bip324::futures::handshake;
+use bip324::{InboundCipher, OutboundCipher, Role};
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
 use dashcore::network::message_sml::GetMnListDiff;
 use dashcore::BlockHash;
+use tokio::io::{duplex, split};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, Mutex, RwLock};
 
@@ -21,6 +24,20 @@ use crate::network::{
 pub fn test_socket_address(id: u8) -> SocketAddr {
     use std::net::{IpAddr, Ipv4Addr};
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 40000 + id as u16)
+}
+
+/// Returns the initiator's inbound cipher and the responder's outbound cipher of one BIP324
+/// session under `magic`.
+pub async fn cipher_pair(magic: [u8; 4]) -> (InboundCipher, OutboundCipher) {
+    let (initiator, responder) = duplex(4096);
+    let (initiator_read, mut initiator_write) = split(initiator);
+    let (responder_read, mut responder_write) = split(responder);
+    let ((inbound, ..), (_, outbound, ..)) = tokio::try_join!(
+        handshake(magic, Role::Initiator, None, None, initiator_read, &mut initiator_write),
+        handshake(magic, Role::Responder, None, None, responder_read, &mut responder_write),
+    )
+    .unwrap();
+    (inbound, outbound)
 }
 
 /// Returns a `getcfilters` for the single block at height `start`, `BlockHash::dummy(start)`.

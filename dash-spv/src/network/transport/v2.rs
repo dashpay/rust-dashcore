@@ -119,26 +119,11 @@ impl Decoder for V2Decoder {
 
 #[cfg(test)]
 mod tests {
-    use bip324::futures::handshake;
-    use bip324::Role;
     use dashcore::network::message::CommandString;
     use dashcore::Network;
-    use tokio::io::{duplex, split};
 
     use super::*;
-
-    /// Returns the initiator's inbound cipher and the responder's outbound cipher of one session.
-    async fn cipher_pair(magic: [u8; 4]) -> (InboundCipher, OutboundCipher) {
-        let (initiator, responder) = duplex(4096);
-        let (initiator_read, mut initiator_write) = split(initiator);
-        let (responder_read, mut responder_write) = split(responder);
-        let ((inbound, ..), (_, outbound, ..)) = tokio::try_join!(
-            handshake(magic, Role::Initiator, None, None, initiator_read, &mut initiator_write),
-            handshake(magic, Role::Responder, None, None, responder_read, &mut responder_write),
-        )
-        .unwrap();
-        (inbound, outbound)
-    }
+    use crate::test_utils::cipher_pair;
 
     fn unknown(payload_len: usize) -> NetworkMessage {
         NetworkMessage::Unknown {
