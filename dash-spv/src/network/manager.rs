@@ -1574,7 +1574,10 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
+    use crate::network::transport::encrypt_message;
+    use crate::test_utils::{
+        cipher_pair, get_block, get_cfheaders, get_cfilters, test_socket_address,
+    };
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::constants::NODE_HEADERS_COMPRESSED;
@@ -2139,6 +2142,35 @@ mod tests {
         } else {
             eventually(|| async { net.connected_count().await == 0 }).await;
         }
+        assert!(net.state.bans.banned().await.is_empty());
+    }
+
+    /// A V2 packet failing authentication leaves the stream unreadable, so its peer is dropped.
+    /// Our decoder can be the one at fault, so it costs no ban.
+    #[tokio::test]
+    async fn a_v2_packet_failing_authentication_costs_no_ban() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (inbound, mut outbound) = cipher_pair(Network::Regtest.magic().to_le_bytes()).await;
+        let (peer, mut far) =
+            ConnectedPeer::for_test_reading_v2(conn(1, 0), net.state.clone(), inbound).await;
+        let handle = peer.handle();
+        let admitted = net
+            .state
+            .connected
+            .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+            .await;
+        assert!(matches!(admitted, Admission::Joined));
+        let locator = GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0));
+        handle.send(&NetworkMessage::GetHeaders(locator)).await.expect("loopback send");
+        let reply = encrypt_message(&mut outbound, &NetworkMessage::Headers(Vec::new()));
+        far.write_all(&reply).await.expect("loopback write");
+        eventually(|| async { handle.in_flight_bytes() == 0 }).await;
+
+        let mut forged = encrypt_message(&mut outbound, &NetworkMessage::Ping(1));
+        *forged.last_mut().expect("a tag") ^= 1;
+        far.write_all(&forged).await.expect("loopback write");
+        eventually(|| async { net.connected_count().await == 0 }).await;
         assert!(net.state.bans.banned().await.is_empty());
     }
 

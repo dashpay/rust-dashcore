@@ -485,7 +485,28 @@ impl ConnectedPeer {
         id: PeerId,
         state: Arc<NetworkState>,
     ) -> (Self, OwnedWriteHalf) {
-        let (link, far) = test_link().await;
+        Self::for_test_reading_over(id, state, SizedCodec::V1).await
+    }
+
+    /// Like [`Self::for_test_reading`], over V2 with `cipher` decrypting what the far end writes.
+    #[cfg(test)]
+    pub(crate) async fn for_test_reading_v2(
+        id: PeerId,
+        state: Arc<NetworkState>,
+        cipher: bip324::InboundCipher,
+    ) -> (Self, OwnedWriteHalf) {
+        let codec = SizedCodec::V2(V2Decoder::new(Network::Regtest.magic(), cipher));
+        Self::for_test_reading_over(id, state, codec).await
+    }
+
+    #[cfg(test)]
+    async fn for_test_reading_over(
+        id: PeerId,
+        state: Arc<NetworkState>,
+        codec: SizedCodec,
+    ) -> (Self, OwnedWriteHalf) {
+        let (mut link, far) = test_link().await;
+        link.codec = codec;
         // A test writes in small pieces, which Nagle would hold back for a delayed ACK.
         far.set_nodelay(true).expect("loopback nodelay");
         let (mut far_read, far_write) = far.into_split();
