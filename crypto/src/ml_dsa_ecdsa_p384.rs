@@ -197,11 +197,13 @@ fn message_representative(message: &[u8], context_len: u8, context: &[u8]) -> Ve
 #[cfg(test)]
 mod tests {
     use hashes::sha256;
-    use p384::ecdsa::{Signature, VerifyingKey};
+    use p384::ecdsa::Signature;
     use serde_json::Value;
 
     use super::*;
-    use crate::p384_encoding::test_utils::scalar_of_ec_private_key;
+    use crate::p384_encoding::test_utils::{
+        bytes, compress_trailing_point, scalar_of_ec_private_key,
+    };
     use crate::platform_address::{
         P2pqkhHash, P2pqshKeyHash, PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384,
     };
@@ -233,10 +235,7 @@ mod tests {
         let json: Value =
             serde_json::from_str(include_str!("../tests/data/rfc10073_mldsa65_ecdsa_p384.json"))
                 .expect("parse the vector");
-        let field = |name: &str| {
-            hex_conservative::decode_to_vec(json[name].as_str().expect("a string field"))
-                .expect("decode hex")
-        };
+        let field = |name: &str| bytes(json[name].as_str().expect("a string field"));
         RfcVector {
             message: field("m"),
             context: field("ctx"),
@@ -249,10 +248,7 @@ mod tests {
 
     /// Converts an RFC 10073 public key to the encoding here by compressing its point.
     fn transcode_public_key(rfc_public_key: &[u8]) -> Vec<u8> {
-        let (ml_dsa, uncompressed) = rfc_public_key.split_at(ML_DSA_65_PK_LEN);
-        assert_eq!(uncompressed.len(), 97, "the RFC point is uncompressed");
-        let point = VerifyingKey::from_sec1_bytes(uncompressed).expect("decode the point");
-        [ml_dsa, point.to_sec1_point(true).as_bytes()].concat()
+        compress_trailing_point(rfc_public_key, ML_DSA_65_PK_LEN)
     }
 
     /// Converts an RFC 10073 signature to the encoding here: `r || s` out of the DER, with

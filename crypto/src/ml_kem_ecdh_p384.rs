@@ -268,7 +268,9 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::p384_encoding::test_utils::{scalar_of_ec_private_key, ORDER, SMALL_X_ON_THE_CURVE};
+    use crate::p384_encoding::test_utils::{
+        bytes, compress_trailing_point, scalar_of_ec_private_key, ORDER, SMALL_X_ON_THE_CURVE,
+    };
     use crate::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN] =
@@ -279,10 +281,6 @@ mod tests {
     /// The x coordinate of the generator of the curve, whose y coordinate is odd.
     const GENERATOR_X: &str = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a38\
                                5502f25dbf55296c3a545e3872760ab7";
-
-    fn bytes(hex: &str) -> Vec<u8> {
-        hex_conservative::decode_to_vec(hex).expect("decode hex")
-    }
 
     /// The `id-MLKEM768-ECDH-P384-SHA3-256` test vector of the specification's Appendix G, in
     /// hex.
@@ -305,15 +303,6 @@ mod tests {
             ciphertext: field("c"),
             shared_secret: field("k"),
         }
-    }
-
-    /// Converts an encapsulation key or a ciphertext of the specification to the encoding
-    /// here by compressing the point after its `ml_kem_len` bytes of ML-KEM-768.
-    fn transcode_point(specification_bytes: &[u8], ml_kem_len: usize) -> Vec<u8> {
-        let (ml_kem, uncompressed) = specification_bytes.split_at(ml_kem_len);
-        assert_eq!(uncompressed.len(), 97, "the specification's point is uncompressed");
-        let point = PublicKey::from_sec1_bytes(uncompressed).expect("decode the point");
-        [ml_kem, point.as_affine().to_sec1_point(true).as_bytes()].concat()
     }
 
     /// Converts a private key of the specification to the encoding here: the scalar out of
@@ -349,8 +338,8 @@ mod tests {
     }
 
     /// The specification's private key, converted, gives its converted encapsulation key and
-    /// decapsulates its converted ciphertext to its shared secret. Only the point encodings
-    /// change, with public operations.
+    /// decapsulates its converted ciphertext to its shared secret. The conversion compresses
+    /// the two points and takes the scalar out of its DER wrapper. No key material changes.
     #[test]
     fn specification_vector_decapsulates_after_conversion() {
         let vector = specification_vector();
@@ -358,8 +347,8 @@ mod tests {
             MlKem768EcdhP384DecapsulationKey::from_bytes(&transcode_secret_key(&vector.secret_key))
                 .expect("read the specification's key");
         let encapsulation_key =
-            transcode_point(&vector.encapsulation_key, ML_KEM_768_ENCAPSULATION_KEY_LEN);
-        let ciphertext = transcode_point(&vector.ciphertext, ML_KEM_768_CIPHERTEXT_LEN);
+            compress_trailing_point(&vector.encapsulation_key, ML_KEM_768_ENCAPSULATION_KEY_LEN);
+        let ciphertext = compress_trailing_point(&vector.ciphertext, ML_KEM_768_CIPHERTEXT_LEN);
 
         assert_eq!(decapsulation_key.encapsulation_key().to_bytes()[..], encapsulation_key[..]);
         assert_eq!(
