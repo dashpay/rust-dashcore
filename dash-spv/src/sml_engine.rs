@@ -2436,7 +2436,8 @@ mod tests {
     }
 
     /// Following a fork, or pruning after a diff on the tip, reports a rotated cycle base our
-    /// header storage fails to read.
+    /// header storage fails to read. The fork still drops that cycle and the dropped branch's
+    /// coinbase.
     #[tokio::test]
     async fn a_fork_and_a_prune_report_a_rotated_cycle_base_that_cannot_be_read() {
         let fork = 1_000_000;
@@ -2454,7 +2455,10 @@ mod tests {
             Err(FeedError::HeaderStorage(StorageError::ReadFailed(_)))
         ));
         let mut failing = with_reads_failing(&engine, BlockHash::dummy(base), 0);
+        failing.latest_coinbase = Some(CoinbasePayload::dummy(fork + 1));
         assert!(matches!(failing.truncate_above(fork).await, Err(StorageError::ReadFailed(_))));
+        assert!(failing.rotated_quorums_per_cycle.is_empty());
+        assert_eq!(failing.latest_coinbase, None);
     }
 
     /// The previous-cycle path is best-effort enrichment, so a corrupt

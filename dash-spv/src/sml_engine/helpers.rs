@@ -88,7 +88,8 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     /// chain has dropped them for another branch: the lists above it, and the
     /// rotated cycles whose base block left the chain or whose mining window
     /// ends above it, since their commitments may have been mined on the
-    /// dropped branch.
+    /// dropped branch. A cycle whose base block cannot be read goes too, and
+    /// the first read error is returned once everything else is dropped.
     pub(crate) async fn truncate_above(&mut self, height: CoreBlockHeight) -> StorageResult<()> {
         if let Some(above) = height.checked_add(1) {
             self.masternode_lists.split_off(&above);
@@ -97,11 +98,17 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
         let isd_type = self.network.isd_llmq_type();
         let mut dropped = BTreeSet::new();
+        let mut failure = None;
         for cycle_hash in self.rotated_quorums_per_cycle.keys() {
-            let mined_below = self
-                .height_of(cycle_hash)
-                .await?
-                .is_some_and(|base| isd_type.dkg_window_at_cycle(base).mining_end <= height);
+            let mined_below = match self.height_of(cycle_hash).await {
+                Ok(base) => {
+                    base.is_some_and(|base| isd_type.dkg_window_at_cycle(base).mining_end <= height)
+                }
+                Err(e) => {
+                    failure.get_or_insert(e);
+                    false
+                }
+            };
             if !mined_below {
                 dropped.insert(*cycle_hash);
             }
@@ -111,7 +118,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         if self.latest_coinbase.as_ref().is_some_and(|coinbase| coinbase.height > height) {
             self.latest_coinbase = None;
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     /// Sets the verification status of a quorum in every list holding it.
