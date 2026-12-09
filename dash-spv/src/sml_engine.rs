@@ -1467,8 +1467,8 @@ mod tests {
     use crate::validation::{InstantLockValidator, MasternodeListValidator, Validator};
     use bincode::{config, decode_from_slice, Decode};
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
-    use dashcore::consensus::deserialize;
-    use dashcore::hash_types::QuorumVVecHash;
+    use dashcore::consensus::{deserialize, serialize};
+    use dashcore::hash_types::{MerkleRootAssetUnlocks, QuorumVVecHash};
     use dashcore::network::message_qrinfo::QRInfo;
     use dashcore::network::message_sml::{MnListDiff, QuorumCLSigObject};
     use dashcore::prelude::CoreBlockHeight;
@@ -1484,7 +1484,9 @@ mod tests {
         QualifiedQuorumEntry, VerifyingChainLockSignaturesType,
     };
     use dashcore::sml::quorum_validation_error::QuorumValidationError;
-    use dashcore::transaction::special_transaction::coinbase::CoinbasePayload;
+    use dashcore::transaction::special_transaction::coinbase::{
+        BlockSizeCommitment, CoinbasePayload,
+    };
     use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
     use dashcore::transaction::special_transaction::TransactionPayload;
     use dashcore::{BlockHash, Network, QuorumHash, Transaction};
@@ -1744,7 +1746,7 @@ mod tests {
 
         engine.observe_coinbase_if_higher(coinbase(40).map(|tx| tx.with_newer_coinbase_payload()));
         let latest = engine.latest_coinbase.as_ref().expect("a coinbase");
-        assert_eq!((latest.height, latest.version), (40, 5));
+        assert_eq!((latest.height, latest.version), (40, 6));
     }
 
     /// Core sends a snapshot for every diff of `mn_list_diff_list`. A diff
@@ -3337,6 +3339,44 @@ mod tests {
         let newer = diff.coinbase_tx.with_newer_coinbase_payload();
 
         assert_eq!(valid_coinbase_chain_lock(&newer, HEIGHT), chain_lock);
+    }
+
+    #[test]
+    fn a_v5_coinbase_commits_to_its_list_roots_and_carries_its_chain_lock() {
+        const HEIGHT: CoreBlockHeight = 2_227_096;
+        let mut diff: MnListDiff = deserialize(include_bytes!(
+            "../../dash/tests/data/test_DML_diffs/mn_list_diff_0_2227096.bin"
+        ))
+        .expect("diff");
+        let chain_lock = valid_coinbase_chain_lock(&diff.coinbase_tx, HEIGHT).expect("ChainLock");
+        let list = MasternodeList::from_diff(diff.clone(), HEIGHT, Network::Mainnet).expect("list");
+        let Some(TransactionPayload::CoinbasePayloadType(payload)) =
+            &mut diff.coinbase_tx.special_transaction_payload
+        else {
+            panic!("coinbase payload");
+        };
+        // The captured masternodes hash to a different root from the captured coinbase.
+        payload.merkle_root_masternode_list = list.masternode_merkle_root.expect("masternodes");
+        payload.version = 5;
+        payload.merkle_root_asset_unlocks = Some(MerkleRootAssetUnlocks::all_zeros());
+        payload.block_size = Some(BlockSizeCommitment {
+            control: 256_000_000,
+            buffer: 256_000_000,
+            counted: 25,
+        });
+
+        let diff: MnListDiff = deserialize(&serialize(&diff)).expect("v5 diff");
+        assert!(matches!(
+            diff.coinbase_tx.special_transaction_payload,
+            Some(TransactionPayload::CoinbasePayloadType(CoinbasePayload {
+                version: 5,
+                ..
+            }))
+        ));
+        let coinbase = diff.coinbase_tx.clone();
+        let list = MasternodeList::from_diff(diff, HEIGHT, Network::Mainnet).expect("list");
+        assert_eq!(list.verify_coinbase_roots(&coinbase), Ok(()));
+        assert_eq!(valid_coinbase_chain_lock(&coinbase, HEIGHT), Some(chain_lock));
     }
 
     /// On an engine that checks coinbases, a restarted engine records the
