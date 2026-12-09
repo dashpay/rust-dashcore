@@ -1018,7 +1018,7 @@ mod codec_tests {
         let mut over = header(MAX_MSG_SIZE as u32 + 1);
         assert!(codec.decode(&mut over).is_err());
         assert!(over.capacity() < MAX_MSG_SIZE, "nothing reserved");
-        assert_eq!(over.len(), 24, "the header was consumed without a frame boundary");
+        assert_eq!(over.len(), 24, "the header stays buffered");
     }
 
     fn bad_checksum_ping() -> Vec<u8> {
