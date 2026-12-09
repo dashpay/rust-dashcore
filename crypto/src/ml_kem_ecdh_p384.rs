@@ -39,9 +39,7 @@ use crate::ml_kem::{
     ML_KEM_768_CIPHERTEXT_LEN, ML_KEM_768_ENCAPSULATION_KEY_LEN,
     ML_KEM_ENCAPSULATION_RANDOMNESS_LEN, ML_KEM_SEED_LEN, ML_KEM_SHARED_SECRET_LEN,
 };
-
-/// Length of a compressed P-384 point.
-const COMPRESSED_POINT_LEN: usize = 49;
+use crate::p384_point::{decode_compressed_point, COMPRESSED_POINT_LEN};
 
 /// Length of a P-384 scalar.
 const SCALAR_LEN: usize = 48;
@@ -67,12 +65,6 @@ pub const ML_KEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN: usize =
 
 /// The KEM combiner label of `id-MLKEM768-ECDH-P384-SHA3-256`.
 const LABEL: &[u8] = b"MLKEM768-P384";
-
-/// The first byte of a compressed point whose y coordinate is even.
-const COMPRESSED_EVEN_Y: u8 = 0x02;
-
-/// The first byte of a compressed point whose y coordinate is odd.
-const COMPRESSED_ODD_Y: u8 = 0x03;
 
 /// Errors produced by ML-KEM-768 and ECDH P-384 composite operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
@@ -158,8 +150,8 @@ impl MlKem768EcdhP384DecapsulationKey {
             return Err(MlKem768EcdhP384Error::InvalidCiphertextLength(ciphertext.len()));
         }
         let (ml_kem_ciphertext, ephemeral) = ciphertext.split_at(ML_KEM_768_CIPHERTEXT_LEN);
-        let ephemeral =
-            decode_point(ephemeral).ok_or(MlKem768EcdhP384Error::InvalidCiphertextPoint)?;
+        let ephemeral = decode_compressed_point(ephemeral)
+            .ok_or(MlKem768EcdhP384Error::InvalidCiphertextPoint)?;
         let ml_kem_secret = self.ml_kem.decapsulate(ml_kem_ciphertext)?;
         let ecdh_secret = diffie_hellman(&*self.ecdh, ephemeral.as_affine());
         Ok(combine(&ml_kem_secret, &ecdh_secret, &ephemeral, &self.ecdh_public))
@@ -184,7 +176,8 @@ impl MlKem768EcdhP384EncapsulationKey {
         let (ml_kem, ecdh) = bytes.split_at(ML_KEM_768_ENCAPSULATION_KEY_LEN);
         Ok(Self {
             ml_kem: MlKemEncapsulationKey::from_bytes(MlKemParameterSet::MlKem768, ml_kem)?,
-            ecdh: decode_point(ecdh).ok_or(MlKem768EcdhP384Error::InvalidEncapsulationKeyPoint)?,
+            ecdh: decode_compressed_point(ecdh)
+                .ok_or(MlKem768EcdhP384Error::InvalidEncapsulationKeyPoint)?,
         })
     }
 
@@ -246,15 +239,6 @@ impl MlKem768EcdhP384EncapsulationKey {
     }
 }
 
-/// Decodes a compressed point of the curve. The point at infinity has no such encoding.
-fn decode_point(bytes: &[u8]) -> Option<PublicKey> {
-    // SEC 1 has a compact form of this length, which the decoder would read.
-    if !matches!(bytes.first(), Some(&(COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y))) {
-        return None;
-    }
-    PublicKey::from_sec1_bytes(bytes).ok()
-}
-
 /// Returns `SHA3-256(mlkemSS || tradSS || tradCT || tradPK || Label)`, the KEM combiner. The
 /// two points enter it uncompressed, as the specification encodes them.
 fn combine(
@@ -287,6 +271,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::p384_point::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN] =
         [7; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN];

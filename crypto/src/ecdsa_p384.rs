@@ -26,8 +26,10 @@ use p384::{FieldBytes, NistP384, NonZeroScalar, ProjectivePoint, Scalar};
 use thiserror::Error as ThisError;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::p384_point::{decode_compressed_point, COMPRESSED_POINT_LEN};
+
 /// Encoded P-384 public key length: a compressed point.
-pub const ECDSA_P384_PK_LEN: usize = 49;
+pub const ECDSA_P384_PK_LEN: usize = COMPRESSED_POINT_LEN;
 
 /// Encoded ECDSA P-384 signature length: `r || s`.
 pub const ECDSA_P384_SIG_LEN: usize = 96;
@@ -41,12 +43,6 @@ pub const ECDSA_P384_EXTRA_RANDOM_BITS_LEN: usize = 72;
 /// The order of the curve less 1, the modulus of the reduction to a secret key.
 const ORDER_LESS_ONE: NonZero<U384> =
     NonZero::<U384>::new_unwrap(<NistP384 as Curve>::ORDER.as_ref().wrapping_sub(&U384::ONE));
-
-/// The first byte of a compressed point whose y coordinate is even.
-const COMPRESSED_EVEN_Y: u8 = 0x02;
-
-/// The first byte of a compressed point whose y coordinate is odd.
-const COMPRESSED_ODD_Y: u8 = 0x03;
 
 /// Errors produced by ECDSA P-384 operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
@@ -152,15 +148,12 @@ pub struct EcdsaP384PublicKey(VerifyingKey);
 impl EcdsaP384PublicKey {
     /// Decodes a compressed point. The point must be on the curve.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, EcdsaP384Error> {
-        let tag = match bytes {
-            [tag, ..] if bytes.len() == ECDSA_P384_PK_LEN => *tag,
-            _ => return Err(EcdsaP384Error::InvalidPublicKeyLength(bytes.len())),
-        };
-        // SEC 1 has a compact form of this length, which the decoder would read.
-        if !matches!(tag, COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y) {
-            return Err(EcdsaP384Error::InvalidPublicKey);
+        if bytes.len() != ECDSA_P384_PK_LEN {
+            return Err(EcdsaP384Error::InvalidPublicKeyLength(bytes.len()));
         }
-        VerifyingKey::from_sec1_bytes(bytes).map(Self).map_err(|_| EcdsaP384Error::InvalidPublicKey)
+        decode_compressed_point(bytes)
+            .map(|point| Self(VerifyingKey::from(point)))
+            .ok_or(EcdsaP384Error::InvalidPublicKey)
     }
 
     /// Returns the compressed point.
@@ -289,6 +282,7 @@ mod tests {
     use hex_conservative::DisplayHex;
 
     use super::*;
+    use crate::p384_point::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ECDSA_P384_SECRET_KEY_LEN] = [7; ECDSA_P384_SECRET_KEY_LEN];
     const MESSAGE: &[u8] = b"message";
