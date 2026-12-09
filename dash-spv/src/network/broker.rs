@@ -497,7 +497,7 @@ impl Broker {
             for (msg, peer, sent_at, overdue_after) in on_wire {
                 for key in request_keys(&msg) {
                     if let Some(ReqState::OnWire(o)) = reqs.get_mut(&key) {
-                        if o.peer == peer {
+                        if o.peer == peer && !o.failed {
                             o.sent = sent_at;
                             o.overdue_after = overdue_after;
                             o.last_progress = now;
@@ -1285,26 +1285,38 @@ mod tests {
     }
 
     /// A garbled reply re-queues the request it answers, not an older one of the same command
-    /// still on the wire. At its last attempt the request stays on the wire.
+    /// still on the wire. At its last attempt the request stays on the wire, and a reply garbled
+    /// before the routing pass ends still times it out from that reply.
     #[tokio::test(start_paused = true)]
     async fn an_undecodable_reply_requeues_only_its_request() {
         let broker = Broker::new();
         let costs = ResponseCosts::new();
         let peer = ConnectedPeer::for_test(conn(1, 0)).await;
+        let peers = [peer.handle()];
+        let timeout = Duration::from_secs(1);
         let [first, second] = [1, 2].map(|stop| RequestKey::CfHeaders(BlockHash::dummy(stop)));
 
         broker.mark_on_wire(&get_cfheaders(1), peer.id()).await;
         time::advance(Duration::from_secs(1)).await;
         broker.enqueue(1, get_cfheaders(2)).await;
-        assert_eq!(broker.route(&[peer.handle()], &costs).await, 1);
+        assert_eq!(broker.route(&peers, &costs).await, 1);
 
         broker.undecodable(peer.id(), second.clone()).await;
         assert_eq!(broker.state_of(&first).await, Some("on_wire"), "an older request");
         assert_eq!(broker.state_of(&second).await, Some("queued"));
         time::advance(REFUSAL_HELD).await;
-        assert_eq!(broker.route(&[peer.handle()], &costs).await, 1, "sent again");
+        let writes = peers[0].hold_writes().await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the write is held");
         broker.undecodable(peer.id(), second.clone()).await;
+        time::advance(timeout).await;
+        drop(writes);
+        assert_eq!(route.await, 1, "sent again");
         assert_eq!(broker.state_of(&second).await, Some("on_wire"), "failed at its last attempt");
+
+        time::advance(timeout / 2).await;
+        broker.expire(|_| timeout).await;
+        assert_eq!(broker.state_of(&second).await, Some("queued"), "timed from the garbled reply");
     }
 
     /// Peers at their caps must not stop it: the batch blocks the store, and every bulk
