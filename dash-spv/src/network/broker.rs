@@ -113,7 +113,7 @@ enum Requeue {
 #[derive(Default)]
 struct Retry {
     attempts: u32,
-    /// Peers that let the request expire, skipped it or sent `notfound`, and when.
+    /// Peers that let the request expire, skipped it, sent `notfound` or garbled it, and when.
     refused: HashMap<SocketAddr, Instant>,
 }
 
@@ -307,8 +307,10 @@ impl Broker {
         let batch = matches!(key, RequestKey::CFilters(_));
         let sent = match self.requests.lock().await.get_mut(&key) {
             Some(ReqState::OnWire(o)) if o.peer == peer => Some(o.sent),
-            // The copy is lost, so the request stays with its peer and may be hedged again.
+            // The copy is lost, so the request stays with its peer and may be hedged again,
+            // to another peer.
             Some(ReqState::OnWire(o)) if !batch && o.hedges.contains(&peer) => {
+                o.retry.refuse(peer.addr());
                 o.hedges.retain(|hedge| *hedge != peer);
                 None
             }
@@ -1520,12 +1522,15 @@ mod tests {
     }
 
     /// A garbled reply to the copy of a block leaves the block with its own peer, and lets
-    /// another copy go out.
+    /// another copy go out to a peer other than the one that garbled it. `garbling` serves
+    /// fastest, so it ranks first for every copy it has not refused.
     #[tokio::test(start_paused = true)]
     async fn a_garbled_copy_of_a_block_is_hedged_again() {
         let broker = Broker::new();
         let holder = ConnectedPeer::for_test(conn(1, 0)).await.handle();
-        let garbling = ConnectedPeer::for_test(conn(2, 0)).await.handle();
+        let garbling = ConnectedPeer::for_test(conn(2, 0)).await;
+        garbling.set_serving_rate(1 << 30);
+        let garbling = garbling.handle();
         let other = ConnectedPeer::for_test(conn(3, 0)).await.handle();
         broker.enqueue(0, get_block(BlockHash::dummy(0))).await;
         assert_eq!(broker.route(slice::from_ref(&holder), &ResponseCosts::new()).await, 1);
@@ -1538,8 +1543,10 @@ mod tests {
         let key = RequestKey::Block(BlockHash::dummy(0));
         broker.undecodable(garbling.id(), key.clone()).await;
         assert_eq!(broker.carrier_of(&key).await, Some(holder.id()), "the request stays put");
+        let charged = garbling.in_flight_bytes();
         assert_eq!(broker.hedge(&peers).await, Some(0));
         assert!(other.in_flight_bytes() > 0, "another copy");
+        assert_eq!(garbling.in_flight_bytes(), charged, "no copy for the peer that garbled it");
     }
 
     /// `frozen` keeps the rate it had, so ranking prefers it to `busy`, which has none yet.
