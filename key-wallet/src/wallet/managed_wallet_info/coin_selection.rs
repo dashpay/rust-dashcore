@@ -110,9 +110,10 @@ pub enum SelectionStrategy {
     OptimalConsolidation,
     /// Random selection for privacy
     Random,
-    /// Select every final UTXO, confirmed or InstantSend-locked (drain / sweep an account).
-    /// Coins still waiting for either stay in the account. There is no change: the single
-    /// deliverable output is worth the total minus the fee to spend them all
+    /// Select every spendable UTXO (drain / sweep an account). There is no change: the single
+    /// deliverable output is worth the total minus the fee to spend them all.
+    /// [`TransactionBuilder`](super::transaction_builder::TransactionBuilder) offers only final
+    /// coins, confirmed or InstantSend-locked, so coins still waiting stay in the account.
     All,
 }
 
