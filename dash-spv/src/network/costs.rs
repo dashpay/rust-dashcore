@@ -291,27 +291,29 @@ impl Ledger {
                 i
             }
         };
-        self.complete(&mut awaited, i);
+        self.complete(&mut awaited, i)
     }
 
     /// Settles the oldest reply owed for `command` with a message of `size` bytes that failed
-    /// to decode. Its hash is unknown, so the oldest owed reply of its kind is taken. A `cfilter`
-    /// is one of many replies to its request, so it only counts as an answer.
-    pub async fn settle_undecodable(&self, command: &str, size: u64) {
+    /// to decode, and returns the requests it proves skipped. Its hash is unknown, so the oldest
+    /// owed reply of its kind is taken. A `cfilter` is one of many replies to its request, so it
+    /// only counts as an answer.
+    pub async fn settle_undecodable(&self, command: &str, size: u64) -> Vec<RequestKey> {
         let mut awaited = self.awaited.lock().await;
         let Some(i) = awaited.iter().position(|a| a.reply.command() == command) else {
-            return;
+            return Vec::new();
         };
         *self.last_answer.lock().await = Instant::now();
         awaited[i].bytes += size;
-        if !matches!(awaited[i].reply, Reply::CFilters(_)) {
-            self.complete(&mut awaited, i);
+        if matches!(awaited[i].reply, Reply::CFilters(_)) {
+            return Vec::new();
         }
+        self.complete(&mut awaited, i)
     }
 
     /// Removes the owed reply at `i`, and the earlier ones it proves skipped, and releases
-    /// their charges.
-    fn complete(&self, awaited: &mut Vec<Awaited>, i: usize) {
+    /// their charges. Returns the skipped requests the peer owes no later copy of.
+    fn complete(&self, awaited: &mut Vec<Awaited>, i: usize) -> Vec<RequestKey> {
         let mut a = awaited.remove(i);
         let mut keys = Vec::new();
         if a.reply.in_order() {

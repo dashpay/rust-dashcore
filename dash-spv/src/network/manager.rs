@@ -1534,6 +1534,9 @@ fn spawn_pump(
                     }
                 }
                 PeerEvent::Skipped(peer, keys) => broker.refused(peer, &keys).await,
+                PeerEvent::Undecodable(peer, command) => {
+                    broker.undecodable(peer, command.as_ref()).await;
+                }
                 PeerEvent::Disconnected(peer) => {
                     addr_answered.remove(&peer);
                     let addr = peer.addr();
@@ -1580,15 +1583,16 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, MAX_SKIPPED_FRAMES, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
+    use dashcore::hash_types::FilterHeader;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::constants::NODE_HEADERS_COMPRESSED;
     use dashcore::network::message::{
         CommandString, RawNetworkMessage, RawNetworkMessageCodec, MAX_MSG_SIZE,
     };
     use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
-    use dashcore::network::message_filter::CFilter;
+    use dashcore::network::message_filter::{CFHeaders, CFilter};
     use dashcore::network::message_headers2::{CompressionState, Headers2Message};
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, Future, FutureExt};
@@ -2936,6 +2940,67 @@ mod tests {
         assert_eq!(carrier == Some(conn(1, 0)), !stalls, "carrier {carrier:?}");
         let banned = net.state.bans.banned().await.contains(&conn(1, 0).addr());
         assert_eq!(banned, stalls, "a peer kicked beside a witness is banned");
+    }
+
+    /// A reply that fails to decode settles its peer's charge and puts its request back in the
+    /// queue. The copy's garbled reply leaves it with its peer, which answers it later, so no
+    /// peer is kicked after the request timeout although two replies never decoded.
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_reply_requeues_its_request() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let mut handles = Vec::new();
+        let mut far_ends = Vec::new();
+        for n in 1..=2 {
+            let (peer, far) = ConnectedPeer::for_test_reading(conn(n, 0), net.state.clone()).await;
+            handles.push(peer.handle());
+            far_ends.push(far);
+            let admitted = net
+                .state
+                .connected
+                .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+                .await;
+            assert!(matches!(admitted, Admission::Joined));
+        }
+        let request = get_cfheaders(1);
+        handles[0].send(&request).await.expect("loopback send");
+        net.state.broker.mark_on_wire(&request, conn(1, 0)).await;
+
+        let garbled = regtest_frame(NetworkMessage::Unknown {
+            command: CommandString::try_from_static("cfheaders").expect("a command"),
+            payload: vec![0; 3],
+        });
+        deliver(&net, conn(1, 0), &mut far_ends[0], &garbled).await;
+        let key = RequestKey::CfHeaders(BlockHash::dummy(1));
+        let cost = net.state.costs.cost(&request);
+        yield_until(|| handles.iter().map(PeerHandle::in_flight_bytes).sum::<u64>() == cost).await;
+        let carrier = net.state.broker.carrier_of(&key).await.expect("sent again");
+        let at = handles.iter().position(|h| h.id() == carrier).expect("a peer of the set");
+        assert_eq!(handles[at].in_flight_bytes(), cost, "only the copy is charged");
+
+        deliver(&net, carrier, &mut far_ends[at], &garbled).await;
+        yield_until(|| handles[at].in_flight_bytes() == 0).await;
+        for _ in 0..10 {
+            settle().await;
+        }
+        assert_eq!(net.state.broker.carrier_of(&key).await, Some(carrier), "not sent again");
+        assert!(handles.iter().all(|h| h.in_flight_bytes() == 0));
+
+        let reply = regtest_frame(NetworkMessage::CFHeaders(CFHeaders {
+            filter_type: 0,
+            stop_hash: BlockHash::dummy(1),
+            previous_filter_header: FilterHeader::dummy(1),
+            filter_hashes: Vec::new(),
+        }));
+        deliver(&net, carrier, &mut far_ends[at], &reply).await;
+        let ping = regtest_frame(NetworkMessage::Ping(1));
+        for _ in 0..12 {
+            time::advance(TIMEOUT_CHECK).await;
+            deliver(&net, conn(2, 0), &mut far_ends[1], &ping).await;
+            settle().await;
+        }
+        assert_eq!(net.connected_count().await, 2);
+        assert!(net.state.bans.banned().await.is_empty());
     }
 
     /// A peer kicked beside a witness is banned while still in the set, then closed and
