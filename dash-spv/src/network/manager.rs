@@ -2142,6 +2142,32 @@ mod tests {
         assert!(net.state.bans.banned().await.is_empty());
     }
 
+    /// Returns `frame` under the mainnet magic.
+    fn on_mainnet(mut frame: Vec<u8>) -> Vec<u8> {
+        frame[..4].copy_from_slice(&Network::Mainnet.magic().to_le_bytes());
+        frame
+    }
+
+    /// A frame under another network's magic fails the handshake, whether it decodes or not.
+    #[test_case(on_mainnet(regtest_frame(NetworkMessage::Ping(1))); "a message")]
+    #[test_case(on_mainnet(headers_with_a_transaction()); "a frame that fails to decode")]
+    #[tokio::test]
+    async fn a_frame_under_another_magic_fails_the_handshake(frame: Vec<u8>) {
+        let node = HandshakingPeer::listen().await;
+        let config = ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
+        let net = PeerNetworkManager::new(&config).await;
+        node.say.send(frame).expect("the peer listens");
+        node.go.notify_one();
+
+        let connected = DisconnectedPeer::new(node.addr, Network::Regtest)
+            .connect(net.state.clone(), CancellationToken::new())
+            .await;
+        assert!(matches!(
+            connected,
+            Err(NetworkError::ProtocolError(reason)) if reason == "wrong network magic"
+        ));
+    }
+
     /// A `headers2` whose first compressed header refers to a previous header it does not carry.
     fn undecompressable_headers2() -> Vec<u8> {
         let mut state = CompressionState::default();

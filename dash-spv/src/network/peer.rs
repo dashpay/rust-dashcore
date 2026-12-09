@@ -645,6 +645,12 @@ impl DisconnectedPeer {
                 Ok(None) => return Err(NetworkError::PeerDisconnected),
                 Ok(Some(Err(e))) => return Err(e.into()),
                 Ok(Some(Ok(Frame::Skipped {
+                    magic: frame_magic,
+                    ..
+                }))) if frame_magic != magic => {
+                    return Err(NetworkError::ProtocolError("wrong network magic".into()));
+                }
+                Ok(Some(Ok(Frame::Skipped {
                     ..
                 }))) => continue,
                 Ok(Some(Ok(Frame::Message(raw, _)))) => raw,
