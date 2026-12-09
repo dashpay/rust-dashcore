@@ -365,16 +365,6 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         self.headers.read().await.get_header_height_by_hash(block_hash).await
     }
 
-    /// [`Self::height_of`] for callers that treat a block whose height could
-    /// not be read like one the header chain does not hold. The storage error
-    /// is logged.
-    pub(crate) async fn height_if_known(&self, block_hash: &BlockHash) -> Option<CoreBlockHeight> {
-        self.height_of(block_hash).await.unwrap_or_else(|e| {
-            tracing::warn!("Could not look up the height of {block_hash}: {e}");
-            None
-        })
-    }
-
     /// [`Self::height_of`] for a block a diff names and cannot be applied
     /// without: refuses the diff when the header chain does not hold the
     /// block, and fails with [`FeedError::HeaderStorage`] when the chain
@@ -461,8 +451,8 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             })
             .await?;
         let blocks = match (
-            self.height_if_known(&diff.base_block_hash).await,
-            self.height_if_known(&diff.block_hash).await,
+            self.height_of(&diff.base_block_hash).await?,
+            self.height_of(&diff.block_hash).await?,
         ) {
             (Some(base), Some(target)) => target.saturating_sub(base),
             _ => 0,
@@ -666,7 +656,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             entries.push(entry);
         }
 
-        self.settle_rotated_quorums(&mut entries, snapshots).await;
+        self.settle_rotated_quorums(&mut entries, snapshots).await?;
         entries.retain(|entry| {
             let verified = entry.verified == LLMQEntryVerificationStatus::Verified;
             if !verified {
@@ -843,13 +833,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         &self,
         quorums: &mut [QualifiedQuorumEntry],
         snapshots: &BTreeMap<BlockHash, QuorumSnapshot>,
-    ) {
+    ) -> StorageResult<()> {
         let statuses =
-            self.rotated_quorum_statuses(&quorums.iter().collect::<Vec<_>>(), snapshots).await;
+            self.rotated_quorum_statuses(&quorums.iter().collect::<Vec<_>>(), snapshots).await?;
         for quorum in quorums.iter_mut() {
             quorum.verified =
                 statuses.get(&quorum.quorum_entry.quorum_hash).cloned().unwrap_or_default();
         }
+        Ok(())
     }
 
     /// Applies a QRInfo's diffs, then validates and stores its active rotation
@@ -954,7 +945,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             );
         }
 
-        self.settle_rotated_quorums(&mut qualified_last_commitment_per_index, &snapshots).await;
+        self.settle_rotated_quorums(&mut qualified_last_commitment_per_index, &snapshots).await?;
         if let Some(LLMQEntryVerificationStatus::Invalid(e)) = qualified_last_commitment_per_index
             .iter()
             .map(|quorum| &quorum.verified)
@@ -988,7 +979,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
         let complete_cycle_height =
             cycle.filter(|(key, _)| self.is_cycle_fully_verified(key)).map(|(_, height)| height);
-        self.verify_listed_quorums().await;
+        self.verify_listed_quorums().await?;
         Ok(QRInfoFeedResult {
             rotated_quorum_count,
             expected_rotated_quorum_count: rotation_quorum_type.active_quorum_count() as usize,
@@ -1005,7 +996,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         masternode_list_diff: MnListDiff,
     ) -> Result<(), FeedError<SmlError>> {
         self.apply_and_prune(masternode_list_diff).await?;
-        self.verify_listed_quorums().await;
+        self.verify_listed_quorums().await?;
         Ok(())
     }
 
@@ -1021,7 +1012,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             .map(|list| list.known_height);
         self.apply_diff_to_base(masternode_list_diff).await?;
         if let Some(base) = extended_tip {
-            self.prune_after_extending(base).await;
+            self.prune_after_extending(base).await?;
         }
         Ok(())
     }
@@ -1101,7 +1092,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     /// Verifies the unverified non-rotating quorums of every list against their
     /// work-block lists (DIP-6). A lookup serves quorums from any list, not only
     /// the newest. Rotated ones are verified per QRInfo.
-    async fn verify_listed_quorums(&mut self) {
+    async fn verify_listed_quorums(&mut self) -> StorageResult<()> {
         let mut seen = BTreeSet::new();
         let mut changes = Vec::new();
         for list in self.masternode_lists.values() {
@@ -1115,7 +1106,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     {
                         continue;
                     }
-                    let status = match self.validate_quorum(quorum).await {
+                    let status = match self.validate_quorum(quorum).await? {
                         Ok(()) => LLMQEntryVerificationStatus::Verified,
                         Err(e) => e.into(),
                     };
@@ -1140,6 +1131,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         for (quorum_type, quorum_hash, status) in changes {
             self.set_quorum_status(quorum_type, quorum_hash, &status);
         }
+        Ok(())
     }
 }
 
@@ -2349,13 +2341,11 @@ mod tests {
         (result, reads)
     }
 
-    /// Our header storage failing, at whichever read of a QRInfo's feed, never
-    /// refuses the QRInfo, which would pass our failure off as the message's:
-    /// the feed fails with `HeaderStorage`, or the read only informed
-    /// and the feed goes on without it. That holds for a rotated quorum's
-    /// block and for the blocks a diff is applied from and to.
+    /// Our header storage failing, at whichever read of a QRInfo's feed, fails the feed with
+    /// `HeaderStorage`. Refusing the QRInfo would pass our failure off as the message's. That
+    /// holds for a rotated quorum's block and for the blocks a diff is applied from and to.
     #[tokio::test]
-    async fn a_header_storage_failure_never_refuses_a_qr_info() {
+    async fn a_header_storage_failure_fails_a_qr_info_feed() {
         let (engine, qr_info) = load_qrinfo_2240504_fixture().await;
         let target = qr_info.last_commitment_per_index[0].quorum_hash;
         let blocks = [
@@ -2373,9 +2363,9 @@ mod tests {
                 let (result, _) =
                     feed_with_reads_failing(&engine, &qr_info, unreadable, readable).await;
                 assert!(
-                    !matches!(result, Err(FeedError::Refused(_))),
-                    "reading {unreadable} failing from its read {readable} on refused the \
-                     QRInfo: {result:?}"
+                    matches!(result, Err(FeedError::HeaderStorage(_))),
+                    "reading {unreadable} failing from its read {readable} on must fail the \
+                     feed with HeaderStorage: {result:?}"
                 );
             }
         }
@@ -2385,7 +2375,7 @@ mod tests {
     /// proof is checked fails the feed with `HeaderStorage` rather than
     /// refusing the QRInfo, for every diff the QRInfo carries.
     #[tokio::test]
-    async fn a_header_storage_failure_never_refuses_a_validated_qr_info() {
+    async fn a_header_storage_failure_fails_a_validated_qr_info_feed() {
         let (engine, mut qr_info) = load_qrinfo_2518986_fixture();
         let blocks: Vec<BlockHash> =
             qr_info_diffs(&mut qr_info).iter().map(|diff| diff.block_hash).collect();
@@ -2405,9 +2395,9 @@ mod tests {
             for readable in 0..reads {
                 let result = validating(readable).feed_qr_info(qr_info.clone()).await;
                 assert!(
-                    !matches!(result, Err(FeedError::Refused(_))),
-                    "reading {unreadable} failing from its read {readable} on refused the \
-                     QRInfo: {result:?}"
+                    matches!(result, Err(FeedError::HeaderStorage(_))),
+                    "reading {unreadable} failing from its read {readable} on must fail the \
+                     feed with HeaderStorage: {result:?}"
                 );
             }
         }
@@ -2445,29 +2435,30 @@ mod tests {
         );
     }
 
-    /// Following a fork keeps a rotated cycle only when its base shows it was
-    /// mined below the fork. Our header storage failing to read the base shows
-    /// nothing, so the cycle goes rather than answer for blocks that may have
-    /// left the chain.
+    /// Following a fork, or pruning after a diff on the tip, reports a rotated cycle base our
+    /// header storage fails to read. The fork still drops that cycle and the dropped branch's
+    /// coinbase.
     #[tokio::test]
-    async fn a_fork_drops_a_rotated_cycle_whose_base_cannot_be_read() {
+    async fn a_fork_and_a_prune_report_a_rotated_cycle_base_that_cannot_be_read() {
         let fork = 1_000_000;
-        let window_end = Network::Mainnet.isd_llmq_type().dkg_window_at_cycle(0).mining_end;
-        let mut engine = TestEngine::dummy_with_lists(&[fork]);
-        let readable = fork - window_end;
-        let unreadable = readable - 24;
-        for base in [readable, unreadable] {
-            engine.feed_block_height(base, BlockHash::dummy(base));
-            engine.rotated_quorums_per_cycle.insert(BlockHash::dummy(base), BTreeMap::new());
-        }
-        let mut failing = with_reads_failing(&engine, BlockHash::dummy(unreadable), 0);
+        // The next QRInfo's base survives a prune, so only the oldest list goes.
+        let (pruned, qr_info_base) = (fork - 200_000, fork - 100_000);
+        let mut engine = TestEngine::dummy_with_lists(&[pruned, qr_info_base, fork]);
+        let base = fork - 24;
+        engine.feed_block_height(base, BlockHash::dummy(base));
+        engine.feed_block_height(fork + 1, BlockHash::dummy(fork + 1));
+        engine.rotated_quorums_per_cycle.insert(BlockHash::dummy(base), BTreeMap::new());
+        let mut failing = with_reads_failing(&engine, BlockHash::dummy(base), 0);
 
-        failing.truncate_above(fork).await;
-
-        assert_eq!(
-            failing.rotated_quorums_per_cycle.keys().collect::<Vec<_>>(),
-            vec![&BlockHash::dummy(readable)]
-        );
+        assert!(matches!(
+            failing.apply_diff(tip_update(fork, fork + 1, &[])).await,
+            Err(FeedError::HeaderStorage(StorageError::ReadFailed(_)))
+        ));
+        let mut failing = with_reads_failing(&engine, BlockHash::dummy(base), 0);
+        failing.latest_coinbase = Some(CoinbasePayload::dummy(fork + 1));
+        assert!(matches!(failing.truncate_above(fork).await, Err(StorageError::ReadFailed(_))));
+        assert!(failing.rotated_quorums_per_cycle.is_empty());
+        assert_eq!(failing.latest_coinbase, None);
     }
 
     /// The previous-cycle path is best-effort enrichment, so a corrupt
@@ -2766,13 +2757,14 @@ mod tests {
         );
     }
 
-    /// A quorum whose block our header storage cannot read fails the scan for the work-block
-    /// lists to ask for.
+    /// A block our header storage cannot read fails the scans for the work-block lists to ask
+    /// for, the verification of the listed quorums and the diff that triggers it.
     #[tokio::test]
-    async fn a_quorum_whose_block_does_not_read_fails_the_scan() {
+    async fn a_block_that_does_not_read_fails_the_scans_the_verification_and_the_diff() {
         let work = |mined: CoreBlockHeight| mined - QUORUM_MEMBER_LIST_OFFSET;
         let (tip, unreadable, readable) = (2_000_000, 1_999_008, 1_999_208);
-        let blocks: Vec<_> = [unreadable, work(unreadable), readable, work(readable), tip]
+        let next = tip + 1;
+        let blocks: Vec<_> = [unreadable, work(unreadable), readable, work(readable), tip, next]
             .into_iter()
             .map(|height| (height, BlockHash::dummy(height)))
             .collect();
@@ -2787,9 +2779,19 @@ mod tests {
             tip,
             MasternodeList::build(BTreeMap::new(), quorums, BlockHash::dummy(tip), tip).build(),
         );
-        let failing = with_reads_failing(&engine, BlockHash::dummy(unreadable), 0);
+        let mut failing = with_reads_failing(&engine, BlockHash::dummy(unreadable), 0);
 
         assert!(failing.missing_work_block_list_requests().await.is_err());
+        assert!(failing.verify_listed_quorums().await.is_err());
+        assert!(matches!(
+            failing.apply_diff(tip_update(tip, next, &[])).await,
+            Err(FeedError::HeaderStorage(_))
+        ));
+        let diff = tip_update(unreadable, tip, &[]);
+        assert!(failing.missing_work_block_list_requests_for(&diff).await.is_err());
+        let failing = with_reads_failing(&engine, BlockHash::dummy(tip), 0);
+        let diff = tip_update(readable, tip, &[]);
+        assert!(failing.missing_work_block_list_requests_for(&diff).await.is_err());
     }
 
     /// The tip list of an engine holding `quorums` (type, mined height,
@@ -3270,7 +3272,7 @@ mod tests {
         engine.validator = None;
 
         let work_diff = &diffs[&COINBASE_QUORUM_WORK_DIFF];
-        engine.verify_listed_quorums().await;
+        engine.verify_listed_quorums().await.unwrap();
         assert_eq!(
             coinbase_quorum_status(&engine),
             LLMQEntryVerificationStatus::Skipped(
@@ -3301,14 +3303,14 @@ mod tests {
             engine.coinbase_chain_locks.insert(height, (BlockHash::dummy(height), None));
         }
 
-        engine.prune_after_extending(1_000_000).await;
+        engine.prune_after_extending(1_000_000).await.unwrap();
         assert!(!engine.masternode_lists.contains_key(&1_000), "below the window");
         assert!(
             engine.coinbase_chain_locks.keys().eq(engine.masternode_lists.keys()),
             "pruned with their lists"
         );
 
-        engine.truncate_above(2_000).await;
+        engine.truncate_above(2_000).await.unwrap();
         assert_eq!(engine.coinbase_chain_locks.keys().copied().collect::<Vec<_>>(), vec![2_000]);
 
         assert_eq!(engine.coinbase_chain_lock(2_000, &BlockHash::dummy(2_000)), Some(None));

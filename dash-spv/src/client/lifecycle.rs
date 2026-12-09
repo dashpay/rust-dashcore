@@ -11,7 +11,7 @@ use super::core::SyncLoop;
 use super::core::SyncManagers;
 use super::{ClientConfig, DashSpvClient, EventHandler};
 use crate::chain::checkpoints::CheckpointManager;
-use crate::error::{Result, SpvError};
+use crate::error::{Result, SpvError, StorageError};
 use crate::network::NetworkManager;
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::{
@@ -46,12 +46,6 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 
         let mut storage = DiskStorageManager::new(&config).await?;
 
-        let start_from_height = Self::resolve_start_height(&config, &wallet).await;
-
-        // Initialize genesis block or checkpoint before creating managers,
-        // so they can read the tip from storage during construction.
-        Self::initialize_genesis_block(&config, start_from_height, &mut storage).await?;
-
         let masternode_engine = {
             if config.enable_masternodes {
                 Some(storage.masternodes().read().await.engine())
@@ -61,10 +55,9 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         };
 
         // Report the progress of the data already in storage before the first run.
-        let initial_progress =
-            Self::build_managers(&config, &storage, &wallet, masternode_engine.as_ref())
-                .await?
-                .progress();
+        let managers =
+            Self::open_managers(&config, &mut storage, &wallet, masternode_engine.as_ref()).await?;
+        let initial_progress = managers.progress();
 
         // Wrap storage in Arc<Mutex>
         let storage = Arc::new(Mutex::new(storage));
@@ -108,6 +101,27 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                 let start = birth_height.max(config.network.hd_wallet_sync_floor());
                 (start > 0).then_some(start)
             }
+        }
+    }
+
+    /// Writes the genesis or checkpoint header if `storage` has none, then builds the sync
+    /// managers on it. Corruption met while building them wipes `storage` and builds them again.
+    async fn open_managers(
+        config: &ClientConfig,
+        storage: &mut DiskStorageManager,
+        wallet: &Arc<RwLock<W>>,
+        masternode_engine: Option<&Arc<RwLock<MasternodeListEngine<PersistentBlockHeaderStorage>>>>,
+    ) -> Result<SyncManagers<W>> {
+        let start_from_height = Self::resolve_start_height(config, wallet).await;
+        Self::initialize_genesis_block(config, start_from_height, storage).await?;
+        match Self::build_managers(config, storage, wallet, masternode_engine).await {
+            Err(SpvError::Storage(StorageError::Corruption(e))) => {
+                tracing::warn!("Storage corrupted, wiping it and syncing again: {}", e);
+                storage.clear().await?;
+                Self::initialize_genesis_block(config, start_from_height, storage).await?;
+                Self::build_managers(config, storage, wallet, masternode_engine).await
+            }
+            managers => managers,
         }
     }
 
@@ -164,7 +178,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                     config.network,
                     Some(storage.masternodes()),
                 )
-                .await,
+                .await?,
             );
             managers.chainlock = Some(
                 ChainLockManager::new(
@@ -196,10 +210,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     async fn build_sync_managers(&self) -> Result<SyncManagers<W>> {
         let config = self.config.read().await.clone();
         let mut storage = self.storage.lock().await;
-        let start_from_height = Self::resolve_start_height(&config, &self.wallet).await;
-        Self::initialize_genesis_block(&config, start_from_height, &mut storage).await?;
-
-        Self::build_managers(&config, &storage, &self.wallet, self.masternode_engine.as_ref()).await
+        Self::open_managers(&config, &mut storage, &self.wallet, self.masternode_engine.as_ref())
+            .await
     }
 
     /// Start the sync managers, the network and the storage worker.
@@ -465,12 +477,40 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::{MetadataStorage, StorageManager};
     use crate::test_utils::MockNetworkManager;
     use dashcore::sml::masternode_list::MasternodeList;
     use dashcore::BlockHash;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet_manager::WalletManager;
     use tempfile::TempDir;
+
+    /// A storage corruption met while building the sync managers, on construction or on a
+    /// run, wipes the storage, so the client still starts.
+    #[tokio::test]
+    async fn a_corrupted_persisted_chainlock_wipes_the_storage() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet().without_filters().with_storage_path(temp_dir.path());
+        let mut storage = DiskStorageManager::new(&config).await.unwrap();
+        storage.store_metadata("best_chainlock", b"not json").await.unwrap();
+        storage.stop().await;
+        drop(storage);
+        let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
+
+        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
+            .await
+            .expect("client construction must succeed");
+
+        let mut storage = client.storage.lock().await;
+        assert!(storage.load_metadata::<Vec<u8>>("best_chainlock").await.unwrap().is_none());
+
+        storage.store_metadata("best_chainlock", b"not json").await.unwrap();
+        drop(storage);
+        client.build_sync_managers().await.expect("building the managers on a run must succeed");
+
+        let storage = client.storage.lock().await;
+        assert!(storage.load_metadata::<Vec<u8>>("best_chainlock").await.unwrap().is_none());
+    }
 
     /// Following a fork drops the masternode lists built above it, so they stop
     /// answering for blocks that left the chain.
@@ -484,7 +524,7 @@ mod tests {
         let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
             .await
             .expect("client construction must succeed");
-        let fork = client.tip_header().await.expect("anchored at the checkpoint").height();
+        let fork = client.tip_header().await.unwrap().expect("anchored at the checkpoint").height();
 
         let engine = client.masternode_list_engine().expect("masternodes are enabled");
         for height in [fork - 1, fork, fork + 1, fork + 2] {

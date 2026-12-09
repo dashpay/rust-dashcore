@@ -202,7 +202,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         let checks_derived_addresses = wallet.read().await.checks_derived_addresses();
         let stored_height = filter_storage.read().await.filter_tip_height().await?;
         let target_height =
-            header_storage.read().await.get_tip().await.map(|t| t.height()).unwrap_or(0);
+            header_storage.read().await.get_tip().await?.map(|t| t.height()).unwrap_or(0);
         let filter_header_tip =
             filter_header_storage.read().await.get_filter_tip_height().await?.unwrap_or(0);
 
