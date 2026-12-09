@@ -201,6 +201,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::p384_encoding::test_utils::scalar_of_ec_private_key;
     use crate::platform_address::{
         P2pqkhHash, P2pqshKeyHash, PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384,
     };
@@ -266,12 +267,7 @@ mod tests {
     /// `ECPrivateKey`, which has no optional public key here.
     fn transcode_secret_key(rfc_secret_key: &[u8]) -> [u8; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN] {
         let (seed, der) = rfc_secret_key.split_at(ML_DSA_65_SEED_LEN);
-        // SEQUENCE { INTEGER 1, OCTET STRING (48 bytes), [0] OID secp384r1 }
-        let (header, rest) = der.split_at(7);
-        assert_eq!(header, [0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30]);
-        let (scalar, curve) = rest.split_at(ECDSA_P384_SECRET_KEY_LEN);
-        assert_eq!(curve, [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22]);
-        [seed, scalar].concat().try_into().expect("80 bytes")
+        [seed, scalar_of_ec_private_key(der)].concat().try_into().expect("80 bytes")
     }
 
     fn key_pair() -> (MlDsa65EcdsaP384SecretKey, MlDsa65EcdsaP384PublicKey) {

@@ -32,7 +32,7 @@ pub mod ml_kem;
 #[cfg(feature = "ml-kem-ecdh-p384")]
 pub mod ml_kem_ecdh_p384;
 #[cfg(any(feature = "ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
-mod p384_point;
+mod p384_encoding;
 pub mod platform_address;
 pub mod sighash;
 #[cfg(feature = "slh-dsa")]
