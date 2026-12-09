@@ -3580,8 +3580,7 @@ mod tests {
         }
     }
 
-    /// Peer 1 serves 256 KB/s and peer 2 16 KB/s in bulk download, which then drains. Peer 1
-    /// then owes a header reply and peer 2 a block, and they stream `phases`. After the first
+    /// Peer 1 owes a header reply and peer 2 a block, and they stream `phases`. After the first
     /// `queued_after` phases, peer 2 is filled to its cap if `full` and `request` is queued.
     /// Returns the peer that receives `request`, 0 while it stays queued.
     #[test_case(&[(8, [256, 16 << 10])], 1, false, get_block(BlockHash::dummy(2)) => 2; "a peer owing replies that delivers next to nothing ranks last")]
@@ -3656,11 +3655,9 @@ mod tests {
         assert_eq!(receiver_of(&mut feeders, &blocks[1]).await, 2);
     }
 
-    /// Peer 1 serves 256 KB/s, peer 2 takes `request` and goes silent, and peer 3 serves 16 KB/s.
-    /// Peer 1 owes two filter batches and keeps answering with filters of `filter` bytes at
-    /// `rate` bytes/s. Peer 3 is filled to its cap shortly before `request` is due a copy if
-    /// `full`. If `queued`, peer 2 is filled too and a higher block is queued. Returns the peer the
-    /// second copy of `request` goes to, 0 if none.
+    /// Peer 2 takes `request` and goes silent. Peer 1 owes two filter batches, streamed at `rate`
+    /// bytes/s in `filter`-byte filters. Peer 3 is filled to its cap before the copy is due if
+    /// `full`, and peer 2 too with a higher block queued if `queued`. Returns the copy's peer or 0.
     #[test_case(256, 0, false, false, get_block(BlockHash::dummy(2)) => 3; "a peer answering next to nothing gets no copy")]
     #[test_case(256, 0, false, false, get_cfilters(5) => 3; "so it does for a filter batch")]
     #[test_case(64 << 10, 32 << 10, false, false, get_block(BlockHash::dummy(2)) => 1; "a peer still delivering gets it")]
