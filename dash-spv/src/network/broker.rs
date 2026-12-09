@@ -304,21 +304,26 @@ impl Broker {
     /// filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`] stays until
     /// [`Self::expire`] retries it, so a reply all peers garble is not resent at once.
     pub(super) async fn undecodable(&self, peer: PeerId, key: RequestKey) {
-        let (sent, attempts) = match self.requests.lock().await.get(&key) {
-            Some(ReqState::OnWire(o)) if o.peer == peer => (o.sent, o.retry.attempts),
+        let sent = match self.requests.lock().await.get(&key) {
+            Some(ReqState::OnWire(o)) if o.peer == peer => o.sent,
             _ => return,
         };
         self.progress(peer).await;
         if matches!(key, RequestKey::CFilters(_)) {
             return;
         }
-        if attempts < KICKING_ATTEMPTS {
-            self.requeue(|k, o| *k == key && o.peer == peer, Requeue::Refused).await;
-        } else if let Some(ReqState::OnWire(o)) = self.requests.lock().await.get_mut(&key) {
+        let retry = match self.requests.lock().await.get_mut(&key) {
             // The key may have been released and sent again while the lock was dropped.
-            if o.peer == peer && o.sent == sent {
+            Some(ReqState::OnWire(o)) if o.peer == peer && o.sent == sent => {
                 o.failed = true;
+                o.retry.attempts < KICKING_ATTEMPTS
             }
+            _ => return,
+        };
+        if retry {
+            let garbled =
+                |k: &RequestKey, o: &OnWire| *k == key && o.peer == peer && o.sent == sent;
+            self.requeue(garbled, Requeue::Refused).await;
         }
     }
 

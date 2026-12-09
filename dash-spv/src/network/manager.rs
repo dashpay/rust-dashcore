@@ -2946,8 +2946,9 @@ mod tests {
     }
 
     /// A reply that fails to decode settles its peer's charge and puts its request back in the
-    /// queue. The copy's garbled reply leaves it with its peer, and the request is sent again a
-    /// timeout later although that peer keeps answering. No peer is kicked or banned.
+    /// queue for the other peer. The copy's garbled reply leaves it with that peer, and the
+    /// request is sent again a timeout later although that peer keeps answering. No peer is
+    /// kicked or banned.
     #[tokio::test(start_paused = true)]
     async fn an_undecodable_reply_requeues_its_request() {
         let net = broker().await;
@@ -2978,6 +2979,7 @@ mod tests {
         let cost = net.state.costs.cost(&request);
         yield_until(|| handles.iter().map(PeerHandle::in_flight_bytes).sum::<u64>() == cost).await;
         let carrier = net.state.broker.carrier_of(&key).await.expect("sent again");
+        assert_eq!(carrier, conn(2, 0), "not the peer that garbled it");
         let at = handles.iter().position(|h| h.id() == carrier).expect("a peer of the set");
         assert_eq!(handles[at].in_flight_bytes(), cost, "only the copy is charged");
 
