@@ -38,7 +38,9 @@ use std::net::SocketAddr;
 
 use hashes::{HashEngine, sha256d};
 
-use crate::blockdata::transaction::special_transaction::SpecialTransactionBasePayloadEncodable;
+use super::provider_payload_prefix::decode_with_trailing_bytes;
+use super::{SpecialTransactionBasePayloadEncodable, TransactionPayload, TransactionType};
+use crate::Transaction;
 use crate::blockdata::transaction::special_transaction::provider_registration::ProviderMasternodeType;
 use crate::bls_sig_utils::BLSSignature;
 use crate::consensus::{Decodable, Encodable, encode};
@@ -84,6 +86,23 @@ pub struct ProviderUpdateServicePayload {
 }
 
 impl ProviderUpdateServicePayload {
+    /// Returns the provider payload as a read-only view of its known fields.
+    /// When trailing bytes are present, `base_payload_hash` excludes them and
+    /// re-encoding emits only the known prefix.
+    pub fn from_provider_update_service_tx(tx: &Transaction) -> Option<Self> {
+        match &tx.special_transaction_payload {
+            Some(TransactionPayload::ProviderUpdateServicePayloadType(payload)) => {
+                Some(payload.clone())
+            }
+            Some(TransactionPayload::RawPayloadType(tx_type, bytes))
+                if *tx_type == TransactionType::ProviderUpdateService.to_u16() =>
+            {
+                decode_with_trailing_bytes(bytes)
+            }
+            _ => None,
+        }
+    }
+
     /// Latest spec version of the ProUpServTx payload (BasicBLS).
     pub const CURRENT_VERSION: u16 = 2;
 
@@ -543,6 +562,9 @@ mod tests {
 
     use crate::blockdata::transaction::special_transaction::SpecialTransactionBasePayloadEncodable;
     use crate::blockdata::transaction::special_transaction::TransactionPayload::ProviderUpdateServicePayloadType;
+    use crate::blockdata::transaction::special_transaction::provider_payload_prefix::tests::{
+        assert_prefix_reader, auth_section,
+    };
     use crate::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
     use crate::bls_sig_utils::BLSSignature;
     use crate::consensus::{Decodable, Encodable, deserialize};
@@ -658,6 +680,13 @@ mod tests {
             .unwrap()
             .to_update_service_payload()
             .expect("expected to get a provider registration payload");
+
+        assert_prefix_reader(
+            &expected_transaction,
+            &expected_provider_update_service_payload,
+            &auth_section(),
+            ProviderUpdateServicePayload::from_provider_update_service_tx,
+        );
 
         let tx_id =
             Txid::from_str("fa2f2eba320c56fb0efebe2ace3333024104d8d0a30753da36db4bf97c119be7")

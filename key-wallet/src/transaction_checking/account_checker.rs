@@ -14,10 +14,13 @@ use crate::managed_account::managed_account_type::ManagedAccountType;
 use crate::managed_account::transaction_record::{OutputRole, TransactionRecord};
 use crate::Address;
 use dashcore::address::Payload;
+use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderRegistrationPayload;
+use dashcore::blockdata::transaction::special_transaction::provider_update_registrar::ProviderUpdateRegistrarPayload;
+use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
 use dashcore::blockdata::transaction::{OutPoint, Transaction};
-use dashcore::transaction::TransactionPayload;
-use dashcore::ScriptBuf;
-use dashcore::Txid;
+use dashcore::bls_sig_utils::BLSPublicKey;
+use dashcore::transaction::{TransactionPayload, TransactionType};
+use dashcore::{PubkeyHash, ScriptBuf, Txid};
 
 /// Classification of an address within an account
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -602,26 +605,42 @@ impl ManagedAccountCollection {
 /// (`script_payout` before version 3, the DIP-0026 `payouts` from version 3), the refund and
 /// reward scripts of a shared collateral's shares, the operator payout of a ProUpServTx and the
 /// reward script of a ProUpShareTx.
-fn provider_payout_scripts(tx: &Transaction) -> Vec<&ScriptBuf> {
+fn provider_payout_scripts(tx: &Transaction) -> Vec<ScriptBuf> {
     let mut scripts = Vec::new();
-    match &tx.special_transaction_payload {
-        Some(TransactionPayload::ProviderRegistrationPayloadType(reg)) => {
-            scripts.push(&reg.script_payout);
-            scripts.extend(reg.payouts.iter().flatten().map(|payout| &payout.script_payout));
-            for share in reg.shared_collateral.iter().flat_map(|shared| &shared.shares) {
-                scripts.push(&share.script_refund);
-                scripts.push(&share.script_reward);
+    match tx.tx_type() {
+        TransactionType::ProviderRegistration => {
+            if let Some(reg) = ProviderRegistrationPayload::from_provider_registration_tx(tx) {
+                scripts.push(reg.script_payout);
+                scripts
+                    .extend(reg.payouts.into_iter().flatten().map(|payout| payout.script_payout));
+                for share in reg.shared_collateral.into_iter().flat_map(|shared| shared.shares) {
+                    scripts.push(share.script_refund);
+                    scripts.push(share.script_reward);
+                }
             }
         }
-        Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(update)) => {
-            scripts.push(&update.script_payout);
-            scripts.extend(update.payouts.iter().flatten().map(|payout| &payout.script_payout));
+        TransactionType::ProviderUpdateRegistrar => {
+            if let Some(update) =
+                ProviderUpdateRegistrarPayload::from_provider_update_registrar_tx(tx)
+            {
+                scripts.push(update.script_payout);
+                scripts.extend(
+                    update.payouts.into_iter().flatten().map(|payout| payout.script_payout),
+                );
+            }
         }
-        Some(TransactionPayload::ProviderUpdateServicePayloadType(update)) => {
-            scripts.push(&update.script_payout);
+        TransactionType::ProviderUpdateService => {
+            if let Some(update) = ProviderUpdateServicePayload::from_provider_update_service_tx(tx)
+            {
+                scripts.push(update.script_payout);
+            }
         }
-        Some(TransactionPayload::ProviderUpdateSharePayloadType(update)) => {
-            scripts.push(&update.script_reward);
+        TransactionType::ProviderUpdateShare => {
+            if let Some(TransactionPayload::ProviderUpdateSharePayloadType(update)) =
+                &tx.special_transaction_payload
+            {
+                scripts.push(update.script_reward.clone());
+            }
         }
         _ => {}
     }
@@ -631,6 +650,34 @@ fn provider_payout_scripts(tx: &Transaction) -> Vec<&ScriptBuf> {
     scripts.sort();
     scripts.dedup();
     scripts
+}
+
+fn provider_voting_key_hash(tx: &Transaction) -> Option<PubkeyHash> {
+    match tx.tx_type() {
+        TransactionType::ProviderRegistration => {
+            ProviderRegistrationPayload::from_provider_registration_tx(tx)
+                .map(|reg| reg.voting_key_hash)
+        }
+        TransactionType::ProviderUpdateRegistrar => {
+            ProviderUpdateRegistrarPayload::from_provider_update_registrar_tx(tx)
+                .map(|update| update.voting_key_hash)
+        }
+        _ => None,
+    }
+}
+
+fn provider_operator_public_key(tx: &Transaction) -> Option<BLSPublicKey> {
+    match tx.tx_type() {
+        TransactionType::ProviderRegistration => {
+            ProviderRegistrationPayload::from_provider_registration_tx(tx)
+                .map(|reg| reg.operator_public_key)
+        }
+        TransactionType::ProviderUpdateRegistrar => {
+            ProviderUpdateRegistrarPayload::from_provider_update_registrar_tx(tx)
+                .map(|update| update.operator_public_key)
+        }
+        _ => None,
+    }
 }
 
 impl ManagedCoreFundsAccount {
@@ -691,10 +738,10 @@ impl ManagedCoreFundsAccount {
         // Check provider payouts in special transactions
         for payout_script in provider_payout_scripts(tx) {
             // Check if the provider payout script belongs to this account
-            if let Some(payout_info) = self.check_provider_payout(payout_script) {
+            if let Some(payout_info) = self.check_provider_payout(&payout_script) {
                 provider_payout_involved = true;
                 // Classify the payout address
-                if let Ok(payout_address) = Address::from_script(payout_script, self.network()) {
+                if let Ok(payout_address) = Address::from_script(&payout_script, self.network()) {
                     match self.classify_address(&payout_address) {
                         AddressClassification::External => {
                             involved_receive_addresses.push(payout_info);
@@ -975,21 +1022,11 @@ impl ManagedCoreFundsAccount {
             addresses,
         } = self.managed_account_type()
         {
-            if let Some(payload) = &tx.special_transaction_payload {
-                let voting_key_hash = match payload {
-                    TransactionPayload::ProviderRegistrationPayloadType(reg) => {
-                        &reg.voting_key_hash
-                    }
-                    TransactionPayload::ProviderUpdateRegistrarPayloadType(update) => {
-                        &update.voting_key_hash
-                    }
-                    _ => return None,
-                };
-
+            if let Some(voting_key_hash) = provider_voting_key_hash(tx) {
                 // Check if voting_key_hash matches any of our address hashes
                 for address_info in addresses.addresses().values() {
                     if let Payload::PubkeyHash(addr_hash) = address_info.address.payload() {
-                        if addr_hash == voting_key_hash {
+                        if *addr_hash == voting_key_hash {
                             return Some(AccountMatch {
                                 account_type_match: CoreAccountTypeMatch::ProviderVotingKeys {
                                     involved_addresses: vec![address_info.clone()],
@@ -1016,16 +1053,11 @@ impl ManagedCoreFundsAccount {
             addresses,
         } = self.managed_account_type()
         {
-            if let Some(payload) = &tx.special_transaction_payload {
-                let owner_key_hash = match payload {
-                    TransactionPayload::ProviderRegistrationPayloadType(reg) => &reg.owner_key_hash,
-                    _ => return None,
-                };
-
+            if let Some(reg) = ProviderRegistrationPayload::from_provider_registration_tx(tx) {
                 // Check if owner_key_hash matches any of our address hashes
                 for address_info in addresses.addresses().values() {
                     if let Payload::PubkeyHash(addr_hash) = address_info.address.payload() {
-                        if addr_hash == owner_key_hash {
+                        if *addr_hash == reg.owner_key_hash {
                             return Some(AccountMatch {
                                 account_type_match: CoreAccountTypeMatch::ProviderOwnerKeys {
                                     involved_addresses: vec![address_info.clone()],
@@ -1052,17 +1084,7 @@ impl ManagedCoreFundsAccount {
             addresses,
         } = self.managed_account_type()
         {
-            if let Some(payload) = &tx.special_transaction_payload {
-                let operator_public_key = match payload {
-                    TransactionPayload::ProviderRegistrationPayloadType(reg) => {
-                        &reg.operator_public_key
-                    }
-                    TransactionPayload::ProviderUpdateRegistrarPayloadType(reg) => {
-                        &reg.operator_public_key
-                    }
-                    _ => return None,
-                };
-
+            if let Some(operator_public_key) = provider_operator_public_key(tx) {
                 // Check if operator_public_key matches any of our BLS public keys
                 for address_info in addresses.addresses().values() {
                     if let Some(PublicKeyType::BLS(bls_key)) = &address_info.public_key {
@@ -1094,18 +1116,10 @@ impl ManagedCoreFundsAccount {
             addresses,
         } = self.managed_account_type()
         {
-            if let Some(payload) = &tx.special_transaction_payload {
-                let platform_node_id = match payload {
-                    TransactionPayload::ProviderRegistrationPayloadType(reg) => {
-                        if let Some(platform_node_id) = &reg.platform_node_id {
-                            platform_node_id
-                        } else {
-                            return None;
-                        }
-                    }
-                    _ => return None,
-                };
-
+            if let Some(platform_node_id) =
+                ProviderRegistrationPayload::from_provider_registration_tx(tx)
+                    .and_then(|reg| reg.platform_node_id)
+            {
                 for address_info in addresses.addresses().values() {
                     if let Payload::PubkeyHash(addr_hash) = address_info.address.payload() {
                         if *addr_hash.as_byte_array() == platform_node_id.to_byte_array() {
@@ -1152,9 +1166,9 @@ impl crate::managed_account::ManagedCoreKeysAccount {
 
         // Provider payouts in special transactions
         for payout_script in provider_payout_scripts(tx) {
-            if let Some(payout_info) = self.check_provider_payout(payout_script) {
+            if let Some(payout_info) = self.check_provider_payout(&payout_script) {
                 provider_payout_involved = true;
-                if Address::from_script(payout_script, self.network()).is_ok() {
+                if Address::from_script(&payout_script, self.network()).is_ok() {
                     involved_other_addresses.push(payout_info);
                 }
             }
@@ -1322,20 +1336,10 @@ impl crate::managed_account::ManagedCoreKeysAccount {
             addresses,
         } = self.managed_account_type()
         {
-            if let Some(payload) = &tx.special_transaction_payload {
-                let voting_key_hash = match payload {
-                    TransactionPayload::ProviderRegistrationPayloadType(reg) => {
-                        &reg.voting_key_hash
-                    }
-                    TransactionPayload::ProviderUpdateRegistrarPayloadType(update) => {
-                        &update.voting_key_hash
-                    }
-                    _ => return None,
-                };
-
+            if let Some(voting_key_hash) = provider_voting_key_hash(tx) {
                 for address_info in addresses.addresses().values() {
                     if let Payload::PubkeyHash(addr_hash) = address_info.address.payload() {
-                        if addr_hash == voting_key_hash {
+                        if *addr_hash == voting_key_hash {
                             return Some(AccountMatch {
                                 account_type_match: CoreAccountTypeMatch::ProviderVotingKeys {
                                     involved_addresses: vec![address_info.clone()],
@@ -1360,15 +1364,10 @@ impl crate::managed_account::ManagedCoreKeysAccount {
             addresses,
         } = self.managed_account_type()
         {
-            if let Some(payload) = &tx.special_transaction_payload {
-                let owner_key_hash = match payload {
-                    TransactionPayload::ProviderRegistrationPayloadType(reg) => &reg.owner_key_hash,
-                    _ => return None,
-                };
-
+            if let Some(reg) = ProviderRegistrationPayload::from_provider_registration_tx(tx) {
                 for address_info in addresses.addresses().values() {
                     if let Payload::PubkeyHash(addr_hash) = address_info.address.payload() {
-                        if addr_hash == owner_key_hash {
+                        if *addr_hash == reg.owner_key_hash {
                             return Some(AccountMatch {
                                 account_type_match: CoreAccountTypeMatch::ProviderOwnerKeys {
                                     involved_addresses: vec![address_info.clone()],
@@ -1394,17 +1393,7 @@ impl crate::managed_account::ManagedCoreKeysAccount {
         } = self.managed_account_type()
         {
             #[cfg(feature = "bls")]
-            if let Some(payload) = &tx.special_transaction_payload {
-                let operator_public_key = match payload {
-                    TransactionPayload::ProviderRegistrationPayloadType(reg) => {
-                        &reg.operator_public_key
-                    }
-                    TransactionPayload::ProviderUpdateRegistrarPayloadType(reg) => {
-                        &reg.operator_public_key
-                    }
-                    _ => return None,
-                };
-
+            if let Some(operator_public_key) = provider_operator_public_key(tx) {
                 for address_info in addresses.addresses().values() {
                     if let Some(PublicKeyType::BLS(bls_key)) = &address_info.public_key {
                         let operator_key_bytes: &[u8; 48] = operator_public_key.as_ref();
@@ -1435,18 +1424,10 @@ impl crate::managed_account::ManagedCoreKeysAccount {
             addresses,
         } = self.managed_account_type()
         {
-            if let Some(payload) = &tx.special_transaction_payload {
-                let platform_node_id = match payload {
-                    TransactionPayload::ProviderRegistrationPayloadType(reg) => {
-                        if let Some(platform_node_id) = &reg.platform_node_id {
-                            platform_node_id
-                        } else {
-                            return None;
-                        }
-                    }
-                    _ => return None,
-                };
-
+            if let Some(platform_node_id) =
+                ProviderRegistrationPayload::from_provider_registration_tx(tx)
+                    .and_then(|reg| reg.platform_node_id)
+            {
                 for address_info in addresses.addresses().values() {
                     if let Payload::PubkeyHash(addr_hash) = address_info.address.payload() {
                         if *addr_hash.as_byte_array() == platform_node_id.to_byte_array() {
@@ -1469,6 +1450,16 @@ impl crate::managed_account::ManagedCoreKeysAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::provider_tx_with_optional_section;
+    use dashcore::blockdata::transaction::special_transaction::provider_registration::{
+        CollateralShare, ProviderMasternodeType, ProviderRegistrationPayload, SharedCollateral,
+    };
+    use dashcore::crypto::ecdsa::EcdsaRecSignature;
+    use dashcore::hash_types::InputsHash;
+    use dashcore::sml::masternode_list_entry::net_info::ExtNetInfo;
+    use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
+    use dashcore::TxIn;
+    use test_case::test_case;
 
     #[test]
     fn test_coinjoin_account_type_match_no_change_addresses() {
@@ -1511,15 +1502,9 @@ mod tests {
         assert_eq!(bip32_match.account_index(), Some(ChildIndex::new_const(1)));
     }
 
-    #[test]
-    fn provider_payout_scripts_lists_each_script_once() {
-        use dashcore::blockdata::transaction::special_transaction::provider_registration::{
-            CollateralShare, ProviderMasternodeType, ProviderRegistrationPayload, SharedCollateral,
-        };
-        use dashcore::hash_types::InputsHash;
-        use dashcore::sml::masternode_list_entry::net_info::ExtNetInfo;
-        use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
-
+    #[test_case(false; "typed payload")]
+    #[test_case(true; "trailing section")]
+    fn provider_payout_scripts_lists_each_script_once(with_section: bool) {
         let owner = ScriptBuf::from_bytes(vec![0x51]);
         let reward = ScriptBuf::from_bytes(vec![0x52]);
         let reg = ProviderRegistrationPayload {
@@ -1559,19 +1544,21 @@ mod tests {
                         owner_key_hash: dashcore::PubkeyHash::all_zeros(),
                     },
                 ],
+                join_sigs: vec![EcdsaRecSignature::from([7; 65]); 2],
                 ..SharedCollateral::default()
             }),
         };
         let tx = Transaction {
             version: 3,
             lock_time: 0,
-            input: vec![],
+            input: vec![TxIn::default()],
             output: vec![],
             special_transaction_payload: Some(TransactionPayload::ProviderRegistrationPayloadType(
                 reg,
             )),
         };
 
-        assert_eq!(provider_payout_scripts(&tx), vec![&owner, &reward]);
+        let tx = provider_tx_with_optional_section(tx, with_section);
+        assert_eq!(provider_payout_scripts(&tx), vec![owner, reward]);
     }
 }

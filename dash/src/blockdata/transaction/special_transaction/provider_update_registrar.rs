@@ -31,7 +31,9 @@
 
 use hashes::{HashEngine, sha256d};
 
-use crate::blockdata::transaction::special_transaction::SpecialTransactionBasePayloadEncodable;
+use super::provider_payload_prefix::decode_with_trailing_bytes;
+use super::{SpecialTransactionBasePayloadEncodable, TransactionPayload, TransactionType};
+use crate::Transaction;
 use crate::blockdata::transaction::special_transaction::provider_registration::{
     MasternodePayoutShare, decode_payouts, encode_payouts,
 };
@@ -61,6 +63,23 @@ pub struct ProviderUpdateRegistrarPayload {
 }
 
 impl ProviderUpdateRegistrarPayload {
+    /// Returns the provider payload as a read-only view of its known fields.
+    /// When trailing bytes are present, `base_payload_hash` excludes them and
+    /// re-encoding emits only the known prefix.
+    pub fn from_provider_update_registrar_tx(tx: &Transaction) -> Option<Self> {
+        match &tx.special_transaction_payload {
+            Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(payload)) => {
+                Some(payload.clone())
+            }
+            Some(TransactionPayload::RawPayloadType(tx_type, bytes))
+                if *tx_type == TransactionType::ProviderUpdateRegistrar.to_u16() =>
+            {
+                decode_with_trailing_bytes(bytes)
+            }
+            _ => None,
+        }
+    }
+
     /// Latest spec version of the ProUpRegTx payload.
     pub const CURRENT_VERSION: u16 = 2;
 
@@ -373,6 +392,9 @@ mod tests {
     use core::str::FromStr;
 
     use crate::blockdata::transaction::special_transaction::SpecialTransactionBasePayloadEncodable;
+    use crate::blockdata::transaction::special_transaction::provider_payload_prefix::tests::{
+        assert_prefix_reader, auth_section,
+    };
     use crate::blockdata::transaction::special_transaction::provider_registration::MasternodePayoutShare;
     use crate::bls_sig_utils::BLSPublicKey;
     use crate::consensus::Decodable;
@@ -402,6 +424,13 @@ mod tests {
             .unwrap()
             .to_update_registrar_payload()
             .expect("expected to get an update registrar payload");
+
+        assert_prefix_reader(
+            &expected_transaction,
+            &expected_provider_update_registrar_payload,
+            &auth_section(),
+            ProviderUpdateRegistrarPayload::from_provider_update_registrar_tx,
+        );
 
         let tx_id =
             Txid::from_str("bd98378ca37d3ae6f4850b82e77be675feb3c9bc6e33cb0c23de1b38a08034c7")

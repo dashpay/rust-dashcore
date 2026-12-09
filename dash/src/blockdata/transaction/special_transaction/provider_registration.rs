@@ -41,8 +41,10 @@ use bincode::{Decode, Encode};
 use hashes::{HashEngine, sha256d};
 use hex_conservative::Case::Lower;
 
+use super::provider_payload_prefix::decode_with_trailing_bytes;
+use super::{SpecialTransactionBasePayloadEncodable, TransactionPayload, TransactionType};
+use crate::Transaction;
 use crate::address::Payload;
-use crate::blockdata::transaction::special_transaction::SpecialTransactionBasePayloadEncodable;
 use crate::blockdata::transaction::special_transaction::provider_update_service::ProTxVersion;
 use crate::bls_sig_utils::BLSPublicKey;
 use crate::consensus::{Decodable, Encodable, encode};
@@ -300,6 +302,23 @@ pub struct ProviderRegistrationPayload {
 }
 
 impl ProviderRegistrationPayload {
+    /// Returns the provider payload as a read-only view of its known fields.
+    /// When trailing bytes are present, `base_payload_hash` excludes them and
+    /// re-encoding emits only the known prefix.
+    pub fn from_provider_registration_tx(tx: &Transaction) -> Option<Self> {
+        match &tx.special_transaction_payload {
+            Some(TransactionPayload::ProviderRegistrationPayloadType(payload)) => {
+                Some(payload.clone())
+            }
+            Some(TransactionPayload::RawPayloadType(tx_type, bytes))
+                if *tx_type == TransactionType::ProviderRegistration.to_u16() =>
+            {
+                decode_with_trailing_bytes(bytes)
+            }
+            _ => None,
+        }
+    }
+
     /// Latest spec version of the ProRegTx payload.
     pub const CURRENT_VERSION: u16 = 2;
 
@@ -897,17 +916,18 @@ impl<'de> serde::Deserialize<'de> for ProviderRegistrationPayload {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blockdata::transaction::special_transaction::provider_payload_prefix::tests::{
+        assert_prefix_reader, registration_section,
+    };
     use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as BASE64;
 
     use crate::bls_sig_utils::BLSPublicKey;
-    use crate::consensus::{Encodable, deserialize};
+    use crate::consensus::{Encodable, deserialize, serialize};
     use crate::hash_types::InputsHash;
     use crate::internal_macros::hex;
-    #[cfg(all(feature = "serde", feature = "bincode"))]
-    use crate::transaction::special_transaction::TransactionPayload;
     use crate::transaction::special_transaction::provider_registration::{
         ProviderMasternodeType, ProviderRegistrationPayload,
     };
@@ -943,6 +963,29 @@ mod tests {
             .unwrap()
             .to_provider_registration_payload()
             .expect("expected to get a provider registration payload");
+
+        let section = registration_section();
+        assert_prefix_reader(
+            &expected_transaction,
+            &expected_provider_registration_payload,
+            &section,
+            ProviderRegistrationPayload::from_provider_registration_tx,
+        );
+
+        let mut noncanonical = serialize(&expected_provider_registration_payload);
+        let signature_length = expected_provider_registration_payload.signature.len();
+        let length_offset = noncanonical.len() - signature_length - 1;
+        noncanonical.splice(length_offset..=length_offset, [0xfd, signature_length as u8, 0]);
+        noncanonical.extend(section);
+        let raw = Transaction {
+            special_transaction_payload: Some(TransactionPayload::RawPayloadType(
+                TransactionType::ProviderRegistration.to_u16(),
+                noncanonical,
+            )),
+            ..expected_transaction.clone()
+        };
+        assert_eq!(ProviderRegistrationPayload::from_provider_registration_tx(&raw), None);
+
         //    protx register_prepare
         //    58ab8ba7dce591c745f8b78ee49156d13277fff20880855f7cda501705439aca
         //    0

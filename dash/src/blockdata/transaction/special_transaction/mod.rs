@@ -62,6 +62,7 @@ pub mod asset_unlock;
 pub mod coinbase;
 pub mod mnhf_signal;
 pub mod provider_dissolve;
+mod provider_payload_prefix;
 pub mod provider_registration;
 pub mod provider_update_registrar;
 pub mod provider_update_revocation;
