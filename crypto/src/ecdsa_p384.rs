@@ -26,7 +26,7 @@ use p384::{FieldBytes, NistP384, NonZeroScalar, ProjectivePoint, Scalar};
 use thiserror::Error as ThisError;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::p384_point::{decode_compressed_point, COMPRESSED_POINT_LEN};
+use crate::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
 
 /// Encoded P-384 public key length: a compressed point.
 pub const ECDSA_P384_PK_LEN: usize = COMPRESSED_POINT_LEN;
@@ -35,7 +35,7 @@ pub const ECDSA_P384_PK_LEN: usize = COMPRESSED_POINT_LEN;
 pub const ECDSA_P384_SIG_LEN: usize = 96;
 
 /// P-384 secret key length: the scalar.
-pub const ECDSA_P384_SECRET_KEY_LEN: usize = 48;
+pub const ECDSA_P384_SECRET_KEY_LEN: usize = SCALAR_LEN;
 
 /// Length of the random bits [`private_key_from_extra_random_bits`] reduces to a secret key.
 pub const ECDSA_P384_EXTRA_RANDOM_BITS_LEN: usize = 72;
@@ -282,14 +282,11 @@ mod tests {
     use hex_conservative::DisplayHex;
 
     use super::*;
-    use crate::p384_point::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
+    use crate::p384_encoding::test_utils::{ORDER, SMALL_X_ON_THE_CURVE};
+    use crate::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ECDSA_P384_SECRET_KEY_LEN] = [7; ECDSA_P384_SECRET_KEY_LEN];
     const MESSAGE: &[u8] = b"message";
-
-    /// The order of the curve, `n`.
-    const ORDER: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf\
-                         581a0db248b0a77aecec196accc52973";
 
     /// The public key OpenSSL 4.1.0 gives for the secret key `07..07`:
     /// `openssl ec -pubout -conv_form compressed`.
@@ -647,14 +644,12 @@ mod tests {
             Err(EcdsaP384Error::InvalidPublicKey)
         );
 
-        // Python's Euler criterion on `x^3 - 3x + b` puts these x coordinates on the curve.
-        const ON_THE_CURVE: [u8; 7] = [2, 3, 10, 11, 12, 13, 15];
         for x in 1..=16 {
             let mut key = [0; ECDSA_P384_PK_LEN];
             key[0] = COMPRESSED_EVEN_Y;
             key[ECDSA_P384_PK_LEN - 1] = x;
             let decoded = EcdsaP384PublicKey::from_bytes(&key).map(|_| ());
-            if ON_THE_CURVE.contains(&x) {
+            if SMALL_X_ON_THE_CURVE.contains(&x) {
                 assert_eq!(decoded, Ok(()), "x = {x}");
             } else {
                 assert_eq!(decoded, Err(EcdsaP384Error::InvalidPublicKey), "x = {x}");

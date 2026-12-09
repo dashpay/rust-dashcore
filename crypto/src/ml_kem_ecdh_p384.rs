@@ -39,10 +39,7 @@ use crate::ml_kem::{
     ML_KEM_768_CIPHERTEXT_LEN, ML_KEM_768_ENCAPSULATION_KEY_LEN,
     ML_KEM_ENCAPSULATION_RANDOMNESS_LEN, ML_KEM_SEED_LEN, ML_KEM_SHARED_SECRET_LEN,
 };
-use crate::p384_point::{decode_compressed_point, COMPRESSED_POINT_LEN};
-
-/// Length of a P-384 scalar.
-const SCALAR_LEN: usize = 48;
+use crate::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
 
 /// Encoded encapsulation key length: the ML-KEM-768 key and the compressed P-384 point.
 pub const ML_KEM_768_ECDH_P384_ENCAPSULATION_KEY_LEN: usize =
@@ -271,16 +268,13 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::p384_point::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
+    use crate::p384_encoding::test_utils::{scalar_of_ec_private_key, ORDER, SMALL_X_ON_THE_CURVE};
+    use crate::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN] =
         [7; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN];
     const RANDOMNESS: [u8; ML_KEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN] =
         [9; ML_KEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN];
-
-    /// The order of the curve, `n`.
-    const ORDER: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf\
-                         581a0db248b0a77aecec196accc52973";
 
     /// The x coordinate of the generator of the curve, whose y coordinate is odd.
     const GENERATOR_X: &str = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a38\
@@ -326,12 +320,7 @@ mod tests {
     /// the DER `ECPrivateKey`, which has no public key.
     fn transcode_secret_key(specification_key: &[u8]) -> [u8; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN] {
         let (seed, der) = specification_key.split_at(ML_KEM_SEED_LEN);
-        // SEQUENCE { INTEGER 1, OCTET STRING (48 bytes), [0] OID secp384r1 }
-        let (header, rest) = der.split_at(7);
-        assert_eq!(header, [0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30]);
-        let (scalar, curve) = rest.split_at(SCALAR_LEN);
-        assert_eq!(curve, [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22]);
-        [seed, scalar].concat().try_into().expect("112 bytes")
+        [seed, scalar_of_ec_private_key(der)].concat().try_into().expect("112 bytes")
     }
 
     fn key_pair() -> (MlKem768EcdhP384DecapsulationKey, MlKem768EcdhP384EncapsulationKey) {
@@ -659,15 +648,13 @@ mod tests {
             Err(MlKem768EcdhP384Error::InvalidCiphertextPoint)
         );
 
-        // Python's Euler criterion on `x^3 - 3x + b` puts these x coordinates on the curve.
-        const ON_THE_CURVE: [u8; 7] = [2, 3, 10, 11, 12, 13, 15];
         for x in 1..=16 {
             let mut point = [0; COMPRESSED_POINT_LEN];
             point[0] = COMPRESSED_EVEN_Y;
             point[COMPRESSED_POINT_LEN - 1] = x;
             let (key, altered) = with_points(&point);
             let decapsulated = decapsulation_key.decapsulate(&altered);
-            if ON_THE_CURVE.contains(&x) {
+            if SMALL_X_ON_THE_CURVE.contains(&x) {
                 assert_eq!(validate_encapsulation_key(&key), Ok(()), "x = {x}");
                 assert_ne!(decapsulated.expect("decapsulate"), sent, "x = {x}");
             } else {
