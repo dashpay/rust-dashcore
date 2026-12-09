@@ -64,15 +64,17 @@ pub(crate) mod test_utils {
         [prefix, point.as_affine().to_sec1_point(true).as_bytes()].concat()
     }
 
-    /// Returns the scalar of a DER `ECPrivateKey` of this curve that has no public key, the
-    /// form RFC 10073 and the Composite ML-KEM specification encode it in.
+    /// Returns `encoded` with the DER `ECPrivateKey` after its first `prefix_len` bytes replaced
+    /// by its scalar. RFC 10073 and the Composite ML-KEM specification store the scalar in
+    /// that wrapper, without a public key, after the seed of the post-quantum half.
     #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
-    pub(crate) fn scalar_of_ec_private_key(der: &[u8]) -> &[u8] {
+    pub(crate) fn unwrap_trailing_scalar(encoded: &[u8], prefix_len: usize) -> Vec<u8> {
+        let (prefix, der) = encoded.split_at(prefix_len);
         // SEQUENCE { INTEGER 1, OCTET STRING (48 bytes), [0] OID secp384r1 }
         let (header, rest) = der.split_at(7);
         assert_eq!(header, [0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30]);
         let (scalar, curve) = rest.split_at(SCALAR_LEN);
         assert_eq!(curve, [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22]);
-        scalar
+        [prefix, scalar].concat()
     }
 }

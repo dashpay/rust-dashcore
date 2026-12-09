@@ -14,8 +14,9 @@
 //!
 //! The P-384 points are stored compressed (SEC 1, tag `0x02` or `0x03`), not uncompressed as
 //! the specification stores them, and the secret key holds the raw scalar. The points enter
-//! SHA3-256 uncompressed, so the shared secret is the one the specification gives. Its keys
-//! and ciphertexts convert to this encoding with public operations only.
+//! SHA3-256 uncompressed, so the shared secret is the one the specification gives. Its
+//! encapsulation keys and ciphertexts convert to this encoding with public operations only,
+//! and its private keys by taking the scalar out of its DER wrapper.
 //!
 //! The specification forbids using either half of a composite key by itself or in another
 //! key. Generate both halves for this key alone. The ECDH exchange is private to this module
@@ -269,7 +270,7 @@ mod tests {
 
     use super::*;
     use crate::p384_encoding::test_utils::{
-        bytes, compress_trailing_point, scalar_of_ec_private_key, ORDER, SMALL_X_ON_THE_CURVE,
+        bytes, compress_trailing_point, unwrap_trailing_scalar, ORDER, SMALL_X_ON_THE_CURVE,
     };
     use crate::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
@@ -305,13 +306,6 @@ mod tests {
         }
     }
 
-    /// Converts a private key of the specification to the encoding here: the scalar out of
-    /// the DER `ECPrivateKey`, which has no public key.
-    fn transcode_secret_key(specification_key: &[u8]) -> [u8; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN] {
-        let (seed, der) = specification_key.split_at(ML_KEM_SEED_LEN);
-        [seed, scalar_of_ec_private_key(der)].concat().try_into().expect("112 bytes")
-    }
-
     fn key_pair() -> (MlKem768EcdhP384DecapsulationKey, MlKem768EcdhP384EncapsulationKey) {
         let decapsulation_key =
             MlKem768EcdhP384DecapsulationKey::from_bytes(&SECRET_KEY).expect("read the key");
@@ -343,9 +337,11 @@ mod tests {
     #[test]
     fn specification_vector_decapsulates_after_conversion() {
         let vector = specification_vector();
-        let decapsulation_key =
-            MlKem768EcdhP384DecapsulationKey::from_bytes(&transcode_secret_key(&vector.secret_key))
-                .expect("read the specification's key");
+        let secret_key = unwrap_trailing_scalar(&vector.secret_key, ML_KEM_SEED_LEN)
+            .try_into()
+            .expect("112 bytes");
+        let decapsulation_key = MlKem768EcdhP384DecapsulationKey::from_bytes(&secret_key)
+            .expect("read the specification's key");
         let encapsulation_key =
             compress_trailing_point(&vector.encapsulation_key, ML_KEM_768_ENCAPSULATION_KEY_LEN);
         let ciphertext = compress_trailing_point(&vector.ciphertext, ML_KEM_768_CIPHERTEXT_LEN);

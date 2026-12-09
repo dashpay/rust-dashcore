@@ -202,7 +202,7 @@ mod tests {
 
     use super::*;
     use crate::p384_encoding::test_utils::{
-        bytes, compress_trailing_point, scalar_of_ec_private_key,
+        bytes, compress_trailing_point, unwrap_trailing_scalar,
     };
     use crate::platform_address::{
         P2pqkhHash, P2pqshKeyHash, PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384,
@@ -259,13 +259,6 @@ mod tests {
         [ml_dsa, &ecdsa.normalize_s().to_bytes()].concat()
     }
 
-    /// Converts an RFC 10073 private key to the encoding here: the scalar out of the DER
-    /// `ECPrivateKey`, which has no optional public key here.
-    fn transcode_secret_key(rfc_secret_key: &[u8]) -> [u8; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN] {
-        let (seed, der) = rfc_secret_key.split_at(ML_DSA_65_SEED_LEN);
-        [seed, scalar_of_ec_private_key(der)].concat().try_into().expect("80 bytes")
-    }
-
     fn key_pair() -> (MlDsa65EcdsaP384SecretKey, MlDsa65EcdsaP384PublicKey) {
         let secret_key = MlDsa65EcdsaP384SecretKey::from_bytes(&SECRET_KEY).expect("read the key");
         let public_key = secret_key.public_key();
@@ -295,9 +288,11 @@ mod tests {
         assert!(public_key.verify(&vector.message, &vector.context, &signature).is_err());
         assert!(public_key.verify(&vector.message, &[], &with_context).is_err());
 
+        let secret_key = unwrap_trailing_scalar(&vector.secret_key, ML_DSA_65_SEED_LEN)
+            .try_into()
+            .expect("80 bytes");
         let secret_key =
-            MlDsa65EcdsaP384SecretKey::from_bytes(&transcode_secret_key(&vector.secret_key))
-                .expect("read the RFC key");
+            MlDsa65EcdsaP384SecretKey::from_bytes(&secret_key).expect("read the RFC key");
         assert_eq!(secret_key.public_key(), public_key);
         let ours = secret_key.sign(&vector.message, &vector.context).expect("sign");
         assert_eq!(public_key.verify(&vector.message, &vector.context, &ours), Ok(()));
