@@ -26,14 +26,16 @@ use p384::{FieldBytes, NistP384, NonZeroScalar, ProjectivePoint, Scalar};
 use thiserror::Error as ThisError;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
+
 /// Encoded P-384 public key length: a compressed point.
-pub const ECDSA_P384_PK_LEN: usize = 49;
+pub const ECDSA_P384_PK_LEN: usize = COMPRESSED_POINT_LEN;
 
 /// Encoded ECDSA P-384 signature length: `r || s`.
 pub const ECDSA_P384_SIG_LEN: usize = 96;
 
 /// P-384 secret key length: the scalar.
-pub const ECDSA_P384_SECRET_KEY_LEN: usize = 48;
+pub const ECDSA_P384_SECRET_KEY_LEN: usize = SCALAR_LEN;
 
 /// Length of the random bits [`private_key_from_extra_random_bits`] reduces to a secret key.
 pub const ECDSA_P384_EXTRA_RANDOM_BITS_LEN: usize = 72;
@@ -41,12 +43,6 @@ pub const ECDSA_P384_EXTRA_RANDOM_BITS_LEN: usize = 72;
 /// The order of the curve less 1, the modulus of the reduction to a secret key.
 const ORDER_LESS_ONE: NonZero<U384> =
     NonZero::<U384>::new_unwrap(<NistP384 as Curve>::ORDER.as_ref().wrapping_sub(&U384::ONE));
-
-/// The first byte of a compressed point whose y coordinate is even.
-const COMPRESSED_EVEN_Y: u8 = 0x02;
-
-/// The first byte of a compressed point whose y coordinate is odd.
-const COMPRESSED_ODD_Y: u8 = 0x03;
 
 /// Errors produced by ECDSA P-384 operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
@@ -152,15 +148,12 @@ pub struct EcdsaP384PublicKey(VerifyingKey);
 impl EcdsaP384PublicKey {
     /// Decodes a compressed point. The point must be on the curve.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, EcdsaP384Error> {
-        let tag = match bytes {
-            [tag, ..] if bytes.len() == ECDSA_P384_PK_LEN => *tag,
-            _ => return Err(EcdsaP384Error::InvalidPublicKeyLength(bytes.len())),
-        };
-        // SEC 1 has a compact form of this length, which the decoder would read.
-        if !matches!(tag, COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y) {
-            return Err(EcdsaP384Error::InvalidPublicKey);
+        if bytes.len() != ECDSA_P384_PK_LEN {
+            return Err(EcdsaP384Error::InvalidPublicKeyLength(bytes.len()));
         }
-        VerifyingKey::from_sec1_bytes(bytes).map(Self).map_err(|_| EcdsaP384Error::InvalidPublicKey)
+        decode_compressed_point(bytes)
+            .map(|point| Self(VerifyingKey::from(point)))
+            .ok_or(EcdsaP384Error::InvalidPublicKey)
     }
 
     /// Returns the compressed point.
@@ -289,13 +282,11 @@ mod tests {
     use hex_conservative::DisplayHex;
 
     use super::*;
+    use crate::p384_encoding::test_utils::{bytes, ORDER, SMALL_X_ON_THE_CURVE};
+    use crate::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ECDSA_P384_SECRET_KEY_LEN] = [7; ECDSA_P384_SECRET_KEY_LEN];
     const MESSAGE: &[u8] = b"message";
-
-    /// The order of the curve, `n`.
-    const ORDER: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf\
-                         581a0db248b0a77aecec196accc52973";
 
     /// The public key OpenSSL 4.1.0 gives for the secret key `07..07`:
     /// `openssl ec -pubout -conv_form compressed`.
@@ -313,10 +304,6 @@ mod tests {
     /// The order of the curve less `OPENSSL_S`: the lower `s` of the same signature.
     const LOW_S: &str = "3de3c7c394bfdb527241e5d34c7222985b944c6dd0fcb9baefcc0ffd6cdb5087\
                          b9d94cb9acaa52dd7b1a19716aee0e0f";
-
-    fn bytes(hex: &str) -> Vec<u8> {
-        hex_conservative::decode_to_vec(hex).expect("decode hex")
-    }
 
     /// Returns `N` arbitrary bytes: the SHA-512 blocks of `seed` followed by a block counter.
     fn arbitrary_bytes<const N: usize>(seed: &[u8]) -> [u8; N] {
@@ -653,14 +640,12 @@ mod tests {
             Err(EcdsaP384Error::InvalidPublicKey)
         );
 
-        // Python's Euler criterion on `x^3 - 3x + b` puts these x coordinates on the curve.
-        const ON_THE_CURVE: [u8; 7] = [2, 3, 10, 11, 12, 13, 15];
         for x in 1..=16 {
             let mut key = [0; ECDSA_P384_PK_LEN];
             key[0] = COMPRESSED_EVEN_Y;
             key[ECDSA_P384_PK_LEN - 1] = x;
             let decoded = EcdsaP384PublicKey::from_bytes(&key).map(|_| ());
-            if ON_THE_CURVE.contains(&x) {
+            if SMALL_X_ON_THE_CURVE.contains(&x) {
                 assert_eq!(decoded, Ok(()), "x = {x}");
             } else {
                 assert_eq!(decoded, Err(EcdsaP384Error::InvalidPublicKey), "x = {x}");
