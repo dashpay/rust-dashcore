@@ -1635,35 +1635,6 @@ mod tests {
         }
     }
 
-    /// `first` owes a batch and stalls while the first of two more is written to it. It still
-    /// has the lower load, yet the second batch goes to `other`, which delivers.
-    #[tokio::test]
-    async fn a_peer_that_stalls_mid_batch_takes_no_more_of_it() {
-        let first = ConnectedPeer::for_test(conn(1, 0)).await;
-        let other = ConnectedPeer::for_test(conn(2, 0)).await;
-        other.handle().send(&get_cfilters(0)).await.expect("loopback send");
-        let batch = other.in_flight_bytes();
-        first.handle().send(&get_cfilters(0)).await.expect("loopback send");
-        other.set_cap(batch * 2);
-        first.set_cap(batch * 10);
-        let broker = Broker::new();
-        for start in [1000, 2000] {
-            broker.enqueue(start, get_cfilters(start)).await;
-        }
-
-        let peers = [first.handle(), other.handle()];
-        let costs = ResponseCosts::new();
-        let writes = peers[0].hold_writes().await;
-        let mut route = pin!(broker.route(&peers, &costs));
-        assert_eq!(route.as_mut().now_or_never(), None, "the write is held");
-        first.set_stalled(true);
-        drop(writes);
-
-        assert_eq!(route.await, 2);
-        assert_eq!(first.in_flight_bytes(), batch * 2);
-        assert_eq!(other.in_flight_bytes(), batch * 2);
-    }
-
     #[test_case(get_headers(1) => MsgClass::Headers)]
     #[test_case(get_cfheaders(1) => MsgClass::CfHeaders)]
     #[test_case(get_cfilters(0) => MsgClass::CFilters)]

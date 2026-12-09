@@ -3621,6 +3621,40 @@ mod tests {
         receiver_of(&mut feeders, &request).await
     }
 
+    /// Set up as [`a_stalled_peer_gets_no_new_requests`]. Two blocks are queued while the
+    /// write to peer 1 is held, and peer 1 stalls before it is released. Peer 1 still ranks
+    /// first for the second block, yet it goes to peer 2.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_stalls_mid_batch_takes_no_more_of_it() {
+        let net = broker().await;
+        let mut feeders = drained_peers(&net, &[256 << 10, 16 << 10]).await;
+        let locator = GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0));
+        let owed = [NetworkMessage::GetHeaders2(locator), get_block(BlockHash::dummy(1))];
+        for (feeder, msg) in feeders.iter().zip(&owed) {
+            feeder.handle.send(msg).await.expect("loopback send");
+        }
+        let frame = filter_frame(32 * 1024);
+        let half_the_stall = [(4, [256, 16 << 10])];
+        stream(&net, &mut feeders, &frame, &half_the_stall).await;
+
+        let first = feeders[0].handle.clone();
+        let writes = first.hold_writes().await;
+        let blocks = [get_block(BlockHash::dummy(2)), get_block(BlockHash::dummy(3))];
+        for (height, block) in (2..).zip(&blocks) {
+            net.enqueue(height, block.clone()).await;
+        }
+        let key = RequestKey::Block(BlockHash::dummy(2));
+        let carrier = || net.state.broker.carrier_of(&key).now_or_never().flatten();
+        yield_until(|| carrier().is_some()).await;
+        assert_eq!(carrier(), Some(first.id()), "peer 1 takes the first block");
+
+        stream(&net, &mut feeders, &frame, &half_the_stall).await;
+        assert!(first.stalled(), "peer 1 stalls while its write is held");
+        drop(writes);
+
+        assert_eq!(receiver_of(&mut feeders, &blocks[1]).await, 2);
+    }
+
     /// Peer 1 serves 256 KB/s, peer 2 takes `request` and goes silent, and peer 3 serves 16 KB/s.
     /// Peer 1 owes two filter batches and keeps answering with filters of `filter` bytes at
     /// `rate` bytes/s. Peer 3 is filled to its cap shortly before `request` is due a copy if
