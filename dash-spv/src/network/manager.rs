@@ -1525,8 +1525,8 @@ fn spawn_pump(
                     }
                 }
                 PeerEvent::Skipped(peer, keys) => broker.refused(peer, &keys).await,
-                PeerEvent::Undecodable(peer, command) => {
-                    broker.undecodable(peer, command.as_ref()).await;
+                PeerEvent::Undecodable(peer, key) => {
+                    broker.undecodable(peer, key).await;
                 }
                 PeerEvent::Disconnected(peer) => {
                     addr_answered.remove(&peer);

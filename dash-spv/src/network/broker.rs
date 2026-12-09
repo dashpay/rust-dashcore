@@ -57,19 +57,6 @@ pub(super) fn inventory_keys(inv: &[Inventory]) -> Vec<RequestKey> {
         .collect()
 }
 
-impl RequestKey {
-    /// Whether a reply with `command` answers this request, for a filter batch in part.
-    fn answered_by(&self, command: &str) -> bool {
-        match self {
-            RequestKey::Headers(_) => matches!(command, "headers" | "headers2"),
-            RequestKey::CfHeaders(_) => command == "cfheaders",
-            RequestKey::CFilters(_) => command == "cfilter",
-            RequestKey::MnListDiff(_) => command == "mnlistdiff",
-            RequestKey::Block(_) => command == "block",
-        }
-    }
-}
-
 pub fn request_keys(msg: &NetworkMessage) -> Vec<RequestKey> {
     match msg {
         NetworkMessage::GetHeaders(m) | NetworkMessage::GetHeaders2(m) => {
@@ -313,24 +300,13 @@ impl Broker {
         self.wake();
     }
 
-    /// Retries elsewhere the oldest request of `peer` still awaiting its reply with `command`,
-    /// which failed to decode. A filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`]
-    /// stays until [`Self::expire`] retries it, so a reply all peers garble is not resent at once.
-    pub async fn undecodable(&self, peer: PeerId, command: &str) {
-        let oldest = self
-            .requests
-            .lock()
-            .await
-            .iter()
-            .filter_map(|(key, state)| match state {
-                ReqState::OnWire(o) if o.peer == peer && !o.failed && key.answered_by(command) => {
-                    Some((o.sent, o.retry.attempts, key.clone()))
-                }
-                _ => None,
-            })
-            .min_by_key(|(sent, ..)| *sent);
-        let Some((sent, attempts, key)) = oldest else {
-            return;
+    /// Retries elsewhere the request with `key`, whose reply from `peer` failed to decode. A
+    /// filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`] stays until
+    /// [`Self::expire`] retries it, so a reply all peers garble is not resent at once.
+    pub async fn undecodable(&self, peer: PeerId, key: RequestKey) {
+        let (sent, attempts) = match self.requests.lock().await.get(&key) {
+            Some(ReqState::OnWire(o)) if o.peer == peer => (o.sent, o.retry.attempts),
+            _ => return,
         };
         self.progress(peer).await;
         if matches!(key, RequestKey::CFilters(_)) {
@@ -1254,57 +1230,64 @@ mod tests {
     }
 
     /// A reply that failed to decode re-queues the request it answers and is progress on the
-    /// peer's other requests. A `cfilter` leaves its batch on the wire. A reply no request of the
-    /// peer awaits is no progress, so the stalled peer is still blamed.
-    #[test_case(get_cfheaders(1), "cfheaders", "queued", false; "an answer")]
-    #[test_case(get_headers(1), "headers", "queued", false; "plain headers")]
-    #[test_case(get_headers(1), "headers2", "queued", false; "compressed headers")]
-    #[test_case(NetworkMessage::GetData(vec![block(1)]), "block", "queued", false; "a block")]
-    #[test_case(get_mnlistdiff(1), "mnlistdiff", "queued", false; "a masternode list diff")]
-    #[test_case(get_cfilters(1), "cfilter", "on_wire", false; "a filter")]
-    #[test_case(get_cfheaders(1), "tx", "on_wire", true; "a message no request awaits")]
+    /// peer's other requests. A `cfilter` leaves its batch on the wire. A reply from another peer
+    /// is no progress, so the stalled peer is still blamed.
+    #[test_case(get_cfheaders(1), true, "queued", false; "filter headers")]
+    #[test_case(get_headers(1), true, "queued", false; "headers")]
+    #[test_case(NetworkMessage::GetData(vec![block(1)]), true, "queued", false; "a block")]
+    #[test_case(get_mnlistdiff(1), true, "queued", false; "a masternode list diff")]
+    #[test_case(get_cfilters(1), true, "on_wire", false; "a filter")]
+    #[test_case(get_cfheaders(1), false, "on_wire", true; "a reply from another peer")]
     #[tokio::test(start_paused = true)]
-    async fn an_undecodable_reply_answers_only_a_request_awaiting_it(
+    async fn an_undecodable_reply_answers_only_its_request(
         request: NetworkMessage,
-        command: &str,
+        own: bool,
         state: &str,
         blamed: bool,
     ) {
         let broker = Broker::new();
         let peer = conn(1, 0);
         let timeout = Duration::from_secs(10);
+        let key = request_keys(&request)[0].clone();
         broker.mark_on_wire(&request, peer).await;
-        broker.mark_on_wire(&get_headers(1), peer).await;
+        broker.mark_on_wire(&get_headers(9), peer).await;
         time::advance(timeout * 2).await;
 
-        broker.undecodable(peer, command).await;
-        assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some(state));
+        let from = if own {
+            peer
+        } else {
+            conn(2, 0)
+        };
+        broker.undecodable(from, key.clone()).await;
+        assert_eq!(broker.state_of(&key).await, Some(state));
+        assert_eq!(
+            broker.state_of(&RequestKey::Headers(BlockHash::dummy(9))).await,
+            Some("on_wire")
+        );
         assert_eq!(broker.expire(|_| timeout).await.contains_key(&peer), blamed);
     }
 
-    /// A request whose reply failed to decode at its last attempt got its answer, so the next
-    /// garbled reply of the same command answers the request sent after it.
+    /// A garbled reply re-queues the request it answers, not an older one of the same command
+    /// still on the wire. At its last attempt the request stays on the wire.
     #[tokio::test(start_paused = true)]
-    async fn an_undecodable_reply_skips_a_failed_request() {
+    async fn an_undecodable_reply_requeues_only_its_request() {
         let broker = Broker::new();
         let costs = ResponseCosts::new();
         let peer = ConnectedPeer::for_test(conn(1, 0)).await;
         let [first, second] = [1, 2].map(|stop| RequestKey::CfHeaders(BlockHash::dummy(stop)));
 
-        broker.enqueue(1, get_cfheaders(1)).await;
+        broker.mark_on_wire(&get_cfheaders(1), peer.id()).await;
+        time::advance(Duration::from_secs(1)).await;
+        broker.enqueue(1, get_cfheaders(2)).await;
         assert_eq!(broker.route(&[peer.handle()], &costs).await, 1);
-        broker.undecodable(peer.id(), "cfheaders").await;
-        assert_eq!(broker.route(&[peer.handle()], &costs).await, 0, "refused by its only peer");
+
+        broker.undecodable(peer.id(), second.clone()).await;
+        assert_eq!(broker.state_of(&first).await, Some("on_wire"), "an older request");
+        assert_eq!(broker.state_of(&second).await, Some("queued"));
         time::advance(REFUSAL_HELD).await;
         assert_eq!(broker.route(&[peer.handle()], &costs).await, 1, "sent again");
-        time::advance(Duration::from_secs(1)).await;
-        broker.mark_on_wire(&get_cfheaders(2), peer.id()).await;
-
-        broker.undecodable(peer.id(), "cfheaders").await;
-        assert_eq!(broker.state_of(&first).await, Some("on_wire"), "failed at its last attempt");
-        assert_eq!(broker.state_of(&second).await, Some("on_wire"), "the oldest one answered");
-        broker.undecodable(peer.id(), "cfheaders").await;
-        assert_eq!(broker.state_of(&second).await, Some("queued"));
+        broker.undecodable(peer.id(), second.clone()).await;
+        assert_eq!(broker.state_of(&second).await, Some("on_wire"), "failed at its last attempt");
     }
 
     /// Peers at their caps must not stop it: the batch blocks the store, and every bulk

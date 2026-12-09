@@ -291,8 +291,8 @@ pub enum PeerEvent {
     Message(PeerId, InboundMessage),
     /// Requests the peer skipped, sent just before the message that proves it.
     Skipped(PeerId, Vec<RequestKey>),
-    /// A message with this command failed to decode, and the peer owed such a reply.
-    Undecodable(PeerId, CommandString),
+    /// The reply to the request with this key failed to decode.
+    Undecodable(PeerId, RequestKey),
     Disconnected(PeerId),
 }
 
@@ -841,16 +841,16 @@ fn spawn_reader(
                     let Some(command) = command else {
                         continue;
                     };
-                    let Some(refused) = ledger.settle_undecodable(command.as_ref()).await else {
-                        continue;
-                    };
+                    let (key, refused) = ledger.settle_undecodable(command.as_ref()).await;
                     if !refused.is_empty()
                         && inbound.send(PeerEvent::Skipped(addr, refused)).is_err()
                     {
                         break;
                     }
-                    if inbound.send(PeerEvent::Undecodable(addr, command)).is_err() {
-                        break;
+                    if let Some(key) = key {
+                        if inbound.send(PeerEvent::Undecodable(addr, key)).is_err() {
+                            break;
+                        }
                     }
                 }
                 Some(Ok(Frame::Message(raw, size))) => {
