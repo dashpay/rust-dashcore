@@ -65,7 +65,7 @@ impl Reply {
     }
 
     /// The command of this reply's message.
-    fn command(&self) -> &'static str {
+    fn cmd(&self) -> &'static str {
         match self {
             Reply::Headers => "headers",
             Reply::Headers2 => "headers2",
@@ -311,7 +311,7 @@ impl Ledger {
         command: &str,
     ) -> (Option<RequestKey>, Vec<RequestKey>) {
         let mut awaited = self.awaited.lock().await;
-        let Some(i) = awaited.iter().position(|a| a.reply.command() == command) else {
+        let Some(i) = awaited.iter().position(|a| a.reply.cmd() == command) else {
             return (None, Vec::new());
         };
         *self.last_answer.lock().await = Instant::now();
