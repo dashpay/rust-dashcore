@@ -21,8 +21,8 @@
 //! key. Generate both halves for this key alone. The ECDH exchange is private to this module
 //! for that reason.
 //!
-//! The shared secret is bound to the P-384 key, the ciphertext and the algorithm, and to
-//! nothing else. A protocol must bind the parties and the purpose itself.
+//! The shared secret is bound to the recipient's encapsulation key, the ciphertext and the
+//! algorithm, and to nothing else. A protocol must bind the parties and the purpose itself.
 
 #[cfg(feature = "rand")]
 use bitcoin_crypto::key::rand;
