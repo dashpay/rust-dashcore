@@ -372,8 +372,9 @@ impl Broker {
         }
         // A closed peer still listed is sent nothing, so its room would pop work that only
         // goes back to the queue and wakes the router again at once.
-        let live = delivering_first(peers.iter().filter(|p| !p.is_closed()));
-        let budget: u64 = live.iter().map(|p| p.cap().saturating_sub(p.in_flight_bytes())).sum();
+        let with_room = routable(peers);
+        let budget: u64 =
+            with_room.iter().map(|p| p.cap().saturating_sub(p.in_flight_bytes())).sum();
         if budget == 0 {
             return 0;
         }
@@ -392,7 +393,6 @@ impl Broker {
             refusers(&reqs, peers)
         };
         let refuses = |peer: &PeerHandle, msg: &NetworkMessage| refuses(&refusers, peer, msg);
-        let with_room: Vec<&PeerHandle> = live.iter().copied().filter(|p| has_room(p)).collect();
         // A request every peer with room refused stays queued and costs no budget, so the
         // requests behind it still go out.
         let msgs = self
@@ -412,9 +412,7 @@ impl Broker {
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
             // A peer can close or stall while the batch is sent, so each message checks again.
-            let open = delivering_first(peers.iter().filter(|p| !p.is_closed()))
-                .into_iter()
-                .filter(|p| has_room(p));
+            let open = routable(peers).into_iter();
             let willing = open.clone().filter(|p| !refuses(p, &msg));
             let Some(peer) = choose_peer(willing, classify(&msg)) else {
                 unsent.push((height, msg));
@@ -523,9 +521,9 @@ impl Broker {
         self.requeue(|k, o| o.peer == peer && keys.contains(k), Requeue::Lost).await;
     }
 
-    /// Whether a queued message would go out now: a peer with room does not refuse it.
+    /// Whether a queued message would go out now: a peer [`routable`] returns does not refuse it.
     pub(super) async fn has_routable(&self, peers: &[PeerHandle]) -> bool {
-        let with_room: Vec<&PeerHandle> = peers.iter().filter(|p| has_room(p)).collect();
+        let with_room = routable(peers);
         if with_room.is_empty() {
             return false;
         }
@@ -701,6 +699,13 @@ fn classify(msg: &NetworkMessage) -> MsgClass {
 /// Whether `peer` is open and below its byte cap.
 fn has_room(peer: &PeerHandle) -> bool {
     !peer.is_closed() && peer.in_flight_bytes() < peer.cap()
+}
+
+/// Returns the peers of `peers` that [`Broker::route`] sends to: the open ones with room, after
+/// [`delivering_first`]. A stalled peer with room counts only while every open peer is stalled.
+fn routable(peers: &[PeerHandle]) -> Vec<&PeerHandle> {
+    let open = delivering_first(peers.iter().filter(|p| !p.is_closed()));
+    open.into_iter().filter(|p| has_room(p)).collect()
 }
 
 /// Returns, for each queued request some of `peers` refuse, the addresses that refuse it.
