@@ -98,6 +98,17 @@ pub enum QuorumValidationError {
         quorum_hash: QuorumHash,
         block_hash: BlockHash,
     },
+
+    /// A QRInfo's active-set commitment of another type than the network's InstantSend
+    /// DIP24 type. An honest peer serves one only to a devnet client set to the wrong type.
+    #[error(
+        "QRInfo quorum {quorum_hash} is of type {served}, but this network's InstantSend DIP24 type is {expected}. On a devnet, configure the type the devnet runs"
+    )]
+    UnexpectedRotationQuorumType {
+        quorum_hash: QuorumHash,
+        expected: LLMQType,
+        served: LLMQType,
+    },
 }
 
 impl From<SmlError> for QuorumValidationError {

@@ -20,7 +20,7 @@ use dashcore::sml::error::SmlError;
 use dashcore::sml::llmq_entry_verification::{
     LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
 };
-use dashcore::sml::llmq_type::network::{fixed_isd_llmq_type, NetworkLLMQExt};
+use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
 use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
@@ -792,16 +792,22 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         Ok(Some(VerifyingChainLockSignaturesType::Rotating([h3, h2, h1, h0])))
     }
 
-    /// The configured rotation type, or on a devnet without an override, the
-    /// rotating type the peer serves.
-    fn rotation_quorum_type(&self, served: &[QuorumEntry]) -> LLMQType {
-        fixed_isd_llmq_type(self.network).unwrap_or_else(|| {
-            served
-                .iter()
-                .map(|quorum| quorum.llmq_type)
-                .find(|llmq_type| llmq_type.is_rotating_quorum_type())
-                .unwrap_or(self.network.isd_llmq_type())
-        })
+    /// Returns the network's InstantSend DIP24 type, the only type Dash Core serves in
+    /// an active set. Refuses with [`QuorumValidationError::UnexpectedRotationQuorumType`]
+    /// a served commitment of another type.
+    fn rotation_quorum_type(
+        &self,
+        served: &[QuorumEntry],
+    ) -> Result<LLMQType, QuorumValidationError> {
+        let expected = self.network.isd_llmq_type();
+        match served.iter().find(|quorum| quorum.llmq_type != expected) {
+            Some(quorum) => Err(QuorumValidationError::UnexpectedRotationQuorumType {
+                quorum_hash: quorum.quorum_hash,
+                expected,
+                served: quorum.llmq_type,
+            }),
+            None => Ok(expected),
+        }
     }
 
     /// The hash and height of the newest cycle base in an active set. A failed DKG
@@ -888,7 +894,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
         let can_verify_previous = quorum_snapshot_and_mn_list_diff_at_h_minus_4c.is_some();
         let h_block_hash = mn_list_diff_h.block_hash;
-        let rotation_quorum_type = self.rotation_quorum_type(&last_commitment_per_index);
+        let rotation_quorum_type = self.rotation_quorum_type(&last_commitment_per_index)?;
         let rotated_quorum_count = last_commitment_per_index.len();
 
         let mut snapshots = BTreeMap::new();
@@ -1448,10 +1454,8 @@ mod tests {
     };
     use super::{build_cycle_quorum_map, fills_every_slot, valid_coinbase_chain_lock};
     use super::{FeedError, MasternodeListEngine, QRInfoFeedResult};
-    use crate::error::{StorageError, StorageResult, ValidationError};
-    use crate::storage::{BlockHeaderStorage, BlockHeaderTip};
-    use crate::test_utils::MockHeaderStorage;
-    use crate::types::HashedBlockHeader;
+    use crate::error::{StorageError, ValidationError};
+    use crate::test_utils::{FailingFrom, MockHeaderStorage};
     use crate::validation::{InstantLockValidator, MasternodeListValidator, Validator};
     use bincode::{config, decode_from_slice, Decode};
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
@@ -1464,7 +1468,6 @@ mod tests {
     use dashcore::sml::llmq_entry_verification::{
         LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
     };
-    use dashcore::sml::llmq_type::devnet_isd_type_override;
     use dashcore::sml::llmq_type::network::NetworkLLMQExt;
     use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
     use dashcore::sml::masternode_list::MasternodeList;
@@ -1504,38 +1507,22 @@ mod tests {
         )
     }
 
-    /// Which rotation type an active set is keyed by decides which quorum
-    /// indices exist at all, so a wrong one rejects genuine commitments. It
-    /// comes from configuration wherever the deployment fixes it, and only a
-    /// devnet that was never told its type reads it off the commitments.
-    #[test]
-    fn rotation_quorum_type_reads_the_served_type_only_on_an_unconfigured_devnet() {
-        let served =
-            [quorum_entry(LLMQType::LlmqtypeTestDIP0024, QuorumHash::all_zeros(), Some(0))];
-        let non_rotating =
-            [quorum_entry(LLMQType::Llmqtype50_60, QuorumHash::all_zeros(), Some(0))];
+    /// Dash Core serves only its InstantSend DIP24 type in an active set, so a commitment of
+    /// another type is refused before any diff is applied.
+    #[test_case(LLMQType::LlmqtypeDevnetDIP0024; "another rotating type")]
+    #[test_case(LLMQType::Llmqtype50_60; "a non-rotating type")]
+    #[tokio::test]
+    async fn a_commitment_of_another_type_than_the_network_is_refused(served: LLMQType) {
+        let (mut engine, mut qr_info) = load_qrinfo_2518986_fixture();
+        let commitment = &mut qr_info.last_commitment_per_index[ALTERED_INDEX];
+        commitment.llmq_type = served;
+        let refusal = QuorumValidationError::UnexpectedRotationQuorumType {
+            quorum_hash: commitment.quorum_hash,
+            expected: engine.network.isd_llmq_type(),
+            served,
+        };
 
-        for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
-            let engine = TestEngine::empty(network);
-            assert_eq!(
-                engine.rotation_quorum_type(&served),
-                network.isd_llmq_type(),
-                "a network with a deployed type must ignore what a peer serves"
-            );
-        }
-
-        // The devnet override is a process-wide `OnceLock` another test in
-        // this binary may have set, so the expectation follows it.
-        let engine = TestEngine::empty(Network::Devnet);
-        assert_eq!(
-            engine.rotation_quorum_type(&served),
-            devnet_isd_type_override().unwrap_or(LLMQType::LlmqtypeTestDIP0024)
-        );
-        assert_eq!(
-            engine.rotation_quorum_type(&non_rotating),
-            Network::Devnet.isd_llmq_type(),
-            "only a rotating type may be adopted from the wire"
-        );
+        assert_refused(&mut engine, qr_info, refusal).await;
     }
 
     #[test]
@@ -1987,14 +1974,12 @@ mod tests {
         );
     }
 
-    /// Feeds `qr_info`, expects it refused with `CommitmentNotInList` for
-    /// `quorum_hash` at the QRInfo's tip, and expects the engine as it was.
-    async fn assert_refused_as_not_in_list(
+    /// Feeds `qr_info`, expects it refused with `expected`, and expects the engine as it was.
+    async fn assert_refused(
         engine: &mut TestEngine,
         qr_info: QRInfo,
-        quorum_hash: QuorumHash,
+        expected: QuorumValidationError,
     ) {
-        let tip_hash = qr_info.mn_list_diff_tip.block_hash;
         let lists = engine.masternode_lists.clone();
         let cycles = engine.rotated_quorums_per_cycle.clone();
         let chain_locks = engine.coinbase_chain_locks.clone();
@@ -2002,14 +1987,8 @@ mod tests {
         let result = engine.feed_qr_info(qr_info).await;
 
         assert!(
-            matches!(
-                result,
-                Err(FeedError::Refused(QuorumValidationError::CommitmentNotInList {
-                    quorum_hash: refused,
-                    block_hash,
-                })) if refused == quorum_hash && block_hash == tip_hash
-            ),
-            "expected {quorum_hash} refused as not in the list at {tip_hash}, got {result:?}"
+            matches!(&result, Err(FeedError::Refused(refused)) if *refused == expected),
+            "expected {expected:?}, got {result:?}"
         );
         assert!(engine.masternode_lists == lists, "a refused QRInfo leaves the lists as they were");
         assert!(engine.rotated_quorums_per_cycle == cycles, "and the stored cycles");
@@ -2047,7 +2026,11 @@ mod tests {
         let quorum_hash = previous.quorum_hash;
         qr_info.last_commitment_per_index[ALTERED_INDEX] = previous;
 
-        assert_refused_as_not_in_list(&mut engine, qr_info, quorum_hash).await;
+        let refusal = QuorumValidationError::CommitmentNotInList {
+            quorum_hash,
+            block_hash: qr_info.mn_list_diff_tip.block_hash,
+        };
+        assert_refused(&mut engine, qr_info, refusal).await;
     }
 
     /// A served entry that differs from the listed one is refused, also when a
@@ -2079,7 +2062,11 @@ mod tests {
         qr_info.last_commitment_per_index[ALTERED_INDEX].quorum_vvec_hash =
             QuorumVVecHash::all_zeros();
 
-        assert_refused_as_not_in_list(&mut engine, qr_info, quorum_hash).await;
+        let refusal = QuorumValidationError::CommitmentNotInList {
+            quorum_hash,
+            block_hash: qr_info.mn_list_diff_tip.block_hash,
+        };
+        assert_refused(&mut engine, qr_info, refusal).await;
     }
 
     /// Returns an engine and the `qrinfo` dashd v23.1.8 served at regtest H=597 to a cold start.
@@ -2310,83 +2297,6 @@ mod tests {
         );
         assert!(engine.rotated_quorums_per_cycle == cycles, "and the stored cycles");
         assert_eq!(engine.coinbase_chain_locks, chain_locks, "and the coinbase ChainLocks");
-    }
-
-    /// Header storage answering from `inner`, except that reading the block
-    /// `unreadable` fails once it has been read `readable` times, as it does
-    /// when its header segment stops reading partway through a feed. When
-    /// `hangs`, that read never completes instead.
-    struct FailingFrom {
-        inner: MockHeaderStorage,
-        unreadable: BlockHash,
-        readable: usize,
-        reads: AtomicUsize,
-        hangs: bool,
-    }
-
-    impl FailingFrom {
-        async fn read<T>(
-            &self,
-            block_hash: &BlockHash,
-            read: StorageResult<T>,
-        ) -> StorageResult<T> {
-            if *block_hash == self.unreadable
-                && self.reads.fetch_add(1, Ordering::Relaxed) >= self.readable
-            {
-                if self.hangs {
-                    std::future::pending::<()>().await;
-                }
-                return Err(StorageError::ReadFailed("the header segment is unreadable".into()));
-            }
-            read
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl BlockHeaderStorage for FailingFrom {
-        async fn store_headers(&mut self, headers: &[HashedBlockHeader]) -> StorageResult<()> {
-            self.inner.store_headers(headers).await
-        }
-        async fn store_headers_at_height(
-            &mut self,
-            headers: &[HashedBlockHeader],
-            height: u32,
-        ) -> StorageResult<()> {
-            self.inner.store_headers_at_height(headers, height).await
-        }
-        async fn load_headers(
-            &self,
-            range: std::ops::Range<u32>,
-        ) -> StorageResult<Vec<HashedBlockHeader>> {
-            self.inner.load_headers(range).await
-        }
-        async fn get_header(&self, height: u32) -> StorageResult<Option<HashedBlockHeader>> {
-            let header = self.inner.get_header(height).await;
-            match header
-                .as_ref()
-                .ok()
-                .and_then(|header| header.as_ref())
-                .map(|header| *header.hash())
-            {
-                Some(block_hash) => self.read(&block_hash, header).await,
-                None => header,
-            }
-        }
-        async fn get_tip_height(&self) -> Option<u32> {
-            self.inner.get_tip_height().await
-        }
-        async fn get_tip(&self) -> StorageResult<Option<BlockHeaderTip>> {
-            self.inner.get_tip().await
-        }
-        async fn get_start_height(&self) -> Option<u32> {
-            self.inner.get_start_height().await
-        }
-        async fn get_header_height_by_hash(&self, hash: &BlockHash) -> StorageResult<Option<u32>> {
-            self.read(hash, self.inner.get_header_height_by_hash(hash).await).await
-        }
-        async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()> {
-            self.inner.truncate_above(target_height).await
-        }
     }
 
     /// An engine holding `engine`'s lists and cycles over its header chain,

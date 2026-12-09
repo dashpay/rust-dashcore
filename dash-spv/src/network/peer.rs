@@ -37,6 +37,7 @@ use tokio_util::either::Either;
 use tokio_util::sync::CancellationToken;
 
 use crate::network::bans::Ban;
+use crate::network::broker::RequestKey;
 use crate::network::costs::{as_sent, Ledger, HEADERS2_RESP_BYTES};
 use crate::network::manager::{InboundMessage, NetworkState};
 use crate::network::transport::{encrypt_message, TransportPreference, V2Decoder};
@@ -87,7 +88,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the whole BIP324 handshake, from sending our key to the peer's version packet.
 const V2_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(120);
 /// A new peer's in-flight byte cap until the controller has measured it.
 pub const INITIAL_CAP_BYTES: u64 = 2 * HEADERS2_RESP_BYTES;
@@ -269,6 +270,8 @@ fn should_fall_back_to_v1(error: &ProtocolError) -> bool {
 #[allow(clippy::large_enum_variant)]
 pub enum PeerEvent {
     Message(PeerId, InboundMessage),
+    /// Requests the peer skipped, sent just before the message that proves it.
+    Skipped(PeerId, Vec<RequestKey>),
     Disconnected(PeerId),
 }
 
@@ -777,7 +780,12 @@ fn spawn_reader(
                     if raw.magic != magic {
                         continue;
                     }
-                    ledger.settle(&raw.payload, size).await;
+                    let skipped = ledger.settle(&raw.payload, size).await;
+                    if !skipped.is_empty()
+                        && inbound.send(PeerEvent::Skipped(addr, skipped)).is_err()
+                    {
+                        break;
+                    }
                     match raw.payload {
                         NetworkMessage::Ping(nonce) => {
                             if !reader_write(&writer, &NetworkMessage::Pong(nonce)).await {

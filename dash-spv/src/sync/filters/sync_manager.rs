@@ -118,12 +118,18 @@ impl<
             return Ok(vec![]);
         };
 
+        // Ends the reply to a batch requested before the last rescan.
+        if self.filter_pipeline.finish_draining(&cfilter.block_hash) {
+            network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+        }
+
         // Find height for this filter
         let height =
             self.filter_pipeline.resolve_height(&cfilter.block_hash, &self.header_storage).await;
         if !matches!(height, Ok(Some(_))) {
             // This may be the last filter of its batch, which the pipeline will never see.
             network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+            self.filter_pipeline.forget_stop(&cfilter.block_hash);
         }
 
         let Some(h) = height? else {
@@ -242,7 +248,7 @@ impl<
                         committed,
                         restart_at
                     );
-                    self.reset_for_rescan(network).await;
+                    self.reset_for_rescan();
                     self.progress.update_committed_height(stale_min_synced);
                     return self.start_download(network).await;
                 }
