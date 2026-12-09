@@ -546,6 +546,7 @@ mod tests {
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
     use dashcore::network::message::NetworkMessage;
+    use dashcore::network::message_blockdata::GetHeadersMessage;
     use test_case::test_case;
 
     type TestBlockHeadersManager =
@@ -876,9 +877,19 @@ mod tests {
         manager.floor = Some(30);
 
         manager.extend_down().await.unwrap();
-        manager.store_completed_below().await.unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        manager.tick(&network).await.unwrap();
         assert!(manager.pipeline.is_syncing_below());
         assert_eq!(headers.read().await.get_start_height().await, Some(75));
+        // The request stops at the segment's last header, not at the peer's tip.
+        assert_eq!(
+            mock.sent_messages().await,
+            vec![NetworkMessage::GetHeaders(GetHeadersMessage::new(
+                vec![*chain[49].hash()],
+                *chain[74].hash()
+            ))]
+        );
 
         manager.pipeline.receive_headers(&chain[50..75]).unwrap();
         manager.store_completed_below().await.unwrap();
