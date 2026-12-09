@@ -1292,26 +1292,32 @@ mod tests {
         let broker = Broker::new();
         let costs = ResponseCosts::new();
         let peer = ConnectedPeer::for_test(conn(1, 0)).await;
-        let peers = [peer.handle()];
+        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        let peers = [peer.handle(), other.handle()];
         let timeout = Duration::from_secs(1);
         let [first, second] = [1, 2].map(|stop| RequestKey::CfHeaders(BlockHash::dummy(stop)));
 
         broker.mark_on_wire(&get_cfheaders(1), peer.id()).await;
         time::advance(Duration::from_secs(1)).await;
         broker.enqueue(1, get_cfheaders(2)).await;
-        assert_eq!(broker.route(&peers, &costs).await, 1);
+        assert_eq!(broker.route(&peers[..1], &costs).await, 1);
 
         broker.undecodable(peer.id(), second.clone()).await;
         assert_eq!(broker.state_of(&first).await, Some("on_wire"), "an older request");
         assert_eq!(broker.state_of(&second).await, Some("queued"));
-        time::advance(REFUSAL_HELD).await;
+        // `peer` refused the request, so it goes to `other`, which is then full and leaves the
+        // next request to `peer`.
+        peer.set_cap(1 << 30);
+        other.set_cap(1);
+        broker.enqueue(2, get_cfheaders(3)).await;
         let writes = peers[0].hold_writes().await;
         let mut route = pin!(broker.route(&peers, &costs));
-        assert_eq!(route.as_mut().now_or_never(), None, "the write is held");
-        broker.undecodable(peer.id(), second.clone()).await;
+        assert_eq!(route.as_mut().now_or_never(), None, "the write to `peer` is held");
+        assert_eq!(broker.carrier_of(&second).await, Some(other.id()), "sent to `other`");
+        broker.undecodable(other.id(), second.clone()).await;
         time::advance(timeout).await;
         drop(writes);
-        assert_eq!(route.await, 1, "sent again");
+        assert_eq!(route.await, 2, "sent again");
         assert_eq!(broker.state_of(&second).await, Some("on_wire"), "failed at its last attempt");
 
         time::advance(timeout / 2).await;
