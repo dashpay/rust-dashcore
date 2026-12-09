@@ -197,10 +197,13 @@ fn message_representative(message: &[u8], context_len: u8, context: &[u8]) -> Ve
 #[cfg(test)]
 mod tests {
     use hashes::sha256;
-    use p384::ecdsa::{Signature, VerifyingKey};
+    use p384::ecdsa::Signature;
     use serde_json::Value;
 
     use super::*;
+    use crate::p384_encoding::test_utils::{
+        bytes, compress_trailing_point, unwrap_trailing_scalar,
+    };
     use crate::platform_address::{
         P2pqkhHash, P2pqshKeyHash, PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384,
     };
@@ -232,10 +235,7 @@ mod tests {
         let json: Value =
             serde_json::from_str(include_str!("../tests/data/rfc10073_mldsa65_ecdsa_p384.json"))
                 .expect("parse the vector");
-        let field = |name: &str| {
-            hex_conservative::decode_to_vec(json[name].as_str().expect("a string field"))
-                .expect("decode hex")
-        };
+        let field = |name: &str| bytes(json[name].as_str().expect("a string field"));
         RfcVector {
             message: field("m"),
             context: field("ctx"),
@@ -248,10 +248,7 @@ mod tests {
 
     /// Converts an RFC 10073 public key to the encoding here by compressing its point.
     fn transcode_public_key(rfc_public_key: &[u8]) -> Vec<u8> {
-        let (ml_dsa, uncompressed) = rfc_public_key.split_at(ML_DSA_65_PK_LEN);
-        assert_eq!(uncompressed.len(), 97, "the RFC point is uncompressed");
-        let point = VerifyingKey::from_sec1_bytes(uncompressed).expect("decode the point");
-        [ml_dsa, point.to_sec1_point(true).as_bytes()].concat()
+        compress_trailing_point(rfc_public_key, ML_DSA_65_PK_LEN)
     }
 
     /// Converts an RFC 10073 signature to the encoding here: `r || s` out of the DER, with
@@ -260,18 +257,6 @@ mod tests {
         let (ml_dsa, der) = rfc_signature.split_at(ML_DSA_65_SIG_LEN);
         let ecdsa = Signature::from_der(der).expect("decode the DER signature");
         [ml_dsa, &ecdsa.normalize_s().to_bytes()].concat()
-    }
-
-    /// Converts an RFC 10073 private key to the encoding here: the scalar out of the DER
-    /// `ECPrivateKey`, which has no optional public key here.
-    fn transcode_secret_key(rfc_secret_key: &[u8]) -> [u8; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN] {
-        let (seed, der) = rfc_secret_key.split_at(ML_DSA_65_SEED_LEN);
-        // SEQUENCE { INTEGER 1, OCTET STRING (48 bytes), [0] OID secp384r1 }
-        let (header, rest) = der.split_at(7);
-        assert_eq!(header, [0x30, 0x3e, 0x02, 0x01, 0x01, 0x04, 0x30]);
-        let (scalar, curve) = rest.split_at(ECDSA_P384_SECRET_KEY_LEN);
-        assert_eq!(curve, [0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22]);
-        [seed, scalar].concat().try_into().expect("80 bytes")
     }
 
     fn key_pair() -> (MlDsa65EcdsaP384SecretKey, MlDsa65EcdsaP384PublicKey) {
@@ -303,9 +288,11 @@ mod tests {
         assert!(public_key.verify(&vector.message, &vector.context, &signature).is_err());
         assert!(public_key.verify(&vector.message, &[], &with_context).is_err());
 
+        let secret_key = unwrap_trailing_scalar(&vector.secret_key, ML_DSA_65_SEED_LEN)
+            .try_into()
+            .expect("80 bytes");
         let secret_key =
-            MlDsa65EcdsaP384SecretKey::from_bytes(&transcode_secret_key(&vector.secret_key))
-                .expect("read the RFC key");
+            MlDsa65EcdsaP384SecretKey::from_bytes(&secret_key).expect("read the RFC key");
         assert_eq!(secret_key.public_key(), public_key);
         let ours = secret_key.sign(&vector.message, &vector.context).expect("sign");
         assert_eq!(public_key.verify(&vector.message, &vector.context, &ours), Ok(()));
