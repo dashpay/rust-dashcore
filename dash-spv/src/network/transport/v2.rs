@@ -10,9 +10,11 @@
 
 use bip324::{InboundCipher, OutboundCipher, PacketType, NUM_HEADER_BYTES, NUM_LENGTH_BYTES};
 use dashcore::consensus::encode;
-use dashcore::network::message::{NetworkMessage, RawNetworkMessage, MAX_MSG_SIZE};
+use dashcore::network::message::{CommandString, NetworkMessage, RawNetworkMessage, MAX_MSG_SIZE};
 use tokio_util::bytes::BytesMut;
 use tokio_util::codec::Decoder;
+
+use super::Frame;
 
 /// Extended command length in bytes.
 const COMMAND_LEN: usize = 12;
@@ -33,7 +35,8 @@ pub(crate) fn encrypt_message(cipher: &mut OutboundCipher, message: &NetworkMess
 /// number of bytes its packet took on the wire.
 ///
 /// Decoy packets are skipped, as are messages Dash Core drops: unassigned short IDs
-/// and malformed commands. Any error leaves the inbound cipher unusable, so the
+/// and malformed commands. A message that fails to parse is yielded as skipped, since
+/// its packet was decrypted whole. Any error leaves the inbound cipher unusable, so the
 /// connection must be closed.
 pub(crate) struct V2Decoder {
     magic: u32,
@@ -55,7 +58,7 @@ impl V2Decoder {
 }
 
 impl Decoder for V2Decoder {
-    type Item = (RawNetworkMessage, u64);
+    type Item = Frame;
     type Error = encode::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
@@ -91,12 +94,24 @@ impl Decoder for V2Decoder {
                 continue;
             }
             let contents = plaintext.get(NUM_HEADER_BYTES..).unwrap_or_default();
-            if let Some(payload) = NetworkMessage::consensus_decode_v2(contents)? {
-                let raw = RawNetworkMessage {
-                    magic: self.magic,
-                    payload,
-                };
-                return Ok(Some((raw, total_len as u64)));
+            match NetworkMessage::consensus_decode_v2(contents) {
+                Ok(Some(payload)) => {
+                    let raw = RawNetworkMessage {
+                        magic: self.magic,
+                        payload,
+                    };
+                    return Ok(Some(Frame::Message(raw, total_len as u64)));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let command = NetworkMessage::split_v2(contents)
+                        .and_then(|(command, _)| CommandString::try_from(command).ok());
+                    return Ok(Some(Frame::Skipped {
+                        magic: self.magic,
+                        command,
+                        error,
+                    }));
+                }
             }
         }
     }
@@ -104,26 +119,11 @@ impl Decoder for V2Decoder {
 
 #[cfg(test)]
 mod tests {
-    use bip324::futures::handshake;
-    use bip324::Role;
     use dashcore::network::message::CommandString;
     use dashcore::Network;
-    use tokio::io::{duplex, split};
 
     use super::*;
-
-    /// Returns the initiator's inbound cipher and the responder's outbound cipher of one session.
-    async fn cipher_pair(magic: [u8; 4]) -> (InboundCipher, OutboundCipher) {
-        let (initiator, responder) = duplex(4096);
-        let (initiator_read, mut initiator_write) = split(initiator);
-        let (responder_read, mut responder_write) = split(responder);
-        let ((inbound, ..), (_, outbound, ..)) = tokio::try_join!(
-            handshake(magic, Role::Initiator, None, None, initiator_read, &mut initiator_write),
-            handshake(magic, Role::Responder, None, None, responder_read, &mut responder_write),
-        )
-        .unwrap();
-        (inbound, outbound)
-    }
+    use crate::test_utils::cipher_pair;
 
     fn unknown(payload_len: usize) -> NetworkMessage {
         NetworkMessage::Unknown {
@@ -141,7 +141,9 @@ mod tests {
         let largest = unknown(MAX_MSG_SIZE);
         let mut src = BytesMut::from(&encrypt_message(&mut outbound, &largest)[..]);
         assert_eq!(src.len(), NUM_LENGTH_BYTES + MAX_PACKET_LEN);
-        let (raw, _) = decoder.decode(&mut src).unwrap().unwrap();
+        let Some(Frame::Message(raw, _)) = decoder.decode(&mut src).unwrap() else {
+            panic!("the largest packet did not decode");
+        };
         assert_eq!(raw.payload, largest);
 
         let mut src =
@@ -150,5 +152,34 @@ mod tests {
             decoder.decode(&mut src),
             Err(encode::Error::ParseFailed("V2 packet exceeds MAX_MSG_SIZE"))
         ));
+    }
+
+    /// A decrypted message that fails to parse is skipped, and the packet after it decodes.
+    #[tokio::test]
+    async fn a_message_failing_to_parse_is_skipped() {
+        let magic = Network::Mainnet.magic();
+        let (inbound, mut outbound) = cipher_pair(magic.to_le_bytes()).await;
+        let mut decoder = V2Decoder::new(magic, inbound);
+
+        let mut truncated_ping = vec![0];
+        truncated_ping.extend_from_slice(b"ping");
+        truncated_ping.resize(1 + COMMAND_LEN, 0);
+        truncated_ping.extend_from_slice(&[1, 2, 3]);
+        let packet = outbound.encrypt_to_vec(&truncated_ping, PacketType::Genuine, None);
+        let mut src = BytesMut::from(&packet[..]);
+        src.extend_from_slice(&encrypt_message(&mut outbound, &NetworkMessage::Ping(7)));
+
+        let Some(Frame::Skipped {
+            command,
+            ..
+        }) = decoder.decode(&mut src).unwrap()
+        else {
+            panic!("the truncated ping was not skipped");
+        };
+        assert_eq!(command.as_ref().map(AsRef::as_ref), Some("ping"));
+        let Some(Frame::Message(raw, _)) = decoder.decode(&mut src).unwrap() else {
+            panic!("the packet after the skipped one did not decode");
+        };
+        assert_eq!(raw.payload, NetworkMessage::Ping(7));
     }
 }

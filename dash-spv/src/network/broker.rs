@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dashcore::network::message::NetworkMessage;
@@ -87,6 +87,9 @@ struct OnWire {
     /// Refreshed only by answers, so a block still arriving slowly can be hedged and a
     /// message that never finishes cannot keep the request alive forever.
     last_answer: Instant,
+    /// Identifies this send of the request. Unlike `sent`, which the router retimes at the end
+    /// of its pass, it never changes.
+    attempt: u64,
     sent: Instant,
     /// How long after `sent` the request is overdue although its peer keeps delivering.
     overdue_after: Duration,
@@ -95,6 +98,8 @@ struct OnWire {
     /// The peers sent a further copy, any of which can settle the request.
     hedges: Vec<PeerId>,
     retry: Retry,
+    /// Its reply failed to decode, so later answers of its peer are no progress on it.
+    failed: bool,
 }
 
 /// Why requests go back to the queue.
@@ -102,7 +107,8 @@ struct OnWire {
 enum Requeue {
     /// Their connection closed.
     Lost,
-    /// Their peer did not answer in time, skipped them or sent `notfound`.
+    /// Their peer did not answer in time, skipped them, sent `notfound` or a reply that failed
+    /// to decode.
     Refused,
 }
 
@@ -110,7 +116,7 @@ enum Requeue {
 #[derive(Default)]
 struct Retry {
     attempts: u32,
-    /// Peers that let the request expire, skipped it or sent `notfound`, and when.
+    /// Peers that let the request expire, skipped it, sent `notfound` or garbled it, and when.
     refused: HashMap<SocketAddr, Instant>,
 }
 
@@ -156,6 +162,7 @@ impl OnWire {
 pub struct Broker {
     queue: MsgQueue,
     requests: Mutex<HashMap<RequestKey, ReqState>>,
+    next_attempt: AtomicU64,
 }
 
 impl Broker {
@@ -163,6 +170,7 @@ impl Broker {
         Self {
             queue: MsgQueue::new(),
             requests: Mutex::new(HashMap::new()),
+            next_attempt: AtomicU64::new(0),
         }
     }
 
@@ -297,6 +305,44 @@ impl Broker {
         self.wake();
     }
 
+    /// Retries elsewhere the request with `key`, whose reply from `peer` failed to decode. A
+    /// filter batch awaits more replies. One that reached [`KICKING_ATTEMPTS`] stays until
+    /// [`Self::expire`] retries it, so a reply all peers garble is not resent at once.
+    pub(super) async fn undecodable(&self, peer: PeerId, key: RequestKey) {
+        let batch = matches!(key, RequestKey::CFilters(_));
+        let attempt = match self.requests.lock().await.get_mut(&key) {
+            Some(ReqState::OnWire(o)) if o.peer == peer => Some(o.attempt),
+            // The copy is lost, so the request stays with its peer and may be hedged again,
+            // to another peer.
+            Some(ReqState::OnWire(o)) if !batch && o.hedges.contains(&peer) => {
+                o.retry.refuse(peer.addr());
+                o.hedges.retain(|hedge| *hedge != peer);
+                None
+            }
+            _ => return,
+        };
+        self.progress(peer).await;
+        let Some(attempt) = attempt else {
+            return;
+        };
+        if batch {
+            return;
+        }
+        let retry = match self.requests.lock().await.get_mut(&key) {
+            // The key may have been released and sent again while the lock was dropped.
+            Some(ReqState::OnWire(o)) if o.peer == peer && o.attempt == attempt => {
+                o.failed = true;
+                o.retry.attempts < KICKING_ATTEMPTS
+            }
+            _ => return,
+        };
+        if retry {
+            let garbled =
+                |k: &RequestKey, o: &OnWire| *k == key && o.peer == peer && o.attempt == attempt;
+            self.requeue(garbled, Requeue::Refused).await;
+        }
+    }
+
     /// Peers answer in order, so any answer is progress on all of its requests.
     pub async fn progress(&self, peer: PeerId) {
         self.refresh(&[peer], true).await;
@@ -313,7 +359,7 @@ impl Broker {
         let now = Instant::now();
         for state in self.requests.lock().await.values_mut() {
             if let ReqState::OnWire(o) = state {
-                if peers.contains(&o.peer) {
+                if peers.contains(&o.peer) && !o.failed {
                     o.last_progress = now;
                     if answered {
                         o.last_answer = now;
@@ -451,7 +497,7 @@ impl Broker {
             for (msg, peer, sent_at, overdue_after) in on_wire {
                 for key in request_keys(&msg) {
                     if let Some(ReqState::OnWire(o)) = reqs.get_mut(&key) {
-                        if o.peer == peer {
+                        if o.peer == peer && !o.failed {
                             o.sent = sent_at;
                             o.overdue_after = overdue_after;
                             o.last_progress = now;
@@ -477,6 +523,7 @@ impl Broker {
     /// Puts the registered requests of `msg` on the wire at `peer`. Returns whether it had any.
     async fn put_on_wire(&self, msg: &NetworkMessage, height: u32, peer: PeerId) -> bool {
         let mut tracked = false;
+        let attempt = self.next_attempt.fetch_add(1, Ordering::Relaxed);
         let mut reqs = self.requests.lock().await;
         for key in request_keys(msg) {
             if let Some(slot) = reqs.get_mut(&key) {
@@ -493,10 +540,12 @@ impl Broker {
                     height,
                     last_progress: Instant::now(),
                     last_answer: Instant::now(),
+                    attempt,
                     sent: Instant::now(),
                     overdue_after: HEDGE_OVERDUE,
                     hedges: Vec::new(),
                     retry,
+                    failed: false,
                 }));
                 tracked = true;
             }
@@ -610,6 +659,7 @@ impl Broker {
                 peer,
                 last_progress: Instant::now(),
                 last_answer: Instant::now(),
+                attempt: self.next_attempt.fetch_add(1, Ordering::Relaxed),
                 sent: Instant::now(),
                 overdue_after: HEDGE_OVERDUE,
                 msg: msg.clone(),
@@ -619,6 +669,7 @@ impl Broker {
                     attempts: 1,
                     ..Retry::default()
                 },
+                failed: false,
             };
             reqs.insert(key, ReqState::OnWire(Box::new(on_wire)));
         }
@@ -936,9 +987,10 @@ impl MsgQueue {
 mod tests {
     use super::*;
     use crate::network::peer::{ConnectedPeer, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilters, get_mnlistdiff, test_socket_address,
+    };
     use dashcore::network::message_blockdata::GetHeadersMessage;
-    use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::Txid;
     use futures::FutureExt;
     use std::pin::pin;
@@ -951,14 +1003,6 @@ mod tests {
             vec![BlockHash::dummy(locator)],
             BlockHash::dummy(0),
         ))
-    }
-
-    /// Requests the diff from block `base` to block 4.
-    fn get_mnlistdiff(base: u32) -> NetworkMessage {
-        NetworkMessage::GetMnListD(GetMnListDiff {
-            base_block_hash: BlockHash::dummy(base),
-            block_hash: BlockHash::dummy(4),
-        })
     }
 
     fn block(n: u32) -> Inventory {
@@ -1202,6 +1246,85 @@ mod tests {
         assert_eq!(broker.len(), 0);
     }
 
+    /// A reply that failed to decode re-queues the request it answers and is progress on the
+    /// peer's other requests. A `cfilter` leaves its batch on the wire. A reply from another peer
+    /// is no progress, so the stalled peer is still blamed.
+    #[test_case(get_cfheaders(1), true, "queued", false; "filter headers")]
+    #[test_case(get_headers(1), true, "queued", false; "headers")]
+    #[test_case(NetworkMessage::GetData(vec![block(1)]), true, "queued", false; "a block")]
+    #[test_case(get_mnlistdiff(1), true, "queued", false; "a masternode list diff")]
+    #[test_case(get_cfilters(1), true, "on_wire", false; "a filter")]
+    #[test_case(get_cfheaders(1), false, "on_wire", true; "a reply from another peer")]
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_reply_answers_only_its_request(
+        request: NetworkMessage,
+        own: bool,
+        state: &str,
+        blamed: bool,
+    ) {
+        let broker = Broker::new();
+        let peer = conn(1, 0);
+        let timeout = Duration::from_secs(10);
+        let key = request_keys(&request)[0].clone();
+        broker.mark_on_wire(&request, peer).await;
+        broker.mark_on_wire(&get_headers(9), peer).await;
+        time::advance(timeout * 2).await;
+
+        let from = if own {
+            peer
+        } else {
+            conn(2, 0)
+        };
+        broker.undecodable(from, key.clone()).await;
+        assert_eq!(broker.state_of(&key).await, Some(state));
+        assert_eq!(
+            broker.state_of(&RequestKey::Headers(BlockHash::dummy(9))).await,
+            Some("on_wire")
+        );
+        assert_eq!(broker.expire(|_| timeout).await.contains_key(&peer), blamed);
+    }
+
+    /// A garbled reply re-queues the request it answers, not an older one of the same command
+    /// still on the wire. At its last attempt the request stays on the wire, and a reply garbled
+    /// before the routing pass ends still times it out from that reply.
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_reply_requeues_only_its_request() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let peer = ConnectedPeer::for_test(conn(1, 0)).await;
+        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        let peers = [peer.handle(), other.handle()];
+        let timeout = Duration::from_secs(1);
+        let [first, second] = [1, 2].map(|stop| RequestKey::CfHeaders(BlockHash::dummy(stop)));
+
+        broker.mark_on_wire(&get_cfheaders(1), peer.id()).await;
+        time::advance(Duration::from_secs(1)).await;
+        broker.enqueue(1, get_cfheaders(2)).await;
+        assert_eq!(broker.route(&peers[..1], &costs).await, 1);
+
+        broker.undecodable(peer.id(), second.clone()).await;
+        assert_eq!(broker.state_of(&first).await, Some("on_wire"), "an older request");
+        assert_eq!(broker.state_of(&second).await, Some("queued"));
+        // `peer` refused the request, so it goes to `other`, which is then full and leaves the
+        // next request to `peer`.
+        peer.set_cap(1 << 30);
+        other.set_cap(1);
+        broker.enqueue(2, get_cfheaders(3)).await;
+        let writes = peers[0].hold_writes().await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the write to `peer` is held");
+        assert_eq!(broker.carrier_of(&second).await, Some(other.id()), "sent to `other`");
+        broker.undecodable(other.id(), second.clone()).await;
+        time::advance(timeout).await;
+        drop(writes);
+        assert_eq!(route.await, 2, "sent again");
+        assert_eq!(broker.state_of(&second).await, Some("on_wire"), "failed at its last attempt");
+
+        time::advance(timeout / 2).await;
+        broker.expire(|_| timeout).await;
+        assert_eq!(broker.state_of(&second).await, Some("queued"), "timed from the garbled reply");
+    }
+
     /// Peers at their caps must not stop it: the batch blocks the store, and every bulk
     /// download keeps them there. Peer 2 is at its cap with the batch that completes first.
     #[tokio::test(start_paused = true)]
@@ -1422,6 +1545,34 @@ mod tests {
         assert_eq!(broker.hedge_filters(&peers).await, Some(0));
         assert!(second.in_flight_bytes() > 0, "the peer that stays is asked");
         assert_eq!(first.in_flight_bytes(), charged);
+    }
+
+    /// A garbled reply to the copy of a block leaves the block with its own peer, and lets
+    /// another copy go out to a peer other than the one that garbled it. `garbling` serves
+    /// fastest, so it ranks first for every copy it has not refused.
+    #[tokio::test(start_paused = true)]
+    async fn a_garbled_copy_of_a_block_is_hedged_again() {
+        let broker = Broker::new();
+        let holder = ConnectedPeer::for_test(conn(1, 0)).await.handle();
+        let garbling = ConnectedPeer::for_test(conn(2, 0)).await;
+        garbling.set_serving_rate(1 << 30);
+        let garbling = garbling.handle();
+        let other = ConnectedPeer::for_test(conn(3, 0)).await.handle();
+        broker.enqueue(0, get_block(BlockHash::dummy(0))).await;
+        assert_eq!(broker.route(slice::from_ref(&holder), &ResponseCosts::new()).await, 1);
+        time::advance(HEDGE_AFTER).await;
+        let peers = [holder.clone(), garbling.clone(), other.clone()];
+        assert_eq!(broker.hedge(&peers).await, Some(0));
+        assert!(garbling.in_flight_bytes() > 0, "the first copy");
+        assert_eq!(broker.hedge(&peers).await, None, "a block is hedged once");
+
+        let key = RequestKey::Block(BlockHash::dummy(0));
+        broker.undecodable(garbling.id(), key.clone()).await;
+        assert_eq!(broker.carrier_of(&key).await, Some(holder.id()), "the request stays put");
+        let charged = garbling.in_flight_bytes();
+        assert_eq!(broker.hedge(&peers).await, Some(0));
+        assert!(other.in_flight_bytes() > 0, "another copy");
+        assert_eq!(garbling.in_flight_bytes(), charged, "no copy for the peer that garbled it");
     }
 
     /// `frozen` keeps the rate it had, so ranking prefers it to `busy`, which has none yet.
@@ -1773,6 +1924,49 @@ mod tests {
             broker.carrier_of(&RequestKey::Block(BlockHash::dummy(2))).await,
             Some(carrier.id())
         );
+    }
+
+    /// The carrier garbles a block while the router still writes to the other peer, and the end of
+    /// the pass retimes that block while `undecodable` handles it. The block is retried, not left
+    /// on the wire at the carrier.
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_garbled_during_the_routing_pass_is_retried() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let carrier = ConnectedPeer::for_test(conn(1, 0)).await;
+        let held = ConnectedPeer::for_test(conn(2, 0)).await;
+        let peers = [carrier.handle(), held.handle()];
+        let cost = costs.cost(&get_block(BlockHash::dummy(0)));
+        broker.enqueue(0, get_block(BlockHash::dummy(0))).await;
+        assert_eq!(broker.route(&peers[1..], &costs).await, 1);
+        // The carrier fills up with the first two blocks, the third goes to the other peer.
+        carrier.set_cap(2 * cost);
+        held.set_cap(cost * 3 / 2);
+        for n in 1..=3 {
+            broker.enqueue(n, get_block(BlockHash::dummy(n))).await;
+        }
+
+        // The first write takes time, so the end of the pass changes when the block was sent.
+        let carrier_writes = peers[0].hold_writes().await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the write to the carrier is held");
+        time::advance(Duration::from_millis(1)).await;
+        let held_writes = peers[1].hold_writes().await;
+        drop(carrier_writes);
+        assert_eq!(route.as_mut().now_or_never(), None, "the write to the other peer is held");
+
+        // The lock is fair, so the end of the pass takes it between the lookups of `undecodable`.
+        let requests = broker.requests.lock().await;
+        let garbled = RequestKey::Block(BlockHash::dummy(1));
+        let mut undecodable = pin!(broker.undecodable(carrier.id(), garbled.clone()));
+        assert_eq!(undecodable.as_mut().now_or_never(), None);
+        drop(held_writes);
+        assert_eq!(route.as_mut().now_or_never(), None, "the end of the pass waits");
+        drop(requests);
+        assert_eq!(undecodable.as_mut().now_or_never(), None, "the end of the pass goes next");
+        assert_eq!(route.as_mut().now_or_never(), Some(3));
+        assert_eq!(undecodable.as_mut().now_or_never(), Some(()));
+        assert_eq!(broker.state_of(&garbled).await, Some("queued"));
     }
 
     /// When the loss of the peer a write fails at is handled.

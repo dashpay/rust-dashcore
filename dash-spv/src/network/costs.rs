@@ -13,7 +13,7 @@ use dashcore_hashes::sha256d;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::network::broker::RequestKey;
+use crate::network::broker::{request_keys, RequestKey};
 
 const HEADERS_RESP_BYTES: u64 = 2000 * 81;
 /// Dash Core sends up to 8000 compressed headers of about 43 bytes each.
@@ -64,6 +64,36 @@ impl Reply {
         }
     }
 
+    /// The command of this reply's message.
+    fn cmd(&self) -> &'static str {
+        match self {
+            Reply::Headers => "headers",
+            Reply::Headers2 => "headers2",
+            Reply::CfHeaders(_) => "cfheaders",
+            Reply::CFilters(_) => "cfilter",
+            Reply::Block(_) => "block",
+            Reply::Tx(_) => "tx",
+            Reply::InstantLock(_) => "isdlock",
+            Reply::ChainLock(_) => "clsig",
+            Reply::MnListDiff(_) => "mnlistdiff",
+            Reply::QrInfo => "qrinfo",
+        }
+    }
+
+    /// The broker's key of the request `msg` that awaits this reply, if the broker tracks it.
+    fn key(&self, msg: &NetworkMessage) -> Option<RequestKey> {
+        match self {
+            Reply::Headers
+            | Reply::Headers2
+            | Reply::CfHeaders(_)
+            | Reply::CFilters(_)
+            | Reply::MnListDiff(_) => request_keys(msg).pop(),
+            // A `getdata` awaits one reply per block, and `request_keys` returns them all.
+            Reply::Block(hash) => Some(RequestKey::Block(*hash)),
+            Reply::Tx(_) | Reply::InstantLock(_) | Reply::ChainLock(_) | Reply::QrInfo => None,
+        }
+    }
+
     fn awaited(msg: &NetworkMessage) -> Vec<Reply> {
         match msg {
             NetworkMessage::GetHeaders(_) => vec![Reply::Headers],
@@ -82,16 +112,6 @@ impl Reply {
     /// request of these kinds it still owes.
     fn in_order(&self) -> bool {
         matches!(self, Reply::CfHeaders(_) | Reply::CFilters(_) | Reply::Block(_))
-    }
-
-    /// Returns the broker key of the request this reply answers, if the broker tracks it.
-    fn request_key(&self) -> Option<RequestKey> {
-        match self {
-            Reply::CfHeaders(hash) => Some(RequestKey::CfHeaders(*hash)),
-            Reply::CFilters(hash) => Some(RequestKey::CFilters(*hash)),
-            Reply::Block(hash) => Some(RequestKey::Block(*hash)),
-            _ => None,
-        }
     }
 
     fn of_item(item: &Inventory) -> Option<Reply> {
@@ -171,6 +191,7 @@ impl ResponseCosts {
 
 struct Awaited {
     reply: Reply,
+    key: Option<RequestKey>,
     cost: u64,
     sent: Instant,
     bytes: u64,
@@ -228,6 +249,7 @@ impl Ledger {
             let cost = self.costs.expected(&reply);
             self.in_flight_bytes.fetch_add(cost, Ordering::Relaxed);
             awaited.push(Awaited {
+                key: reply.key(msg),
                 reply,
                 cost,
                 sent: Instant::now(),
@@ -275,6 +297,34 @@ impl Ledger {
                 i
             }
         };
+        let (settled, skipped) = self.complete(&mut awaited, i);
+        self.costs.record(&settled.reply, settled.bytes);
+        skipped
+    }
+
+    /// Settles the oldest reply owed for `command` with a message that failed to decode, and
+    /// returns the broker's key of the request it answers, with the requests it proves skipped.
+    /// A `cfilter` is one of many replies to its request, so it only counts as an answer. The size
+    /// of a bad message says nothing about a good one, so the costs do not record it.
+    pub(super) async fn settle_undecodable(
+        &self,
+        command: &str,
+    ) -> (Option<RequestKey>, Vec<RequestKey>) {
+        let mut awaited = self.awaited.lock().await;
+        let Some(i) = awaited.iter().position(|a| a.reply.cmd() == command) else {
+            return (None, Vec::new());
+        };
+        *self.last_answer.lock().await = Instant::now();
+        if matches!(awaited[i].reply, Reply::CFilters(_)) {
+            return (awaited[i].key.clone(), Vec::new());
+        }
+        let (settled, skipped) = self.complete(&mut awaited, i);
+        (settled.key, skipped)
+    }
+
+    /// Removes and returns the owed reply at `i`, with the skipped requests the peer owes no later
+    /// copy of. Releases its charge and those of the earlier ones it proves skipped.
+    fn complete(&self, awaited: &mut Vec<Awaited>, i: usize) -> (Awaited, Vec<RequestKey>) {
         let mut a = awaited.remove(i);
         let mut keys = Vec::new();
         if a.reply.in_order() {
@@ -295,17 +345,16 @@ impl Ledger {
                     a.bytes += earlier.bytes;
                 }
                 if !owed.contains(&earlier.reply) {
-                    keys.extend(earlier.reply.request_key());
+                    keys.extend(earlier.key);
                 }
             }
         }
         self.release(a.cost);
-        self.costs.record(&a.reply, a.bytes);
         let ns = a.sent.elapsed().as_nanos() as u64;
         self.latency_ns.fetch_add(ns, Ordering::Relaxed);
         self.latency_count.fetch_add(1, Ordering::Relaxed);
         self.latency_max_ns.fetch_max(ns, Ordering::Relaxed);
-        keys
+        (a, keys)
     }
 
     fn release(&self, cost: u64) {
@@ -318,8 +367,9 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::broker::request_keys;
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilter_range, get_cfilters, get_mnlistdiff,
+    };
     use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
@@ -393,6 +443,40 @@ mod tests {
 
         ledger.settle(&reply, charged).await;
         assert_eq!(ledger.in_flight_bytes(), in_flight);
+    }
+
+    /// A reply that failed to decode is an answer and settles the oldest owed reply of its
+    /// command, returning the key of its request, without training the estimates. A `cfilter`
+    /// leaves its batch owed, and a reply nothing waits for settles nothing.
+    #[test_case(get_cfheaders(1), get_cfheaders(2), "cfheaders", 1, true; "filter headers")]
+    #[test_case(NetworkMessage::GetHeaders(locator()), NetworkMessage::GetHeaders(locator()), "headers", 1, true; "plain headers")]
+    #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers2", 1, true; "compressed headers")]
+    #[test_case(NetworkMessage::GetHeaders2(locator()), NetworkMessage::GetHeaders2(locator()), "headers", 2, false; "a plain announcement")]
+    #[test_case(get_block(BlockHash::dummy(1)), get_block(BlockHash::dummy(2)), "block", 1, true; "a block")]
+    #[test_case(get_cfilters(1), get_cfilters(2), "cfilter", 2, true; "a filter")]
+    #[test_case(get_mnlistdiff(1), get_mnlistdiff(2), "mnlistdiff", 1, true; "a masternode list diff")]
+    #[test_case(get_cfheaders(1), get_cfheaders(2), "tx", 2, false; "a reply nothing waits for")]
+    #[tokio::test(start_paused = true)]
+    async fn an_undecodable_reply_settles_the_oldest_owed_one(
+        first: NetworkMessage,
+        second: NetworkMessage,
+        command: &str,
+        owed: u64,
+        answered: bool,
+    ) {
+        let costs = Arc::new(ResponseCosts::new());
+        let ledger = Ledger::new(costs.clone());
+        ledger.charge(&first).await;
+        let each = ledger.in_flight_bytes();
+        ledger.charge(&second).await;
+        let estimate = costs.cost(&first);
+        time::advance(Duration::from_secs(1)).await;
+
+        let key = answered.then(|| request_keys(&first)[0].clone());
+        assert_eq!(ledger.settle_undecodable(command).await, (key, Vec::new()));
+        assert_eq!(ledger.in_flight_bytes(), owed * each);
+        assert_eq!(ledger.silent_for().await.is_zero(), answered);
+        assert_eq!(costs.cost(&first), estimate);
     }
 
     #[tokio::test(start_paused = true)]
