@@ -282,7 +282,7 @@ mod tests {
     use hex_conservative::DisplayHex;
 
     use super::*;
-    use crate::p384_encoding::test_utils::{ORDER, SMALL_X_ON_THE_CURVE};
+    use crate::p384_encoding::test_utils::{bytes, ORDER, SMALL_X_ON_THE_CURVE};
     use crate::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ECDSA_P384_SECRET_KEY_LEN] = [7; ECDSA_P384_SECRET_KEY_LEN];
@@ -304,10 +304,6 @@ mod tests {
     /// The order of the curve less `OPENSSL_S`: the lower `s` of the same signature.
     const LOW_S: &str = "3de3c7c394bfdb527241e5d34c7222985b944c6dd0fcb9baefcc0ffd6cdb5087\
                          b9d94cb9acaa52dd7b1a19716aee0e0f";
-
-    fn bytes(hex: &str) -> Vec<u8> {
-        hex_conservative::decode_to_vec(hex).expect("decode hex")
-    }
 
     /// Returns `N` arbitrary bytes: the SHA-512 blocks of `seed` followed by a block counter.
     fn arbitrary_bytes<const N: usize>(seed: &[u8]) -> [u8; N] {

@@ -33,6 +33,11 @@ pub(crate) fn decode_compressed_point(bytes: &[u8]) -> Option<PublicKey> {
 #[cfg(test)]
 pub(crate) mod test_utils {
     #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
+    use p384::elliptic_curve::sec1::ToSec1Point;
+    #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
+    use p384::PublicKey;
+
+    #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
     use super::SCALAR_LEN;
 
     /// The order of the curve, `n`, in hex.
@@ -43,6 +48,21 @@ pub(crate) mod test_utils {
     /// The x coordinates from 1 to 16 of points of the curve. Python's Euler criterion on
     /// `x^3 - 3x + b` gives them.
     pub(crate) const SMALL_X_ON_THE_CURVE: [u8; 7] = [2, 3, 10, 11, 12, 13, 15];
+
+    pub(crate) fn bytes(hex: &str) -> Vec<u8> {
+        hex_conservative::decode_to_vec(hex).expect("decode hex")
+    }
+
+    /// Returns `encoded` with the uncompressed point after its first `prefix_len` bytes
+    /// compressed. RFC 10073 and the Composite ML-KEM specification store that point
+    /// uncompressed after the post-quantum half.
+    #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
+    pub(crate) fn compress_trailing_point(encoded: &[u8], prefix_len: usize) -> Vec<u8> {
+        let (prefix, uncompressed) = encoded.split_at(prefix_len);
+        assert_eq!(uncompressed.len(), 97, "the point is uncompressed");
+        let point = PublicKey::from_sec1_bytes(uncompressed).expect("decode the point");
+        [prefix, point.as_affine().to_sec1_point(true).as_bytes()].concat()
+    }
 
     /// Returns the scalar of a DER `ECPrivateKey` of this curve that has no public key, the
     /// form RFC 10073 and the Composite ML-KEM specification encode it in.
