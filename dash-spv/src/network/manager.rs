@@ -806,8 +806,8 @@ fn spawn_hedger(state: Arc<NetworkState>, shutdown: CancellationToken) -> JoinHa
             if handles.is_empty() {
                 continue;
             }
-            // Queued work the peers would take gets their room first. Work every peer with room
-            // refused waits for its refusals to lapse and must not hold up the endgame.
+            // Queued work the router would send gets the peers' room first. Work it holds back,
+            // refused or waiting for a delivering peer's room, must not hold up the endgame.
             if !broker.has_routable(&handles).await {
                 if let Some(height) = broker.hedge(&handles).await {
                     tracing::debug!(target: "dash_spv::network", "endgame: hedged block {}", height);
@@ -3624,16 +3624,19 @@ mod tests {
     /// Peer 1 serves 256 KB/s, peer 2 takes `request` and goes silent, and peer 3 serves 16 KB/s.
     /// Peer 1 owes two filter batches and keeps answering with filters of `filter` bytes at
     /// `rate` bytes/s. Peer 3 is filled to its cap shortly before `request` is due a copy if
-    /// `full`. Returns the peer the second copy of `request` goes to, 0 if none.
-    #[test_case(256, 0, false, get_block(BlockHash::dummy(2)) => 3; "a peer answering next to nothing gets no copy")]
-    #[test_case(256, 0, false, get_cfilters(5) => 3; "so it does for a filter batch")]
-    #[test_case(64 << 10, 32 << 10, false, get_block(BlockHash::dummy(2)) => 1; "a peer still delivering gets it")]
-    #[test_case(256, 0, true, get_block(BlockHash::dummy(2)) => 1; "a peer answering next to nothing gets the copy while the delivering one is full")]
+    /// `full`. If `queued`, peer 2 is filled too and a higher block is queued. Returns the peer the
+    /// second copy of `request` goes to, 0 if none.
+    #[test_case(256, 0, false, false, get_block(BlockHash::dummy(2)) => 3; "a peer answering next to nothing gets no copy")]
+    #[test_case(256, 0, false, false, get_cfilters(5) => 3; "so it does for a filter batch")]
+    #[test_case(64 << 10, 32 << 10, false, false, get_block(BlockHash::dummy(2)) => 1; "a peer still delivering gets it")]
+    #[test_case(256, 0, true, false, get_block(BlockHash::dummy(2)) => 1; "a peer answering next to nothing gets the copy while the delivering one is full")]
+    #[test_case(256, 0, true, true, get_block(BlockHash::dummy(2)) => 1; "so it does while queued work waits for the full ones")]
     #[tokio::test(start_paused = true)]
     async fn a_hedge_skips_a_stalled_peer(
         rate: u64,
         filter: usize,
         full: bool,
+        queued: bool,
         request: NetworkMessage,
     ) -> u8 {
         let net = broker().await;
@@ -3649,11 +3652,20 @@ mod tests {
                 net.enqueue(0, request.clone()).await;
                 assert_eq!(receiver_of(&mut feeders, &request).await, 2, "the idle peer takes it");
             }
-            let delivering = &feeders[2].handle;
+            let filled = if queued {
+                1..3
+            } else {
+                2..3
+            };
             let mut n = 3;
-            while full && tick == 14 && delivering.in_flight_bytes() < delivering.cap() {
-                delivering.send(&get_block(BlockHash::dummy(n))).await.expect("loopback send");
-                n += 1;
+            for delivering in feeders[filled].iter().map(|f| &f.handle) {
+                while full && tick == 14 && delivering.in_flight_bytes() < delivering.cap() {
+                    delivering.send(&get_block(BlockHash::dummy(n))).await.expect("loopback send");
+                    n += 1;
+                }
+            }
+            if queued && tick == 14 {
+                net.enqueue(1, get_block(BlockHash::dummy(n))).await;
             }
             for feeder in feeders.iter_mut() {
                 feeder.tick(&net, &frame).await;
