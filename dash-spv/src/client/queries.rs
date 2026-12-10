@@ -46,8 +46,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     }
 
     /// Verifies a lock against the client's quorum state, with no network or wallet access.
-    /// Returns `None` until the lock's quorum is held; a malformed or refuted lock is an error.
-    /// Call it before taking wallet or persistence write locks.
+    /// Returns `None` without the lock's quorum, forever if its `cyclehash` starts no DKG cycle.
+    /// A malformed or refuted lock is an error. Call before taking wallet or storage write locks.
     pub async fn verify_instant_lock(
         &self,
         instant_lock: &InstantLock,
