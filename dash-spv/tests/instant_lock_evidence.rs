@@ -67,7 +67,19 @@ async fn should_verify_instant_lock_after_cycle_arrives_without_wallet_arithmeti
 #[tokio::test]
 async fn should_defer_instant_lock_when_masternodes_are_disabled() {
     let (client, _wallet, _directory) = client(ClientConfig::mainnet().without_masternodes()).await;
-    assert!(client.verify_instant_lock(&InstantLock::dummy(0..1)).await.unwrap().is_none());
+    let lock = InstantLock {
+        cyclehash: BlockHash::from_byte_array([9; 32]),
+        ..InstantLock::dummy(0..1)
+    };
+    assert!(client.verify_instant_lock(&lock).await.unwrap().is_none());
+    let zero_cycle = InstantLock {
+        cyclehash: BlockHash::all_zeros(),
+        ..lock
+    };
+    assert!(matches!(
+        client.verify_instant_lock(&zero_cycle).await,
+        Err(InstantLockVerificationError::Malformed(_))
+    ));
     assert!(matches!(
         client.verify_instant_lock(&InstantLock::default()).await,
         Err(InstantLockVerificationError::Malformed(_))

@@ -52,12 +52,17 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         &self,
         instant_lock: &InstantLock,
     ) -> result::Result<Option<VerifiedInstantLock>, InstantLockVerificationError> {
+        let network = self.network().await;
         let Some(engine) = &self.masternode_engine else {
-            return VerifiedInstantLock::verify::<PersistentBlockHeaderStorage>(instant_lock, None)
-                .await;
+            return VerifiedInstantLock::verify::<PersistentBlockHeaderStorage>(
+                instant_lock,
+                network,
+                None,
+            )
+            .await;
         };
         let engine = engine.read().await;
-        VerifiedInstantLock::verify(instant_lock, Some(&*engine)).await
+        VerifiedInstantLock::verify(instant_lock, network, Some(&*engine)).await
     }
 
     /// The newest masternode list, `None` while masternode sync is off or has

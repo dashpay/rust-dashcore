@@ -79,22 +79,26 @@ impl VerifiedInstantLock {
     /// the held quorum of its cycle refutes, or unreadable headers.
     pub(crate) async fn verify<H: BlockHeaderStorage>(
         instant_lock: &InstantLock,
+        network: Network,
         engine: Option<&MasternodeListEngine<H>>,
     ) -> Result<Option<Self>, InstantLockVerificationError> {
         InstantLockStructureValidator
             .validate(instant_lock)
             .map_err(InstantLockVerificationError::Malformed)?;
-        let Some(engine) = engine else {
-            return Ok(None);
+        let cycle = match engine {
+            Some(engine) => InstantLockCycleValidator::of(instant_lock, engine)
+                .await
+                .map_err(InstantLockVerificationError::HeaderStorage)?,
+            None => InstantLockCycleValidator::new(None, network),
         };
-        let cycle = InstantLockCycleValidator::of(instant_lock, engine)
-            .await
-            .map_err(InstantLockVerificationError::HeaderStorage)?;
         // The header chain may lag behind the lock, so a block it does not hold yet proves nothing.
         if cycle.cycle_height.is_some() || instant_lock.cyclehash == CycleHash::all_zeros() {
             cycle.validate(instant_lock).map_err(InstantLockVerificationError::Malformed)?;
         }
-        Self::verify_well_formed(instant_lock, engine)
+        match engine {
+            Some(engine) => Self::verify_well_formed(instant_lock, engine),
+            None => Ok(None),
+        }
     }
 
     /// [`verify`](Self::verify) for a lock that already passed [`InstantLockStructureValidator`].
@@ -335,31 +339,42 @@ mod tests {
     async fn should_authenticate_stored_lock_only_with_available_cycle() {
         let engine = TestEngine::mainnet_fixture();
         let lock = mainnet_fixture_is_lock();
-        assert!(VerifiedInstantLock::verify::<MockHeaderStorage>(&lock, None)
+        assert!(VerifiedInstantLock::verify::<MockHeaderStorage>(&lock, Network::Mainnet, None)
             .await
             .unwrap()
             .is_none());
         let empty = TestEngine::empty(Network::Mainnet);
-        assert!(VerifiedInstantLock::verify(&lock, Some(&empty)).await.unwrap().is_none());
-        let verified = VerifiedInstantLock::verify(&lock, Some(&engine)).await.unwrap().unwrap();
+        assert!(VerifiedInstantLock::verify(&lock, Network::Mainnet, Some(&empty))
+            .await
+            .unwrap()
+            .is_none());
+        let verified = VerifiedInstantLock::verify(&lock, Network::Mainnet, Some(&engine))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(verified.txid(), lock.txid);
         assert_eq!(verified.instant_lock(), &lock);
         let mut zero_cycle = lock.clone();
         zero_cycle.cyclehash = BlockHash::all_zeros();
         assert!(matches!(
-            VerifiedInstantLock::verify(&zero_cycle, Some(&engine)).await,
+            VerifiedInstantLock::verify(&zero_cycle, Network::Mainnet, Some(&engine)).await,
+            Err(InstantLockVerificationError::Malformed(_))
+        ));
+        assert!(matches!(
+            VerifiedInstantLock::verify::<MockHeaderStorage>(&zero_cycle, Network::Mainnet, None)
+                .await,
             Err(InstantLockVerificationError::Malformed(_))
         ));
         let mut inside_cycle = lock.clone();
         let cycle_height = engine.height_of(&lock.cyclehash).await.unwrap().unwrap();
         inside_cycle.cyclehash = engine.block_hash_at(cycle_height + 1).unwrap();
         assert!(matches!(
-            VerifiedInstantLock::verify(&inside_cycle, Some(&engine)).await,
+            VerifiedInstantLock::verify(&inside_cycle, Network::Mainnet, Some(&engine)).await,
             Err(InstantLockVerificationError::Malformed(_))
         ));
         let mut unknown_cycle = lock.clone();
         unknown_cycle.cyclehash = BlockHash::from_byte_array([9; 32]);
-        assert!(VerifiedInstantLock::verify(&unknown_cycle, Some(&engine))
+        assert!(VerifiedInstantLock::verify(&unknown_cycle, Network::Mainnet, Some(&engine))
             .await
             .unwrap()
             .is_none());
@@ -374,31 +389,31 @@ mod tests {
             })),
         );
         assert!(matches!(
-            VerifiedInstantLock::verify(&lock, Some(&unreadable)).await,
+            VerifiedInstantLock::verify(&lock, Network::Mainnet, Some(&unreadable)).await,
             Err(InstantLockVerificationError::HeaderStorage(_))
         ));
         let mut invalid = lock.clone();
         invalid.txid = Txid::from_byte_array([7; 32]);
         assert!(matches!(
-            VerifiedInstantLock::verify(&invalid, Some(&engine)).await,
+            VerifiedInstantLock::verify(&invalid, Network::Mainnet, Some(&engine)).await,
             Err(InstantLockVerificationError::InvalidSignature(_))
         ));
         let mut changed_input = lock.clone();
         changed_input.inputs[0].vout += 1;
         assert!(matches!(
-            VerifiedInstantLock::verify(&changed_input, Some(&engine)).await,
+            VerifiedInstantLock::verify(&changed_input, Network::Mainnet, Some(&engine)).await,
             Err(InstantLockVerificationError::InvalidSignature(_))
         ));
         let mut changed_signature = lock.clone();
         changed_signature.signature = BLSSignature::from([1; 96]);
         assert!(matches!(
-            VerifiedInstantLock::verify(&changed_signature, Some(&engine)).await,
+            VerifiedInstantLock::verify(&changed_signature, Network::Mainnet, Some(&engine)).await,
             Err(InstantLockVerificationError::InvalidSignature(_))
         ));
         let mut malformed = lock;
         malformed.inputs.clear();
         assert!(matches!(
-            VerifiedInstantLock::verify(&malformed, Some(&empty)).await,
+            VerifiedInstantLock::verify(&malformed, Network::Mainnet, Some(&empty)).await,
             Err(InstantLockVerificationError::Malformed(_))
         ));
     }
