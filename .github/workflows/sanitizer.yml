@@ -7,6 +7,7 @@ on:
       - main
       - dev
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'dash/**'
       - 'hashes/**'
@@ -30,15 +31,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  draft-gate:
+    name: Draft Gate
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: $/.github/workflows/draft-gate.yml
+
   asan:
     name: Address Sanitizer
+    needs: draft-gate
+    if: needs.draft-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install nightly toolchain
         run: rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
 
-      - uses: taiki-e/install-action@v2.90.5
+      - uses: taiki-e/install-action@v2.90.11
         with:
           tool: just
 
@@ -47,13 +57,15 @@ jobs:
 
   tsan:
     name: Thread Sanitizer
+    needs: draft-gate
+    if: needs.draft-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install nightly toolchain
         run: rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
 
-      - uses: taiki-e/install-action@v2.90.5
+      - uses: taiki-e/install-action@v2.90.11
         with:
           tool: just
 

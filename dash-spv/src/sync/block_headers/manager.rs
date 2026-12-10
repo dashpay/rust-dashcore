@@ -81,9 +81,15 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             .await
             .ok_or_else(|| SyncError::MissingDependency("No tip in storage".to_string()))?;
 
-        // Restore persisted target height, fall back to tip height
-        let target_height =
-            metadata_storage.read().await.load_last_target_height().await.unwrap_or(tip.height());
+        // Restore persisted target height, fall back to tip height. Peers rebuild the target, so
+        // a failed read must not block startup.
+        let target_height = match metadata_storage.read().await.load_last_target_height().await {
+            Ok(target_height) => target_height.unwrap_or(tip.height()),
+            Err(e) => {
+                tracing::warn!("Failed to load the last target height, using the tip: {e}");
+                tip.height()
+            }
+        };
 
         let mut initial_progress = BlockHeadersProgress::default();
         initial_progress.set_state(SyncState::WaitingForConnections);
@@ -531,6 +537,8 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::checkpoints::CHECKPOINT_HEADERS;
+    use crate::chain::Checkpoint;
     use crate::network::{MessageType, NetworkEvent};
     use crate::storage::{
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentMetadataStorage, StorageManager,
@@ -540,13 +548,14 @@ mod tests {
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
     use dashcore::network::message::NetworkMessage;
+    use std::iter;
     use test_case::test_case;
 
     type TestBlockHeadersManager =
         BlockHeadersManager<PersistentBlockHeaderStorage, PersistentMetadataStorage>;
 
     fn create_test_checkpoint_manager() -> &'static CheckpointManager {
-        CheckpointManager::for_network(dashcore::Network::Testnet)
+        CheckpointManager::for_network(Network::Regtest)
     }
 
     async fn create_test_manager() -> TestBlockHeadersManager {
@@ -574,6 +583,124 @@ mod tests {
         )
         .await
         .expect("Failed to create BlockHeadersManager")
+    }
+
+    /// No peer height limits the checkpoints a sync checks: with no peer reported, every
+    /// checkpoint above the tip still ends a segment.
+    #[tokio::test]
+    async fn sync_checks_every_checkpoint_whatever_the_peers_report() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = Header::dummy_batch(0..1);
+        storage
+            .store_headers(&genesis.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
+            .await
+            .unwrap();
+        let checkpoints = CheckpointManager::for_network(Network::Testnet);
+        let mut manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            storage.metadata(),
+            checkpoints,
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        manager.start_sync(&network).await.unwrap();
+
+        let above_genesis = checkpoints.checkpoints().filter(|cp| cp.height() > 0).count();
+        assert_eq!(manager.pipeline.segment_count(), above_genesis + 1);
+    }
+
+    /// A chain past the last compiled checkpoint syncs to its tip: the open tip segment
+    /// follows the peer above the checkpoints, as on a client older than the chain.
+    #[tokio::test]
+    async fn sync_follows_the_chain_past_the_last_checkpoint() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = HashedBlockHeader::from(&Header::dummy_batch(0..1)[0]);
+        let chain: Vec<_> = iter::once(genesis.clone())
+            .chain(Header::dummy_chain(6_500, *genesis.hash()).iter().map(HashedBlockHeader::from))
+            .collect();
+        storage.store_headers(&chain[..1]).await.unwrap();
+        let checkpoints = (1..=5)
+            .map(|i| {
+                let height = i * 1_000;
+                let first = height as usize + 1 - CHECKPOINT_HEADERS;
+                Checkpoint::new(height, chain[first..=height as usize].to_vec()).unwrap()
+            })
+            .collect();
+        let checkpoints = Box::leak(Box::new(CheckpointManager::new(checkpoints)));
+        let mut manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            storage.metadata(),
+            checkpoints,
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+
+        manager.start_sync(&network).await.unwrap();
+        // Answers each request as a node does: the headers after the locator, up to the stop
+        // hash or 2000 of them.
+        while manager.state() != SyncState::Synced {
+            let sent = mock.sent_messages().await;
+            mock.clear_sent().await;
+            assert!(!sent.is_empty(), "sync stalled at {}", manager.tip().await.unwrap().height());
+            for message in sent {
+                let NetworkMessage::GetHeaders(request) = message else {
+                    continue;
+                };
+                let start = chain.iter().position(|h| *h.hash() == request.locator_hashes[0]);
+                let start = start.unwrap() + 1;
+                let stop = chain
+                    .iter()
+                    .position(|h| *h.hash() == request.stop_hash)
+                    .map_or(chain.len(), |stop| stop + 1)
+                    .min(start + 2_000);
+                manager
+                    .handle_headers_pipeline(test_socket_address(1), &chain[start..stop], &network)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        assert_eq!(manager.tip().await.unwrap().height(), 6_500);
+    }
+
+    /// A reply that fails a checkpoint stores none of its headers, not even those below it.
+    #[tokio::test]
+    async fn a_reply_failing_a_checkpoint_stores_none_of_its_headers() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = HashedBlockHeader::from(&Header::dummy_batch(0..1)[0]);
+        let chain: Vec<_> = iter::once(genesis.clone())
+            .chain(Header::dummy_chain(100, *genesis.hash()).iter().map(HashedBlockHeader::from))
+            .collect();
+        storage.store_headers(&chain[..1]).await.unwrap();
+        let other: Vec<_> = Header::dummy_chain(50, BlockHash::dummy(7))
+            .iter()
+            .map(HashedBlockHeader::from)
+            .collect();
+        let checkpoint = Checkpoint::new(50, other[50 - CHECKPOINT_HEADERS..].to_vec()).unwrap();
+        let checkpoints = Box::leak(Box::new(CheckpointManager::new(vec![checkpoint])));
+        let mut manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            storage.metadata(),
+            checkpoints,
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        manager.start_sync(&network).await.unwrap();
+
+        let result =
+            manager.handle_headers_pipeline(test_socket_address(1), &chain[1..=50], &network).await;
+        assert!(matches!(result, Err(SyncError::Validation(_))));
+        manager.tick(&network).await.unwrap();
+
+        assert_eq!(manager.tip().await.unwrap().height(), 0);
     }
 
     #[test_case(None, 5, Some(5); "no ChainLock")]
@@ -635,7 +762,7 @@ mod tests {
         let manager = BlockHeadersManager::new(
             storage.block_headers(),
             storage.metadata(),
-            create_test_checkpoint_manager(),
+            CheckpointManager::for_network(Network::Testnet),
             Network::Regtest,
         )
         .await
@@ -674,7 +801,7 @@ mod tests {
         )
         .await
         .unwrap();
-        manager.pipeline.init(4, *chain[4].hash(), 4);
+        manager.pipeline.init(4, *chain[4].hash());
         manager.progress.set_state(SyncState::Synced);
 
         let parent_hash = *chain[parent].hash();
@@ -717,7 +844,7 @@ mod tests {
     async fn create_synced_manager() -> TestBlockHeadersManager {
         let mut manager = create_test_manager().await;
         let tip = manager.tip().await.unwrap();
-        manager.pipeline.init(tip.height(), *tip.hash(), tip.height());
+        manager.pipeline.init(tip.height(), *tip.hash());
         manager.progress.set_state(SyncState::Synced);
         manager
     }
@@ -740,7 +867,7 @@ mod tests {
         let tip = manager.tip().await.unwrap();
         let start_height = tip.height();
 
-        manager.pipeline.init(start_height, *tip.hash(), start_height + 2);
+        manager.pipeline.init(start_height, *tip.hash());
         manager.progress.set_state(SyncState::Syncing);
 
         let mock = Arc::new(MockNetworkManager::new());
@@ -818,7 +945,7 @@ mod tests {
         .await
         .unwrap();
         let tip = manager.tip().await.unwrap();
-        manager.pipeline.init(tip.height(), *tip.hash(), tip.height() + 2);
+        manager.pipeline.init(tip.height(), *tip.hash());
 
         // Headers below that join neither the anchor nor the stored ones.
         let below: Vec<HashedBlockHeader> = Header::dummy_chain(1, BlockHash::dummy(2))
@@ -866,7 +993,7 @@ mod tests {
         )
         .await
         .unwrap();
-        manager.pipeline.init(129, *chain[129].hash(), 129);
+        manager.pipeline.init(129, *chain[129].hash());
         manager.floor = Some(30);
 
         manager.extend_down().await.unwrap();
@@ -895,6 +1022,24 @@ mod tests {
         assert_eq!(manager.identifier(), ManagerIdentifier::BlockHeader);
         assert_eq!(manager.state(), SyncState::WaitingForConnections);
         assert_eq!(manager.wanted_message_types(), [MessageType::Headers, MessageType::Inv]);
+    }
+
+    #[tokio::test]
+    async fn test_new_falls_back_to_tip_on_corrupt_target_height() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = HashedBlockHeader::from(Header::dummy(0));
+        storage.store_headers(&[genesis]).await.unwrap();
+        storage.store_metadata("last_target_height", b"not json").await.unwrap();
+
+        let manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            storage.metadata(),
+            create_test_checkpoint_manager(),
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        assert_eq!(manager.progress.target_height(), 0);
     }
 
     #[tokio::test]
@@ -944,7 +1089,7 @@ mod tests {
         };
         manager.handle_network_event(&lagging, &network).await.unwrap();
         assert_eq!(manager.progress.target_height(), 9);
-        assert_eq!(storage.load_last_target_height().await.unwrap(), 9);
+        assert_eq!(storage.load_last_target_height().await.unwrap(), Some(9));
     }
 
     #[tokio::test]
@@ -961,7 +1106,7 @@ mod tests {
         let tip_hash = *tip.hash();
 
         // Simulate completed sync: pipeline initialized with tip segment marked complete
-        manager.pipeline.init(0, tip_hash, 0);
+        manager.pipeline.init(0, tip_hash);
         manager.pipeline.mark_tip_complete();
         manager.progress.set_state(SyncState::Synced);
 

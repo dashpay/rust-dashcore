@@ -14,7 +14,7 @@ use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::FiltersPipeline;
 use crate::error::SyncResult;
-use crate::network::{NetworkManager, RequestKey};
+use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
 use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::{FiltersProgress, SyncEvent, SyncManager, SyncState};
@@ -197,20 +197,14 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         filter_header_storage: Arc<RwLock<FH>>,
         filter_storage: Arc<RwLock<F>>,
         sync_floor: u32,
-    ) -> Self {
+    ) -> SyncResult<Self> {
         let committed_height = wallet.read().await.synced_height();
         let checks_derived_addresses = wallet.read().await.checks_derived_addresses();
-        let stored_height = filter_storage.read().await.filter_tip_height().await.unwrap_or(0);
+        let stored_height = filter_storage.read().await.filter_tip_height().await?;
         let target_height =
             header_storage.read().await.get_tip().await.map(|t| t.height()).unwrap_or(0);
-        let filter_header_tip = filter_header_storage
-            .read()
-            .await
-            .get_filter_tip_height()
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+        let filter_header_tip =
+            filter_header_storage.read().await.get_filter_tip_height().await?.unwrap_or(0);
 
         let mut initial_progress = FiltersProgress::default();
         initial_progress.update_committed_height(committed_height);
@@ -218,7 +212,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         initial_progress.update_target_height(target_height);
         initial_progress.update_filter_header_tip_height(filter_header_tip);
 
-        Self {
+        Ok(Self {
             progress: initial_progress,
             header_storage,
             filter_header_storage,
@@ -232,7 +226,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
-        }
+        })
     }
 
     /// Returns true if there is no in-flight processing state.
@@ -251,16 +245,13 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// rolled-back `committed_height`. Used by the wallet-rescan trigger in
     /// `tick` when a wallet's `synced_height` falls below the manager's
     /// current scan progress. Distinct from `on_disconnect`, which keeps
-    /// in-progress work intact. Releases the wanted batches, since their
-    /// replies will not reach a tracker to do it.
-    pub(super) async fn reset_for_rescan(&mut self, network: &Arc<dyn NetworkManager>) {
+    /// in-progress work intact. The batches already requested keep their keys
+    /// until their replies end, see [`FiltersPipeline::reset`].
+    pub(super) fn reset_for_rescan(&mut self) {
         self.active_batches.clear();
         self.tracker.clear();
         self.pending_batches.clear();
-        for stop_hash in self.filter_pipeline.wanted_stops() {
-            network.release_request(RequestKey::CFilters(*stop_hash)).await;
-        }
-        self.filter_pipeline = FiltersPipeline::new();
+        self.filter_pipeline.reset();
     }
 
     async fn load_filters(
@@ -677,9 +668,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     async fn try_commit_batches(&mut self) -> SyncResult<Vec<SyncEvent>> {
         let mut events = Vec::new();
 
-        // Lowest height any scan can ever reach. Read once, before the wallet
-        // write lock below, so header storage is never locked underneath it.
-        let scan_floor = self.header_storage.read().await.get_start_height().await.unwrap_or(0);
+        // Read before the wallet write lock below, so header storage is never locked under it.
+        let header_start = self.header_storage.read().await.get_start_height().await.unwrap_or(0);
 
         while let Some((&batch_start, batch)) = self.active_batches.first_key_value() {
             // Check if batch was scanned - can't commit until scanned
@@ -713,6 +703,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 let scanned_wallets = batch.scanned_wallets().clone();
                 if !scanned_wallets.is_empty() {
                     let mut wallet = self.wallet.write().await;
+                    // The floor every scan starts at, as in `start_download` and `tick`.
+                    // Read under the same guard that advances the checkpoints.
+                    let scan_floor = wallet.earliest_required_height().await.max(header_start);
                     for (wallet_id, generation_at_scan) in &scanned_wallets {
                         // Generation guard: an account added after this batch
                         // was scanned means the scan never tested the new
@@ -721,8 +714,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                         // matter where the account-add rewind left the
                         // checkpoint (below the batch, inside its range, or
                         // unmoved because it already sat at the birth floor).
-                        // The wallet stays behind and the tick rescan picks it
-                        // up (dashpay/rust-dashcore#649).
+                        // A rewind of `synced_height` bumps the generation too:
+                        // the scan skipped the heights it reopened. The wallet
+                        // stays behind and the tick rescan picks it up.
                         if wallet.wallet_account_generation(wallet_id) != *generation_at_scan {
                             continue;
                         }
@@ -731,17 +725,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                         // the batch's start; a gap below the batch must be
                         // rescanned, not silently certified.
                         //
-                        // Heights below `scan_floor` are the one exception: no
-                        // batch can ever reach them, because the chain is
-                        // anchored at a checkpoint and no headers exist below
-                        // it. Treating that range as a gap leaves a wallet
-                        // whose `synced_height` sits under the anchor
-                        // permanently uncertifiable, which also starves the
-                        // account-add rescan that clears
-                        // dashpay/rust-dashcore#649. `scan_floor` itself is
-                        // scanned, so only heights strictly below it count as
-                        // out of scope. The guard is otherwise unchanged, so a
-                        // genuine gap above the floor still blocks the advance.
+                        // Heights below `scan_floor` count as covered: no scan
+                        // starts below it, so a wallet rewound under it could
+                        // otherwise never be certified again.
                         let effective_synced = wallet
                             .wallet_synced_height(wallet_id)
                             .max(scan_floor.saturating_sub(1));
@@ -1349,35 +1335,37 @@ mod coinjoin_gap_discovery_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::MessageType;
+    use crate::error::{StorageError, SyncError};
+    use crate::network::{MessageType, RequestKey};
     use crate::storage::{
         BlockHeaderStorage, BlockStorage, DiskStorageManager, PersistentBlockHeaderStorage,
         PersistentFilterHeaderStorage, PersistentFilterStorage, StorageManager,
     };
     use crate::sync::{BlocksManager, ManagerIdentifier, SyncManagerProgress};
-    use crate::test_utils::MockNetworkManager;
+    use crate::test_utils::{
+        test_socket_address, FailingFrom, MockHeaderStorage, MockNetworkManager,
+    };
     use crate::types::{HashedBlock, HashedBlockHeader};
     use dashcore::bip158::BlockFilter;
     use dashcore::network::message::NetworkMessage;
     use dashcore::network::message_filter::CFilter;
     use dashcore::{Address, Header};
     use dashcore::{Block, BlockHash, Network, Transaction};
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+    use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet_manager::test_utils::{
-        MockWallet, MockWalletState, MultiMockWallet, MOCK_WALLET_ID,
+        coinjoin_external_addresses, MockWallet, MockWalletState, MultiMockWallet, MOCK_WALLET_ID,
     };
+    use key_wallet_manager::WalletManager;
     use std::net::SocketAddr;
+    use std::sync::atomic::AtomicUsize;
 
     type TestFiltersManager = FiltersManager<
         PersistentBlockHeaderStorage,
         PersistentFilterHeaderStorage,
         PersistentFilterStorage,
         MockWallet,
-    >;
-    type MultiTestFiltersManager = FiltersManager<
-        PersistentBlockHeaderStorage,
-        PersistentFilterHeaderStorage,
-        PersistentFilterStorage,
-        MultiMockWallet,
     >;
     type TestSyncManager = dyn SyncManager;
 
@@ -1392,11 +1380,17 @@ mod tests {
             0,
         )
         .await
+        .unwrap()
     }
 
-    async fn create_multi_test_manager(
-        wallet: Arc<RwLock<MultiMockWallet>>,
-    ) -> MultiTestFiltersManager {
+    async fn create_multi_test_manager<W: WalletInterface>(
+        wallet: Arc<RwLock<W>>,
+    ) -> FiltersManager<
+        PersistentBlockHeaderStorage,
+        PersistentFilterHeaderStorage,
+        PersistentFilterStorage,
+        W,
+    > {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         FiltersManager::new(
             wallet,
@@ -1406,11 +1400,84 @@ mod tests {
             0,
         )
         .await
+        .unwrap()
+    }
+
+    /// A manager over headers up to 20,000 whose first header segment is corrupted on disk,
+    /// for a wallet synced to `synced_height`. Returns the headers.
+    async fn manager_over_corrupted_headers(
+        synced_height: u32,
+    ) -> (TestFiltersManager, Vec<HashedBlockHeader>) {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let headers = storage.store_headers_and_corrupt_the_first_segment(20_000).await;
+        let mut wallet = MockWallet::new();
+        wallet.update_wallet_synced_height(&MOCK_WALLET_ID, synced_height);
+        let manager = FiltersManager::new(
+            Arc::new(RwLock::new(wallet)),
+            storage.block_headers(),
+            storage.filter_headers(),
+            storage.filters(),
+            0,
+        )
+        .await
+        .unwrap();
+        (manager, headers)
+    }
+
+    /// A storage corruption met while requesting a filter batch is reported.
+    #[tokio::test]
+    async fn test_corrupted_header_storage_on_request_is_reported() {
+        let (mut manager, _) = manager_over_corrupted_headers(0).await;
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        let result = manager
+            .handle_sync_event(
+                &SyncEvent::FilterHeadersSyncComplete {
+                    tip_height: 20_000,
+                },
+                &network,
+            )
+            .await;
+
+        assert!(matches!(result, Err(SyncError::Storage(StorageError::Corruption(_)))));
+    }
+
+    /// A storage corruption met while resolving the height of a received filter is reported.
+    /// Its batch starts in the corrupted segment and ends in the next one, so requesting the
+    /// batch reads only the healthy segment.
+    #[tokio::test]
+    async fn test_corrupted_header_storage_on_filter_is_reported() {
+        let (mut manager, headers) = manager_over_corrupted_headers(9_499).await;
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        manager
+            .handle_sync_event(
+                &SyncEvent::FilterHeadersSyncComplete {
+                    tip_height: 20_000,
+                },
+                &network,
+            )
+            .await
+            .unwrap();
+
+        let result = manager
+            .handle_message(
+                test_socket_address(1),
+                NetworkMessage::CFilter(CFilter {
+                    filter_type: 0,
+                    block_hash: *headers[10_000].hash(),
+                    filter: vec![],
+                })
+                .into(),
+                &network,
+            )
+            .await;
+
+        assert!(matches!(result, Err(SyncError::Storage(StorageError::Corruption(_)))));
     }
 
     /// Store `count` headers starting at `anchor`, so `get_start_height`
     /// reports `anchor`. That is the value the scan floor is read from.
-    async fn anchor_headers_at(
+    pub(super) async fn anchor_headers_at(
         storage: &Arc<RwLock<PersistentBlockHeaderStorage>>,
         anchor: u32,
         count: u32,
@@ -1618,7 +1685,8 @@ mod tests {
             storage.filters(),
             0,
         )
-        .await;
+        .await
+        .unwrap();
 
         assert_eq!(manager.progress.committed_height(), 50);
         assert_eq!(manager.progress.stored_height(), 100);
@@ -2637,7 +2705,8 @@ mod tests {
             storage.filters(),
             0,
         )
-        .await;
+        .await
+        .unwrap();
         filters_manager.set_state(SyncState::Syncing);
         let mut batch = FiltersBatch::new(0, 99, filters);
         batch.mark_verified();
@@ -3159,8 +3228,7 @@ mod tests {
         manager.filter_pipeline.init(2000, 2999);
         assert!(!manager.is_idle());
 
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-        manager.reset_for_rescan(&requests).await;
+        manager.reset_for_rescan();
         assert!(manager.is_idle());
     }
 
@@ -4071,11 +4139,6 @@ mod tests {
         // Old in-flight state was cleared and a fresh batch was created at scan_start=0.
         assert!(!manager.active_batches.contains_key(&101));
         assert!(manager.active_batches.contains_key(&0));
-        assert_eq!(
-            mock.released_keys().await,
-            vec![RequestKey::CFilters(headers[200].block_hash())],
-            "a dropped batch must not leave its request registered"
-        );
         // The stale pre-populated record was wiped by `reset_for_rescan`:
         // a fresh `track` for the same wallet now returns `NewlyTracked`.
         assert!(matches!(
@@ -4244,6 +4307,8 @@ mod tests {
         let mut manager = create_anchored_test_manager(200_000, 10).await;
         manager.filter_storage.write().await.clear_filters().await.unwrap();
         manager.progress.update_stored_height(0);
+        // The scan starts above the anchor, so a wallet rewind can restart it below.
+        manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_004);
 
         let mock = Arc::new(MockNetworkManager::new());
         let requests: Arc<dyn NetworkManager> = mock.clone();
@@ -4268,10 +4333,143 @@ mod tests {
         manager.tick(&requests).await.unwrap();
         assert_eq!(drain_getcfilters(&mock).await, 1, "the incomplete batch must return");
 
+        // A rescan before the next tick must not wait for the reply that just ended.
+        manager.handle_message(peer, last_filter(stop_hash), &requests).await.unwrap();
+        manager.wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert_eq!(manager.active_batches.keys().next(), Some(&200_000), "the scan restarted");
+        assert_eq!(drain_getcfilters(&mock).await, 1, "the rescan must request the batch");
+
         // A stop hash that no stored header resolves cannot reach the pipeline.
         let unknown = BlockHash::dummy(7);
         assert!(manager.handle_message(peer, last_filter(unknown), &requests).await.is_err());
         assert_eq!(mock.released_keys().await.last(), Some(&RequestKey::CFilters(unknown)));
+    }
+
+    /// A rescan must not request a batch that overlaps a reply of the run before it. Either
+    /// reply can deliver the other's stop hash and settle that request before its reply ends.
+    #[tokio::test]
+    async fn rescan_waits_for_old_replies_it_overlaps() {
+        let mut manager = create_anchored_test_manager(200_000, 2_000).await;
+        manager.filter_storage.write().await.clear_filters().await.unwrap();
+        manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_499);
+
+        let mock = Arc::new(MockNetworkManager::new());
+        let requests: Arc<dyn NetworkManager> = mock.clone();
+        manager.handle_new_filter_headers(202_000, &requests).await.unwrap();
+        // Batches 200_500..=201_499 and 201_500..=202_000 are on the wire.
+        assert_eq!(drain_getcfilters(&mock).await, 2);
+
+        let headers =
+            manager.header_storage.read().await.load_headers(200_000..202_001).await.unwrap();
+        let cfilter = |height: usize| {
+            NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: *headers[height - 200_000].hash(),
+                filter: vec![0; 4],
+            })
+            .into()
+        };
+        let peer = test_socket_address(1);
+
+        // The second reply ends short of its batch, so only the first one is left to drain.
+        manager.handle_message(peer, cfilter(202_000), &requests).await.unwrap();
+        let ended = RequestKey::CFilters(*headers[2_000].hash());
+        assert_eq!(mock.released_keys().await, vec![ended.clone()]);
+
+        // The wallet falls behind the scan, so the next tick restarts it at the anchor.
+        manager.wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert_eq!(manager.active_batches.keys().next(), Some(&200_000), "the scan restarted");
+        let sent = mock.sent_messages().await;
+        assert!(
+            matches!(&sent[..], [NetworkMessage::GetCFilters(get)] if get.start_height == 202_000),
+            "200_000..=200_999 ends inside the old reply and 201_000..=201_999 holds its stop, \
+             got {sent:?}"
+        );
+        mock.clear_sent().await;
+        assert_eq!(mock.released_keys().await, vec![ended.clone()], "the old reply is arriving");
+
+        // The old reply delivers the stop of the new batch 200_000..=200_999.
+        manager.handle_message(peer, cfilter(200_999), &requests).await.unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert_eq!(mock.released_keys().await, vec![ended.clone()]);
+        assert_eq!(drain_getcfilters(&mock).await, 0);
+
+        manager.handle_message(peer, cfilter(201_499), &requests).await.unwrap();
+        assert_eq!(
+            mock.released_keys().await,
+            vec![ended, RequestKey::CFilters(*headers[1_499].hash())],
+            "the old reply ended"
+        );
+        manager.tick(&requests).await.unwrap();
+        let sent = mock.sent_messages().await;
+        assert!(
+            matches!(&sent[..], [NetworkMessage::GetCFilters(first), NetworkMessage::GetCFilters(second)]
+                if first.start_height == 200_000 && second.start_height == 201_000),
+            "the batches the old reply overlapped are requested, got {sent:?}"
+        );
+    }
+
+    /// A stop filter whose height lookup fails releases its request, so a rescan right after
+    /// it must not wait for the rest of that reply.
+    #[tokio::test]
+    async fn rescan_does_not_wait_for_a_stop_whose_lookup_failed() {
+        let stop = |height: u32| Header::dummy(height).block_hash();
+        let heights = [999, 1_499, 1_999].map(|h| (stop(h), h)).into();
+        // The first read of the stop of 500..=1_499 requests it, the second one fails.
+        let header_storage = Arc::new(RwLock::new(FailingFrom {
+            inner: MockHeaderStorage::new(heights),
+            unreadable: stop(1_499),
+            readable: 1,
+            reads: AtomicUsize::new(0),
+            hangs: false,
+        }));
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        storage
+            .filter_headers()
+            .write()
+            .await
+            .store_filter_headers_at_height(&[FilterHeader::from_byte_array([1; 32]); 2_000], 0)
+            .await
+            .unwrap();
+        let mut wallet = MockWallet::new();
+        wallet.update_wallet_synced_height(&MOCK_WALLET_ID, 499);
+        let wallet = Arc::new(RwLock::new(wallet));
+        let mut manager = FiltersManager::new(
+            wallet.clone(),
+            header_storage,
+            storage.filter_headers(),
+            storage.filters(),
+            0,
+        )
+        .await
+        .unwrap();
+
+        let mock = Arc::new(MockNetworkManager::new());
+        let requests: Arc<dyn NetworkManager> = mock.clone();
+        manager.handle_new_filter_headers(1_999, &requests).await.unwrap();
+        // Batches 500..=1_499 and 1_500..=1_999 are on the wire.
+        assert_eq!(drain_getcfilters(&mock).await, 2);
+
+        let stop_filter = NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: stop(1_499),
+            filter: vec![0; 4],
+        });
+        let peer = test_socket_address(1);
+        assert!(manager.handle_message(peer, stop_filter.into(), &requests).await.is_err());
+        assert_eq!(mock.released_keys().await, vec![RequestKey::CFilters(stop(1_499))]);
+
+        wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&requests).await.unwrap();
+        assert_eq!(manager.active_batches.keys().next(), Some(&0), "the scan restarted");
+        let sent = mock.sent_messages().await;
+        assert!(
+            matches!(&sent[..], [NetworkMessage::GetCFilters(get)] if get.start_height == 0),
+            "0..=999 overlaps only the released request, 1_000..=1_999 waits for 1_500..=1_999, \
+             got {sent:?}"
+        );
     }
 
     /// A wallet added at runtime reports `synced_height = 0` regardless of what
@@ -4321,6 +4519,101 @@ mod tests {
             "the already-synced wallet never regresses"
         );
         assert!(manager.active_batches.is_empty());
+    }
+
+    /// A wallet rewound while its batch waits for a block is not certified over the heights
+    /// the scan skipped for it. Wallet B at 0 starts the batch below wallet A's checkpoint.
+    #[tokio::test]
+    async fn rewind_while_a_batch_waits_does_not_certify_heights_the_scan_skipped() {
+        let mut wm = WalletManager::<ManagedWalletInfo>::new(Network::Regtest);
+        let options = WalletAccountCreationOptions::Default;
+        let wallet_a = wm
+            .create_wallet_from_mnemonic(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                0,
+                options.clone(),
+            )
+            .unwrap();
+        let wallet_b = wm
+            .create_wallet_from_mnemonic(
+                "legal winner thank year wave sausage worth useful legal winner thank yellow",
+                0,
+                options,
+            )
+            .unwrap();
+        wm.update_wallet_synced_height(&wallet_a, 10);
+        let watched = coinjoin_external_addresses(&wm, &wallet_a, 1).remove(0);
+        let wallet = Arc::new(RwLock::new(wm));
+        let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
+        let block_40 = Block::dummy(40, vec![Transaction::dummy(&watched, 0..1, &[100_000])]);
+        anchor_headers_at(&manager.header_storage, 0, 101).await;
+        {
+            let mut filter_store = manager.filter_storage.write().await;
+            let empty = BlockFilter::new(&[0; 32]);
+            for height in 0..=100 {
+                let filter = if height == 40 {
+                    BlockFilter::dummy(&block_40)
+                } else {
+                    empty.clone()
+                };
+                filter_store.store_filter(height, &filter.content).await.unwrap();
+            }
+        }
+
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let events = manager.handle_new_filter_headers(100, &network).await.unwrap();
+        assert!(events.iter().any(|e| matches!(e, SyncEvent::BlocksNeeded { .. })));
+        assert!(manager.active_batches.contains_key(&0), "the batch waits for block 40");
+
+        wallet.write().await.get_wallet_info_mut(&wallet_a).unwrap().update_synced_height(0);
+        let wallets = BTreeSet::from([wallet_a]);
+        let result = wallet
+            .write()
+            .await
+            .process_block_for_wallets(&block_40, block_40.block_hash(), 40, &wallets)
+            .await;
+        let processed = SyncEvent::BlockProcessed {
+            block_hash: block_40.block_hash(),
+            height: 40,
+            wallets,
+            new_scripts: result.new_scripts,
+            confirmed_txids: vec![],
+        };
+        manager.handle_sync_event(&processed, &network).await.unwrap();
+
+        assert!(!manager.active_batches.contains_key(&0), "the batch committed");
+        assert_eq!(wallet.read().await.wallet_synced_height(&wallet_b), 100);
+        assert_eq!(wallet.read().await.wallet_synced_height(&wallet_a), 0);
+
+        manager.tick(&network).await.unwrap();
+        assert!(manager.active_batches.contains_key(&0), "the tick rescans wallet A");
+    }
+
+    /// A wallet rewound below its birth height, as a full rescan does, is certified again
+    /// by the scan that starts at its birth height, and the sync completes.
+    #[tokio::test]
+    async fn rescan_below_birth_completes_when_headers_start_under_the_birth_height() {
+        let mut wm = WalletManager::<ManagedWalletInfo>::new(Network::Regtest);
+        let wallet_id = wm
+            .create_wallet_from_mnemonic(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                100,
+                WalletAccountCreationOptions::Default,
+            )
+            .unwrap();
+        wm.get_wallet_info_mut(&wallet_id).unwrap().update_synced_height(0);
+        let wallet = Arc::new(RwLock::new(wm));
+        let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
+        seed_anchored_storage(&manager, 1, 109).await;
+
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let mut events = manager.handle_new_filter_headers(110, &network).await.unwrap();
+        for _ in 0..3 {
+            events.extend(manager.tick(&network).await.unwrap());
+        }
+
+        assert_eq!(wallet.read().await.wallet_synced_height(&wallet_id), 110);
+        assert!(events.iter().any(|e| matches!(e, SyncEvent::FiltersSyncComplete { .. })));
     }
 
     /// `committed_height = 0` on a fresh manager must not falsely trip the
@@ -4404,8 +4697,7 @@ mod tests {
 
         // Sanity check: the full-reset path (`reset_for_rescan`) does wipe
         // everything — the two paths must remain distinct.
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-        manager.reset_for_rescan(&requests).await;
+        manager.reset_for_rescan();
         assert!(manager.active_batches.is_empty());
         assert!(manager.pending_batches.is_empty());
         assert!(manager.tracker.is_empty());

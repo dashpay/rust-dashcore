@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::constants::MAX_BLOCK_SIZE;
+use dashcore::prelude::CoreBlockHeight;
+use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::message_verification_error::MessageVerificationError;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
 use dashcore::{InstantLock, Network, QuorumSigningRequestId, Transaction, Txid};
@@ -103,15 +105,17 @@ impl VerifiedInstantLock {
     }
 }
 
-/// The most inputs a valid InstantLock can carry, as Dash Core caps them.
-/// Its transaction fits in a block, and every input takes at least 41 bytes.
-const MAX_INSTANT_LOCK_INPUTS: usize = MAX_BLOCK_SIZE as usize / 41;
-
 /// Rejects malformed InstantLocks. Needs no quorum data, so it runs before a
 /// lock is looked up, queued or cached.
 ///
 /// A malformed lock fails with [`ValidationError::InvalidInstantLock`].
 pub struct InstantLockStructureValidator;
+
+impl InstantLockStructureValidator {
+    /// The most inputs a valid InstantLock can carry, as Dash Core caps them.
+    /// Its transaction fits in a block, and every input takes at least 41 bytes.
+    pub const MAX_INPUTS: usize = MAX_BLOCK_SIZE as usize / 41;
+}
 
 impl Validator<&InstantLock> for InstantLockStructureValidator {
     fn validate(&self, instant_lock: &InstantLock) -> ValidationResult<()> {
@@ -133,9 +137,10 @@ impl Validator<&InstantLock> for InstantLockStructureValidator {
             ));
         }
 
-        if instant_lock.inputs.len() > MAX_INSTANT_LOCK_INPUTS {
+        if instant_lock.inputs.len() > Self::MAX_INPUTS {
             return Err(ValidationError::InvalidInstantLock(format!(
-                "InstantLock has more than {MAX_INSTANT_LOCK_INPUTS} inputs"
+                "InstantLock has more than {} inputs",
+                Self::MAX_INPUTS
             )));
         }
 
@@ -151,6 +156,42 @@ impl Validator<&InstantLock> for InstantLockStructureValidator {
         {
             return Err(ValidationError::InvalidInstantLock(format!(
                 "InstantLock input {idx} has null transaction ID"
+            )));
+        }
+
+        Ok(())
+    }
+}
+
+/// Rejects an InstantLock whose `cyclehash` is not a block of the header chain that starts
+/// a DKG cycle. Its signature could never be checked, and Dash Core drops such locks on receipt.
+pub struct InstantLockCycleValidator {
+    /// The height of the lock's cycle block, `None` when the header chain does not hold it.
+    cycle_height: Option<CoreBlockHeight>,
+    network: Network,
+}
+
+impl InstantLockCycleValidator {
+    pub fn new(cycle_height: Option<CoreBlockHeight>, network: Network) -> Self {
+        Self {
+            cycle_height,
+            network,
+        }
+    }
+}
+
+impl Validator<&InstantLock> for InstantLockCycleValidator {
+    fn validate(&self, instant_lock: &InstantLock) -> ValidationResult<()> {
+        let Some(height) = self.cycle_height else {
+            return Err(ValidationError::InvalidInstantLock(format!(
+                "InstantLock cycle {} is not a known block",
+                instant_lock.cyclehash
+            )));
+        };
+
+        if self.network.isd_llmq_type().get_cycle_base_height(height) != height {
+            return Err(ValidationError::InvalidInstantLock(format!(
+                "InstantLock cycle at height {height} does not start a DKG cycle"
             )));
         }
 
@@ -352,8 +393,9 @@ mod tests {
         assert!(InstantLockStructureValidator.validate(&InstantLock::dummy(0..3)).is_ok());
         let mut largest = InstantLock::dummy(0..1);
         let txid = largest.inputs[0].txid;
-        largest.inputs =
-            (0..MAX_INSTANT_LOCK_INPUTS as u32).map(|vout| OutPoint::new(txid, vout)).collect();
+        largest.inputs = (0..InstantLockStructureValidator::MAX_INPUTS as u32)
+            .map(|vout| OutPoint::new(txid, vout))
+            .collect();
         assert!(InstantLockStructureValidator.validate(&largest).is_ok());
     }
 
@@ -361,7 +403,7 @@ mod tests {
     #[test_case(|lock| lock.signature = dashcore::bls_sig_utils::BLSSignature::from([0; 96]), "signature cannot be zero"; "zero signature")]
     #[test_case(|lock| lock.txid = dashcore::Txid::all_zeros(), "transaction ID cannot be zero"; "null txid")]
     #[test_case(|lock| lock.inputs[1].txid = dashcore::Txid::all_zeros(), "input 1 has null transaction ID"; "null input txid")]
-    #[test_case(|lock| lock.inputs = vec![lock.inputs[0]; MAX_INSTANT_LOCK_INPUTS + 1], "more than 48780 inputs"; "too many inputs")]
+    #[test_case(|lock| lock.inputs = vec![lock.inputs[0]; InstantLockStructureValidator::MAX_INPUTS + 1], "more than 48780 inputs"; "too many inputs")]
     #[test_case(|lock| lock.inputs[2] = lock.inputs[0], "input 2 repeats an earlier input"; "repeated input")]
     fn a_malformed_lock_fails_the_structure_check(malform: fn(&mut InstantLock), reason: &str) {
         let mut is_lock = InstantLock::dummy(0..3);
@@ -370,6 +412,25 @@ mod tests {
         match InstantLockStructureValidator.validate(&is_lock) {
             Err(ValidationError::InvalidInstantLock(message)) => assert!(message.contains(reason)),
             other => panic!("expected InvalidInstantLock({reason}), got {other:?}"),
+        }
+    }
+
+    #[test_case(Some(288), Network::Mainnet, None; "cycle start")]
+    #[test_case(Some(289), Network::Mainnet, Some("does not start a DKG cycle"); "inside a cycle")]
+    #[test_case(Some(289), Network::Devnet, Some("does not start a DKG cycle"); "inside a devnet cycle")]
+    #[test_case(None, Network::Mainnet, Some("is not a known block"); "unknown block")]
+    fn the_cycle_check_accepts_only_known_cycle_starts(
+        height: Option<u32>,
+        network: Network,
+        reason: Option<&str>,
+    ) {
+        let validator = InstantLockCycleValidator::new(height, network);
+        match (validator.validate(&InstantLock::dummy(0..1)), reason) {
+            (Ok(()), None) => {}
+            (Err(ValidationError::InvalidInstantLock(message)), Some(reason)) => {
+                assert!(message.contains(reason))
+            }
+            (result, reason) => panic!("expected {reason:?}, got {result:?}"),
         }
     }
 

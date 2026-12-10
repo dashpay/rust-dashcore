@@ -577,6 +577,11 @@ impl<W: WalletInterface> MempoolManager<W> {
         let mut removed = Vec::new();
         for txid in txids {
             if let Some(state) = self.broadcasts.remove(txid) {
+                tracing::warn!(
+                    "Broadcast {} confirmed after {:.1?} with no verified InstantSend lock since dispatch",
+                    txid,
+                    state.created_at.elapsed()
+                );
                 if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
                     events.push(SyncEvent::TransactionBroadcastResult {
                         txid: *txid,
@@ -612,8 +617,12 @@ impl<W: WalletInterface> MempoolManager<W> {
         let txid = instant_lock.txid();
         let mut events = Vec::new();
         if let Some(state) = self.broadcasts.remove(&txid) {
+            tracing::info!(
+                "Broadcast {} InstantSend-locked after {:.1?}",
+                txid,
+                state.created_at.elapsed()
+            );
             if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
-                tracing::info!("Broadcast {} accepted (InstantSend lock received)", txid);
                 events.push(SyncEvent::TransactionBroadcastResult {
                     txid,
                     result: BroadcastResult::Accepted {
@@ -626,16 +635,30 @@ impl<W: WalletInterface> MempoolManager<W> {
             tx.is_instant_send = true;
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
-        } else if self.pending_is_locks.len() < MAX_PENDING_IS_LOCKS {
-            self.pending_is_locks.insert(txid, (instant_lock, Instant::now()));
-            tracing::debug!("IS lock arrived before tx {}, remembering for later", txid);
+        } else if self.seen_recently(&txid) {
+            tracing::debug!("Not parking the IS lock of irrelevant or confirmed tx {}", txid);
             None
         } else {
-            tracing::warn!(
-                "Pending IS locks at capacity ({}), dropping IS lock for {}",
-                MAX_PENDING_IS_LOCKS,
-                txid
-            );
+            if !self.pending_is_locks.contains_key(&txid)
+                && self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
+            {
+                let oldest = self
+                    .pending_is_locks
+                    .iter()
+                    .min_by_key(|(_, (_, inserted_at))| *inserted_at)
+                    .map(|(txid, _)| *txid);
+                if let Some(evicted) = oldest {
+                    self.pending_is_locks.remove(&evicted);
+                    tracing::debug!(
+                        "Pending IS locks at capacity ({}), evicted {} for {}",
+                        MAX_PENDING_IS_LOCKS,
+                        evicted,
+                        txid
+                    );
+                }
+            }
+            self.pending_is_locks.insert(txid, (instant_lock, Instant::now()));
+            tracing::debug!("IS lock arrived before tx {}, remembering for later", txid);
             None
         };
         if let Some(lock) = instant_lock_opt {
@@ -647,6 +670,12 @@ impl<W: WalletInterface> MempoolManager<W> {
             }
         }
         events
+    }
+
+    /// Whether `txid` was received within `SEEN_TXID_EXPIRY`. Announcements of it are not
+    /// downloaded again, so if it is not in `transactions` it was irrelevant or already confirmed.
+    fn seen_recently(&self, txid: &Txid) -> bool {
+        self.seen_txids.get(txid).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
     }
 
     /// Prune transactions and pending IS locks older than `timeout`.
@@ -663,7 +692,17 @@ impl<W: WalletInterface> MempoolManager<W> {
 
         // Prune old broadcast tracking states
         if let Some(cutoff) = Instant::now().checked_sub(timeout) {
-            self.broadcasts.retain(|_, state| state.created_at > cutoff);
+            self.broadcasts.retain(|txid, state| {
+                if state.created_at > cutoff {
+                    return true;
+                }
+                tracing::warn!(
+                    "Broadcast {} dropped from tracking after {:.1?} with no verified InstantSend lock or block since dispatch",
+                    txid,
+                    state.created_at.elapsed()
+                );
+                false
+            });
         }
 
         if !expired_txids.is_empty() {
@@ -854,6 +893,8 @@ impl<W: WalletInterface> fmt::Debug for MempoolManager<W> {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
     use dashcore::network::message::NetworkMessage;
     use dashcore::{Address, BlockHash, InstantLock, Network, ScriptBuf, Transaction};
@@ -1524,6 +1565,20 @@ mod tests {
     async fn test_instant_send_before_transaction() {
         let (mut manager, requests, wallet) = create_relevant_manager();
 
+        // Spam first: each irrelevant transaction, then its lock, which is not parked.
+        wallet.write().await.set_mempool_relevant(false);
+        for i in 0..MAX_PENDING_IS_LOCKS as u32 {
+            let spam = Transaction {
+                lock_time: i,
+                ..test_transaction(2)
+            };
+            let spam_txid = spam.txid();
+            manager.handle_tx(spam, test_socket_address(1), &requests).await.unwrap();
+            manager.process_instant_send(verified_lock(spam_txid)).await;
+        }
+        assert!(manager.pending_is_locks.is_empty());
+        wallet.write().await.set_mempool_relevant(true);
+
         let tx = Transaction {
             version: 1,
             lock_time: 77,
@@ -1590,20 +1645,30 @@ mod tests {
     #[tokio::test]
     async fn test_pending_is_locks_capacity_limit() {
         let (mut manager, _requests, _rx) = create_test_manager();
-
-        // Fill pending IS locks to capacity
-        for i in 0..MAX_PENDING_IS_LOCKS {
-            let mut bytes = [0u8; 32];
-            bytes[0..8].copy_from_slice(&(i as u64).to_le_bytes());
-            let txid = Txid::from_byte_array(bytes);
-            manager.pending_is_locks.insert(txid, (verified_lock(txid), Instant::now()));
+        let txid_for = |i: u32| {
+            Transaction {
+                lock_time: i,
+                ..test_transaction(3)
+            }
+            .txid()
+        };
+        manager.process_instant_send(verified_lock(txid_for(0))).await;
+        thread::sleep(Duration::from_millis(2));
+        for i in 1..MAX_PENDING_IS_LOCKS as u32 {
+            manager.process_instant_send(verified_lock(txid_for(i))).await;
         }
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
 
-        // Next IS lock should be dropped
-        let overflow_txid = Txid::from_byte_array([0xff; 32]);
+        // A lock delivered again for a parked txid evicts nothing.
+        manager.process_instant_send(verified_lock(txid_for(1))).await;
+        assert!(manager.pending_is_locks.contains_key(&txid_for(0)));
+        assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
+
+        // A new lock evicts the oldest one.
+        let overflow_txid = txid_for(MAX_PENDING_IS_LOCKS as u32);
         manager.process_instant_send(verified_lock(overflow_txid)).await;
-        assert!(!manager.pending_is_locks.contains_key(&overflow_txid));
+        assert!(manager.pending_is_locks.contains_key(&overflow_txid));
+        assert!(!manager.pending_is_locks.contains_key(&txid_for(0)));
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
     }
 

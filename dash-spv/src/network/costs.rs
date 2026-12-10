@@ -1,7 +1,8 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
 
 use dashcore::consensus::encode;
 use dashcore::hash_types::{ChainLockHash, InstantSendLockHash};
@@ -10,6 +11,9 @@ use dashcore::network::message_blockdata::Inventory;
 use dashcore::{BlockHash, Txid};
 use dashcore_hashes::sha256d;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
+
+use crate::network::broker::RequestKey;
 
 const HEADERS_RESP_BYTES: u64 = 2000 * 81;
 /// Dash Core sends up to 8000 compressed headers of about 43 bytes each.
@@ -30,7 +34,7 @@ const RESP_BYTES_BOOTSTRAP: [u64; REPLY_KINDS] = [
     1 << 20,
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Reply {
     Headers,
     Headers2,
@@ -70,6 +74,23 @@ impl Reply {
             NetworkMessage::GetMnListD(m) => vec![Reply::MnListDiff(m.block_hash)],
             NetworkMessage::GetQRInfo(_) => vec![Reply::QrInfo],
             _ => Vec::new(),
+        }
+    }
+
+    /// Whether a peer sends this reply for every such request it serves, and never unasked.
+    /// Peers answer in request order, so such a reply proves the peer skipped every earlier
+    /// request of these kinds it still owes.
+    fn in_order(&self) -> bool {
+        matches!(self, Reply::CfHeaders(_) | Reply::CFilters(_) | Reply::Block(_))
+    }
+
+    /// Returns the broker key of the request this reply answers, if the broker tracks it.
+    fn request_key(&self) -> Option<RequestKey> {
+        match self {
+            Reply::CfHeaders(hash) => Some(RequestKey::CfHeaders(*hash)),
+            Reply::CFilters(hash) => Some(RequestKey::CFilters(*hash)),
+            Reply::Block(hash) => Some(RequestKey::Block(*hash)),
+            _ => None,
         }
     }
 
@@ -158,6 +179,7 @@ struct Awaited {
 pub struct Ledger {
     costs: Arc<ResponseCosts>,
     awaited: Mutex<Vec<Awaited>>,
+    last_answer: Mutex<Instant>,
     in_flight_bytes: AtomicU64,
     latency_ns: AtomicU64,
     latency_count: AtomicU64,
@@ -169,6 +191,7 @@ impl Ledger {
         Self {
             costs,
             awaited: Mutex::new(Vec::new()),
+            last_answer: Mutex::new(Instant::now()),
             in_flight_bytes: AtomicU64::new(0),
             latency_ns: AtomicU64::new(0),
             latency_count: AtomicU64::new(0),
@@ -178,6 +201,19 @@ impl Ledger {
 
     pub fn in_flight_bytes(&self) -> u64 {
         self.in_flight_bytes.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn expected_cost(&self, msg: &NetworkMessage) -> u64 {
+        self.costs.cost(msg)
+    }
+
+    /// Returns how long the peer has owed a reply without answering anything, zero while it
+    /// owes none.
+    pub(super) async fn silent_for(&self) -> Duration {
+        let Some(oldest) = self.awaited.lock().await.first().map(|a| a.sent) else {
+            return Duration::ZERO;
+        };
+        oldest.max(*self.last_answer.lock().await).elapsed()
     }
 
     pub fn latency_stats(&self) -> (u64, f64, f64) {
@@ -200,46 +236,76 @@ impl Ledger {
         }
     }
 
-    pub async fn settle(&self, msg: &NetworkMessage, size: u64) {
+    /// Settles what `msg` answers and returns the requests it proves the peer skipped. A
+    /// request the peer still owes a later copy of is not reported, since it may answer that.
+    pub async fn settle(&self, msg: &NetworkMessage, size: u64) -> Vec<RequestKey> {
         let mut awaited = self.awaited.lock().await;
         let i = match msg {
             NetworkMessage::NotFound(inv) => {
                 for reply in inv.iter().filter_map(Reply::of_item) {
                     if let Some(i) = awaited.iter().position(|a| a.reply == reply) {
+                        *self.last_answer.lock().await = Instant::now();
                         self.release(awaited.remove(i).cost);
                     }
                 }
-                return;
+                return Vec::new();
             }
             NetworkMessage::CFilter(filter) => {
                 let Some(i) = awaited.iter().position(|a| matches!(a.reply, Reply::CFilters(_)))
                 else {
-                    return;
+                    return Vec::new();
                 };
+                *self.last_answer.lock().await = Instant::now();
                 awaited[i].bytes += size;
-                if awaited[i].reply != Reply::CFilters(filter.block_hash) {
-                    return;
-                }
+                let stop = Reply::CFilters(filter.block_hash);
+                let Some(i) = awaited.iter().position(|a| a.reply == stop) else {
+                    return Vec::new();
+                };
                 i
             }
             msg => {
                 let Some(reply) = Reply::of(msg) else {
-                    return;
+                    return Vec::new();
                 };
                 let Some(i) = awaited.iter().position(|a| a.reply == reply) else {
-                    return;
+                    return Vec::new();
                 };
+                *self.last_answer.lock().await = Instant::now();
                 awaited[i].bytes += size;
                 i
             }
         };
-        let a = awaited.remove(i);
+        let mut a = awaited.remove(i);
+        let mut keys = Vec::new();
+        if a.reply.in_order() {
+            let (skipped, kept): (Vec<Awaited>, Vec<Awaited>) =
+                awaited.drain(..i).partition(|earlier| earlier.reply.in_order());
+            awaited.splice(0..0, kept);
+            // Most replies skip nothing, and they need no set of everything still owed.
+            let owed: HashSet<Reply> = if skipped.is_empty() {
+                HashSet::new()
+            } else {
+                awaited.iter().map(|later| later.reply).collect()
+            };
+            for earlier in skipped {
+                self.release(earlier.cost);
+                // Only a skipped filter batch holds bytes, those of filters streamed after it.
+                // They can belong to this reply only if it ends a filter batch too.
+                if earlier.reply.kind() == a.reply.kind() {
+                    a.bytes += earlier.bytes;
+                }
+                if !owed.contains(&earlier.reply) {
+                    keys.extend(earlier.reply.request_key());
+                }
+            }
+        }
         self.release(a.cost);
         self.costs.record(&a.reply, a.bytes);
         let ns = a.sent.elapsed().as_nanos() as u64;
         self.latency_ns.fetch_add(ns, Ordering::Relaxed);
         self.latency_count.fetch_add(1, Ordering::Relaxed);
         self.latency_max_ns.fetch_max(ns, Ordering::Relaxed);
+        keys
     }
 
     fn release(&self, cost: u64) {
@@ -252,12 +318,39 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network::broker::request_keys;
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
+    use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
+    use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
+    use dashcore::{Block, Header};
     use test_case::test_case;
+    use tokio::time;
 
     fn locator() -> GetHeadersMessage {
         GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0))
+    }
+
+    fn cfheaders(stop: u32) -> NetworkMessage {
+        NetworkMessage::CFHeaders(CFHeaders {
+            filter_type: 0,
+            stop_hash: BlockHash::dummy(stop),
+            previous_filter_header: FilterHeader::all_zeros(),
+            filter_hashes: Vec::new(),
+        })
+    }
+
+    fn cfilter(block: u32) -> NetworkMessage {
+        NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: BlockHash::dummy(block),
+            filter: Vec::new(),
+        })
+    }
+
+    fn block(n: u32) -> NetworkMessage {
+        NetworkMessage::Block(Block::dummy(n, Vec::new()))
     }
 
     fn headers2() -> NetworkMessage {
@@ -300,5 +393,72 @@ mod tests {
 
         ledger.settle(&reply, charged).await;
         assert_eq!(ledger.in_flight_bytes(), in_flight);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_is_silent_while_it_owes_a_reply_and_answers_nothing() {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        let second = Duration::from_secs(1);
+        time::advance(second).await;
+        assert_eq!(ledger.silent_for().await, Duration::ZERO, "it owes nothing");
+
+        let request = NetworkMessage::GetCFilters(GetCFilters {
+            filter_type: 0,
+            start_height: 1,
+            stop_hash: BlockHash::dummy(2),
+        });
+        ledger.charge(&request).await;
+        time::advance(second).await;
+        assert_eq!(ledger.silent_for().await, second);
+
+        ledger.settle(&cfilter(1), 10).await;
+        assert_eq!(ledger.silent_for().await, Duration::ZERO, "part of a reply is an answer");
+        time::advance(second).await;
+        assert_eq!(ledger.silent_for().await, second);
+
+        ledger.settle(&cfilter(2), 10).await;
+        time::advance(second).await;
+        assert_eq!(ledger.silent_for().await, Duration::ZERO, "it owes nothing anymore");
+    }
+
+    /// The peer skipped the first request of a kind it answers in order, so the reply to the second
+    /// settles both, sized as if nothing was skipped. A streamed filter counts toward a filter
+    /// batch only. Returns whether the skip is reported: not while a later copy is owed.
+    #[test_case(get_cfheaders(1), get_cfheaders(2), None, cfheaders(2), get_cfheaders(3) => true; "filter headers")]
+    #[test_case(get_cfilters(1), get_cfilter_range(2, 3), Some(cfilter(2)), cfilter(3), get_cfilters(4) => true; "filters")]
+    #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(3).block_hash()) => true; "blocks")]
+    #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), Some(cfilter(0)), block(2), get_cfilters(3) => true; "a filter batch before a block")]
+    #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(1).block_hash()) => false; "a block asked again")]
+    #[tokio::test]
+    async fn a_reply_settles_the_requests_its_peer_skipped(
+        skipped: NetworkMessage,
+        served: NetworkMessage,
+        streamed: Option<NetworkMessage>,
+        reply: NetworkMessage,
+        later: NetworkMessage,
+    ) -> bool {
+        let costs = Arc::new(ResponseCosts::new());
+        let ledger = Ledger::new(costs.clone());
+        let headers = NetworkMessage::GetHeaders2(locator());
+        for request in [&headers, &skipped, &served, &later] {
+            ledger.charge(request).await;
+        }
+        let owed = costs.cost(&headers) + costs.cost(&later);
+        let unskipped = Arc::new(ResponseCosts::new());
+        let alone = Ledger::new(unskipped.clone());
+        alone.charge(&served).await;
+
+        let mut reported = Vec::new();
+        for ledger in [&ledger, &alone] {
+            for msg in streamed.iter().chain([&reply]) {
+                reported.extend(ledger.settle(msg, 100).await);
+            }
+        }
+        assert_eq!(ledger.in_flight_bytes(), owed);
+        assert_eq!(costs.cost(&served), unskipped.cost(&served));
+        if !reported.is_empty() {
+            assert_eq!(reported, request_keys(&skipped));
+        }
+        !reported.is_empty()
     }
 }

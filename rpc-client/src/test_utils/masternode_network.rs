@@ -11,18 +11,19 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dashcore::sml::llmq_type::LLMQType;
+use crate::RpcApi;
+use crate::json::MasternodeState;
 use dashcore::BlockHash;
-use dashcore_rpc::RpcApi;
+use dashcore::sml::llmq_type::LLMQType;
 use serde::Deserialize;
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::time;
 use tracing::{debug, info, warn};
 
-use super::fs_helpers::copy_dir;
-use super::node::find_available_port;
-use super::{retain_test_dir, DashCoreConfig, DashCoreNode, WalletFile};
+use super::fs_helpers::{RetainedTempDir, copy_dir};
+use super::node::{DashCoreConfig, find_available_port};
+use super::{DashCoreNode, WalletFile};
 
 /// Metadata for a pre-generated masternode network, deserialized from network.json.
 #[derive(Debug, Deserialize)]
@@ -79,6 +80,8 @@ pub struct MasternodeTestContext {
     pub expected_height: u32,
     /// Current mock time used for DKG phase orchestration.
     mocktime: u64,
+    /// The nodes' datadirs, retained and removed after the nodes above have stopped.
+    datadirs: Vec<RetainedTempDir>,
 }
 
 impl MasternodeTestContext {
@@ -132,6 +135,9 @@ impl MasternodeTestContext {
         shared_args.push("-debuglogfile=debug.log".to_string());
 
         let controller_temp = TempDir::new().expect("failed to create controller temp dir");
+        // Declared before the nodes, so a node stops before its datadir is retained and removed,
+        // also after a panic during setup.
+        let mut datadirs = Vec::new();
         copy_dir(&mn_datadir.join(&metadata.controller.datadir), controller_temp.path())
             .expect("failed to copy controller datadir");
         let controller_config = DashCoreConfig {
@@ -144,6 +150,7 @@ impl MasternodeTestContext {
         };
         let mut controller = DashCoreNode::with_config(controller_config);
         let controller_addr = controller.start().await;
+        datadirs.push(RetainedTempDir::new(controller_temp, "controller".to_string()));
 
         // Every masternode test path mines blocks (DKG cycles, ISLOCK, mocktime
         // bumps), so a dashd binary without the RPC miner cannot run any of
@@ -155,17 +162,11 @@ impl MasternodeTestContext {
             return None;
         }
 
-        // Keep the temp dir so debug.log is accessible after the test.
-        let controller_path = controller_temp.keep();
-        info!(
-            "Controller started at {} | debug.log: {}/regtest/debug.log",
-            controller_addr,
-            controller_path.display()
-        );
+        info!("Controller started at {}", controller_addr);
 
         let mut masternodes = Vec::new();
         if !controller_only {
-            for mn_info in &metadata.masternodes {
+            for (idx, mn_info) in metadata.masternodes.iter().enumerate() {
                 let mn_temp = TempDir::new().expect("failed to create mn temp dir");
                 copy_dir(&mn_datadir.join(&mn_info.datadir), mn_temp.path())
                     .expect("failed to copy masternode datadir");
@@ -176,7 +177,7 @@ impl MasternodeTestContext {
 
                 let mn_config = DashCoreConfig {
                     dashd_path: dashd_path.clone(),
-                    datadir: mn_temp.keep(),
+                    datadir: mn_temp.path().to_path_buf(),
                     wallet: "".to_string(),
                     p2p_port: find_available_port(),
                     rpc_port: find_available_port(),
@@ -184,13 +185,10 @@ impl MasternodeTestContext {
                 };
                 let mut node = DashCoreNode::with_config(mn_config);
                 let addr = node.start().await;
-                info!(
-                    "Masternode {} started at {} | debug.log: {}/regtest/debug.log",
-                    mn_info.datadir,
-                    addr,
-                    node.datadir().display()
-                );
+                info!("Masternode {} started at {}", mn_info.datadir, addr);
 
+                let label = format!("masternode-{}-{}", idx, node.rpc_port());
+                datadirs.push(RetainedTempDir::new(mn_temp, label));
                 masternodes.push(node);
             }
 
@@ -255,9 +253,7 @@ impl MasternodeTestContext {
             mn.set_mocktime(mocktime);
         }
 
-        info!("Network ready: controller at height {}, mocktime={}", expected_height, mocktime);
-
-        Some(MasternodeTestContext {
+        let ctx = MasternodeTestContext {
             controller,
             masternodes,
             metadata,
@@ -265,7 +261,15 @@ impl MasternodeTestContext {
             wallet,
             expected_height,
             mocktime,
-        })
+            datadirs,
+        };
+        ctx.wait_for_sync();
+        ctx.wait_for_masternodes_ready().await;
+        ctx.force_finish_mnsync();
+
+        info!("Network ready: controller at height {}, mocktime={}", expected_height, mocktime);
+
+        Some(ctx)
     }
 
     pub fn bump_mocktime(&mut self, seconds: u64) {
@@ -311,6 +315,66 @@ impl MasternodeTestContext {
         }
     }
 
+    /// Wait for every masternode to report the `READY` state.
+    ///
+    /// dashd updates the state asynchronously after connecting a block, so a synced masternode
+    /// can still reject its own service address.
+    async fn wait_for_masternodes_ready(&self) {
+        let timeout = Duration::from_secs(60);
+        let start = Instant::now();
+
+        for (mn, mn_info) in self.masternodes.iter().zip(&self.metadata.masternodes) {
+            let client = mn.rpc_client_for_wallet("");
+            loop {
+                let status = client.get_masternode_status();
+                if status.as_ref().is_ok_and(|s| s.state == MasternodeState::MasternodeReady) {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < timeout,
+                    "{} not READY after {:?}, last status: {:?}",
+                    mn_info.datadir,
+                    timeout,
+                    status
+                );
+                time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+
+    /// Switches every node's masternode sync to finished, as Dash Core's functional tests do.
+    ///
+    /// Masternodes sign ChainLocks only after the blockchain sync step. dashd ends that step
+    /// only after a quiet period without new blocks, and the tests mine too often for one.
+    fn force_finish_mnsync(&self) {
+        // `BLOCKCHAIN` and `GOVERNANCE` are the only steps before `FINISHED`.
+        const MAX_SWITCHES: usize = 2;
+        for node in iter::once(&self.controller).chain(&self.masternodes) {
+            let client = node.rpc_client_for_wallet("");
+            let read_status = || {
+                client.mnsync_status().unwrap_or_else(|e| {
+                    panic!("mnsync status failed on {}: {}", node.datadir().display(), e)
+                })
+            };
+            let mut status = read_status();
+            for _ in 0..MAX_SWITCHES {
+                if status.is_synced {
+                    break;
+                }
+                if let Err(e) = client.mnsync_next() {
+                    panic!("mnsync next failed on {}: {}", node.datadir().display(), e);
+                }
+                status = read_status();
+            }
+            assert!(
+                status.is_synced,
+                "{} masternode sync not finished, last status: {:?}",
+                node.datadir().display(),
+                status
+            );
+        }
+    }
+
     /// Wait for masternodes to reach a specific DKG phase for the given quorum type and hash.
     ///
     /// Returns true if enough members reached the phase within the timeout.
@@ -332,26 +396,25 @@ impl MasternodeTestContext {
         while start.elapsed() < timeout {
             let mut member_count = 0;
             for mn in &self.masternodes {
-                if let Some(status) = mn.try_rpc_call("quorum", &["dkgstatus".into()]) {
-                    if let Some(sessions) = status.get("session").and_then(|s| s.as_array()) {
-                        for session in sessions {
-                            let session_type = session.get("llmqType").and_then(|t| t.as_str());
-                            if session_type != Some(llmq_type) {
-                                continue;
-                            }
-                            let qs = session.get("status").unwrap_or(session);
-                            let hash_matches =
-                                qs.get("quorumHash").and_then(|h| h.as_str()) == Some(quorum_hash);
-                            let phase_matches =
-                                qs.get("phase").and_then(|p| p.as_u64()) == Some(phase);
-                            let messages_match = check_received_messages.is_none_or(|field| {
-                                qs.get(field).and_then(|v| v.as_u64()).unwrap_or(0)
-                                    >= check_received_messages_count
-                            });
-                            if hash_matches && phase_matches && messages_match {
-                                member_count += 1;
-                                break;
-                            }
+                if let Some(status) = mn.try_rpc_call("quorum", &["dkgstatus".into()])
+                    && let Some(sessions) = status.get("session").and_then(|s| s.as_array())
+                {
+                    for session in sessions {
+                        let session_type = session.get("llmqType").and_then(|t| t.as_str());
+                        if session_type != Some(llmq_type) {
+                            continue;
+                        }
+                        let qs = session.get("status").unwrap_or(session);
+                        let hash_matches =
+                            qs.get("quorumHash").and_then(|h| h.as_str()) == Some(quorum_hash);
+                        let phase_matches = qs.get("phase").and_then(|p| p.as_u64()) == Some(phase);
+                        let messages_match = check_received_messages.is_none_or(|field| {
+                            qs.get(field).and_then(|v| v.as_u64()).unwrap_or(0)
+                                >= check_received_messages_count
+                        });
+                        if hash_matches && phase_matches && messages_match {
+                            member_count += 1;
+                            break;
                         }
                     }
                 }
@@ -1045,20 +1108,12 @@ impl MasternodeTestContext {
                     .expect("getblock height");
                 info!("ChainLock found at height {}", height);
                 last_chainlocked_height = Some(height);
+            } else {
+                warn!("ChainLock for {} not received within {}s", block_hash, timeout_secs);
             }
         }
 
         last_chainlocked_height
-    }
-}
-
-impl Drop for MasternodeTestContext {
-    fn drop(&mut self) {
-        retain_test_dir(self.controller.datadir(), "controller");
-        for (idx, masternode) in self.masternodes.iter().enumerate() {
-            let label = format!("masternode-{}-{}", idx, masternode.rpc_port());
-            retain_test_dir(masternode.datadir(), &label);
-        }
     }
 }
 

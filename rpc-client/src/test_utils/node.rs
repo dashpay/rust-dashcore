@@ -2,11 +2,11 @@
 //!
 //! This provides utilities for managing a dashd instance and loading test wallet data.
 
+use crate::json as rpc_json;
+use crate::jsonrpc::simple_http::SimpleHttpTransport;
+use crate::jsonrpc::{Client as JsonRpcClient, Error as JsonRpcError};
+use crate::{Auth, Client, Error as RpcError, RpcApi};
 use dashcore::{Address, Amount, BlockHash, Transaction, Txid};
-use dashcore_rpc::json as rpc_json;
-use dashcore_rpc::jsonrpc::simple_http::SimpleHttpTransport;
-use dashcore_rpc::jsonrpc::{Client as JsonRpcClient, Error as JsonRpcError};
-use dashcore_rpc::{Auth, Client, Error as RpcError, RpcApi};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -15,12 +15,14 @@ use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 use tokio::process::Child;
 #[cfg(unix)]
 use tokio::process::Command;
-use tokio::time::{sleep, timeout};
+use tokio::time::{self, sleep, timeout};
 
 use super::fs_helpers::{copy_dir, copy_to_retain_dir};
 
@@ -29,12 +31,12 @@ use super::fs_helpers::{copy_dir, copy_to_retain_dir};
 const PORT_RANGE_BASE: u16 = 20000;
 /// Ports handed out per test process before wrapping into a neighbour's lane.
 ///
-/// Sized for the heaviest target: `dashd_masternode` runs 3 controller-only
-/// tests (2 ports each) plus 7 full-network ones (controller + 4 masternodes at
-/// 2 ports apiece), so ~76 ports in one process.
-const PORT_LANE_WIDTH: u16 = 100;
+/// `dashd_sync` and `dashd_masternode` each hand out about 120 ports per run. Parallel runs
+/// start with neighbouring PIDs, so a process that outgrows its lane takes ports its
+/// neighbour is about to bind.
+const PORT_LANE_WIDTH: u16 = 200;
 /// Number of lanes carved out of the range
-const PORT_LANE_COUNT: u16 = 120;
+const PORT_LANE_COUNT: u16 = 63;
 
 const _: () = assert!(
     PORT_RANGE_BASE as u32 + PORT_LANE_WIDTH as u32 * PORT_LANE_COUNT as u32 <= 32768,
@@ -88,7 +90,7 @@ pub enum TestChain {
 }
 
 impl TestChain {
-    pub(crate) fn variant_dir(self) -> &'static str {
+    pub fn variant_dir(self) -> &'static str {
         match self {
             TestChain::Full => "regtest-40000",
             TestChain::Minimal => "regtest-200",
@@ -148,12 +150,17 @@ impl DashCoreConfig {
     }
 }
 
-/// How long a launched dashd has to open its P2P port and answer RPC.
-const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a launched dashd has at most to open its P2P port and answer RPC.
+const READY_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a launched dashd may write nothing to its debug.log before its start counts as hung.
+/// On a loaded Windows runner, replaying the test chain's LevelDB logs alone has taken 25 s.
+const READY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often startup checks whether dashd is ready or has exited.
 const READY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 /// How long dashd gets to shut down after RPC `stop` before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often a dropped node checks whether its killed dashd has exited.
+const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(10);
 /// Launches a node's first start may take when dashd can't bind one of its ports.
 const MAX_START_ATTEMPTS: usize = 3;
 /// Lines of debug.log quoted when dashd fails to start.
@@ -204,10 +211,11 @@ impl BindFailure {
 }
 
 /// Why one launch of dashd did not become ready.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum StartFailure {
     Exited(ExitStatus),
     TimedOut,
+    Stalled,
     /// dashd answered RPC, but its log shows it could not bind this port.
     BindFailed(BindFailure),
 }
@@ -218,6 +226,16 @@ pub struct DashCoreNode {
     process: Option<Child>,
     /// Set by the first [`DashCoreNode::start`]; later starts keep their ports.
     started: bool,
+    rpc: RpcConnections,
+}
+
+/// Connections to one dashd process, opened on first use and kept. A connection per call leaves a
+/// port in `TIME_WAIT` each time, and enough parallel tests then run out of local ports.
+#[derive(Default)]
+struct RpcConnections {
+    base: OnceLock<Client>,
+    /// Clones share one connection, whatever wallet path they use.
+    wallet: OnceLock<SimpleHttpTransport>,
 }
 
 impl DashCoreNode {
@@ -227,6 +245,7 @@ impl DashCoreNode {
             config,
             process: None,
             started: false,
+            rpc: RpcConnections::default(),
         }
     }
 
@@ -245,7 +264,7 @@ impl DashCoreNode {
 
     /// Has dashd load the datadir's wallet `name` when it starts, and makes it the wallet the
     /// node's RPC helpers use.
-    pub(crate) fn with_wallet(mut self, name: &str) -> Self {
+    pub fn with_wallet(mut self, name: &str) -> Self {
         self.config.wallet = name.to_string();
         self
     }
@@ -334,6 +353,8 @@ impl DashCoreNode {
 
     /// Launches dashd once and waits until it is ready.
     async fn launch(&mut self) -> Result<SocketAddr, StartFailure> {
+        // The new process has its own cookie and may have another port.
+        self.rpc = RpcConnections::default();
         tracing::info!("Starting dashd...");
         tracing::info!("  Binary: {:?}", self.config.dashd_path);
         tracing::info!("  Datadir: {:?}", self.config.datadir);
@@ -386,11 +407,14 @@ impl DashCoreNode {
     }
 
     /// Waits for the P2P port to accept connections and RPC to answer, and notices within one
-    /// check interval if dashd exits first.
+    /// check interval if dashd exits first. Gives up once debug.log stops growing for
+    /// [`READY_STALL_TIMEOUT`], or after [`READY_TIMEOUT`] in all.
     async fn wait_for_ready(&mut self) -> Result<(), StartFailure> {
         let p2p_addr = SocketAddr::from(([127, 0, 0, 1], self.config.p2p_port));
         let result = timeout(READY_TIMEOUT, async {
             let mut p2p_open = false;
+            let mut log_len = self.debug_log_len();
+            let mut progressed = time::Instant::now();
             loop {
                 if let Some(status) = self.exit_status() {
                     return Err(StartFailure::Exited(status));
@@ -401,6 +425,13 @@ impl DashCoreNode {
                 // Wait for RPC to be fully responsive (not just "warming up")
                 if p2p_open && self.rpc_ready() {
                     return Ok(());
+                }
+                let len = self.debug_log_len();
+                if len != log_len {
+                    log_len = len;
+                    progressed = time::Instant::now();
+                } else if progressed.elapsed() >= READY_STALL_TIMEOUT {
+                    return Err(StartFailure::Stalled);
                 }
                 sleep(READY_CHECK_INTERVAL).await;
             }
@@ -455,6 +486,12 @@ impl DashCoreNode {
         let what = match failure {
             StartFailure::Exited(status) => format!("dashd exited during startup with {}", status),
             StartFailure::TimedOut => format!("dashd failed to start within {:?}", READY_TIMEOUT),
+            StartFailure::Stalled => {
+                format!(
+                    "dashd wrote nothing to debug.log for {:?} during startup",
+                    READY_STALL_TIMEOUT
+                )
+            }
             StartFailure::BindFailed(port) => {
                 format!("dashd could not bind its {} port", port.name())
             }
@@ -482,8 +519,13 @@ impl DashCoreNode {
     }
 
     /// Get an RPC client targeting a specific wallet.
-    pub(super) fn rpc_client_for_wallet(&self, wallet_name: &str) -> Client {
-        let url = format!("http://127.0.0.1:{}/wallet/{}", self.config.rpc_port, wallet_name);
+    pub fn rpc_client_for_wallet(&self, wallet_name: &str) -> Client {
+        let mut transport = self.rpc.wallet.get_or_init(|| self.wallet_transport()).clone();
+        transport.set_url_path(format!("/wallet/{}", wallet_name));
+        Client::from_jsonrpc(JsonRpcClient::with_transport(transport))
+    }
+
+    fn wallet_transport(&self) -> SimpleHttpTransport {
         let cookie_path = self.config.datadir.join("regtest/.cookie");
         assert!(
             cookie_path.exists(),
@@ -491,13 +533,23 @@ impl DashCoreNode {
             cookie_path.display()
         );
         let cookie = fs::read_to_string(&cookie_path).expect("failed to read rpc cookie");
-        let transport = SimpleHttpTransport::builder()
-            .url(&url)
+        SimpleHttpTransport::builder()
+            .url(&format!("http://127.0.0.1:{}", self.config.rpc_port))
             .expect("invalid rpc url")
             .cookie_auth(cookie.trim())
             .timeout(RPC_TIMEOUT)
-            .build();
-        Client::from_jsonrpc(JsonRpcClient::with_transport(transport))
+            .build()
+    }
+
+    /// The client of [`DashCoreNode::try_rpc_call`], or `None` while dashd has no cookie yet.
+    fn base_client(&self) -> Option<&Client> {
+        if let Some(client) = self.rpc.base.get() {
+            return Some(client);
+        }
+        let url = format!("http://127.0.0.1:{}", self.config.rpc_port);
+        let cookie_path = self.config.datadir.join("regtest/.cookie");
+        let client = Client::new(&url, Auth::CookieFile(cookie_path)).ok()?;
+        Some(self.rpc.base.get_or_init(|| client))
     }
 
     /// Load a wallet by name, creating it only if dashd reports it doesn't exist.
@@ -537,7 +589,7 @@ impl DashCoreNode {
         let addr = Address::dummy(dashcore::Network::Regtest, 0);
         match client.generate_to_address(0, &addr) {
             Ok(_) => true,
-            Err(dashcore_rpc::Error::JsonRpc(dashcore_rpc::jsonrpc::Error::Rpc(ref e)))
+            Err(RpcError::JsonRpc(JsonRpcError::Rpc(ref e)))
                 if e.message.contains("not available") =>
             {
                 false
@@ -780,14 +832,7 @@ impl DashCoreNode {
     /// Uses the base URL (no wallet path) which works for all non-wallet RPCs.
     /// Useful during DKG orchestration where transient failures are expected.
     pub fn try_rpc_call(&self, method: &str, params: &[serde_json::Value]) -> Option<Value> {
-        let url = format!("http://127.0.0.1:{}", self.config.rpc_port);
-        let cookie_path = self.config.datadir.join("regtest/.cookie");
-        if !cookie_path.exists() {
-            return None;
-        }
-        let auth = Auth::CookieFile(cookie_path);
-        let client = Client::new(&url, auth).ok()?;
-        client.call(method, params).ok()
+        self.base_client()?.call(method, params).ok()
     }
 
     pub fn datadir(&self) -> &Path {
@@ -804,12 +849,24 @@ impl DashCoreNode {
 }
 
 impl Drop for DashCoreNode {
+    // Kills dashd and blocks until it has exited, for at most `STOP_TIMEOUT`. The node's owner
+    // removes the datadir next, and a removal racing a live dashd fails and leaves the folder
+    // behind.
     fn drop(&mut self) {
-        if let Some(mut process) = self.process.take() {
-            tracing::info!("Stopping dashd process in Drop...");
-            if let Err(e) = process.start_kill() {
-                tracing::warn!("Failed to kill dashd process: {}", e);
+        let Some(mut process) = self.process.take() else {
+            return;
+        };
+        tracing::info!("Stopping dashd process in Drop...");
+        if let Err(e) = process.start_kill() {
+            tracing::warn!("Failed to kill dashd process: {}", e);
+        }
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        while matches!(process.try_wait(), Ok(None)) {
+            if Instant::now() >= deadline {
+                tracing::warn!("dashd did not exit within {:?} of being killed", STOP_TIMEOUT);
+                return;
             }
+            thread::sleep(EXIT_CHECK_INTERVAL);
         }
     }
 }
@@ -849,12 +906,162 @@ impl WalletFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+    use std::process;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::thread;
+    use test_case::test_case;
+
+    /// Answers each JSON-RPC request on its own port with the request's path, keeps connections
+    /// open like dashd, and counts them in `connections`.
+    fn serve_rpc(connections: Arc<AtomicUsize>) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                connections.fetch_add(1, Ordering::SeqCst);
+                thread::spawn(move || {
+                    let mut stream = BufReader::new(stream.unwrap());
+                    loop {
+                        let mut length = 0;
+                        let mut path = None;
+                        loop {
+                            let mut line = String::new();
+                            if stream.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            path = path.or(line.split(' ').nth(1).map(str::to_string));
+                            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                                length = n.trim().parse().unwrap();
+                            }
+                            if line == "\r\n" {
+                                break;
+                            }
+                        }
+                        let mut body = vec![0; length];
+                        stream.read_exact(&mut body).unwrap();
+                        let id = serde_json::from_slice::<Value>(&body).unwrap()["id"].clone();
+                        let reply = serde_json::json!({"result": path, "error": null, "id": id})
+                            .to_string();
+                        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}", reply.len());
+                        write!(stream.get_mut(), "{head}\r\n\r\n{reply}").unwrap();
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    #[test_case(|node| vec![node.try_rpc_call("ping", &[]).unwrap()], &["/"]; "base")]
+    #[test_case(
+        |node| vec![node.rpc_client().call("ping", &[]).unwrap()],
+        &["/wallet/default"];
+        "primary wallet"
+    )]
+    #[test_case(
+        |node| {
+            let wallets = ["a", "b"].map(|name| node.rpc_client_for_wallet(name));
+            wallets.iter().map(|wallet| wallet.call("ping", &[]).unwrap()).collect()
+        },
+        &["/wallet/a", "/wallet/b"];
+        "several wallets"
+    )]
+    fn rpc_calls_share_a_connection(call: fn(&DashCoreNode) -> Vec<Value>, paths: &[&str]) {
+        let connections = Arc::new(AtomicUsize::new(0));
+        let datadir = tempfile::tempdir().unwrap();
+        fs::create_dir(datadir.path().join("regtest")).unwrap();
+        fs::write(datadir.path().join("regtest/.cookie"), "__cookie__:secret").unwrap();
+        let node = DashCoreNode::with_config(DashCoreConfig {
+            dashd_path: PathBuf::new(),
+            datadir: datadir.path().to_path_buf(),
+            wallet: "default".to_string(),
+            p2p_port: 0,
+            rpc_port: serve_rpc(connections.clone()),
+            extra_args: Vec::new(),
+        });
+
+        for _ in 0..5 {
+            assert_eq!(call(&node), paths);
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
 
     /// dashd 23.1.0's log lines for a taken P2P port, a taken onion target port and a taken RPC
     /// port.
     const P2P_BIND_ERROR: &str = "2026-11-01T11:27:02Z [net:error] Unable to bind to 127.0.0.1:23411 on this computer. Dash Core is probably already running.\n";
     const ONION_BIND_ERROR: &str = "2026-11-01T11:27:02Z [net:error] Unable to bind to 127.0.0.1:19896 on this computer. Dash Core is probably already running.\n";
     const RPC_BIND_ERROR: &str = "2026-11-01T11:29:02Z Binding RPC on address 127.0.0.1 port 23414 failed.\n2026-11-01T11:29:02Z Unable to bind any endpoint for RPC server\n";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drop_returns_once_dashd_is_gone() {
+        let child = Command::new("sleep").arg("600").spawn().unwrap();
+        let pid = child.id().unwrap().to_string();
+        let mut node = DashCoreNode::with_config(DashCoreConfig {
+            dashd_path: PathBuf::new(),
+            datadir: PathBuf::new(),
+            wallet: String::new(),
+            p2p_port: 0,
+            rpc_port: 0,
+            extra_args: Vec::new(),
+        });
+        node.process = Some(child);
+
+        drop(node);
+
+        // `ps` lists a process until it is reaped, zombies included.
+        let ps = process::Command::new("ps").args(["-p", &pid]).output().unwrap();
+        assert!(
+            !ps.status.success(),
+            "{} is still listed:\n{}",
+            pid,
+            String::from_utf8_lossy(&ps.stdout)
+        );
+    }
+
+    /// A dashd that never gets ready but logs a line every second for `logging` is waited for
+    /// until its log has been silent for `READY_STALL_TIMEOUT`, or until `READY_TIMEOUT`.
+    #[test_case(READY_STALL_TIMEOUT / 2, StartFailure::Stalled; "log stops")]
+    #[test_case(READY_TIMEOUT, StartFailure::TimedOut; "log keeps growing")]
+    #[tokio::test(start_paused = true)]
+    async fn ready_wait_lasts_while_debug_log_grows(logging: Duration, expected: StartFailure) {
+        let datadir = tempfile::tempdir().unwrap();
+        fs::create_dir(datadir.path().join("regtest")).unwrap();
+        let mut node = DashCoreNode::with_config(DashCoreConfig {
+            dashd_path: PathBuf::new(),
+            datadir: datadir.path().to_path_buf(),
+            wallet: String::new(),
+            p2p_port: 0,
+            rpc_port: 0,
+            extra_args: Vec::new(),
+        });
+        let log_path = node.debug_log_path();
+        let started = time::Instant::now();
+        tokio::spawn(async move {
+            while started.elapsed() < logging {
+                let mut log =
+                    fs::OpenOptions::new().create(true).append(true).open(&log_path).unwrap();
+                writeln!(log, "init step").unwrap();
+                sleep(Duration::from_secs(1)).await;
+            }
+        });
+
+        // The writer's last line goes out one second before `logging` ends.
+        let deadline = if expected == StartFailure::Stalled {
+            logging - Duration::from_secs(1) + READY_STALL_TIMEOUT
+        } else {
+            READY_TIMEOUT
+        };
+        assert_eq!(node.wait_for_ready().await, Err(expected));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= deadline && elapsed <= deadline + READY_CHECK_INTERVAL * 2,
+            "{:?}",
+            elapsed
+        );
+    }
 
     #[test]
     fn bind_failures_are_read_for_the_node_s_own_ports() {

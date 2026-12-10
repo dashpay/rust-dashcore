@@ -1,4 +1,6 @@
-use crate::bip32::{ChildNumber, DerivationPath, Error, ExtendedPrivKey, ExtendedPubKey};
+use crate::bip32::{
+    ChildIndex, ChildNumber, DerivationPath, Error, ExtendedPrivKey, ExtendedPubKey,
+};
 #[cfg(feature = "bincode")]
 use bincode_derive::{Decode, Encode};
 use bitflags::bitflags;
@@ -160,12 +162,8 @@ pub const DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD: u32 = (1 << 16) + 1;
 pub const FEATURE_PURPOSE_PLATFORM_PAYMENT: u32 = 17;
 pub const DASH_BIP44_PATH_MAINNET: IndexConstPath<2> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: BIP44_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(BIP44_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
     ],
     reference: DerivationPathReference::BIP44,
     path_type: DerivationPathType::CLEAR_FUNDS,
@@ -173,12 +171,8 @@ pub const DASH_BIP44_PATH_MAINNET: IndexConstPath<2> = IndexConstPath {
 
 pub const DASH_BIP44_PATH_TESTNET: IndexConstPath<2> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: BIP44_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(BIP44_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
     ],
     reference: DerivationPathReference::BIP44,
     path_type: DerivationPathType::CLEAR_FUNDS,
@@ -187,15 +181,9 @@ pub const DASH_BIP44_PATH_TESTNET: IndexConstPath<2> = IndexConstPath {
 // DashPay Root Paths
 pub const DASHPAY_ROOT_PATH_MAINNET: IndexConstPath<3> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_DASHPAY,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY)),
     ],
     reference: DerivationPathReference::ContactBasedFunds,
     path_type: DerivationPathType::CLEAR_FUNDS,
@@ -203,15 +191,9 @@ pub const DASHPAY_ROOT_PATH_MAINNET: IndexConstPath<3> = IndexConstPath {
 
 pub const DASHPAY_ROOT_PATH_TESTNET: IndexConstPath<3> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_DASHPAY,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY)),
     ],
     reference: DerivationPathReference::ContactBasedFunds,
     path_type: DerivationPathType::CLEAR_FUNDS,
@@ -220,30 +202,18 @@ pub const DASHPAY_ROOT_PATH_TESTNET: IndexConstPath<3> = IndexConstPath {
 
 pub const COINJOIN_PATH_MAINNET: IndexConstPath<3> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_COINJOIN,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_COINJOIN)),
     ],
     reference: DerivationPathReference::CoinJoin,
     path_type: DerivationPathType::ANONYMOUS_FUNDS,
 };
 pub const COINJOIN_PATH_TESTNET: IndexConstPath<3> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_COINJOIN,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_COINJOIN)),
     ],
     reference: DerivationPathReference::CoinJoin,
     path_type: DerivationPathType::ANONYMOUS_FUNDS,
@@ -251,18 +221,12 @@ pub const COINJOIN_PATH_TESTNET: IndexConstPath<3> = IndexConstPath {
 
 pub const IDENTITY_REGISTRATION_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
+        )),
     ],
     reference: DerivationPathReference::BlockchainIdentityCreditRegistrationFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -270,18 +234,12 @@ pub const IDENTITY_REGISTRATION_PATH_MAINNET: IndexConstPath<4> = IndexConstPath
 
 pub const IDENTITY_REGISTRATION_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
+        )),
     ],
     reference: DerivationPathReference::BlockchainIdentityCreditRegistrationFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -290,18 +248,10 @@ pub const IDENTITY_REGISTRATION_PATH_TESTNET: IndexConstPath<4> = IndexConstPath
 // Identity Top-Up Paths
 pub const IDENTITY_TOPUP_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP)),
     ],
     reference: DerivationPathReference::BlockchainIdentityCreditTopupFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -309,18 +259,10 @@ pub const IDENTITY_TOPUP_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
 
 pub const IDENTITY_TOPUP_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP)),
     ],
     reference: DerivationPathReference::BlockchainIdentityCreditTopupFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -329,18 +271,12 @@ pub const IDENTITY_TOPUP_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
 // Identity Invitation Paths
 pub const IDENTITY_INVITATION_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+        )),
     ],
     reference: DerivationPathReference::BlockchainIdentityCreditInvitationFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -348,18 +284,12 @@ pub const IDENTITY_INVITATION_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
 
 pub const IDENTITY_INVITATION_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+        )),
     ],
     reference: DerivationPathReference::BlockchainIdentityCreditInvitationFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -368,18 +298,12 @@ pub const IDENTITY_INVITATION_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
 // Asset Lock Address Top-Up Paths
 pub const ASSET_LOCK_ADDRESS_TOPUP_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
+        )),
     ],
     reference: DerivationPathReference::BlockchainAssetLockAddressTopupFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -387,18 +311,12 @@ pub const ASSET_LOCK_ADDRESS_TOPUP_PATH_MAINNET: IndexConstPath<4> = IndexConstP
 
 pub const ASSET_LOCK_ADDRESS_TOPUP_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
+        )),
     ],
     reference: DerivationPathReference::BlockchainAssetLockAddressTopupFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -407,18 +325,12 @@ pub const ASSET_LOCK_ADDRESS_TOPUP_PATH_TESTNET: IndexConstPath<4> = IndexConstP
 // Asset Lock Shielded Address Top-Up Paths
 pub const ASSET_LOCK_SHIELDED_ADDRESS_TOPUP_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
+        )),
     ],
     reference: DerivationPathReference::BlockchainAssetLockShieldedAddressTopupFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -426,18 +338,12 @@ pub const ASSET_LOCK_SHIELDED_ADDRESS_TOPUP_PATH_MAINNET: IndexConstPath<4> = In
 
 pub const ASSET_LOCK_SHIELDED_ADDRESS_TOPUP_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
+        )),
     ],
     reference: DerivationPathReference::BlockchainAssetLockShieldedAddressTopupFunding,
     path_type: DerivationPathType::CREDIT_FUNDING,
@@ -446,18 +352,12 @@ pub const ASSET_LOCK_SHIELDED_ADDRESS_TOPUP_PATH_TESTNET: IndexConstPath<4> = In
 // Authentication Keys Paths
 pub const IDENTITY_AUTHENTICATION_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
+        )),
     ],
     reference: DerivationPathReference::BlockchainIdentities,
     path_type: DerivationPathType::SINGLE_USER_AUTHENTICATION,
@@ -465,18 +365,12 @@ pub const IDENTITY_AUTHENTICATION_PATH_MAINNET: IndexConstPath<4> = IndexConstPa
 
 pub const IDENTITY_AUTHENTICATION_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
+        )),
     ],
     reference: DerivationPathReference::BlockchainIdentities,
     path_type: DerivationPathType::SINGLE_USER_AUTHENTICATION,
@@ -485,18 +379,12 @@ pub const IDENTITY_AUTHENTICATION_PATH_TESTNET: IndexConstPath<4> = IndexConstPa
 // Application Session Authentication Keys Paths
 pub const APPLICATION_SESSION_AUTHENTICATION_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+        )),
     ],
     reference: DerivationPathReference::ApplicationSessionAuthentication,
     path_type: DerivationPathType::SINGLE_USER_AUTHENTICATION,
@@ -504,18 +392,12 @@ pub const APPLICATION_SESSION_AUTHENTICATION_PATH_MAINNET: IndexConstPath<4> = I
 
 pub const APPLICATION_SESSION_AUTHENTICATION_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+        )),
     ],
     reference: DerivationPathReference::ApplicationSessionAuthentication,
     path_type: DerivationPathType::SINGLE_USER_AUTHENTICATION,
@@ -524,18 +406,12 @@ pub const APPLICATION_SESSION_AUTHENTICATION_PATH_TESTNET: IndexConstPath<4> = I
 // Application Encryption Keys Paths
 pub const APPLICATION_ENCRYPTION_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+        )),
     ],
     reference: DerivationPathReference::ApplicationEncryption,
     path_type: DerivationPathType::SINGLE_USER_AUTHENTICATION,
@@ -543,18 +419,12 @@ pub const APPLICATION_ENCRYPTION_PATH_MAINNET: IndexConstPath<4> = IndexConstPat
 
 pub const APPLICATION_ENCRYPTION_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+        )),
     ],
     reference: DerivationPathReference::ApplicationEncryption,
     path_type: DerivationPathType::SINGLE_USER_AUTHENTICATION,
@@ -567,15 +437,9 @@ pub const APPLICATION_ENCRYPTION_PATH_TESTNET: IndexConstPath<4> = IndexConstPat
 /// Platform Payment root path for mainnet: m/9'/5'/17'
 pub const PLATFORM_PAYMENT_ROOT_PATH_MAINNET: IndexConstPath<3> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_PLATFORM_PAYMENT,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_PLATFORM_PAYMENT)),
     ],
     reference: DerivationPathReference::PlatformPayment,
     path_type: DerivationPathType::CLEAR_FUNDS,
@@ -584,15 +448,9 @@ pub const PLATFORM_PAYMENT_ROOT_PATH_MAINNET: IndexConstPath<3> = IndexConstPath
 /// Platform Payment root path for testnet: m/9'/1'/17'
 pub const PLATFORM_PAYMENT_ROOT_PATH_TESTNET: IndexConstPath<3> = IndexConstPath {
     indexes: [
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: DASH_TESTNET_COIN_TYPE,
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_PLATFORM_PAYMENT,
-        },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_PLATFORM_PAYMENT)),
     ],
     reference: DerivationPathReference::PlatformPayment,
     path_type: DerivationPathType::CLEAR_FUNDS,
@@ -632,135 +490,363 @@ impl From<ApplicationKeyPurpose> for u32 {
     }
 }
 
+/// The key type level of a path in the Dash hardened tree: Dash Platform's number for the key
+/// type. ECDSA `0` and BLS `1` of [`KeyDerivationType`] use the same numbers but derive with BIP32,
+/// and ECDSA P-384 `10` derives in the P-384 tree of [`P384KeyPath`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
+#[non_exhaustive]
+#[repr(u32)]
+pub enum HardenedKeyType {
+    /// ML-DSA-65 of FIPS 204, Platform's `ML_DSA_65`.
+    MlDsa65 = 5,
+    /// ML-KEM-768 of FIPS 203, Platform's `ML_KEM_768`.
+    MlKem768 = 6,
+    /// ML-KEM-1024 of FIPS 203, Platform's `ML_KEM_1024`.
+    MlKem1024 = 7,
+    /// SLH-DSA-SHA2-128s of FIPS 205, Platform's `SLH_DSA_SHA2_128S`.
+    SlhDsaSha2128s = 8,
+    /// ML-DSA-65 of FIPS 204 with the public key stored as its SHA-256, Platform's
+    /// `ML_DSA_65_HASH256`. Its own key type level makes it a different key from `MlDsa65`.
+    MlDsa65Hash256 = 9,
+    /// The ML-DSA-65 and ECDSA P-384 composite of RFC 10073, Platform's `ML_DSA_65_ECDSA_P384`.
+    /// The number is provisional until Platform adds the key type.
+    MlDsa65EcdsaP384 = 11,
+    /// ML-DSA-44 of FIPS 204. Platform has no such key type yet, so it takes none of these keys.
+    /// The number is provisional, and another number would change every key derived with it.
+    MlDsa44 = 12,
+    /// The ML-KEM-768 and ECDH P-384 composite `id-MLKEM768-ECDH-P384-SHA3-256` of
+    /// draft-ietf-lamps-pq-composite-kem, Platform's `ML_KEM_768_ECDH_P384`. The number is
+    /// provisional until Platform adds the key type.
+    MlKem768EcdhP384 = 13,
+}
+
+impl From<HardenedKeyType> for u32 {
+    fn from(val: HardenedKeyType) -> Self {
+        val as u32
+    }
+}
+
+/// The path of a key in the Dash hardened tree, and the type of the key at its end. Every level is
+/// hardened. No DIP defines these layouts yet.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HardenedKeyPath {
+    key_type: HardenedKeyType,
+    path: DerivationPath,
+}
+
+impl HardenedKeyPath {
+    /// Returns `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'` in the hardened tree.
+    pub fn identity_authentication(
+        network: Network,
+        key_type: HardenedKeyType,
+        identity_index: ChildIndex,
+        key_index: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
+            _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
+        };
+        Self::under(
+            root,
+            key_type,
+            [
+                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
+                ChildNumber::Hardened(identity_index),
+                ChildNumber::Hardened(key_index),
+            ],
+        )
+    }
+
+    /// Returns `m/9'/coin_type'/5'/6'/key_type'/identity_id'/request_id'` in the hardened tree. The
+    /// identity id and request id are 256-bit children.
+    pub fn application_session_authentication(
+        network: Network,
+        key_type: HardenedKeyType,
+        identity_id: [u8; 32],
+        request_id: [u8; 32],
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => APPLICATION_SESSION_AUTHENTICATION_PATH_MAINNET,
+            _ => APPLICATION_SESSION_AUTHENTICATION_PATH_TESTNET,
+        };
+        Self::under(
+            root,
+            key_type,
+            [
+                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
+                ChildNumber::Hardened256(identity_id),
+                ChildNumber::Hardened256(request_id),
+            ],
+        )
+    }
+
+    /// Returns `m/9'/coin_type'/5'/7'/key_type'/identity_id'/contract_id'/key_purpose'/rotation'`
+    /// in the hardened tree, where the ids are 256-bit children. Dash Platform, not this function,
+    /// checks that `key_type` suits `key_purpose`.
+    pub fn application_encryption(
+        network: Network,
+        key_type: HardenedKeyType,
+        identity_id: [u8; 32],
+        contract_id: [u8; 32],
+        key_purpose: ApplicationKeyPurpose,
+        rotation: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => APPLICATION_ENCRYPTION_PATH_MAINNET,
+            _ => APPLICATION_ENCRYPTION_PATH_TESTNET,
+        };
+        Self::under(
+            root,
+            key_type,
+            [
+                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
+                ChildNumber::Hardened256(identity_id),
+                ChildNumber::Hardened256(contract_id),
+                ChildNumber::Hardened(ChildIndex::new_const(key_purpose.into())),
+                ChildNumber::Hardened(rotation),
+            ],
+        )
+    }
+
+    /// Returns `m/9'/coin_type'/17'/account'/key_class'/key_type'/index'` in the hardened tree.
+    /// DIP-17's path has no key type level and a non-hardened index, so it finds none of these.
+    pub fn platform_payment(
+        network: Network,
+        account: ChildIndex,
+        key_class: ChildIndex,
+        key_type: HardenedKeyType,
+        index: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => PLATFORM_PAYMENT_ROOT_PATH_MAINNET,
+            _ => PLATFORM_PAYMENT_ROOT_PATH_TESTNET,
+        };
+        Self::under(
+            root,
+            key_type,
+            [
+                ChildNumber::Hardened(account),
+                ChildNumber::Hardened(key_class),
+                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
+                ChildNumber::Hardened(index),
+            ],
+        )
+    }
+
+    /// Returns the type of the key at the end of the path.
+    pub fn key_type(&self) -> HardenedKeyType {
+        self.key_type
+    }
+
+    /// Returns the path. It names a node of the hardened tree, not of the BIP32 tree.
+    pub fn path(&self) -> &DerivationPath {
+        &self.path
+    }
+
+    fn under<const N: usize, const M: usize>(
+        root: IndexConstPath<N>,
+        key_type: HardenedKeyType,
+        children: [ChildNumber; M],
+    ) -> Self {
+        Self {
+            key_type,
+            path: DerivationPath::from(root).extend(children),
+        }
+    }
+}
+
+/// The key type level of the P-384 tree's paths: Dash Platform's number for `ECDSA_P384`, which
+/// is provisional until Platform adds the key type.
+const ECDSA_P384_KEY_TYPE: ChildNumber = ChildNumber::Hardened(ChildIndex::new_const(10));
+
+/// The path of a key in the Dash P-384 tree. No DIP defines these layouts yet.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct P384KeyPath(DerivationPath);
+
+impl P384KeyPath {
+    /// Returns `m/9'/coin_type'/5'/0'/10'/identity_index'/key_index'` in the P-384 tree.
+    pub fn identity_authentication(
+        network: Network,
+        identity_index: ChildIndex,
+        key_index: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
+            _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
+        };
+        Self(DerivationPath::from(root).extend([
+            ECDSA_P384_KEY_TYPE,
+            ChildNumber::Hardened(identity_index),
+            ChildNumber::Hardened(key_index),
+        ]))
+    }
+
+    /// Returns `m/9'/coin_type'/17'/account'/key_class'/10'` in the P-384 tree. The address keys
+    /// are its non-hardened children, so its extended public key derives the addresses.
+    pub fn platform_payment_account(
+        network: Network,
+        account: ChildIndex,
+        key_class: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => PLATFORM_PAYMENT_ROOT_PATH_MAINNET,
+            _ => PLATFORM_PAYMENT_ROOT_PATH_TESTNET,
+        };
+        Self(DerivationPath::from(root).extend([
+            ChildNumber::Hardened(account),
+            ChildNumber::Hardened(key_class),
+            ECDSA_P384_KEY_TYPE,
+        ]))
+    }
+
+    /// Returns `m/9'/coin_type'/15'/account'/10'/user_identity_id/friend_identity_id` in the P-384
+    /// tree, the ids being non-hardened 256-bit children. The contact gets its extended public key
+    /// and derives our addresses as its non-hardened children.
+    pub fn dashpay_receiving_funds(
+        network: Network,
+        account: ChildIndex,
+        user_identity_id: [u8; 32],
+        friend_identity_id: [u8; 32],
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => DASHPAY_ROOT_PATH_MAINNET,
+            _ => DASHPAY_ROOT_PATH_TESTNET,
+        };
+        Self(DerivationPath::from(root).extend([
+            ChildNumber::Hardened(account),
+            ECDSA_P384_KEY_TYPE,
+            ChildNumber::Normal256(user_identity_id),
+            ChildNumber::Normal256(friend_identity_id),
+        ]))
+    }
+
+    /// Returns the path. It names a node of the P-384 tree, not of the BIP32 tree.
+    pub fn path(&self) -> &DerivationPath {
+        &self.0
+    }
+}
+
 impl DerivationPath {
-    pub fn bip_44_account(network: Network, account: u32) -> Result<Self, Error> {
+    pub fn bip_44_account(network: Network, account: ChildIndex) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => DASH_BIP44_PATH_MAINNET,
             _ => DASH_BIP44_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([ChildNumber::from_hardened_idx(account)?]))
+        root_derivation_path.extend([ChildNumber::Hardened(account)])
     }
     pub fn bip_44_payment_path(
         network: Network,
-        account: u32,
+        account: ChildIndex,
         change: bool,
-        address_index: u32,
-    ) -> Result<Self, Error> {
+        address_index: ChildIndex,
+    ) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => DASH_BIP44_PATH_MAINNET,
             _ => DASH_BIP44_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([
-            ChildNumber::from_hardened_idx(account)?,
-            ChildNumber::Normal {
-                index: change.into(),
-            },
-            ChildNumber::from_normal_idx(address_index)?,
-        ]))
+        root_derivation_path.extend([
+            ChildNumber::Hardened(account),
+            ChildNumber::Normal(ChildIndex::new_const(change as u32)),
+            ChildNumber::Normal(address_index),
+        ])
     }
-    pub fn coinjoin_path(network: Network, account: u32) -> Result<Self, Error> {
+    pub fn coinjoin_path(network: Network, account: ChildIndex) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => COINJOIN_PATH_MAINNET,
             _ => COINJOIN_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([ChildNumber::from_hardened_idx(account)?]))
+        root_derivation_path.extend([ChildNumber::Hardened(account)])
     }
 
     /// This might have been used in the past
     pub fn identity_registration_path_child_non_hardened(
         network: Network,
-        index: u32,
-    ) -> Result<Self, Error> {
+        index: ChildIndex,
+    ) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => IDENTITY_REGISTRATION_PATH_MAINNET,
             _ => IDENTITY_REGISTRATION_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([ChildNumber::from_normal_idx(index)?]))
+        root_derivation_path.extend([ChildNumber::Normal(index)])
     }
 
-    pub fn identity_registration_path(network: Network, index: u32) -> Result<Self, Error> {
+    pub fn identity_registration_path(network: Network, index: ChildIndex) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => IDENTITY_REGISTRATION_PATH_MAINNET,
             _ => IDENTITY_REGISTRATION_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([ChildNumber::from_hardened_idx(index)?]))
+        root_derivation_path.extend([ChildNumber::Hardened(index)])
     }
 
     pub fn identity_top_up_path(
         network: Network,
-        identity_index: u32,
-        top_up_index: u32,
-    ) -> Result<Self, Error> {
+        identity_index: ChildIndex,
+        top_up_index: ChildIndex,
+    ) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => IDENTITY_TOPUP_PATH_MAINNET,
             _ => IDENTITY_TOPUP_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([
-            ChildNumber::from_hardened_idx(identity_index)?,
-            ChildNumber::from_normal_idx(top_up_index)?,
-        ]))
+        root_derivation_path
+            .extend([ChildNumber::Hardened(identity_index), ChildNumber::Normal(top_up_index)])
     }
 
-    pub fn identity_invitation_path(network: Network, index: u32) -> Result<Self, Error> {
+    pub fn identity_invitation_path(network: Network, index: ChildIndex) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => IDENTITY_INVITATION_PATH_MAINNET,
             _ => IDENTITY_INVITATION_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([ChildNumber::from_hardened_idx(index)?]))
+        root_derivation_path.extend([ChildNumber::Hardened(index)])
     }
 
-    pub fn asset_lock_address_top_up_path(network: Network, index: u32) -> Result<Self, Error> {
+    pub fn asset_lock_address_top_up_path(network: Network, index: ChildIndex) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => ASSET_LOCK_ADDRESS_TOPUP_PATH_MAINNET,
             _ => ASSET_LOCK_ADDRESS_TOPUP_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([ChildNumber::from_hardened_idx(index)?]))
+        root_derivation_path.extend([ChildNumber::Hardened(index)])
     }
 
-    pub fn asset_lock_shielded_address_top_up_path(
-        network: Network,
-        index: u32,
-    ) -> Result<Self, Error> {
+    pub fn asset_lock_shielded_address_top_up_path(network: Network, index: ChildIndex) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => ASSET_LOCK_SHIELDED_ADDRESS_TOPUP_PATH_MAINNET,
             _ => ASSET_LOCK_SHIELDED_ADDRESS_TOPUP_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([ChildNumber::from_hardened_idx(index)?]))
+        root_derivation_path.extend([ChildNumber::Hardened(index)])
     }
 
     pub fn identity_authentication_path(
         network: Network,
         key_type: KeyDerivationType,
-        identity_index: u32,
-        key_index: u32,
-    ) -> Result<Self, Error> {
+        identity_index: ChildIndex,
+        key_index: ChildIndex,
+    ) -> Self {
         let root_derivation_path: DerivationPath = match network {
             Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
             _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
         }
         .into();
-        Ok(root_derivation_path.extend([
-            ChildNumber::Hardened {
-                index: key_type.into(),
-            },
-            ChildNumber::from_hardened_idx(identity_index)?,
-            ChildNumber::from_hardened_idx(key_index)?,
-        ]))
+        root_derivation_path.extend([
+            ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
+            ChildNumber::Hardened(identity_index),
+            ChildNumber::Hardened(key_index),
+        ])
     }
 
     /// DIP-13 application session authentication key path,
     /// `m/9'/coin_type'/5'/6'/0'/identity_id'/request_id'`. The identity id and request id are
-    /// DIP-14 256-bit hardened children, which only secp256k1 derivation defines, so the key type
-    /// level is always ECDSA (`0'`).
+    /// DIP-14 256-bit hardened children. Of the BIP32 style derivations only secp256k1 defines
+    /// them, so the key type level is always ECDSA (`0'`). The key types of [`HardenedKeyType`]
+    /// use [`HardenedKeyPath::application_session_authentication`].
     pub fn application_session_authentication_path(
         network: Network,
         identity_id: [u8; 32],
@@ -772,41 +858,33 @@ impl DerivationPath {
         }
         .into();
         root_derivation_path.extend([
-            ChildNumber::Hardened {
-                index: KeyDerivationType::ECDSA.into(),
-            },
-            ChildNumber::Hardened256 {
-                index: identity_id,
-            },
-            ChildNumber::Hardened256 {
-                index: request_id,
-            },
+            ChildNumber::Hardened(ChildIndex::new_const(KeyDerivationType::ECDSA.into())),
+            ChildNumber::Hardened256(identity_id),
+            ChildNumber::Hardened256(request_id),
         ])
     }
 
     /// DIP-13 application encryption key path,
     /// `m/9'/coin_type'/5'/7'/0'/identity_id'/contract_id'/key_purpose'/rotation'`. The identity
-    /// id and contract id are DIP-14 256-bit hardened children, which only secp256k1 derivation
-    /// defines, so the key type level is always ECDSA (`0'`). `rotation` is the hardened 31-bit
-    /// rotation level, starting at `0`, that lets an identity replace its encryption key for a
-    /// contract.
-    ///
-    /// Returns [`Error::InvalidChildNumber`] if `rotation` is not below `2^31`.
+    /// id and contract id are DIP-14 256-bit hardened children. Of the BIP32 style derivations
+    /// only secp256k1 defines them, so the key type level is always ECDSA (`0'`). The key types
+    /// of [`HardenedKeyType`] use [`HardenedKeyPath::application_encryption`].
+    /// `rotation` is the hardened 31-bit rotation level, starting at `0`, that lets an identity
+    /// replace its encryption key for a contract.
     pub fn application_encryption_path(
         network: Network,
         identity_id: [u8; 32],
         contract_id: [u8; 32],
         key_purpose: ApplicationKeyPurpose,
-        rotation: u32,
-    ) -> Result<Self, Error> {
-        let rotation = ChildNumber::from_hardened_idx(rotation)?;
-        Ok(Self::application_encryption_path_without_rotation(
+        rotation: ChildIndex,
+    ) -> Self {
+        Self::application_encryption_path_without_rotation(
             network,
             identity_id,
             contract_id,
             key_purpose,
         )
-        .extend([rotation]))
+        .extend([ChildNumber::Hardened(rotation)])
     }
 
     /// The pre-DIP application encryption key path without a rotation level,
@@ -828,18 +906,10 @@ impl DerivationPath {
         }
         .into();
         root_derivation_path.extend([
-            ChildNumber::Hardened {
-                index: KeyDerivationType::ECDSA.into(),
-            },
-            ChildNumber::Hardened256 {
-                index: identity_id,
-            },
-            ChildNumber::Hardened256 {
-                index: contract_id,
-            },
-            ChildNumber::Hardened {
-                index: key_purpose.into(),
-            },
+            ChildNumber::Hardened(ChildIndex::new_const(KeyDerivationType::ECDSA.into())),
+            ChildNumber::Hardened256(identity_id),
+            ChildNumber::Hardened256(contract_id),
+            ChildNumber::Hardened(ChildIndex::new_const(key_purpose.into())),
         ])
     }
 }

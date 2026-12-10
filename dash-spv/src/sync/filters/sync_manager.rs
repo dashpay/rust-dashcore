@@ -118,12 +118,18 @@ impl<
             return Ok(vec![]);
         };
 
+        // Ends the reply to a batch requested before the last rescan.
+        if self.filter_pipeline.finish_draining(&cfilter.block_hash) {
+            network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+        }
+
         // Find height for this filter
         let height =
             self.filter_pipeline.resolve_height(&cfilter.block_hash, &self.header_storage).await;
         if !matches!(height, Ok(Some(_))) {
             // This may be the last filter of its batch, which the pipeline will never see.
             network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+            self.filter_pipeline.forget_stop(&cfilter.block_hash);
         }
 
         let Some(h) = height? else {
@@ -185,10 +191,7 @@ impl<
                 // Record per-wallet processing so a future scan can give a
                 // late-added wallet its own pass at this block via the
                 // `tracker.track` residual.
-                let pass = self.tracker.record_processed(*height, *block_hash, wallets);
-
-                // Check if this block is part of our tracked blocks
-                let tracked = self.tracker.finish_in_flight(block_hash, wallets);
+                let (pass, tracked) = self.tracker.report_pass(*height, *block_hash, wallets);
                 if let Some((_, batch_start)) = tracked {
                     if let Some(batch) = self.active_batches.get_mut(&batch_start) {
                         batch.decrement_pending_blocks();
@@ -245,7 +248,7 @@ impl<
                         committed,
                         restart_at
                     );
-                    self.reset_for_rescan(network).await;
+                    self.reset_for_rescan();
                     self.progress.update_committed_height(stale_min_synced);
                     return self.start_download(network).await;
                 }

@@ -90,7 +90,7 @@ async fn test_mempool_tx_emits_single_event_with_balance() {
             assert!(matches!(
                 record.account_type,
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account
                 }
             ));
@@ -105,7 +105,7 @@ async fn test_mempool_tx_emits_single_event_with_balance() {
                 account_balances
             );
             let receiving = AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             };
             let acct_balance = account_balances
@@ -123,11 +123,30 @@ async fn test_mempool_tx_with_instant_lock_emits_detected_event_with_locked_bala
     let (mut manager, wallet_id, addr) = setup_manager_with_wallet();
     let mut rx = manager.subscribe_events();
     let tx = create_tx_paying_to(&addr, 0xbb);
+    let lock = dummy_instant_lock(tx.txid());
 
-    manager.process_mempool_transaction(&tx, Some(dummy_instant_lock(tx.txid()))).await;
+    manager.process_mempool_transaction(&tx, Some(lock.clone())).await;
 
     let events = drain_events(&mut rx);
-    assert_eq!(events.len(), 1, "one event expected for first-seen IS-locked tx, got {:?}", events);
+    assert_eq!(
+        events.len(),
+        2,
+        "detection and lock expected for first-seen IS-locked tx, got {:?}",
+        events
+    );
+    match &events[1] {
+        WalletEvent::TransactionInstantLocked {
+            wallet_id: wid,
+            txid,
+            instant_lock,
+            ..
+        } => {
+            assert_eq!(*wid, wallet_id);
+            assert_eq!(*txid, tx.txid());
+            assert_eq!(*instant_lock, lock);
+        }
+        other => panic!("expected TransactionInstantLocked after the detection, got {:?}", other),
+    }
     match &events[0] {
         WalletEvent::TransactionDetected {
             wallet_id: wid,
@@ -144,7 +163,7 @@ async fn test_mempool_tx_with_instant_lock_emits_detected_event_with_locked_bala
             assert_eq!(balance.unconfirmed(), 0);
             assert_eq!(account_balances.len(), 1, "only the receiving account should appear");
             let receiving = AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             };
             let acct_balance = account_balances
@@ -155,6 +174,9 @@ async fn test_mempool_tx_with_instant_lock_emits_detected_event_with_locked_bala
         }
         other => panic!("expected TransactionDetected with IS context, got {:?}", other),
     }
+
+    manager.process_mempool_instant_send_lock(&tx, lock).await;
+    assert_no_events(&mut rx);
 }
 
 #[tokio::test]
@@ -194,8 +216,10 @@ async fn test_irrelevant_mempool_tx_emits_no_events() {
 // InstantSend path
 // ---------------------------------------------------------------------------
 
+#[test_case(false ; "lock alone")]
+#[test_case(true ; "lock with its transaction")]
 #[tokio::test]
-async fn test_instant_send_lock_on_known_mempool_tx_emits_instant_locked_event() {
+async fn test_instant_send_lock_on_known_mempool_tx_emits_instant_locked_event(with_tx: bool) {
     let (mut manager, wallet_id, addr) = setup_manager_with_wallet();
     let tx = create_tx_paying_to(&addr, 0xe1);
 
@@ -212,7 +236,11 @@ async fn test_instant_send_lock_on_known_mempool_tx_emits_instant_locked_event()
         signature: BLSSignature::from([0xcd; 96]),
         ..InstantLock::default()
     };
-    manager.process_instant_send_lock(lock.clone());
+    if with_tx {
+        manager.process_mempool_instant_send_lock(&tx, lock.clone()).await;
+    } else {
+        manager.process_instant_send_lock(lock.clone());
+    }
 
     let events = drain_events(&mut rx);
     assert_eq!(events.len(), 1, "exactly one event expected, got {:?}", events);
@@ -238,7 +266,7 @@ async fn test_instant_send_lock_on_known_mempool_tx_emits_instant_locked_event()
                 account_balances
             );
             let receiving = AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             };
             let acct_balance = account_balances
@@ -364,7 +392,7 @@ async fn test_block_with_new_tx_emits_inserted_record() {
             assert!(matches!(
                 inserted[0].account_type,
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account
                 }
             ));
@@ -383,7 +411,7 @@ async fn test_block_with_new_tx_emits_inserted_record() {
                 account_balances
             );
             let receiving = AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             };
             let acct_balance = account_balances
@@ -436,7 +464,7 @@ async fn test_block_confirming_known_mempool_tx_emits_updated_record() {
             // The receiving account moved from unconfirmed -> confirmed,
             // so it must appear in the diff.
             let receiving = AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             };
             let acct_balance = account_balances
@@ -468,7 +496,8 @@ async fn setup_known_mempool_spend_only_asset_lock(
 
     let funding_address = {
         let info = manager.get_wallet_info(&wallet_id).expect("wallet info");
-        let account = info.accounts.standard_bip44_accounts.get(&0).expect("BIP44 account 0");
+        let account =
+            info.accounts.standard_bip44_accounts.get(&ChildIndex::ZERO).expect("BIP44 account 0");
         match account.managed_account_type() {
             ManagedAccountType::Standard {
                 external_addresses,
@@ -492,7 +521,7 @@ async fn setup_known_mempool_spend_only_asset_lock(
         .expect("wallet info")
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("BIP44 account 0");
     assert!(
         funded_account.utxos.contains_key(&funding_outpoint),
@@ -568,7 +597,7 @@ async fn setup_known_mempool_spend_only_asset_lock(
         .expect("wallet info")
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("BIP44 account 0");
     assert_eq!(
         account_after_mempool
@@ -616,7 +645,7 @@ async fn test_block_promotes_known_mempool_asset_lock_spending_wallet_utxo(
         .expect("wallet info")
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("BIP44 account 0")
         .transactions()
         .get(&asset_lock_tx.txid())
@@ -638,7 +667,7 @@ async fn test_block_promotes_known_mempool_asset_lock_spending_wallet_utxo(
         .expect("wallet info")
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("BIP44 account 0");
     let stored_context = &account_after_block
         .transactions()
@@ -713,7 +742,7 @@ async fn test_chainlocked_block_promotes_known_mempool_spend_only_transaction(
         .expect("wallet info")
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("BIP44 account 0");
     assert!(account.transaction_is_finalized(&asset_lock_tx.txid()));
     #[cfg(feature = "keep-finalized-transactions")]
@@ -758,7 +787,7 @@ async fn test_spend_only_promotion_never_demotes_chainlocked_context() {
         .expect("wallet info")
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("BIP44 account 0");
     assert!(account.transaction_is_finalized(&asset_lock_tx.txid()));
     #[cfg(feature = "keep-finalized-transactions")]
@@ -993,10 +1022,26 @@ async fn test_block_winner_emits_swept_event_naming_the_released_outpoints() {
     let mut rx = manager.subscribe_events();
 
     let winner = spend(vec![coin_a], 400_000);
-    let winner_block = make_block(vec![winner.clone()], 0x5b, 1100);
-    manager
-        .process_block_for_wallets(&winner_block, winner_block.block_hash(), 101, &wallets)
-        .await;
+    let unrelated = Transaction {
+        version: 2,
+        lock_time: 0,
+        input: vec![TxIn {
+            previous_output: OutPoint {
+                txid: Txid::from_byte_array([0x5c; 32]),
+                vout: 0,
+            },
+            script_sig: ScriptBuf::new(),
+            sequence: u32::MAX,
+            witness: Witness::default(),
+        }],
+        output: vec![TxOut {
+            value: 1_000,
+            script_pubkey: ScriptBuf::new(),
+        }],
+        special_transaction_payload: None,
+    };
+    let mined_block = make_block(vec![unrelated, winner.clone()], 0x5b, 1100);
+    manager.process_block_for_wallets(&mined_block, mined_block.block_hash(), 101, &wallets).await;
 
     let events = drain_events(&mut rx);
     let swept = events
@@ -1006,10 +1051,10 @@ async fn test_block_winner_emits_swept_event_naming_the_released_outpoints() {
                 wallet_id: wid,
                 txids,
                 superseded_by,
-                winner_mined_height,
+                winner_block,
                 released_outpoints,
                 ..
-            } => Some((wid, txids, superseded_by, winner_mined_height, released_outpoints)),
+            } => Some((wid, txids, superseded_by, winner_block, released_outpoints)),
             _ => None,
         })
         .unwrap_or_else(|| panic!("a sweep must be emitted, got {:?}", events));
@@ -1017,18 +1062,19 @@ async fn test_block_winner_emits_swept_event_naming_the_released_outpoints() {
     assert_eq!(swept.0, &wallet_id);
     assert_eq!(swept.1, &vec![loser.txid()], "the beaten transaction is named");
     assert_eq!(swept.2, &winner.txid(), "attributed to the transaction that beat it");
+    let block = swept.3.expect("a block-context sweep must carry the winner's block");
+    assert_eq!(block.height(), 101, "the height of the block that triggered the sweep");
     assert_eq!(
-        swept.3,
-        &Some(101),
-        "a block-context sweep must carry the winner's mined height — the height of \
-         the block whose processing triggered the sweep, not None and not any other \
-         height the manager has seen"
+        block.block_hash(),
+        mined_block.block_hash(),
+        "the height alone cannot tell the branch that mined the winner from one that replaced it"
     );
+    assert_eq!(block.position(), Some(1), "the winner's index in that block");
     assert_eq!(swept.4, &vec![coin_b], "only the coin the winner did not take is released");
 }
 
 /// The mempool emission site's counterpart to the block test above, pinning
-/// the other half of `winner_mined_height`'s contract: a sweep triggered by
+/// the other half of `winner_block`'s contract: a sweep triggered by
 /// an InstantSend-locked winner that has not been mined carries `None`. This
 /// is the distinction the field exists to make — a consumer retiring durable
 /// records of the swept spends can anchor a block-context sweep to the
@@ -1116,10 +1162,10 @@ async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height() {
                 wallet_id: wid,
                 txids,
                 superseded_by,
-                winner_mined_height,
+                winner_block,
                 released_outpoints,
                 ..
-            } => Some((wid, txids, superseded_by, winner_mined_height, released_outpoints)),
+            } => Some((wid, txids, superseded_by, winner_block, released_outpoints)),
             _ => None,
         })
         .unwrap_or_else(|| panic!("a sweep must be emitted, got {:?}", events));
@@ -1445,7 +1491,7 @@ fn masternode_registration(collateral: OutPoint, outputs: Vec<TxOut>, seed: u8) 
 
 fn bip44_account_0() -> AccountType {
     AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     }
 }
@@ -1685,7 +1731,7 @@ fn pool_state(
     let acct = info
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("BIP44 account 0 should exist on the default test wallet");
     let pool = match (acct.managed_account_type(), pool_type) {
         (
@@ -1769,7 +1815,7 @@ async fn test_mempool_tx_to_highest_external_carries_addresses_derived() {
         addresses_derived.len()
     );
     let expected_account = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
 
@@ -1780,7 +1826,8 @@ async fn test_mempool_tx_to_highest_external_carries_addresses_derived() {
     // `AddressInfo` for the same `(account, pool, index)` — drift
     // here would silently corrupt downstream `CoreAddress` rows.
     let info_after = manager.get_wallet_info(&wallet_id).expect("wallet info");
-    let acct_after = info_after.accounts.standard_bip44_accounts.get(&0).expect("BIP44 0");
+    let acct_after =
+        info_after.accounts.standard_bip44_accounts.get(&ChildIndex::ZERO).expect("BIP44 0");
     let external_pool_after = match acct_after.managed_account_type() {
         ManagedAccountType::Standard {
             external_addresses,
@@ -1841,7 +1888,7 @@ async fn test_mempool_tx_to_already_buffered_external_carries_no_addresses_deriv
     // buffer (e.g. index 0). The pool is already at highest_before +
     // gap_limit; using a lower index does not push it further.
     let info = manager.get_wallet_info(&wallet_id).expect("wallet info");
-    let acct = info.accounts.standard_bip44_accounts.get(&0).expect("BIP44 0");
+    let acct = info.accounts.standard_bip44_accounts.get(&ChildIndex::ZERO).expect("BIP44 0");
     let buffered_addr = match acct.managed_account_type() {
         ManagedAccountType::Standard {
             external_addresses,
@@ -2062,7 +2109,7 @@ async fn test_apply_chain_lock_promotes_in_block_record_and_emits_event() {
             assert_eq!(*wid, wallet_id);
             assert_eq!(chain_lock.block_height, 100);
             let receiving = AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             };
             let txids = locked_transactions
@@ -2109,7 +2156,7 @@ async fn test_apply_chain_lock_with_no_records_emits_chain_lock_processed_and_ad
 
     // Subsequent block below the new finality boundary must be born chainlocked.
     let addr = manager
-        .next_receive_address(&wallet_id, 0, AccountTypePreference::BIP44, true)
+        .next_receive_address(&wallet_id, ChildIndex::ZERO, AccountTypePreference::BIP44, true)
         .expect("address generation");
     let tx = create_tx_paying_to(&addr, 0xa2);
     let block = make_block(vec![tx.clone()], 0xa2, 1100);
@@ -2237,7 +2284,7 @@ async fn test_block_processed_chainlocked_flag_matches_record_context() {
 
     // Above the finality boundary: chain_lock=None, records InBlock.
     let addr2 = manager
-        .next_receive_address(&wallet_id, 0, AccountTypePreference::BIP44, true)
+        .next_receive_address(&wallet_id, ChildIndex::ZERO, AccountTypePreference::BIP44, true)
         .expect("address generation");
     let tx_above = create_tx_paying_to(&addr2, 0xa5);
     let block_above = make_block(vec![tx_above.clone()], 0xa5, 1400);

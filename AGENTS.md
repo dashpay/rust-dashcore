@@ -18,7 +18,7 @@ Workspace members, as listed in the root `Cargo.toml` (package name in brackets 
 - `masternode-seeds-fetcher/`: the tool that fetches those seed lists.
 - `dash-spv-bench/`: sync benchmark harness for `dash-spv`.
 - `git-state/`: proc macros exposing the git state at compile time.
-- `rpc-client/` (`dashcore-rpc`), `rpc-json/` (`dashcore-rpc-json`), `rpc-integration-test/`: Dash Core JSON-RPC client, its types and its tests.
+- `rpc-client/` (`dashcore-rpc`), `rpc-json/` (`dashcore-rpc-json`): Dash Core JSON-RPC client and its types. The client's tests run against a regtest `dashd`.
 - `fuzz/` (`dash-fuzz`): honggfuzz targets.
 
 Outside the workspace, `contrib/` holds scripts.
@@ -27,15 +27,15 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 
 ## Commands
 
-- `just` lists every recipe, including crate recipes such as `just dash-spv::test`. It needs just 1.47+, and PyYAML for `test` and `coverage`.
+- `just` lists every recipe, including crate recipes such as `just dash-spv::test`. It needs just 1.47+.
 - `just check` is the gate before every commit and PR. It runs all pre-commit hooks including the push stage: rustfmt, typos, actionlint, file checks and clippy in three profiles with `-D warnings`. Without just: `pre-commit run --all-files --hook-stage pre-push`.
 - `just doc` and `just msrv` run the documentation and MSRV checks CI runs.
 - Targeted tests: `cargo test -p <crate> --lib <name>`. Drop `--lib` only when you need doc tests or `tests/` integration tests.
-- `just test <group>` runs a CI test group from `.github/ci-groups.yml` (`core`, `spv`, `wallet`, `rpc`).
+- `just test [group]` runs the tests of a CI job: `spv` (`dash-spv` and its seeds) or `others` (every other tested crate), or by default both. A crate CI must not test goes in `untested_crates` in `mod.just`.
 
 ### dashd integration tests
 
-`dash-spv` has integration tests against a real regtest `dashd`. They catch restart, resync and disconnect bugs that unit tests miss, so run them for every `dash-spv` change. Never set `SKIP_DASHD_TESTS=1`.
+`dash-spv` has integration tests against a real regtest `dashd`. They catch restart, resync and disconnect bugs that unit tests miss, so run them for a change that can affect sync, networking, storage or wallet behavior. Never set `SKIP_DASHD_TESTS=1`.
 
 - `just dash-spv::test [args]` downloads `dashd` and the regtest chains (cached in `~/.rust-dashcore-test/`) and runs the `dash-spv` tests against them.
 - To call cargo directly, load the environment first: `eval $(python3 contrib/setup-dashd.py)`.
@@ -53,7 +53,7 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 ## Rust code style
 
 - Put every `use` at the top of its module. Only `mod` starts a new scope, so inside `#[cfg(test)] mod tests` the imports go at the top of `tests`. Never write a `use` inside a function, closure or block.
-- Don't write a fully qualified path to avoid an import. Write `use std::ptr;` and `ptr::null()`, not `std::ptr::null()`. Calling a method on an imported type (`Foo::new()`) is fine.
+- Don't write a fully qualified path to avoid an import. Write `use std::ptr;` and `ptr::null()`, not `std::ptr::null()`. A single qualifier is fine: a module or crate name (`ptr::null()`, `hex_conservative::decode_to_vec()`) or an imported type (`Foo::new()`).
 - Delete dead code instead of adding `#[allow(dead_code)]`. Git history keeps it. When a lint must be silenced, use `#[expect(lint, reason = "...")]` over `#[allow]`.
 - Give new items the most restrictive visibility that compiles: private, then `pub(super)` or `pub(crate)`, `pub` only when the item is public API.
 - Write numeric literals without type suffixes (`[2; 20]`, not `[2u8; 20]`) unless the compiler needs one.
@@ -91,7 +91,7 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 - Every fix comes with a regression test that fails without it.
 - Before adding a `#[test]`, look for an existing test with the same setup and extend it.
 - Test through the public API. Don't set internal fields or states by hand: a test that builds a state production never reaches proves nothing.
-- Reuse the existing helpers before writing new ones. Each crate keeps them in `src/test_utils/` behind its `test-utils` feature (`dashcore`, `key-wallet`, `key-wallet-manager`, `dash-spv`).
+- Reuse the existing helpers before writing new ones. Each crate keeps them in `src/test_utils/` behind its `test-utils` feature (`dashcore`, `dashcore-rpc`, `key-wallet`, `key-wallet-manager`, `dash-spv`).
 - Never skip or delete a failing test. `#[ignore]` needs a comment linking the issue that tracks the failure.
 
 ## Commits and pull requests
@@ -103,4 +103,4 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 - One concern per PR. Split an unrelated fix or refactor into its own PR.
 - The PR title becomes the changelog entry, so it must describe the change for a reader of the release notes.
 - The PR body (the `--body` of `gh pr create`) is a few plain sentences: what was wrong or missing, and what the PR changes. Link the issue it closes. Leave out review transcripts, tables of local runs, lists of commands you ran and the history of the session.
-- Open a draft PR while work is unfinished.
+- Open a draft PR while work is unfinished. CI skips a draft: someone with write access starts it from the boxes in the PR's CI comment, once for the current commit or on every push, and marking the PR ready starts it. `rust.yml`, `pre-commit.yml` and `sanitizer.yml` run `Draft Gate` first, so a new job in one of them needs `needs: draft-gate` and its `if`.

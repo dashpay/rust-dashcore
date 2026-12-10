@@ -24,6 +24,7 @@ use crate::account::ManagedAccountCollection;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use crate::ChildIndex;
 use crate::{Network, Wallet};
 use dashcore::blockdata::transaction::OutPoint;
 use dashcore::prelude::CoreBlockHeight;
@@ -132,7 +133,9 @@ pub struct ManagedWalletInfo {
     pub(crate) spent_claims: BTreeMap<OutPoint, Option<Txid>>,
     /// Generation counter for the wallet's account set, bumped every time an
     /// account is added to a live wallet (see
-    /// [`Self::rewind_sync_checkpoint_for_new_account`]).
+    /// [`Self::rewind_sync_checkpoint_for_new_account`]) and every time
+    /// `synced_height` moves down. A scan before a rewind skipped the heights
+    /// the rewind reopened, so it must not certify them either.
     ///
     /// Filter-sync layers snapshot this when they scan a range for the wallet
     /// and compare at commit time: a batch scanned under an older generation
@@ -604,7 +607,8 @@ impl ManagedWalletInfo {
     }
 
     /// Current generation of the wallet's account set; see the
-    /// [`Self::account_generation`] field doc. Bumped on every account add.
+    /// [`Self::account_generation`] field doc. Bumped on every account add and
+    /// every rewind of `synced_height`.
     pub fn account_generation(&self) -> u64 {
         self.account_generation
     }
@@ -612,7 +616,7 @@ impl ManagedWalletInfo {
     pub fn next_change_address(
         &mut self,
         wallet: &Wallet,
-        account_index: u32,
+        account_index: ChildIndex,
         account_type_pref: AccountTypePreference,
         mark_as_used: bool,
     ) -> Option<Address> {
@@ -666,7 +670,7 @@ impl ManagedWalletInfo {
     pub fn next_receive_address(
         &mut self,
         wallet: &Wallet,
-        account_index: u32,
+        account_index: ChildIndex,
         account_type_pref: AccountTypePreference,
         mark_as_used: bool,
     ) -> Option<Address> {

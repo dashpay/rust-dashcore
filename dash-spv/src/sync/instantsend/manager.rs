@@ -10,16 +10,23 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::hash_types::InstantSendLockHash;
+use dashcore::hash_types::{CycleHash, InstantSendLockHash};
 use dashcore::Txid;
 use tokio::sync::RwLock;
 
 use crate::error::SyncResult;
 use crate::sync::{InstantSendProgress, SyncEvent, SyncState};
-use crate::validation::{InstantLockStructureValidator, Validator, VerifiedInstantLock};
+use crate::validation::{
+    InstantLockCycleValidator, InstantLockStructureValidator, Validator, VerifiedInstantLock,
+};
 
 /// Maximum number of pending InstantLocks awaiting validation.
 const MAX_PENDING_INSTANTLOCKS: usize = 500;
+
+/// Maximum number of inputs the pending InstantLocks hold together: two of the largest valid
+/// locks, about 3.5 MB. A pending lock's signature is not checked yet, so without it 500 of the
+/// largest locks take about 880 MB.
+const MAX_PENDING_INPUTS: usize = 2 * InstantLockStructureValidator::MAX_INPUTS;
 
 /// Maximum number of InstantLocks to cache.
 const MAX_CACHE_SIZE: usize = 5000;
@@ -147,9 +154,22 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
             return Ok(vec![]);
         }
 
+        let cycle = {
+            let engine = self.engine.read().await;
+            // `height_of` reads the all-zero hash as genesis, which no lock names.
+            let height = if instantlock.cyclehash == CycleHash::all_zeros() {
+                None
+            } else {
+                engine.height_of(&instantlock.cyclehash).await?
+            };
+            InstantLockCycleValidator::new(height, engine.network())
+        };
         // A malformed lock is dropped before it is queued or cached, so it can
         // neither stay pending nor shadow the genuine lock for its txid.
-        if let Err(e) = InstantLockStructureValidator.validate(instantlock) {
+        if let Err(e) = InstantLockStructureValidator
+            .validate(instantlock)
+            .and_then(|()| cycle.validate(instantlock))
+        {
             tracing::warn!("Invalid InstantLock for txid {}: {}", txid, e);
             self.progress.add_invalid(1);
             return Ok(vec![]);
@@ -199,12 +219,17 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
 
     /// Queue an InstantLock for later validation.
     fn queue_pending(&mut self, pending: PendingInstantLock) {
-        // Remove oldest if at capacity
-        if self.pending_instantlocks.len() >= MAX_PENDING_INSTANTLOCKS {
+        let mut inputs: usize =
+            self.pending_instantlocks.iter().map(|p| p.instant_lock.inputs.len()).sum();
+        // Remove the oldest while the queue is at capacity
+        while self.pending_instantlocks.len() >= MAX_PENDING_INSTANTLOCKS
+            || (!self.pending_instantlocks.is_empty()
+                && inputs + pending.instant_lock.inputs.len() > MAX_PENDING_INPUTS)
+        {
             let dropped = self.pending_instantlocks.remove(0);
+            inputs -= dropped.instant_lock.inputs.len();
             tracing::warn!(
-                "Pending InstantLocks queue at capacity ({}), dropping oldest for txid {}",
-                MAX_PENDING_INSTANTLOCKS,
+                "Pending InstantLocks queue at capacity, dropping oldest for txid {}",
                 dropped.instant_lock.txid
             );
             self.progress.add_invalid(1);
@@ -380,9 +405,10 @@ mod tests {
     use crate::network::{MessageType, NetworkManager};
     use crate::sml_engine::test_support::{mainnet_fixture_is_lock, TestEngine};
     use crate::sync::{ManagerIdentifier, SyncManager, SyncManagerProgress, SyncState};
-    use crate::test_utils::MockHeaderStorage;
+    use crate::test_utils::{test_socket_address, MockHeaderStorage};
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::hash_types::CycleHash;
+    use dashcore::network::message::NetworkMessage;
     use dashcore::sml::masternode_list::MasternodeList;
     use dashcore::{BlockHash, Network, OutPoint};
     use test_case::test_case;
@@ -434,15 +460,24 @@ mod tests {
             version: 1,
             inputs: vec![OutPoint::new(Txid::from_byte_array([2u8; 32]), 0)],
             txid,
-            cyclehash: CycleHash::all_zeros(),
+            cyclehash: BlockHash::dummy(CYCLE_START),
             signature: BLSSignature::from([1u8; 96]), // Non-zero signature
         }
     }
 
     type TestInstantSendManager = InstantSendManager<MockHeaderStorage>;
 
+    /// A height that starts a DKG cycle on mainnet and testnet.
+    const CYCLE_START: u32 = 288;
+
+    fn engine_knowing_the_cycle(network: Network) -> TestEngine {
+        let mut engine = TestEngine::empty(network);
+        engine.feed_block_height(CYCLE_START, BlockHash::dummy(CYCLE_START));
+        engine
+    }
+
     fn create_test_manager() -> TestInstantSendManager {
-        let engine = TestEngine::empty(dashcore::Network::Testnet);
+        let engine = engine_knowing_the_cycle(Network::Testnet);
         InstantSendManager::new(Arc::new(RwLock::new(engine)))
     }
 
@@ -534,6 +569,16 @@ mod tests {
         assert_eq!(manager.pending_count(), 0);
         assert_eq!(manager.progress.invalid(), 1);
 
+        // A known block that does not start a DKG cycle is no cycle.
+        let mut inside_cycle = mainnet_fixture_is_lock();
+        let engine = manager.engine.read().await;
+        let cycle_height = engine.height_of(&inside_cycle.cyclehash).await.unwrap().unwrap();
+        inside_cycle.cyclehash = engine.block_hash_at(cycle_height + 1).unwrap();
+        drop(engine);
+        assert!(manager.process_instantlock(&inside_cycle).await.unwrap().is_empty());
+        assert_eq!(manager.pending_count(), 0);
+        assert_eq!(manager.progress.invalid(), 2);
+
         let events = manager.process_instantlock(&mainnet_fixture_is_lock()).await.unwrap();
         assert!(
             matches!(events.as_slice(), [SyncEvent::InstantLockReceived { .. }]),
@@ -543,9 +588,10 @@ mod tests {
 
     #[tokio::test]
     async fn should_queue_distinct_locks_once_while_cycle_is_missing() {
-        let engine = Arc::new(RwLock::new(TestEngine::empty(Network::Mainnet)));
+        let engine = Arc::new(RwLock::new(engine_knowing_the_cycle(Network::Mainnet)));
         let mut manager = InstantSendManager::new(engine);
-        let genuine = mainnet_fixture_is_lock();
+        let mut genuine = mainnet_fixture_is_lock();
+        genuine.cyclehash = BlockHash::dummy(CYCLE_START);
         let mut forged = genuine.clone();
         forged.inputs[0].vout += 1;
         for lock in [&forged, &genuine, &genuine] {
@@ -562,6 +608,44 @@ mod tests {
         let txid = Txid::from_byte_array([1u8; 32]);
         let islock = create_test_instantlock(txid);
         let _ = manager.process_instantlock(&islock).await.unwrap();
+
+        assert_eq!(manager.pending_count(), 1);
+
+        // A lock naming a block the chain does not hold can never verify.
+        let mut unknown_cycle = create_test_instantlock(Txid::from_byte_array([12; 32]));
+        unknown_cycle.cyclehash = CycleHash::from_byte_array([9; 32]);
+        manager.process_instantlock(&unknown_cycle).await.unwrap();
+        assert_eq!(manager.pending_count(), 1);
+
+        // Diffs use the all-zero hash for genesis, but no lock names it.
+        let mut zero_cycle = create_test_instantlock(Txid::from_byte_array([13; 32]));
+        zero_cycle.cyclehash = CycleHash::all_zeros();
+        manager.process_instantlock(&zero_cycle).await.unwrap();
+        assert_eq!(manager.pending_count(), 1);
+
+        // Large locks a peer can send without signing them are capped by their inputs.
+        for i in 2..12 {
+            let mut large = create_test_instantlock(Txid::from_byte_array([i; 32]));
+            let spent = Txid::from_byte_array([i; 32]);
+            large.inputs = (0..40_000).map(|vout| OutPoint::new(spent, vout)).collect();
+            manager.process_instantlock(&large).await.unwrap();
+        }
+        let inputs: usize =
+            manager.pending_instantlocks.iter().map(|p| p.instant_lock.inputs.len()).sum();
+        assert_eq!(manager.pending_count(), 2);
+        assert_eq!(inputs, 80_000);
+    }
+
+    #[tokio::test]
+    async fn a_lock_of_a_stored_cycle_is_queued_before_headers_are_synced() {
+        let mut manager = create_test_manager();
+        let network = no_op_network();
+        let islock = create_test_instantlock(Txid::from_byte_array([1; 32]));
+
+        manager
+            .handle_message(test_socket_address(0), NetworkMessage::ISLock(islock).into(), &network)
+            .await
+            .unwrap();
 
         assert_eq!(manager.pending_count(), 1);
     }

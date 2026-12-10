@@ -1,6 +1,7 @@
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+use key_wallet::ChildIndex;
 use key_wallet_manager::WalletManager;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -33,8 +34,11 @@ async fn reserve_first_address(mnemonic: &str) -> Address {
     let (temp_mgr, temp_id) = create_test_wallet(mnemonic, Network::Regtest);
     let reader = temp_mgr.read().await;
     let info = reader.get_wallet_info(&temp_id).expect("temp wallet info");
-    let account =
-        info.accounts().standard_bip44_accounts.get(&0).expect("temp wallet BIP44 account 0");
+    let account = info
+        .accounts()
+        .standard_bip44_accounts
+        .get(&ChildIndex::ZERO)
+        .expect("temp wallet BIP44 account 0");
     let ManagedAccountType::Standard {
         external_addresses,
         ..
@@ -197,7 +201,11 @@ async fn test_wallet_added_at_runtime_catches_up() {
     let w3_address = {
         let reader = client_handle.client.wallet().read().await;
         let info = reader.get_wallet_info(&w3_id).expect("W3 info");
-        let account = info.accounts().standard_bip44_accounts.get(&0).expect("W3 BIP44 account 0");
+        let account = info
+            .accounts()
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("W3 BIP44 account 0");
         let ManagedAccountType::Standard {
             external_addresses,
             ..
@@ -705,6 +713,32 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
     }
     ctx.assert_wallet_synced_at(&progress, &wallet, &history_id, tip).await;
     assert_eq!(count_wallet_transactions(&wallet, &tip_id).await, 0);
+    handle.stop().await;
+}
+
+/// A wallet born at the checkpoint the client anchored on, rewound below its birth
+/// height as a full rescan does, is scanned again up to the tip.
+#[tokio::test]
+async fn test_rescan_below_birth_of_a_wallet_born_at_the_anchor() {
+    let Some(ctx) = TestContext::new(TestChain::Full).await else {
+        return;
+    };
+    let height = ctx.dashd.initial_height;
+    let anchor = height / 2;
+    anchor_at_checkpoint(&ctx.client_config, &ctx.dashd.node, anchor).await;
+    let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(Network::Regtest)));
+    let wallet_id = wallet
+        .write()
+        .await
+        .create_wallet_from_mnemonic(EMPTY_MNEMONIC, anchor, default_test_account_options())
+        .unwrap();
+    let mut handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
+    wait_for_sync(&mut handle.progress_receiver, height).await;
+    wait_for_wallet_synced(&wallet, &wallet_id, height).await;
+
+    wallet.write().await.get_wallet_info_mut(&wallet_id).unwrap().update_synced_height(0);
+    wait_for_wallet_synced(&wallet, &wallet_id, height).await;
+    wait_for_sync(&mut handle.progress_receiver, height).await;
     handle.stop().await;
 }
 

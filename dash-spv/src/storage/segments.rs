@@ -208,8 +208,8 @@ impl<I: Persistable> SegmentCache<I> {
                 self.segments.iter().min_by_key(|(_, s)| s.last_accessed).map(|(k, _)| *k);
 
             if let Some(key) = key_to_evict {
-                if let Some(segment) = self.segments.get_mut(&key) {
-                    segment.persist(&self.segments_dir).await?;
+                if self.segments.get(&key).is_some_and(|s| s.state == SegmentState::Dirty) {
+                    Self::persist_in_order(&mut self.segments, &self.segments_dir, key).await?;
                 }
                 self.segments.remove(&key);
             }
@@ -229,7 +229,7 @@ impl<I: Persistable> SegmentCache<I> {
 
     /// Load a contiguous range of items by height.
     ///
-    /// Returns `StorageError::InvalidArgument` when the requested range extends
+    /// Returns `StorageError::ReadFailed` when the requested range extends
     /// above the tip. Callers reading across a truncation boundary must clamp
     /// their range to `tip_height` first, or fall back to per-item reads via
     /// `get_item`, which returns `Ok(None)` for those slots.
@@ -242,7 +242,7 @@ impl<I: Persistable> SegmentCache<I> {
         // Reject ranges that extend past the current tip, including the
         // sentinel tail a `truncate_above` leaves in the boundary segment.
         if end > self.next_height() {
-            return Err(StorageError::InvalidArgument(format!(
+            return Err(StorageError::ReadFailed(format!(
                 "get_items range {height_range:?} extends above tip {:?}",
                 self.tip_height
             )));
@@ -253,7 +253,7 @@ impl<I: Persistable> SegmentCache<I> {
         // read would trip the `first_valid_offset` debug assertion below in
         // debug builds, and silently hand back sentinel data in release builds.
         if self.start_height.is_none_or(|lowest| start < lowest) {
-            return Err(StorageError::InvalidArgument(format!(
+            return Err(StorageError::ReadFailed(format!(
                 "get_items range {height_range:?} begins below the lowest stored height {:?}",
                 self.start_height
             )));
@@ -322,7 +322,7 @@ impl<I: Persistable> SegmentCache<I> {
     /// Unlike `get_items()`, this does not assert dense storage, safe for sparse data.
     ///
     /// For heights above the tip this returns `Ok(None)` rather than the
-    /// `StorageError::InvalidArgument` that `get_items` returns. Callers must
+    /// `StorageError::ReadFailed` that `get_items` returns. Callers must
     /// not interpret `Ok(None)` here as a fallback for an error from `get_items`.
     /// The two APIs report truncated slots differently by design.
     pub async fn get_item(&mut self, height: u32) -> StorageResult<Option<I>> {
@@ -489,11 +489,27 @@ impl<I: Persistable> SegmentCache<I> {
     pub async fn persist(&mut self, segments_dir: impl Into<PathBuf>) {
         let segments_dir = segments_dir.into();
 
-        for (id, segments) in self.segments.iter_mut() {
-            if let Err(e) = segments.persist(&segments_dir).await {
-                tracing::error!("Failed to persist segment with id {id}: {e}");
-            }
+        if let Err(e) = Self::persist_in_order(&mut self.segments, &segments_dir, u32::MAX).await {
+            tracing::error!("Failed to persist segments in {segments_dir:?}: {e}");
         }
+    }
+
+    /// Persists the segments up to `max_id` by ascending id and stops at the first failure.
+    ///
+    /// A crash or failed write then never leaves a segment on disk above an unwritten one.
+    async fn persist_in_order(
+        segments: &mut HashMap<u32, Segment<I>>,
+        segments_dir: &Path,
+        max_id: u32,
+    ) -> StorageResult<()> {
+        let mut segments: Vec<_> = segments.iter_mut().filter(|(id, _)| **id <= max_id).collect();
+        segments.sort_unstable_by_key(|(id, _)| **id);
+
+        for (_, segment) in segments {
+            segment.persist(segments_dir).await?;
+        }
+
+        Ok(())
     }
 
     async fn remove_segment(&mut self, id: u32) -> StorageResult<()> {
@@ -691,9 +707,12 @@ impl<I: Persistable> Segment<I> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use tempfile::TempDir;
 
     use super::*;
+    use crate::test_utils::corrupt_file;
 
     #[tokio::test]
     async fn test_segment_cache_eviction() {
@@ -819,10 +838,7 @@ mod tests {
             [FilterHeader::dummy(MAX_ITEMS / 2 - 1)]
         );
 
-        let path = tmp_dir.path().join(FilterHeader::segment_file_name(segment_id));
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[0] ^= 1;
-        fs::write(&path, bytes).unwrap();
+        corrupt_file(&tmp_dir.path().join(FilterHeader::segment_file_name(segment_id)));
 
         let result = Segment::<FilterHeader>::load(tmp_dir.path(), segment_id).await;
         assert!(matches!(result, Err(StorageError::Corruption(_))));
@@ -1000,7 +1016,7 @@ mod tests {
         // than bring it back as sentinels.
         assert!(matches!(
             cache.get_items(ITEMS_PER_SEGMENT..ITEMS_PER_SEGMENT + 5).await,
-            Err(StorageError::InvalidArgument(_))
+            Err(StorageError::ReadFailed(_))
         ));
 
         cache.persist(tmp_dir.path()).await;
@@ -1020,8 +1036,8 @@ mod tests {
         // Reading past the truncated tip would land in the boundary segment's
         // sentinel tail. Fail fast instead of panicking on the
         // `last_valid_offset` debug_assert.
-        assert!(matches!(cache.get_items(0..15).await, Err(StorageError::InvalidArgument(_))));
-        assert!(matches!(cache.get_items(8..11).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(0..15).await, Err(StorageError::ReadFailed(_))));
+        assert!(matches!(cache.get_items(8..11).await, Err(StorageError::ReadFailed(_))));
 
         let kept = cache.get_items(0..10).await.unwrap();
         assert_eq!(kept, items[0..10]);
@@ -1136,9 +1152,9 @@ mod tests {
 
         // Entirely below the stored range (the #892 shape: a scan start far
         // below tip-region storage, within the same segment).
-        assert!(matches!(cache.get_items(100..200).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(100..200).await, Err(StorageError::ReadFailed(_))));
         // Straddling the lowest stored height.
-        assert!(matches!(cache.get_items(895..905).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(895..905).await, Err(StorageError::ReadFailed(_))));
         // The stored range itself is readable.
         assert_eq!(cache.get_items(900..910).await.unwrap(), items);
 
@@ -1147,12 +1163,12 @@ mod tests {
         const ITEMS_PER_SEGMENT: u32 = Segment::<FilterHeader>::ITEMS_PER_SEGMENT;
         let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
         cache.store_items_at_height(&items, ITEMS_PER_SEGMENT + 5).await.unwrap();
-        assert!(matches!(cache.get_items(100..200).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(100..200).await, Err(StorageError::ReadFailed(_))));
 
         // An empty cache rejects every range.
         let mut cache =
             SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path().join("empty")).await.unwrap();
-        assert!(matches!(cache.get_items(0..1).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(0..1).await, Err(StorageError::ReadFailed(_))));
     }
 
     #[tokio::test]
@@ -1228,6 +1244,53 @@ mod tests {
         let reloaded = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
         assert_eq!(reloaded.tip_height(), None);
         assert_eq!(reloaded.start_height(), None);
+    }
+
+    #[tokio::test]
+    async fn test_persist_stops_at_first_failed_segment() {
+        let tmp_dir = TempDir::new().unwrap();
+        let items = FilterHeader::dummy_batch(0..FilterHeader::ITEMS_PER_SEGMENT + 10);
+
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        cache.store_items_at_height(&items, 0).await.unwrap();
+
+        // A directory at the segment 0 path makes its write fail.
+        fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(0))).unwrap();
+        cache.persist(tmp_dir.path()).await;
+
+        assert!(!tmp_dir.path().join(FilterHeader::segment_file_name(1)).exists());
+    }
+
+    #[tokio::test]
+    async fn test_eviction_persists_lower_dirty_segments_first() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        for (id, offset) in [(0, 0), (1, 0), (0, 1)] {
+            cache.get_segment_mut(&id).await.unwrap().insert(FilterHeader::dummy(id), offset);
+        }
+
+        // Segment 1 is the least recently used, so loading segment 2 evicts it.
+        cache.get_segment_mut(&2).await.unwrap();
+
+        assert!(tmp_dir.path().join(FilterHeader::segment_file_name(1)).exists());
+        assert!(tmp_dir.path().join(FilterHeader::segment_file_name(0)).exists());
+    }
+
+    #[tokio::test]
+    async fn test_eviction_of_clean_segment_writes_nothing() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        cache.get_segment_mut(&1).await.unwrap().insert(FilterHeader::dummy(1), 0);
+        cache.persist(tmp_dir.path()).await;
+        cache.get_segment_mut(&0).await.unwrap().insert(FilterHeader::dummy(0), 0);
+
+        // A directory at the segment 0 path makes its write fail.
+        fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(0))).unwrap();
+
+        // Segment 1 is clean and the least recently used, so loading segment 2 evicts it.
+        cache.get_segment_mut(&2).await.unwrap();
+        assert!(cache.segments.contains_key(&0));
+        assert!(!cache.segments.contains_key(&1));
     }
 
     #[test]
