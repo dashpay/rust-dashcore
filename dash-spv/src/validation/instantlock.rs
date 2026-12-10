@@ -8,8 +8,13 @@ use dashcore::sml::message_verification_error::MessageVerificationError;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
 use dashcore::{InstantLock, Network, QuorumSigningRequestId};
 
+use key_wallet_manager::WalletInterface;
 use thiserror::Error;
 
+use crate::client::DashSpvClient;
+use crate::network::NetworkManager;
+use crate::sml_engine::MasternodeListEngine;
+use crate::storage::BlockHeaderStorage;
 use crate::validation::Validator;
 
 /// Why [`InstantLockStructureValidator`] refuses an InstantLock.
@@ -143,12 +148,12 @@ impl Validator<&InstantLock> for InstantLockCycleValidator {
 /// network without both.
 ///
 /// Missing quorum data defers validation. A signature that fails against a held quorum is invalid.
-pub struct InstantLockValidator<'a> {
+pub struct InstantLockValidator {
     /// The rotated quorums of the lock's cycle, by quorum index.
-    cycle_quorums: &'a BTreeMap<u16, QualifiedQuorumEntry>,
+    cycle_quorums: BTreeMap<u16, QualifiedQuorumEntry>,
 }
 
-impl Validator<&InstantLock> for InstantLockValidator<'_> {
+impl Validator<&InstantLock> for InstantLockValidator {
     type Error = InstantLockValidationError;
 
     fn validate(&self, instant_lock: &InstantLock) -> Result<(), InstantLockValidationError> {
@@ -165,11 +170,36 @@ impl Validator<&InstantLock> for InstantLockValidator<'_> {
     }
 }
 
-impl<'a> InstantLockValidator<'a> {
-    pub fn new(cycle_quorums: &'a BTreeMap<u16, QualifiedQuorumEntry>) -> Self {
-        Self {
-            cycle_quorums,
-        }
+impl InstantLockValidator {
+    /// Takes the quorums of `instant_lock`'s cycle from `engine`. Fails with
+    /// [`InstantLockValidationError::MissingQuorumData`] while the engine does not hold them.
+    pub(crate) fn from_engine<H: BlockHeaderStorage>(
+        engine: &MasternodeListEngine<H>,
+        instant_lock: &InstantLock,
+    ) -> Result<Self, InstantLockValidationError> {
+        let cycle_quorums = engine
+            .rotated_quorums_of_cycle(&instant_lock.cyclehash)
+            .ok_or(InstantLockValidationError::MissingQuorumData)?;
+
+        Ok(Self {
+            cycle_quorums: cycle_quorums.clone(),
+        })
+    }
+
+    /// Takes the quorums of `instant_lock`'s cycle from `client`. Fails with
+    /// [`InstantLockValidationError::MissingQuorumData`] while the client does not hold
+    /// them, or has masternodes disabled.
+    pub async fn from_client<W: WalletInterface, N: NetworkManager>(
+        client: &DashSpvClient<W, N>,
+        instant_lock: &InstantLock,
+    ) -> Result<Self, InstantLockValidationError> {
+        let engine = client
+            .masternode_list_engine()
+            .map_err(|_| InstantLockValidationError::MissingQuorumData)?;
+
+        let engine = engine.read().await;
+
+        Self::from_engine(&engine, instant_lock)
     }
 
     /// The quorum of the cycle that signs the lock (DIP-24), with the lock's
@@ -177,10 +207,10 @@ impl<'a> InstantLockValidator<'a> {
     fn signing_quorum(
         &self,
         instant_lock: &InstantLock,
-    ) -> Result<(&'a QualifiedQuorumEntry, QuorumSigningRequestId, u16), MessageVerificationError>
+    ) -> Result<(&QualifiedQuorumEntry, QuorumSigningRequestId, u16), MessageVerificationError>
     {
         let cycle_hash = instant_lock.cyclehash;
-        let quorums = self.cycle_quorums;
+        let quorums = &self.cycle_quorums;
         let llmq_type = quorums
             .values()
             .next()
@@ -304,7 +334,7 @@ mod tests {
         lock.inputs[0].vout = 3;
         let cycle = engine.rotated_quorums_of_cycle(&cycle_hash).unwrap();
         assert!(!cycle.contains_key(&0));
-        let validator = InstantLockValidator::new(cycle);
+        let validator = InstantLockValidator::from_engine(&engine, &lock).unwrap();
         assert!(matches!(
             validator.signing_quorum(&lock),
             Err(MessageVerificationError::QuorumIndexNotFound(0, hash)) if hash == cycle_hash
@@ -329,7 +359,7 @@ mod tests {
         };
         let cycle = engine.rotated_quorums_of_cycle(&lock.cyclehash).unwrap();
         assert!(cycle.contains_key(&23));
-        let validator = InstantLockValidator::new(cycle);
+        let validator = InstantLockValidator::from_engine(&engine, &lock).unwrap();
         if complete {
             validator.validate(&lock).unwrap();
         }
@@ -344,8 +374,7 @@ mod tests {
     fn a_lock_verifies_against_the_quorum_its_request_id_selects() {
         let engine = TestEngine::mainnet_fixture();
         let lock = mainnet_fixture_is_lock();
-        let validator =
-            InstantLockValidator::new(engine.rotated_quorums_of_cycle(&lock.cyclehash).unwrap());
+        let validator = InstantLockValidator::from_engine(&engine, &lock).unwrap();
 
         let request_id = lock.request_id().expect("expected to make request id");
         assert_eq!(

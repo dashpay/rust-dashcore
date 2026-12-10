@@ -220,12 +220,7 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
 
     /// Verifies `lock` against its stored cycle.
     async fn verify(&self, lock: &InstantLock) -> Result<(), InstantLockValidationError> {
-        self.engine
-            .read()
-            .await
-            .rotated_quorums_of_cycle(&lock.cyclehash)
-            .ok_or(InstantLockValidationError::MissingQuorumData)
-            .and_then(|cycle| InstantLockValidator::new(cycle).validate(lock))
+        InstantLockValidator::from_engine(&*self.engine.read().await, lock)?.validate(lock)
     }
 
     /// Queue an InstantLock for later validation.
