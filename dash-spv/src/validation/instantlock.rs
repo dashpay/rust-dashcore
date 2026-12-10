@@ -101,7 +101,8 @@ impl VerifiedInstantLock {
         }
     }
 
-    /// [`verify`](Self::verify) for a lock that already passed [`InstantLockStructureValidator`].
+    /// [`verify`](Self::verify) for a lock that already passed [`InstantLockStructureValidator`]
+    /// and [`InstantLockCycleValidator`].
     pub(crate) fn verify_well_formed<H: BlockHeaderStorage>(
         instant_lock: &InstantLock,
         engine: &MasternodeListEngine<H>,
