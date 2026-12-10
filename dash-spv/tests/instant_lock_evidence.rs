@@ -3,7 +3,7 @@
 use dash_spv::test_utils::{InstantLockFixture, MockNetworkManager};
 use dash_spv::{ClientConfig, DashSpvClient, InstantLockVerificationError, VerifiedInstantLock};
 use dashcore::bls_sig_utils::BLSSignature;
-use dashcore::{InstantLock, Network, OutPoint, Transaction, TxIn, Txid};
+use dashcore::{BlockHash, InstantLock, Network, OutPoint, Transaction, TxIn, Txid};
 use key_wallet_manager::test_utils::MockWallet;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -53,6 +53,14 @@ async fn should_verify_instant_lock_after_cycle_arrives_without_wallet_arithmeti
     assert!(matches!(
         client.verify_instant_lock(&with_wrong_signature(lock)).await,
         Err(InstantLockVerificationError::InvalidSignature(_))
+    ));
+    let zero_cycle = InstantLock {
+        cyclehash: BlockHash::all_zeros(),
+        ..lock.clone()
+    };
+    assert!(matches!(
+        client.verify_instant_lock(&zero_cycle).await,
+        Err(InstantLockVerificationError::Malformed(_))
     ));
 }
 

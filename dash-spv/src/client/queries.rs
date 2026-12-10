@@ -45,18 +45,19 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         }
     }
 
-    /// Verifies a lock against the client's quorum state, with no network or wallet access.
-    /// Returns `None` without the lock's quorum, forever if its `cyclehash` starts no DKG cycle.
-    /// A malformed or refuted lock is an error. Call before taking wallet or storage write locks.
+    /// Verifies a lock against quorum state, without network or wallet access. Returns `None`
+    /// without the lock's quorum. Fails for a refuted or malformed lock, such as one whose
+    /// `cyclehash` block starts no DKG cycle. Call before taking wallet or storage write locks.
     pub async fn verify_instant_lock(
         &self,
         instant_lock: &InstantLock,
     ) -> result::Result<Option<VerifiedInstantLock>, InstantLockVerificationError> {
         let Some(engine) = &self.masternode_engine else {
-            return VerifiedInstantLock::verify::<PersistentBlockHeaderStorage>(instant_lock, None);
+            return VerifiedInstantLock::verify::<PersistentBlockHeaderStorage>(instant_lock, None)
+                .await;
         };
         let engine = engine.read().await;
-        VerifiedInstantLock::verify(instant_lock, Some(&*engine))
+        VerifiedInstantLock::verify(instant_lock, Some(&*engine)).await
     }
 
     /// The newest masternode list, `None` while masternode sync is off or has

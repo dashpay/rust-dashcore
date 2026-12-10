@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, HashSet};
 
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::constants::MAX_BLOCK_SIZE;
+use dashcore::hash_types::CycleHash;
 use dashcore::prelude::CoreBlockHeight;
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::message_verification_error::MessageVerificationError;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
 use dashcore::{InstantLock, Network, QuorumSigningRequestId, Transaction, Txid};
 
-use crate::error::{ValidationError, ValidationResult};
+use crate::error::{StorageError, StorageResult, ValidationError, ValidationResult};
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
 use crate::validation::Validator;
@@ -42,6 +43,9 @@ pub enum InstantLockVerificationError {
     /// The lock is not signed by the selected quorum.
     #[error("InstantLock authentication failed: {0}")]
     InvalidSignature(#[source] ValidationError),
+    /// The header chain could not be read to check the lock's cycle. The lock may still be valid.
+    #[error("cannot read the header chain to check the InstantLock cycle: {0}")]
+    HeaderStorage(#[source] StorageError),
 }
 
 impl VerifiedInstantLock {
@@ -71,19 +75,26 @@ impl VerifiedInstantLock {
     }
 
     /// Authenticates a lock, or returns `None` while the engine lacks the quorum data to decide.
-    ///
-    /// Fails for a malformed lock, or one whose signature the held quorum of its cycle refutes.
-    pub(crate) fn verify<H: BlockHeaderStorage>(
+    /// Fails for a malformed lock, a held `cyclehash` block that starts no DKG cycle, a signature
+    /// the held quorum of its cycle refutes, or unreadable headers.
+    pub(crate) async fn verify<H: BlockHeaderStorage>(
         instant_lock: &InstantLock,
         engine: Option<&MasternodeListEngine<H>>,
     ) -> Result<Option<Self>, InstantLockVerificationError> {
         InstantLockStructureValidator
             .validate(instant_lock)
             .map_err(InstantLockVerificationError::Malformed)?;
-        match engine {
-            Some(engine) => Self::verify_well_formed(instant_lock, engine),
-            None => Ok(None),
+        let Some(engine) = engine else {
+            return Ok(None);
+        };
+        let cycle = InstantLockCycleValidator::of(instant_lock, engine)
+            .await
+            .map_err(InstantLockVerificationError::HeaderStorage)?;
+        // The header chain may lag behind the lock, so a block it does not hold yet proves nothing.
+        if cycle.cycle_height.is_some() || instant_lock.cyclehash == CycleHash::all_zeros() {
+            cycle.validate(instant_lock).map_err(InstantLockVerificationError::Malformed)?;
         }
+        Self::verify_well_formed(instant_lock, engine)
     }
 
     /// [`verify`](Self::verify) for a lock that already passed [`InstantLockStructureValidator`].
@@ -177,6 +188,21 @@ impl InstantLockCycleValidator {
             cycle_height,
             network,
         }
+    }
+
+    /// A validator for `instant_lock`'s cycle block in `engine`'s header chain.
+    /// Fails when the header storage cannot be read.
+    pub(crate) async fn of<H: BlockHeaderStorage>(
+        instant_lock: &InstantLock,
+        engine: &MasternodeListEngine<H>,
+    ) -> StorageResult<Self> {
+        // `height_of` reads the all-zero hash as genesis, which no lock names.
+        let cycle_height = if instant_lock.cyclehash == CycleHash::all_zeros() {
+            None
+        } else {
+            engine.height_of(&instant_lock.cyclehash).await?
+        };
+        Ok(Self::new(cycle_height, engine.network()))
     }
 }
 
@@ -295,48 +321,84 @@ impl<'a> InstantLockValidator<'a> {
 mod tests {
     use super::*;
     use crate::sml_engine::test_support::{mainnet_fixture_is_lock, TestEngine};
-    use crate::test_utils::MockHeaderStorage;
+    use crate::test_utils::{FailingFrom, MockHeaderStorage};
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::sml::llmq_type::LLMQType;
     use dashcore::{Address, BlockHash, OutPoint, QuorumHash, ScriptBuf, TxIn, TxOut};
     use hex_conservative::DisplayHex;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
     use test_case::test_case;
+    use tokio::sync::RwLock;
 
-    #[test]
-    fn should_authenticate_stored_lock_only_with_available_cycle() {
+    #[tokio::test]
+    async fn should_authenticate_stored_lock_only_with_available_cycle() {
         let engine = TestEngine::mainnet_fixture();
         let lock = mainnet_fixture_is_lock();
-        assert!(VerifiedInstantLock::verify::<MockHeaderStorage>(&lock, None,).unwrap().is_none());
+        assert!(VerifiedInstantLock::verify::<MockHeaderStorage>(&lock, None)
+            .await
+            .unwrap()
+            .is_none());
         let empty = TestEngine::empty(Network::Mainnet);
-        assert!(VerifiedInstantLock::verify(&lock, Some(&empty)).unwrap().is_none());
-        let verified = VerifiedInstantLock::verify(&lock, Some(&engine)).unwrap().unwrap();
+        assert!(VerifiedInstantLock::verify(&lock, Some(&empty)).await.unwrap().is_none());
+        let verified = VerifiedInstantLock::verify(&lock, Some(&engine)).await.unwrap().unwrap();
         assert_eq!(verified.txid(), lock.txid);
         assert_eq!(verified.instant_lock(), &lock);
+        let mut zero_cycle = lock.clone();
+        zero_cycle.cyclehash = BlockHash::all_zeros();
+        assert!(matches!(
+            VerifiedInstantLock::verify(&zero_cycle, Some(&engine)).await,
+            Err(InstantLockVerificationError::Malformed(_))
+        ));
+        let mut inside_cycle = lock.clone();
+        let cycle_height = engine.height_of(&lock.cyclehash).await.unwrap().unwrap();
+        inside_cycle.cyclehash = engine.block_hash_at(cycle_height + 1).unwrap();
+        assert!(matches!(
+            VerifiedInstantLock::verify(&inside_cycle, Some(&engine)).await,
+            Err(InstantLockVerificationError::Malformed(_))
+        ));
         let mut unknown_cycle = lock.clone();
-        unknown_cycle.cyclehash = BlockHash::all_zeros();
-        assert!(VerifiedInstantLock::verify(&unknown_cycle, Some(&engine)).unwrap().is_none());
+        unknown_cycle.cyclehash = BlockHash::from_byte_array([9; 32]);
+        assert!(VerifiedInstantLock::verify(&unknown_cycle, Some(&engine))
+            .await
+            .unwrap()
+            .is_none());
+        let unreadable = MasternodeListEngine::new_without_validation(
+            Network::Mainnet,
+            Arc::new(RwLock::new(FailingFrom {
+                inner: MockHeaderStorage::default(),
+                unreadable: lock.cyclehash,
+                readable: 0,
+                reads: AtomicUsize::new(0),
+                hangs: false,
+            })),
+        );
+        assert!(matches!(
+            VerifiedInstantLock::verify(&lock, Some(&unreadable)).await,
+            Err(InstantLockVerificationError::HeaderStorage(_))
+        ));
         let mut invalid = lock.clone();
         invalid.txid = Txid::from_byte_array([7; 32]);
         assert!(matches!(
-            VerifiedInstantLock::verify(&invalid, Some(&engine)),
+            VerifiedInstantLock::verify(&invalid, Some(&engine)).await,
             Err(InstantLockVerificationError::InvalidSignature(_))
         ));
         let mut changed_input = lock.clone();
         changed_input.inputs[0].vout += 1;
         assert!(matches!(
-            VerifiedInstantLock::verify(&changed_input, Some(&engine)),
+            VerifiedInstantLock::verify(&changed_input, Some(&engine)).await,
             Err(InstantLockVerificationError::InvalidSignature(_))
         ));
         let mut changed_signature = lock.clone();
         changed_signature.signature = BLSSignature::from([1; 96]);
         assert!(matches!(
-            VerifiedInstantLock::verify(&changed_signature, Some(&engine)),
+            VerifiedInstantLock::verify(&changed_signature, Some(&engine)).await,
             Err(InstantLockVerificationError::InvalidSignature(_))
         ));
         let mut malformed = lock;
         malformed.inputs.clear();
         assert!(matches!(
-            VerifiedInstantLock::verify(&malformed, Some(&empty)),
+            VerifiedInstantLock::verify(&malformed, Some(&empty)).await,
             Err(InstantLockVerificationError::Malformed(_))
         ));
     }
