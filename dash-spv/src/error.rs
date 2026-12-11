@@ -114,18 +114,9 @@ pub enum SyncError {
     #[error("Network error: {0}")]
     Network(String),
 
-    /// Validation errors for data received during sync (e.g., invalid headers, invalid proofs)
-    /// Use this for data validation errors, not state errors
-    #[error("Validation error: {0}")]
-    Validation(String),
-
     /// Storage-related errors (e.g., database failures)
     #[error("Storage error: {0}")]
     Storage(#[from] StorageError),
-
-    /// Masternode sync failed (QRInfo or MnListDiff processing error)
-    #[error("Masternode sync failed: {0}")]
-    MasternodeSyncFailed(String),
 
     /// Operation requires the client to be fully synced
     #[error("Client is not synced")]
