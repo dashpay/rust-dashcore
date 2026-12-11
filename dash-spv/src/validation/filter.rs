@@ -9,8 +9,16 @@ use dashcore::bip158::BlockFilter;
 use dashcore::hash_types::FilterHeader;
 use key_wallet_manager::FilterMatchKey;
 
-use crate::error::{ValidationError, ValidationResult};
+use thiserror::Error;
+
 use crate::validation::Validator;
+
+/// Why [`FilterValidator`] refuses a batch of filters.
+#[derive(Debug, Error)]
+pub enum FilterValidationError {
+    #[error("Invalid filter header chain: {0}")]
+    InvalidFilterHeaderChain(String),
+}
 
 /// Input data for filter validation.
 pub struct FilterValidationInput<'a> {
@@ -36,7 +44,9 @@ impl FilterValidator {
 }
 
 impl Validator<FilterValidationInput<'_>> for FilterValidator {
-    fn validate(&self, input: FilterValidationInput<'_>) -> ValidationResult<()> {
+    type Error = FilterValidationError;
+
+    fn validate(&self, input: FilterValidationInput<'_>) -> Result<(), FilterValidationError> {
         if input.filters.is_empty() {
             return Ok(());
         }
@@ -53,7 +63,7 @@ impl Validator<FilterValidationInput<'_>> for FilterValidator {
         // Reject non-contiguous heights since the chain cannot be verified with gaps
         for window in heights.windows(2) {
             if window[1] != window[0] + 1 {
-                return Err(ValidationError::InvalidFilterHeaderChain(format!(
+                return Err(FilterValidationError::InvalidFilterHeaderChain(format!(
                     "Non-contiguous filter header heights: gap between {} and {}",
                     window[0], window[1]
                 )));
@@ -112,7 +122,7 @@ impl Validator<FilterValidationInput<'_>> for FilterValidator {
                 details
             );
 
-            return Err(ValidationError::InvalidFilterHeaderChain(format!(
+            return Err(FilterValidationError::InvalidFilterHeaderChain(format!(
                 "Filter verification failed for {} filters. First failure: {}",
                 failures.len(),
                 details.first().unwrap_or(&"unknown".to_string())
@@ -217,7 +227,7 @@ mod tests {
         // Verify should fail
         let result = validator.validate(input);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ValidationError::InvalidFilterHeaderChain(_)));
+        assert!(matches!(result.unwrap_err(), FilterValidationError::InvalidFilterHeaderChain(_)));
     }
 
     #[test]
@@ -349,7 +359,7 @@ mod tests {
 
         let result = validator.validate(input);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ValidationError::InvalidFilterHeaderChain(_)));
+        assert!(matches!(result.unwrap_err(), FilterValidationError::InvalidFilterHeaderChain(_)));
     }
 
     #[test]
@@ -381,6 +391,6 @@ mod tests {
 
         let result = validator.validate(input);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ValidationError::InvalidFilterHeaderChain(_)));
+        assert!(matches!(result.unwrap_err(), FilterValidationError::InvalidFilterHeaderChain(_)));
     }
 }

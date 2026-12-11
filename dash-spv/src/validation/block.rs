@@ -1,6 +1,14 @@
-use crate::error::{ValidationError, ValidationResult};
+use thiserror::Error;
+
 use crate::types::HashedBlock;
 use crate::validation::Validator;
+
+/// Why [`BlockValidator`] refuses a block.
+#[derive(Debug, Error)]
+pub enum BlockValidationError {
+    #[error("Invalid merkle root: {0}")]
+    InvalidMerkleRoot(String),
+}
 
 /// Validates a block's transactions against its header.
 ///
@@ -16,10 +24,12 @@ impl BlockValidator {
 }
 
 impl Validator<&HashedBlock> for BlockValidator {
-    fn validate(&self, block: &HashedBlock) -> ValidationResult<()> {
+    type Error = BlockValidationError;
+
+    fn validate(&self, block: &HashedBlock) -> Result<(), BlockValidationError> {
         // Also rejects a repeated txid, see `Block::check_merkle_root`.
         if !block.block().check_merkle_root() {
-            return Err(ValidationError::InvalidMerkleRoot(format!(
+            return Err(BlockValidationError::InvalidMerkleRoot(format!(
                 "transactions of block {} do not match the header merkle root",
                 block.hash()
             )));
@@ -51,7 +61,10 @@ mod tests {
         if valid {
             assert!(result.is_ok(), "{result:?}");
         } else {
-            assert!(matches!(result, Err(ValidationError::InvalidMerkleRoot(_))), "{result:?}");
+            assert!(
+                matches!(result, Err(BlockValidationError::InvalidMerkleRoot(_))),
+                "{result:?}"
+            );
         }
     }
 }

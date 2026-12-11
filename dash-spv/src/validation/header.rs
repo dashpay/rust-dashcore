@@ -4,9 +4,29 @@ use dashcore::block::Header;
 use dashcore::pow::{bits_meet_required, next_work_required};
 use dashcore::Network;
 
-use crate::error::{ValidationError, ValidationResult};
+use thiserror::Error;
+
 use crate::types::HashedBlockHeader;
 use crate::validation::Validator;
+
+/// Why [`BlockHeaderValidator`] refuses a batch of headers.
+#[derive(Debug, Error)]
+pub enum BlockHeaderValidationError {
+    #[error("Invalid proof of work")]
+    ProofOfWork,
+
+    #[error(
+        "Invalid difficulty at height {height}: bits {actual:#010x}, required {required:#010x}"
+    )]
+    Difficulty {
+        height: u32,
+        actual: u32,
+        required: u32,
+    },
+
+    #[error("Invalid header chain: {0}")]
+    HeaderChain(String),
+}
 
 /// Checks a batch of headers for continuity, proof of work and the difficulty Dash Core
 /// requires. Headers without enough history before them are not checked for difficulty.
@@ -31,7 +51,12 @@ impl BlockHeaderValidator {
 }
 
 impl Validator<&[HashedBlockHeader]> for BlockHeaderValidator {
-    fn validate(&self, hashed_headers: &[HashedBlockHeader]) -> ValidationResult<()> {
+    type Error = BlockHeaderValidationError;
+
+    fn validate(
+        &self,
+        hashed_headers: &[HashedBlockHeader],
+    ) -> Result<(), BlockHeaderValidationError> {
         let start = Instant::now();
 
         // The headers each one's difficulty is computed from: the ancestors, then the batch
@@ -46,7 +71,7 @@ impl Validator<&[HashedBlockHeader]> for BlockHeaderValidator {
         hashed_headers.iter().enumerate().try_for_each(|(i, header)| {
             // For the first header, skip chain continuity check since we don't have i-1 here
             if i > 0 && header.header().prev_blockhash != *hashed_headers[i - 1].hash() {
-                return Err(ValidationError::InvalidHeaderChain(format!(
+                return Err(BlockHeaderValidationError::HeaderChain(format!(
                     "Header {:?} does not connect to {:?}",
                     hashed_headers[i - 1],
                     header
@@ -54,7 +79,7 @@ impl Validator<&[HashedBlockHeader]> for BlockHeaderValidator {
             }
             // Check if PoW target is met
             if !header.header().target().is_met_by(*header.hash()) {
-                return Err(ValidationError::InvalidProofOfWork);
+                return Err(BlockHeaderValidationError::ProofOfWork);
             }
 
             // Check the bits against the difficulty required at its height
@@ -67,7 +92,7 @@ impl Validator<&[HashedBlockHeader]> for BlockHeaderValidator {
             if let Some(required) = required
                 .filter(|required| !bits_meet_required(self.network, height, bits, *required))
             {
-                return Err(ValidationError::InvalidDifficulty {
+                return Err(BlockHeaderValidationError::Difficulty {
                     height,
                     actual: bits.to_consensus(),
                     required: required.to_consensus(),
@@ -128,7 +153,7 @@ mod tests {
         headers[2].prev_blockhash = BlockHash::all_zeros();
 
         let result = validator.validate(&hashed(headers));
-        assert!(matches!(result, Err(ValidationError::InvalidHeaderChain(_))));
+        assert!(matches!(result, Err(BlockHeaderValidationError::HeaderChain(_))));
     }
 
     #[test]
@@ -137,7 +162,7 @@ mod tests {
 
         // `Header::dummy` has a hard target its hash doesn't meet
         let result = validator.validate(&hashed(vec![Header::dummy(0)]));
-        assert!(matches!(result, Err(ValidationError::InvalidProofOfWork)));
+        assert!(matches!(result, Err(BlockHeaderValidationError::ProofOfWork)));
     }
 
     #[test]
@@ -168,7 +193,7 @@ mod tests {
         headers.extend(Header::dummy_chain(1, hard.block_hash()));
 
         let result = validator.validate(&hashed(headers));
-        assert!(matches!(result, Err(ValidationError::InvalidProofOfWork)));
+        assert!(matches!(result, Err(BlockHeaderValidationError::ProofOfWork)));
     }
 
     #[test]
@@ -183,7 +208,7 @@ mod tests {
         let result = validator.validate(&hashed(batch));
         assert!(matches!(
             result,
-            Err(ValidationError::InvalidDifficulty {
+            Err(BlockHeaderValidationError::Difficulty {
                 height: 2000005,
                 ..
             })

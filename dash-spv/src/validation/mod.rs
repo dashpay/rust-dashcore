@@ -8,16 +8,18 @@ mod instantlock;
 mod masternode_list;
 
 pub use block::BlockValidator;
-pub use chainlock::ChainLockValidator;
+pub use chainlock::{ChainLockValidationError, ChainLockValidator};
 pub use filter::{FilterValidationInput, FilterValidator};
 pub use header::BlockHeaderValidator;
 pub use instantlock::{
-    InstantLockCycleValidator, InstantLockStructureValidator, InstantLockValidator,
+    InstantLockCycleValidator, InstantLockStructureValidator, InstantLockValidationError,
+    InstantLockValidator,
 };
 pub use masternode_list::MasternodeListValidator;
 
-use crate::error::ValidationResult;
-
 pub trait Validator<T> {
-    fn validate(&self, data: T) -> ValidationResult<()>;
+    /// Why `validate` refuses the data.
+    type Error;
+
+    fn validate(&self, data: T) -> Result<(), Self::Error>;
 }

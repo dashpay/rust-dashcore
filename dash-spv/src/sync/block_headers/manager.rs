@@ -189,7 +189,8 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         if !downloaded.is_empty() {
             let ancestors = anchor.headers().iter().map(|header| *header.header()).collect();
             BlockHeaderValidator::new(self.network, ancestors, anchor.height())
-                .validate(downloaded)?;
+                .validate(downloaded)
+                .map_err(|e| SyncError::Validation(e.to_string()))?;
         }
         let mut headers = anchor.headers().to_vec();
         headers.extend_from_slice(downloaded);
@@ -280,7 +281,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             let validator = BlockHeaderValidator::new(self.network, ancestors, height);
             if let Err(e) = validator.validate(headers) {
                 network.ban_peer(peer).await;
-                return Err(e.into());
+                return Err(SyncError::Validation(e.to_string()));
             }
         }
 
