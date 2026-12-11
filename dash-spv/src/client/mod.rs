@@ -222,9 +222,11 @@ mod tests {
         let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(network)));
         let handler = Arc::new(TestEventHandler::new());
         let mut events = handler.subscribe_sync_events();
-        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![handler])
-            .await
-            .expect("client construction must succeed");
+        let mut progress = handler.subscribe_progress();
+        let client =
+            DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![handler.clone()])
+                .await
+                .expect("client construction must succeed");
 
         masternode_list_engine(&client)
             .unwrap()
@@ -254,6 +256,16 @@ mod tests {
         .await
         .expect("the genuine lock must verify");
         assert_eq!(verified, (genuine.txid, true));
+        // The forged lock is refuted by a held quorum, not parked awaiting quorum data.
+        timeout(
+            Duration::from_secs(10),
+            progress.wait_for(|progress| {
+                progress.instantsend().is_ok_and(|i| i.invalid() == 1 && i.pending() == 0)
+            }),
+        )
+        .await
+        .expect("the forged lock must be counted invalid")
+        .unwrap();
         client.stop().await;
     }
 }

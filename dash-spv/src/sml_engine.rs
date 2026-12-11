@@ -429,6 +429,11 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     ///
     /// Test-only: the quorums are taken as verified, so every InstantLock signed by their keys
     /// verifies. Use it only on throwaway clients, never to hold real chain state.
+    ///
+    /// A lock verifies only when its `cyclehash` equals `cycle`, `cycle` is a cycle-start block of
+    /// the client's header chain (the genesis hash needs no headers), and `quorums` holds every
+    /// index below `isd_llmq_type().active_quorum_count()`. Otherwise the lock is dropped or waits
+    /// for quorum data without any error.
     #[cfg(feature = "test-utils")]
     pub fn install_test_instant_lock_cycle(
         &mut self,
