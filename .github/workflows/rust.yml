@@ -146,7 +146,9 @@ jobs:
   test-windows:
     name: Windows
     needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
+    # TODO: run on every push and pull request again once Windows runners start bash.
+    # Manual only meanwhile: https://github.com/actions/partner-runner-images/issues/169
+    if: github.event_name == 'workflow_dispatch' && needs.draft-gate.outputs.run == 'true'
     uses: $/.github/workflows/build-and-test.yml
     with:
       os: windows-latest
