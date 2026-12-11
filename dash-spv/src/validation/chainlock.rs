@@ -6,6 +6,7 @@ use dashcore::sml::message_verification_error::MessageVerificationError;
 use dashcore::{ChainLock, QuorumSigningRequestId};
 
 use crate::error::{ValidationError, ValidationResult};
+use crate::sml_engine::QuorumStatuses;
 use crate::validation::Validator;
 
 /// Validates ChainLock signatures against the masternode lists around their
@@ -15,6 +16,7 @@ pub struct ChainLockValidator<'a> {
     quorum_type: LLMQType,
     before: Option<&'a MasternodeList>,
     after: Option<&'a MasternodeList>,
+    statuses: &'a QuorumStatuses,
 }
 
 impl Validator<&ChainLock> for ChainLockValidator<'_> {
@@ -25,16 +27,19 @@ impl Validator<&ChainLock> for ChainLockValidator<'_> {
 
 impl<'a> ChainLockValidator<'a> {
     /// `before` and `after` are the lists at or below the ChainLock's signing
-    /// height and the next one above it.
+    /// height and the next one above it, `statuses` the verification status of
+    /// their quorums.
     pub fn new(
         quorum_type: LLMQType,
         before: Option<&'a MasternodeList>,
         after: Option<&'a MasternodeList>,
+        statuses: &'a QuorumStatuses,
     ) -> Self {
         Self {
             quorum_type,
             before,
             after,
+            statuses,
         }
     }
 
@@ -73,10 +78,15 @@ impl<'a> ChainLockValidator<'a> {
             .quorum_for_request(self.quorum_type, request_id)
             .map_err(|e| invalid_signature(chain_lock, e))?;
 
-        if quorum.verified != LLMQEntryVerificationStatus::Verified {
+        let status = self
+            .statuses
+            .get(&(self.quorum_type, quorum.quorum_entry.quorum_hash))
+            .cloned()
+            .unwrap_or_default();
+        if status != LLMQEntryVerificationStatus::Verified {
             return Err(ValidationError::QuorumNotVerified(
                 quorum.quorum_entry.quorum_hash,
-                quorum.verified.clone(),
+                status,
             ));
         }
 
@@ -106,6 +116,7 @@ mod tests {
     use super::ChainLockValidator;
     use crate::error::ValidationError;
     use crate::sml_engine::test_support::TestEngine;
+    use crate::sml_engine::QuorumStatuses;
     use crate::validation::Validator;
     use dashcore::sml::llmq_entry_verification::{
         LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
@@ -114,7 +125,7 @@ mod tests {
     use dashcore::sml::quorum_validation_error::QuorumValidationError;
     use dashcore::ChainLock;
     use hex_conservative::DisplayHex;
-    use std::sync::Arc;
+
     use test_case::test_case;
 
     #[test]
@@ -173,19 +184,16 @@ mod tests {
         let quorum_type = engine.network().chain_locks_type();
         let request_id = chain_lock.request_id().expect("request id");
 
-        let mut list = engine.latest_masternode_list().expect("newest").clone();
+        let list = engine.latest_masternode_list().expect("newest");
         let quorum_hash = list
             .quorum_for_request(quorum_type, &request_id)
             .expect("selected quorum")
             .quorum_entry
             .quorum_hash;
-        let selected = Arc::make_mut(&mut list.quorums)
-            .get_mut(&quorum_type)
-            .and_then(|quorums| quorums.get_mut(&quorum_hash))
-            .expect("selected quorum");
-        Arc::make_mut(selected).verified = status;
+        let statuses = QuorumStatuses::from([((quorum_type, quorum_hash), status)]);
 
-        let result = ChainLockValidator::new(quorum_type, Some(&list), None).validate(&chain_lock);
+        let result =
+            ChainLockValidator::new(quorum_type, Some(list), None, &statuses).validate(&chain_lock);
         if valid {
             assert!(result.is_ok(), "{result:?}");
         } else {

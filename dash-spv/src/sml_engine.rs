@@ -61,13 +61,11 @@ impl QRInfoFeedResult {
     }
 }
 
-/// `true` when the cycle holds a `Verified` quorum of `isd_type` for every active slot.
+/// `true` when the cycle holds a quorum of `isd_type` for every active slot. A cycle
+/// holds only verified quorums.
 fn fills_every_slot(quorums: &BTreeMap<u16, QualifiedQuorumEntry>, isd_type: LLMQType) -> bool {
     quorums.len() == isd_type.active_quorum_count() as usize
-        && quorums.values().all(|quorum| {
-            quorum.verified == LLMQEntryVerificationStatus::Verified
-                && quorum.quorum_entry.llmq_type == isd_type
-        })
+        && quorums.values().all(|quorum| quorum.quorum_entry.llmq_type == isd_type)
 }
 
 /// Why the engine did not take a diff or a QRInfo.
@@ -153,7 +151,12 @@ pub struct MasternodeListEngine<H: BlockHeaderStorage> {
     network: Network,
     validator: Option<MasternodeListValidator<H>>,
     latest_coinbase: Option<CoinbasePayload>,
+    /// The verification status of each quorum the lists hold, one for all lists.
+    quorum_statuses: QuorumStatuses,
 }
+
+/// Verification statuses by quorum type and hash. A quorum with none is `Unknown`.
+pub type QuorumStatuses = BTreeMap<(LLMQType, QuorumHash), LLMQEntryVerificationStatus>;
 
 /// The most quorums of `llmq_type` a run of `blocks` blocks can add: one per
 /// mining window it overlaps, and never more than are active at once.
@@ -234,16 +237,17 @@ fn cycle_quarter_work_heights(
         .map(|cycles_back: u32| cycle_base.checked_sub(cycles_back * interval + WORK_DIFF_DEPTH))
 }
 
-/// An engine's lists, rotated cycles, coinbase ChainLocks and latest coinbase.
+/// An engine's lists, rotated cycles, coinbase ChainLocks, latest coinbase and quorum statuses.
 type ListsAndCycles = (
     BTreeMap<CoreBlockHeight, MasternodeList>,
     BTreeMap<BlockHash, BTreeMap<u16, QualifiedQuorumEntry>>,
     BTreeMap<CoreBlockHeight, (BlockHash, Option<BLSSignature>)>,
     Option<CoinbasePayload>,
+    QuorumStatuses,
 );
 
-/// The lists, rotated cycles, coinbase ChainLocks and latest coinbase of an
-/// engine as a QRInfo feed found them, put back when this drops unless the
+/// The lists, rotated cycles, coinbase ChainLocks, latest coinbase and quorum
+/// statuses of an engine as a QRInfo feed found them, put back when this drops unless the
 /// feed's changes are kept: a feed that fails or is dropped part way leaves the
 /// engine as it was. The copy shares the lists' maps; the few stored cycles are
 /// copied.
@@ -259,6 +263,7 @@ impl<'a, H: BlockHeaderStorage> QRInfoRollback<'a, H> {
             engine.rotated_quorums_per_cycle.clone(),
             engine.coinbase_chain_locks.clone(),
             engine.latest_coinbase.clone(),
+            engine.quorum_statuses.clone(),
         );
         Self {
             engine,
@@ -279,12 +284,14 @@ impl<H: BlockHeaderStorage> Drop for QRInfoRollback<'_, H> {
             rotated_quorums_per_cycle,
             coinbase_chain_locks,
             latest_coinbase,
+            quorum_statuses,
         )) = self.saved.take()
         {
             self.engine.masternode_lists = masternode_lists;
             self.engine.rotated_quorums_per_cycle = rotated_quorums_per_cycle;
             self.engine.coinbase_chain_locks = coinbase_chain_locks;
             self.engine.latest_coinbase = latest_coinbase;
+            self.engine.quorum_statuses = quorum_statuses;
         }
     }
 }
@@ -314,6 +321,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             network,
             validator,
             latest_coinbase: None,
+            quorum_statuses: BTreeMap::new(),
         }
     }
 
@@ -322,14 +330,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         self.latest_coinbase.as_ref()
     }
 
-    /// The engine's lists, rotated cycles and latest coinbase as bytes, see
+    /// The engine's lists, rotated cycles, latest coinbase and quorum statuses as bytes, see
     /// [`Self::from_snapshot`].
     pub fn snapshot(&self) -> Result<Vec<u8>, bincode::error::EncodeError> {
         bincode::encode_to_vec(self, snapshot_codec::config())
     }
 
-    /// Returns an engine holding the lists, rotated cycles and latest coinbase
-    /// [`Self::snapshot`] encoded. A cycle is restored only when one restored
+    /// Returns an engine holding the lists, rotated cycles, latest coinbase and quorum
+    /// statuses [`Self::snapshot`] encoded. A cycle is restored only when one restored
     /// list holds every entry of it.
     pub fn from_snapshot(
         network: Network,
@@ -511,9 +519,9 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             {
                 continue;
             }
-            for (quorum_hash, quorum) in quorums {
+            for quorum_hash in quorums.keys() {
                 let awaits_validation = matches!(
-                    quorum.verified,
+                    self.quorum_status(*llmq_type, *quorum_hash),
                     LLMQEntryVerificationStatus::Unknown | LLMQEntryVerificationStatus::Skipped(_)
                 );
                 if !awaits_validation
@@ -666,14 +674,15 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             entries.push(entry);
         }
 
-        self.settle_rotated_quorums(&mut entries, snapshots).await;
+        let statuses =
+            self.rotated_quorum_statuses(&entries.iter().collect::<Vec<_>>(), snapshots).await;
         entries.retain(|entry| {
-            let verified = entry.verified == LLMQEntryVerificationStatus::Verified;
+            let status = statuses.get(&entry.quorum_entry.quorum_hash).cloned().unwrap_or_default();
+            let verified = status == LLMQEntryVerificationStatus::Verified;
             if !verified {
                 tracing::debug!(
-                    "Previous-cycle quorum {} at cycle {cycle_hash} not validated ({}), leaving it out",
+                    "Previous-cycle quorum {} at cycle {cycle_hash} not validated ({status}), leaving it out",
                     entry.quorum_entry.quorum_hash,
-                    entry.verified
                 );
             }
             verified
@@ -682,7 +691,11 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             return Ok(());
         }
         for entry in &entries {
-            self.set_quorum_status(isd_type, entry.quorum_entry.quorum_hash, &entry.verified);
+            self.set_quorum_status(
+                isd_type,
+                entry.quorum_entry.quorum_hash,
+                LLMQEntryVerificationStatus::Verified,
+            );
         }
         match self.store_cycle_if_fully_verified(cycle_hash, entries, isd_type).await {
             Err(FeedError::HeaderStorage(e)) => return Err(e),
@@ -704,22 +717,21 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             .is_some_and(|existing| fills_every_slot(existing, isd_type))
     }
 
-    /// Keeps the restored cycles whose quorums are all `Verified` and held by
-    /// one restored list with the same entry hash.
+    /// Keeps the restored cycles whose quorums are all held by one restored list
+    /// with the same entry hash.
     fn retain_listed_cycles(&mut self) {
         let lists = &self.masternode_lists;
         self.rotated_quorums_per_cycle.retain(|_, cycle| {
-            cycle.values().all(|stored| stored.verified == LLMQEntryVerificationStatus::Verified)
-                && lists.values().any(|list| {
-                    cycle.values().all(|stored| {
-                        list.quorums
-                            .get(&stored.quorum_entry.llmq_type)
-                            .and_then(|quorums| quorums.get(&stored.quorum_entry.quorum_hash))
-                            .is_some_and(|listed| {
-                                listed.entry_hash == stored.quorum_entry.calculate_entry_hash()
-                            })
-                    })
+            lists.values().any(|list| {
+                cycle.values().all(|stored| {
+                    list.quorums
+                        .get(&stored.quorum_entry.llmq_type)
+                        .and_then(|quorums| quorums.get(&stored.quorum_entry.quorum_hash))
+                        .is_some_and(|listed| {
+                            listed.entry_hash == stored.quorum_entry.calculate_entry_hash()
+                        })
                 })
+            })
         });
     }
 
@@ -745,7 +757,9 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         let mut own_quorums = BTreeMap::new();
         for (index, quorum) in cycle_map {
             if quorum.quorum_entry.llmq_type == rotation_quorum_type
-                && quorum.verified == LLMQEntryVerificationStatus::Verified
+                && self
+                    .quorum_status(quorum.quorum_entry.llmq_type, quorum.quorum_entry.quorum_hash)
+                    == LLMQEntryVerificationStatus::Verified
                 && self.rotated_quorum_cycle_base(&quorum.quorum_entry).await? == Some(height)
             {
                 own_quorums.insert(index, quorum);
@@ -835,20 +849,6 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         match newest_cycle_base {
             Some(cycle_base) => Ok(self.hash_at(cycle_base).await?.map(|hash| (hash, cycle_base))),
             None => Ok(None),
-        }
-    }
-
-    /// Sets each rotated quorum's status.
-    async fn settle_rotated_quorums(
-        &self,
-        quorums: &mut [QualifiedQuorumEntry],
-        snapshots: &BTreeMap<BlockHash, QuorumSnapshot>,
-    ) {
-        let statuses =
-            self.rotated_quorum_statuses(&quorums.iter().collect::<Vec<_>>(), snapshots).await;
-        for quorum in quorums.iter_mut() {
-            quorum.verified =
-                statuses.get(&quorum.quorum_entry.quorum_hash).cloned().unwrap_or_default();
         }
     }
 
@@ -954,25 +954,41 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             );
         }
 
-        self.settle_rotated_quorums(&mut qualified_last_commitment_per_index, &snapshots).await;
-        if let Some(LLMQEntryVerificationStatus::Invalid(e)) = qualified_last_commitment_per_index
-            .iter()
-            .map(|quorum| &quorum.verified)
-            .find(|status| matches!(status, LLMQEntryVerificationStatus::Invalid(_)))
+        let statuses: Vec<_> = {
+            let by_hash = self
+                .rotated_quorum_statuses(
+                    &qualified_last_commitment_per_index.iter().collect::<Vec<_>>(),
+                    &snapshots,
+                )
+                .await;
+            qualified_last_commitment_per_index
+                .iter()
+                .map(|quorum| {
+                    by_hash.get(&quorum.quorum_entry.quorum_hash).cloned().unwrap_or_default()
+                })
+                .collect()
+        };
+        if let Some(LLMQEntryVerificationStatus::Invalid(e)) =
+            statuses.iter().find(|status| matches!(status, LLMQEntryVerificationStatus::Invalid(_)))
         {
             return Err(e.clone().into());
         }
 
-        for quorum in &qualified_last_commitment_per_index {
-            self.set_quorum_status(
-                quorum.quorum_entry.llmq_type,
-                quorum.quorum_entry.quorum_hash,
-                &quorum.verified,
-            );
+        for (quorum, status) in qualified_last_commitment_per_index.iter().zip(&statuses) {
+            let (llmq_type, quorum_hash) =
+                (quorum.quorum_entry.llmq_type, quorum.quorum_entry.quorum_hash);
+            // A skip means this QRInfo lacked an input, not that an earlier check was wrong.
+            if matches!(status, LLMQEntryVerificationStatus::Skipped(_))
+                && self.quorum_status(llmq_type, quorum_hash)
+                    == LLMQEntryVerificationStatus::Verified
+            {
+                continue;
+            }
+            self.set_quorum_status(llmq_type, quorum_hash, status.clone());
         }
-        let fully_verified_count = qualified_last_commitment_per_index
+        let fully_verified_count = statuses
             .iter()
-            .filter(|q| q.verified == LLMQEntryVerificationStatus::Verified)
+            .filter(|status| **status == LLMQEntryVerificationStatus::Verified)
             .count();
         let stored_cycle_height = match cycle_key {
             Some(key) => {
@@ -1061,28 +1077,9 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             validator.validate_coinbase_roots(&masternode_list, coinbase_tx)?;
         }
 
-        // A quorum the diff brings may already have a status in another list.
-        let mut changes = Vec::new();
-        for (quorum_type, quorums) in masternode_list.quorums.iter() {
-            for quorum in quorums.values() {
-                let known = self.masternode_lists.values().rev().find_map(|list| {
-                    list.quorums.get(quorum_type)?.get(&quorum.quorum_entry.quorum_hash)
-                });
-                if let Some(known) = known.filter(|known| known.verified != quorum.verified) {
-                    changes.push((
-                        *quorum_type,
-                        quorum.quorum_entry.quorum_hash,
-                        known.verified.clone(),
-                    ));
-                }
-            }
-        }
         self.masternode_lists.insert(diff_end_height, masternode_list);
         self.coinbase_chain_locks.insert(diff_end_height, chain_lock);
         self.observe_coinbase_if_higher(coinbase_tx);
-        for (quorum_type, quorum_hash, status) in changes {
-            self.set_quorum_status(quorum_type, quorum_hash, &status);
-        }
         Ok(())
     }
 
@@ -1110,7 +1107,8 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     continue;
                 }
                 for (quorum_hash, quorum) in quorums {
-                    if quorum.verified == LLMQEntryVerificationStatus::Verified
+                    let current = self.quorum_status(*quorum_type, *quorum_hash);
+                    if current == LLMQEntryVerificationStatus::Verified
                         || !seen.insert((*quorum_type, *quorum_hash))
                     {
                         continue;
@@ -1122,7 +1120,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     // A pruned work-block list or an unreadable header says nothing new
                     // about an `Invalid` quorum.
                     let loses_invalid = matches!(
-                        (&quorum.verified, &status),
+                        (&current, &status),
                         (
                             LLMQEntryVerificationStatus::Invalid(_),
                             LLMQEntryVerificationStatus::Skipped(
@@ -1131,14 +1129,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                             )
                         )
                     );
-                    if status != quorum.verified && !loses_invalid {
+                    if status != current && !loses_invalid {
                         changes.push((*quorum_type, *quorum_hash, status));
                     }
                 }
             }
         }
         for (quorum_type, quorum_hash, status) in changes {
-            self.set_quorum_status(quorum_type, quorum_hash, &status);
+            self.set_quorum_status(quorum_type, quorum_hash, status);
         }
     }
 }
@@ -1170,11 +1168,12 @@ pub(crate) mod test_support {
         },
     }
 
-    /// Heights, lists and rotated cycles of `masternode_lists_2243493.bin`.
+    /// Heights, lists, rotated cycles and quorum statuses of `masternode_lists_2243493.bin`.
     type MainnetFixture = (
         BTreeMap<CoreBlockHeight, BlockHash>,
         BTreeMap<CoreBlockHeight, MasternodeList>,
         BTreeMap<BlockHash, BTreeMap<u16, QualifiedQuorumEntry>>,
+        QuorumStatuses,
     );
 
     fn decode<T: bincode::Decode<()>>(bytes: &[u8]) -> T {
@@ -1302,8 +1301,13 @@ pub(crate) mod test_support {
             use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 
             let (before, after) = self.masternode_lists_around_height(chain_lock.signing_height());
-            ChainLockValidator::new(self.network.chain_locks_type(), before, after)
-                .validate(chain_lock)
+            ChainLockValidator::new(
+                self.network.chain_locks_type(),
+                before,
+                after,
+                &self.quorum_statuses,
+            )
+            .validate(chain_lock)
         }
 
         /// Returns a cold-start engine and the mainnet QRInfo at height 2518986.
@@ -1323,7 +1327,7 @@ pub(crate) mod test_support {
         /// A mainnet engine with 29 lists up to 2243493 holding only their
         /// ChainLock quorums, and the rotation cycle of that tip.
         pub(crate) fn mainnet_fixture() -> Self {
-            let (block_hashes, masternode_lists, rotated_quorums_per_cycle): MainnetFixture =
+            let (block_hashes, masternode_lists, rotated_quorums_per_cycle, quorum_statuses): MainnetFixture =
                 decode(include_bytes!(
                     "../../dash/tests/data/test_DML_diffs/masternode_lists_2243493.bin"
                 ));
@@ -1331,6 +1335,7 @@ pub(crate) mod test_support {
             let mut engine = Self::knowing(Network::Mainnet, heights);
             engine.masternode_lists = masternode_lists;
             engine.rotated_quorums_per_cycle = rotated_quorums_per_cycle;
+            engine.quorum_statuses = quorum_statuses;
             engine
         }
 
@@ -1396,8 +1401,7 @@ pub(crate) mod test_support {
                         .get(llmq_type)
                         .is_none_or(|base| !base.contains_key(quorum_hash))
                     {
-                        let mut quorum = QualifiedQuorumEntry::clone(quorum);
-                        quorum.verified = LLMQEntryVerificationStatus::Verified;
+                        let quorum = QualifiedQuorumEntry::clone(quorum);
                         quorum_changes.push((*llmq_type, *quorum_hash, Some(Arc::new(quorum))));
                     }
                 }
@@ -1449,6 +1453,15 @@ pub(crate) mod test_support {
                 list.known_height = height;
                 engine.feed_block_height(height, list.block_hash);
                 engine.masternode_lists.insert(height, list.clone());
+            }
+            for (llmq_type, quorum_hash, quorum) in &quorum_changes {
+                if quorum.is_some() {
+                    engine.set_quorum_status(
+                        *llmq_type,
+                        *quorum_hash,
+                        LLMQEntryVerificationStatus::Verified,
+                    );
+                }
             }
             engine
         }
@@ -1699,6 +1712,7 @@ mod tests {
         let lists = engine.masternode_lists.clone();
         let cycles = engine.rotated_quorums_per_cycle.clone();
         let chain_locks = engine.coinbase_chain_locks.clone();
+        let statuses = engine.quorum_statuses.clone();
 
         let result = engine.feed_qr_info(qr_info).await;
 
@@ -1717,6 +1731,7 @@ mod tests {
         );
         assert!(engine.rotated_quorums_per_cycle == cycles, "and the stored cycles");
         assert_eq!(engine.coinbase_chain_locks, chain_locks, "and the coinbase ChainLocks");
+        assert_eq!(engine.quorum_statuses, statuses, "and the quorum statuses");
         assert_eq!(engine.latest_coinbase, Some(coinbase), "and the coinbase");
     }
 
@@ -1845,7 +1860,11 @@ mod tests {
         assert_eq!(stored_cycle.len(), 31);
         assert_eq!(feed_result.complete_cycle_height, None);
         for quorum in stored_cycle.values() {
-            assert_eq!(quorum.verified, LLMQEntryVerificationStatus::Verified);
+            assert_eq!(
+                engine
+                    .quorum_status(quorum.quorum_entry.llmq_type, quorum.quorum_entry.quorum_hash),
+                LLMQEntryVerificationStatus::Verified
+            );
             assert_eq!(
                 engine.rotated_quorum_cycle_base(&quorum.quorum_entry).await.unwrap(),
                 Some(current_cycle_base),
@@ -1873,7 +1892,9 @@ mod tests {
         assert_eq!(previous_cycle.len(), 31);
         assert!(!previous_cycle.contains_key(&20), "the unverifiable straggler must be left out");
         assert!(
-            previous_cycle.values().all(|q| q.verified == LLMQEntryVerificationStatus::Verified),
+            previous_cycle.values().all(|q| engine
+                .quorum_status(q.quorum_entry.llmq_type, q.quorum_entry.quorum_hash)
+                == LLMQEntryVerificationStatus::Verified),
             "every stored previous-cycle quorum must be verified"
         );
 
@@ -1882,7 +1903,10 @@ mod tests {
             .and_then(|cycle| cycle.get(&0))
             .unwrap();
         assert_eq!(stored_older.quorum_entry, older);
-        assert_eq!(stored_older.verified, LLMQEntryVerificationStatus::Verified);
+        assert_eq!(
+            engine.quorum_status(older.llmq_type, older.quorum_hash),
+            LLMQEntryVerificationStatus::Verified
+        );
 
         // The current cycle has no quorum of its own at index 0, but it holds the quorum
         // the lock selects, so a lock of it that does not verify is refuted.
@@ -1908,7 +1932,7 @@ mod tests {
                 .get(&quorum.quorum_entry.quorum_hash)
                 .expect("the list at h holds every stored previous-cycle quorum");
             assert_eq!(
-                on_h.verified,
+                engine.quorum_status(on_h.quorum_entry.llmq_type, on_h.quorum_entry.quorum_hash),
                 LLMQEntryVerificationStatus::Verified,
                 "quorum {} on the list at h must read as verified",
                 quorum.quorum_entry.quorum_hash
@@ -1991,6 +2015,7 @@ mod tests {
         let lists = engine.masternode_lists.clone();
         let cycles = engine.rotated_quorums_per_cycle.clone();
         let chain_locks = engine.coinbase_chain_locks.clone();
+        let statuses = engine.quorum_statuses.clone();
 
         let result = engine.feed_qr_info(qr_info).await;
 
@@ -2001,6 +2026,7 @@ mod tests {
         assert!(engine.masternode_lists == lists, "a refused QRInfo leaves the lists as they were");
         assert!(engine.rotated_quorums_per_cycle == cycles, "and the stored cycles");
         assert_eq!(engine.coinbase_chain_locks, chain_locks, "and the coinbase ChainLocks");
+        assert_eq!(engine.quorum_statuses, statuses, "and the quorum statuses");
     }
 
     /// The current-cycle quorum index the 2518986 fixture's tests alter. Index
@@ -2027,7 +2053,7 @@ mod tests {
             .clone();
         assert_ne!(previous.quorum_hash, current.quorum_hash, "a commitment of another cycle");
         assert_eq!(
-            served.masternode_lists[&h_height].quorums[&isd_type][&previous.quorum_hash].verified,
+            served.quorum_status(isd_type, previous.quorum_hash),
             LLMQEntryVerificationStatus::Verified,
             "the replacement verifies on its own"
         );
@@ -2122,10 +2148,7 @@ mod tests {
             matches!(engine.coinbase_chain_lock(424, &list_424.block_hash), Some(Some(_))),
             "the held quarter's ChainLock is read from its coinbase"
         );
-        let status = engine.latest_masternode_list().expect("a newest list").quorums
-            [&straggler.llmq_type][&straggler.quorum_hash]
-            .verified
-            .clone();
+        let status = engine.quorum_status(straggler.llmq_type, straggler.quorum_hash);
         // The tip diff prunes 376 and 400 before validation; 448 is not served.
         assert_eq!(
             status,
@@ -2176,9 +2199,9 @@ mod tests {
             {
                 continue;
             }
-            for (quorum_hash, quorum) in quorums.iter() {
+            for quorum_hash in quorums.keys() {
                 assert_eq!(
-                    quorum.verified,
+                    engine.quorum_status(*quorum_type, *quorum_hash),
                     LLMQEntryVerificationStatus::Verified,
                     "quorum {quorum_hash} of type {quorum_type} is not verified"
                 );
@@ -2287,6 +2310,7 @@ mod tests {
         let lists = engine.masternode_lists.clone();
         let cycles = engine.rotated_quorums_per_cycle.clone();
         let chain_locks = engine.coinbase_chain_locks.clone();
+        let statuses = engine.quorum_statuses.clone();
 
         let result = engine.feed_qr_info(qr_info).await;
 
@@ -2305,6 +2329,7 @@ mod tests {
         );
         assert!(engine.rotated_quorums_per_cycle == cycles, "and the stored cycles");
         assert_eq!(engine.coinbase_chain_locks, chain_locks, "and the coinbase ChainLocks");
+        assert_eq!(engine.quorum_statuses, statuses, "and the quorum statuses");
     }
 
     /// An engine holding `engine`'s lists and cycles over its header chain,
@@ -2332,6 +2357,7 @@ mod tests {
         let mut failing = MasternodeListEngine::new_without_validation(engine.network, headers);
         failing.masternode_lists = engine.masternode_lists.clone();
         failing.rotated_quorums_per_cycle = engine.rotated_quorums_per_cycle.clone();
+        failing.quorum_statuses = engine.quorum_statuses.clone();
         failing
     }
 
@@ -2413,6 +2439,30 @@ mod tests {
         }
     }
 
+    /// A feed that cannot check a quorum again, as when a read of its block fails, keeps the
+    /// quorum's earlier verification.
+    #[tokio::test]
+    async fn a_skipped_quorum_keeps_its_earlier_verification() {
+        let (mut engine, qr_info) = load_qrinfo_2240504_fixture().await;
+        engine.feed_qr_info(qr_info.clone()).await.expect("the QRInfo feeds");
+        let quorum = &qr_info.last_commitment_per_index[0];
+        let verified = LLMQEntryVerificationStatus::Verified;
+        assert_eq!(engine.quorum_status(quorum.llmq_type, quorum.quorum_hash), verified);
+        let unreadable = BlockHash::from_byte_array(quorum.quorum_hash.to_byte_array());
+        let (_, reads) = feed_with_reads_failing(&engine, &qr_info, unreadable, usize::MAX).await;
+
+        let mut fed = 0;
+        for readable in 0..reads {
+            let mut failing = with_reads_failing(&engine, unreadable, readable);
+            if failing.feed_qr_info(qr_info.clone()).await.is_ok() {
+                fed += 1;
+                let status = failing.quorum_status(quorum.llmq_type, quorum.quorum_hash);
+                assert_eq!(status, verified, "reads failing from {readable} on");
+            }
+        }
+        assert!(fed > 0, "some failing read only informs the feed");
+    }
+
     /// Stopping the client, as following a fork does, aborts a manager task
     /// still running after a grace period, dropping a QRInfo feed part way.
     /// That leaves the engine as it was, as a refusal does, so a run started
@@ -2425,7 +2475,7 @@ mod tests {
         let mut fed = with_reads_failing(&engine, unreadable, usize::MAX);
         let result = fed.feed_qr_info(qr_info.clone()).await;
         assert!(result.is_ok(), "the QRInfo feeds while the storage reads, got {result:?}");
-        assert!(fed.masternode_lists != engine.masternode_lists, "a whole feed changes the lists");
+        assert!(fed.quorum_statuses != engine.quorum_statuses, "a whole feed sets statuses");
         let reads = fed.headers.read().await.reads.load(Ordering::Relaxed);
         assert!(reads > 0, "the feed reads the quorum's block");
         let mut dropped = with_reads_failing(&engine, unreadable, reads - 1);
@@ -2443,6 +2493,7 @@ mod tests {
             dropped.rotated_quorums_per_cycle == engine.rotated_quorums_per_cycle,
             "and the stored cycles"
         );
+        assert_eq!(dropped.quorum_statuses, engine.quorum_statuses, "and the quorum statuses");
     }
 
     /// Following a fork keeps a rotated cycle only when its base shows it was
@@ -2525,7 +2576,9 @@ mod tests {
             "degradation must drop the corrupted quorum and nothing else"
         );
         assert!(
-            previous_cycle.values().all(|q| q.verified == LLMQEntryVerificationStatus::Verified),
+            previous_cycle.values().all(|q| engine
+                .quorum_status(q.quorum_entry.llmq_type, q.quorum_entry.quorum_hash)
+                == LLMQEntryVerificationStatus::Verified),
             "every stored previous-cycle quorum must be verified"
         );
         assert!(feed_result.all_fully_verified(), "the current cycle must still verify fully");
@@ -2617,6 +2670,11 @@ mod tests {
         let lock = mainnet_fixture_is_lock();
         let quorum = fixture.rotated_quorums_of_cycle(&lock.cyclehash).unwrap()[&23].clone();
         let mut engine = TestEngine::new(Network::Mainnet, fixture.headers());
+        engine.set_quorum_status(
+            ty,
+            quorum.quorum_entry.quorum_hash,
+            LLMQEntryVerificationStatus::Verified,
+        );
         engine.store_cycle_if_fully_verified(lock.cyclehash, vec![quorum], ty).await.unwrap();
         let cycle = engine.rotated_quorums_of_cycle(&lock.cyclehash).unwrap();
         assert_eq!(cycle.len(), 1);
@@ -2702,10 +2760,9 @@ mod tests {
             "no list, no request"
         );
 
-        let quorum = |llmq_type, block_hash, verified| {
-            let mut entry: QualifiedQuorumEntry = quorum_entry(llmq_type, block_hash, None).into();
-            entry.verified = verified;
-            entry
+        let mut quorum = |llmq_type, block_hash, verified| {
+            engine.set_quorum_status(llmq_type, block_hash, verified);
+            QualifiedQuorumEntry::from(quorum_entry(llmq_type, block_hash, None))
         };
         let unknown = LLMQEntryVerificationStatus::Unknown;
         let quorums = [
@@ -2812,9 +2869,9 @@ mod tests {
         let mut quorum_map: BTreeMap<LLMQType, BTreeMap<QuorumHash, Arc<QualifiedQuorumEntry>>> =
             BTreeMap::new();
         for (llmq_type, mined, verified) in quorums {
-            let mut entry: QualifiedQuorumEntry =
+            let entry: QualifiedQuorumEntry =
                 quorum_entry(*llmq_type, BlockHash::dummy(*mined), None).into();
-            entry.verified = verified.clone();
+            engine.set_quorum_status(*llmq_type, BlockHash::dummy(*mined), verified.clone());
             quorum_map
                 .entry(*llmq_type)
                 .or_default()
@@ -2974,7 +3031,7 @@ mod tests {
 
         for height in [below, tip] {
             assert_eq!(
-                engine.masternode_lists[&height].quorums[&llmq_type][&quorum_hash].verified,
+                engine.quorum_status(llmq_type, quorum_hash),
                 LLMQEntryVerificationStatus::Verified,
                 "at {height}"
             );
@@ -3019,7 +3076,8 @@ mod tests {
 
         let status = |engine: &TestEngine| {
             engine.masternode_lists.values().next_back().and_then(|list| {
-                Some(list.quorums.get(&llmq_type)?.get(&quorum_hash)?.verified.clone())
+                list.quorums.get(&llmq_type)?.get(&quorum_hash)?;
+                Some(engine.quorum_status(llmq_type, quorum_hash))
             })
         };
         assert_eq!(
@@ -3087,12 +3145,9 @@ mod tests {
         COINBASE_QUORUM.parse().expect("a quorum hash")
     }
 
-    /// The coinbase quorum's status on the newest list.
+    /// The coinbase quorum's status.
     fn coinbase_quorum_status(engine: &TestEngine) -> LLMQEntryVerificationStatus {
-        engine.latest_masternode_list().expect("a newest list").quorums[&LLMQType::Llmqtype100_67]
-            [&coinbase_quorum()]
-            .verified
-            .clone()
+        engine.quorum_status(LLMQType::Llmqtype100_67, coinbase_quorum())
     }
 
     /// The 2240504 fixture's diffs, by base and end height.
@@ -3141,11 +3196,14 @@ mod tests {
             .await
             .expect("the work-block list applies");
 
-        let (height, quorum) = engine
+        let (height, _) = engine
             .quorum_entry_at_height(LLMQType::Llmqtype100_67, quorum_hash, 2239520)
             .expect("the quorum resolves");
         assert_eq!(height, 2240056);
-        assert_eq!(quorum.verified, LLMQEntryVerificationStatus::Verified);
+        assert_eq!(
+            engine.quorum_status(LLMQType::Llmqtype100_67, quorum_hash),
+            LLMQEntryVerificationStatus::Verified
+        );
     }
 
     /// The ChainLock in the coinbase of the fixture diff `key`.
@@ -3260,7 +3318,7 @@ mod tests {
                     Some(VerifyingChainLockSignaturesType::NonRotating(served));
             }
         }
-        engine.set_quorum_status(LLMQType::Llmqtype100_67, quorum_hash, &status);
+        engine.set_quorum_status(LLMQType::Llmqtype100_67, quorum_hash, status);
         let bytes = engine.snapshot().expect("encodes");
         let mut engine =
             TestEngine::from_snapshot(Network::Mainnet, engine.headers(), &bytes).expect("decodes");
