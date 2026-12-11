@@ -3580,23 +3580,33 @@ mod tests {
         }
     }
 
+    /// What peer 2 does with its room once `request` is queued.
+    enum Peer2 {
+        Free,
+        /// It is filled to its cap first.
+        Full,
+        /// It takes `request` and sends `notfound` for it.
+        Refuses,
+    }
+
     /// Peer 1 owes a header reply and peer 2 a block, and they stream `phases`. After the first
-    /// `queued_after` phases, peer 2 is filled to its cap if `full` and `request` is queued.
+    /// `queued_after` phases, `request` is queued and peer 2 does as `peer2` says.
     /// Returns the peer that receives `request`, 0 while it stays queued.
-    #[test_case(&[(8, [256, 16 << 10])], 1, false, get_block(BlockHash::dummy(2)) => 2; "a peer owing replies that delivers next to nothing ranks last")]
-    #[test_case(&[(8, [256, 16 << 10])], 1, false, get_headers(2) => 2; "so it does for a header request")]
-    #[test_case(&[(7, [256, 16 << 10])], 1, false, get_block(BlockHash::dummy(2)) => 1; "a reply in the making for less than the hedge delay keeps its rank")]
-    #[test_case(&[(40, [16 << 10, 16 << 10])], 1, false, get_block(BlockHash::dummy(2)) => 1; "a reply streaming in slowly keeps its rank")]
-    #[test_case(&[(8, [256, 256])], 1, false, get_block(BlockHash::dummy(2)) => 1; "a stalled peer is still picked when every peer stalled")]
-    #[test_case(&[(8, [256, 16 << 10])], 1, true, get_block(BlockHash::dummy(2)) => 0; "a stalled peer gets nothing while the delivering one is full")]
-    #[test_case(&[(8, [256, 16 << 10]), (8, [256, 0])], 1, true, get_block(BlockHash::dummy(2)) => 1; "a stalled peer gets the request once the full one stalls too")]
-    #[test_case(&[(8, [0, 0]), (1, [0, 16 << 10])], 2, false, get_block(BlockHash::dummy(2)) => 2; "a peer still silent once our link delivers again ranks last")]
-    #[test_case(&[(1, [0, 16 << 10]), (3, [0, 0]), (1, [0, 16 << 10]), (3, [0, 0])], 4, false, get_block(BlockHash::dummy(2)) => 2; "a silent peer ranks last beside one delivering in bursts")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, Peer2::Free, get_block(BlockHash::dummy(2)) => 2; "a peer owing replies that delivers next to nothing ranks last")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, Peer2::Free, get_headers(2) => 2; "so it does for a header request")]
+    #[test_case(&[(7, [256, 16 << 10])], 1, Peer2::Free, get_block(BlockHash::dummy(2)) => 1; "a reply in the making for less than the hedge delay keeps its rank")]
+    #[test_case(&[(40, [16 << 10, 16 << 10])], 1, Peer2::Free, get_block(BlockHash::dummy(2)) => 1; "a reply streaming in slowly keeps its rank")]
+    #[test_case(&[(8, [256, 256])], 1, Peer2::Free, get_block(BlockHash::dummy(2)) => 1; "a stalled peer is still picked when every peer stalled")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, Peer2::Full, get_block(BlockHash::dummy(2)) => 0; "a stalled peer gets nothing while the delivering one is full")]
+    #[test_case(&[(8, [256, 16 << 10]), (8, [256, 0])], 1, Peer2::Full, get_block(BlockHash::dummy(2)) => 1; "a stalled peer gets the request once the full one stalls too")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, Peer2::Refuses, get_block(BlockHash::dummy(2)) => 1; "a stalled peer gets a request the delivering one refused")]
+    #[test_case(&[(8, [0, 0]), (1, [0, 16 << 10])], 2, Peer2::Free, get_block(BlockHash::dummy(2)) => 2; "a peer still silent once our link delivers again ranks last")]
+    #[test_case(&[(1, [0, 16 << 10]), (3, [0, 0]), (1, [0, 16 << 10]), (3, [0, 0])], 4, Peer2::Free, get_block(BlockHash::dummy(2)) => 2; "a silent peer ranks last beside one delivering in bursts")]
     #[tokio::test(start_paused = true)]
     async fn a_stalled_peer_gets_no_new_requests(
         phases: &[(u32, [u64; 2])],
         queued_after: usize,
-        full: bool,
+        peer2: Peer2,
         request: NetworkMessage,
     ) -> u8 {
         let net = broker().await;
@@ -3612,11 +3622,26 @@ mod tests {
         stream(&net, &mut feeders, &frame, before).await;
         let delivering = &feeders[1].handle;
         let mut n = 3;
-        while full && delivering.in_flight_bytes() < delivering.cap() {
+        while matches!(peer2, Peer2::Full) && delivering.in_flight_bytes() < delivering.cap() {
             delivering.send(&get_block(BlockHash::dummy(n))).await.expect("loopback send");
             n += 1;
         }
         net.enqueue(0, request.clone()).await;
+        if let (Peer2::Refuses, NetworkMessage::GetData(inv)) = (peer2, &request) {
+            assert_eq!(receiver_of(&mut feeders, &request).await, 2, "peer 2 takes it first");
+            let refuser = &mut feeders[1];
+            // The `notfound` starts on a message boundary of the stream.
+            let at = refuser.sent % frame.len();
+            if at > 0 {
+                deliver(&net, refuser.id, &mut refuser.far, &frame[at..]).await;
+            }
+            refuser.sent = 0;
+            let not_found = serialize(&RawNetworkMessage {
+                magic: Network::Regtest.magic(),
+                payload: NetworkMessage::NotFound(inv.clone()),
+            });
+            deliver(&net, refuser.id, &mut refuser.far, &not_found).await;
+        }
         stream(&net, &mut feeders, &frame, after).await;
         receiver_of(&mut feeders, &request).await
     }
