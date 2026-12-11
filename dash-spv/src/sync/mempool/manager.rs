@@ -4,7 +4,7 @@
 //! filters or local address matching to identify wallet-relevant
 //! transactions from the mempool.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -65,6 +65,8 @@ pub(crate) struct MempoolManager<W: WalletInterface> {
     pending_requests: HashMap<Txid, Instant>,
     /// Connected peers and their activation state.
     pub(super) peers: HashMap<SocketAddr, Option<VecDeque<Txid>>>,
+    /// Txids waiting in any peer's queue.
+    queued: HashSet<Txid>,
     /// IS locks that arrived before their corresponding transaction, with insertion time.
     pending_is_locks: HashMap<Txid, (InstantLock, Instant)>,
     /// Txids already downloaded, with download timestamp.
@@ -96,6 +98,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             max_transactions,
             pending_requests: HashMap::new(),
             peers: HashMap::new(),
+            queued: HashSet::new(),
             pending_is_locks: HashMap::new(),
             seen_txids: HashMap::new(),
             last_monitor_hash: initial_monitor_hash,
@@ -226,8 +229,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             return Ok(events);
         }
 
-        let total_queued: usize =
-            self.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum();
+        let total_queued = self.queued.len();
         let mut enqueued = 0;
         for item in inv {
             let Inventory::Transaction(txid) = item else {
@@ -236,7 +238,7 @@ impl<W: WalletInterface> MempoolManager<W> {
 
             if self.seen_txids.get(txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
                 || self.pending_requests.contains_key(txid)
-                || self.is_queued(txid)
+                || self.queued.contains(txid)
                 || self.transactions.contains_key(txid)
             {
                 continue;
@@ -247,6 +249,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             // Only queue on activated peers
             if let Some(Some(queue)) = self.peers.get_mut(&peer) {
                 queue.push_back(*txid);
+                self.queued.insert(*txid);
                 enqueued += 1;
             }
         }
@@ -338,6 +341,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                 let Some(txid) = queue.pop_front() else {
                     break;
                 };
+                self.queued.remove(&txid);
                 if self.pending_requests.contains_key(&txid)
                     || self.transactions.contains_key(&txid)
                 {
@@ -349,8 +353,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             }
         }
 
-        let total_queued: usize =
-            self.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum();
+        let total_queued = self.queued.len();
         for (peer, inventory) in per_peer {
             if inventory.is_empty() {
                 continue;
@@ -803,10 +806,6 @@ impl<W: WalletInterface> MempoolManager<W> {
         }
     }
 
-    fn is_queued(&self, txid: &Txid) -> bool {
-        self.peers.values().filter_map(|v| v.as_ref()).any(|q| q.contains(txid))
-    }
-
     /// Register a newly connected peer (not yet activated).
     pub(super) fn handle_peer_connected(&mut self, peer: SocketAddr) {
         self.peers.entry(peer).or_insert(None);
@@ -825,6 +824,9 @@ impl<W: WalletInterface> MempoolManager<W> {
                 if let Some(Some(queue)) = target {
                     queue.extend(orphaned);
                 } else {
+                    for txid in &orphaned {
+                        self.queued.remove(txid);
+                    }
                     tracing::warn!(
                         "Dropped {} orphaned txids from disconnected peer {}: no activated peers available",
                         orphaned.len(),
@@ -839,6 +841,7 @@ impl<W: WalletInterface> MempoolManager<W> {
     pub(super) fn clear_pending(&mut self) {
         self.pending_requests.clear();
         self.peers.clear();
+        self.queued.clear();
         self.pending_is_locks.clear();
     }
 
@@ -860,6 +863,7 @@ impl<W: WalletInterface> MempoolManager<W> {
         tracing::debug!("Pruned {} timed-out pending requests, re-queuing", timed_out.len());
         let target = self.peers.values_mut().filter_map(|v| v.as_mut()).choose(&mut rand::rng());
         if let Some(queue) = target {
+            self.queued.extend(&timed_out);
             queue.extend(timed_out);
         } else {
             tracing::warn!(
@@ -880,10 +884,7 @@ impl<W: WalletInterface> fmt::Debug for MempoolManager<W> {
             .field("pending_requests", &self.pending_requests.len())
             .field("peers", &self.peers.len())
             .field("activated_peers", &activated)
-            .field(
-                "queued",
-                &self.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum::<usize>(),
-            )
+            .field("queued", &self.queued.len())
             .finish()
     }
 }
