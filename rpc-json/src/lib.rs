@@ -111,16 +111,18 @@ pub struct AddMultiSigAddressResult {
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 pub struct LoadWalletResult {
     pub name: String,
+    /// Newline-separated warnings. Core 24 prints them only with
+    /// `-deprecatedrpc=walletwarningfield`, otherwise in [`warnings`](Self::warnings).
     pub warning: Option<String>,
+    pub warnings: Option<Vec<String>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum UnloadWalletResult {
-    Empty(),
-    Warning {
-        warning: String,
-    },
+pub struct UnloadWalletResult {
+    /// Newline-separated warnings. Core 24 prints them only with
+    /// `-deprecatedrpc=walletwarningfield`, otherwise in [`warnings`](Self::warnings).
+    pub warning: Option<String>,
+    pub warnings: Option<Vec<String>>,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
@@ -139,10 +141,12 @@ pub struct GetWalletInfoResult {
     pub immature_balance: Amount,
     #[serde(rename = "txcount")]
     pub tx_count: usize,
+    /// `None` for a descriptor wallet.
     #[serde(rename = "timefirstkey")]
-    pub time_first_key: u32,
+    pub time_first_key: Option<u32>,
+    /// `None` for a descriptor wallet.
     #[serde(rename = "keypoololdest")]
-    pub keypool_oldest: usize,
+    pub keypool_oldest: Option<usize>,
     #[serde(rename = "keypoolsize")]
     pub keypool_size: usize,
     #[serde(rename = "keypoolsize_hd_internal")]
@@ -3971,10 +3975,10 @@ mod tests {
 
     use crate::{
         Bip9SoftforkStatus, DMNPayout, DMNState, DMNStateDiff, ExtendedQuorumListResult,
-        GetBlockchainInfoResult, GetDeploymentInfoResult, Masternode, MasternodeAddresses,
-        MasternodeListDiff, MasternodeState, MasternodeStatus, MnSyncStatus, ProTxInfo,
-        QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType, deserialize_u32_opt,
-        parse_host_port,
+        GetBlockchainInfoResult, GetDeploymentInfoResult, GetWalletInfoResult, LoadWalletResult,
+        Masternode, MasternodeAddresses, MasternodeListDiff, MasternodeState, MasternodeStatus,
+        MnSyncStatus, ProTxInfo, QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType,
+        UnloadWalletResult, deserialize_u32_opt, parse_host_port,
     };
     use hex_conservative::DisplayHex;
 
@@ -4779,6 +4783,47 @@ mod tests {
         neither.as_object_mut().expect("an object").remove("addresses");
         let error = serde_json::from_value::<DMNState>(neither).expect_err("no address at all");
         assert!(error.to_string().contains("missing field `service`"), "{error}");
+    }
+
+    #[test]
+    fn wallet_results_read_core_23_and_core_24_fields() {
+        let core_23: LoadWalletResult =
+            serde_json::from_value(json!({"name": "a", "warning": ""})).expect("Core 23");
+        assert_eq!((core_23.warning, core_23.warnings), (Some(String::new()), None));
+        let warning = "Empty string given as passphrase, wallet will not be encrypted.";
+        let core_24: LoadWalletResult =
+            serde_json::from_value(json!({"name": "a", "warnings": [warning]})).expect("Core 24");
+        assert_eq!((core_24.warning, core_24.warnings), (None, Some(vec![warning.to_string()])));
+
+        let core_23: UnloadWalletResult =
+            serde_json::from_value(json!({"warning": ""})).expect("Core 23");
+        assert_eq!(core_23.warning, Some(String::new()));
+        let core_24: UnloadWalletResult = serde_json::from_value(json!({})).expect("Core 24");
+        assert_eq!((core_24.warning, core_24.warnings), (None, None));
+
+        // `getwalletinfo` of a descriptor wallet from Dash Core v24.0.5, without the legacy
+        // wallet fields.
+        let descriptor: GetWalletInfoResult = serde_json::from_value(json!({
+            "walletname": "desc",
+            "walletversion": 120200,
+            "format": "sqlite",
+            "balance": 0.0,
+            "coinjoin_balance": 0.0,
+            "unconfirmed_balance": 0.0,
+            "immature_balance": 0.0,
+            "txcount": 0,
+            "keypoolsize": 1000,
+            "keypoolsize_hd_internal": 1000,
+            "keys_left": 0,
+            "paytxfee": 0.0,
+            "private_keys_enabled": true,
+            "avoid_reuse": false,
+            "scanning": false,
+            "descriptors": true,
+            "external_signer": false
+        }))
+        .expect("descriptor wallet");
+        assert_eq!((descriptor.time_first_key, descriptor.keypool_oldest), (None, None));
     }
 
     #[test]
