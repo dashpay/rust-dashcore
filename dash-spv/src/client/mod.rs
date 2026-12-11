@@ -161,4 +161,99 @@ mod tests {
         let wallet_ref = client.wallet();
         let _wallet_guard = wallet_ref.read().await;
     }
+
+    /// What a downstream fixture does: a throwaway key signs a lock, the client's engine is
+    /// given a synthetic quorum cycle holding that key, and the client's own InstantLock
+    /// handling then accepts that key's locks and refutes any other key's.
+    #[tokio::test]
+    async fn installed_instant_lock_cycle_makes_the_client_verify_locks() {
+        use crate::test_utils::{masternode_list_engine, test_socket_address, TestEventHandler};
+        use crate::SyncEvent;
+        use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature, BlsScheme, BlsSkBytes};
+        use dashcore::hash_types::QuorumVVecHash;
+        use dashcore::network::constants::NetworkExt;
+        use dashcore::network::message::NetworkMessage;
+        use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
+        use dashcore::sml::llmq_type::network::NetworkLLMQExt;
+        use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
+        use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
+        use dashcore::{InstantLock, QuorumHash};
+
+        let network = Network::Mainnet;
+        let llmq_type = network.isd_llmq_type();
+        let quorum_hash = QuorumHash::from_byte_array([9; 32]);
+        // The genesis block starts a DKG cycle, so the lock's cycle check passes without headers.
+        let cyclehash = network.known_genesis_block_hash();
+        let random_key =
+            || BlsSkBytes::from_bytes(rand::random()).as_scheme(BlsScheme::Modern).canonicalize();
+        let sign = |key: &BlsSkBytes, mut lock: InstantLock| {
+            lock.cyclehash = cyclehash;
+            let digest = lock.sign_id(llmq_type, quorum_hash, None).unwrap();
+            lock.signature =
+                key.as_scheme(BlsScheme::Modern).sign_digest(digest.as_byte_array()).unwrap();
+            lock
+        };
+
+        let key = random_key().unwrap();
+        let public_key = BLSPublicKey::from(key.as_scheme(BlsScheme::Modern).public_key().unwrap());
+        let quorums = (0..llmq_type.active_quorum_count() as u16)
+            .map(|index| {
+                let mut quorum = QualifiedQuorumEntry::from(QuorumEntry {
+                    version: 2,
+                    llmq_type,
+                    quorum_hash,
+                    quorum_index: Some(index as i16),
+                    signers: vec![true; 4],
+                    valid_members: vec![true; 4],
+                    quorum_public_key: public_key,
+                    quorum_vvec_hash: QuorumVVecHash::all_zeros(),
+                    threshold_sig: BLSSignature::from([0; 96]),
+                    all_commitment_aggregated_signature: BLSSignature::from([0; 96]),
+                });
+                quorum.verified = LLMQEntryVerificationStatus::Verified;
+                (index, quorum)
+            })
+            .collect();
+        let genuine = sign(&key, InstantLock::dummy(0..1));
+        let forged = sign(&random_key().unwrap(), InstantLock::dummy(1..2));
+
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::mainnet().without_filters().with_storage_path(temp_dir.path());
+        let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(network)));
+        let handler = Arc::new(TestEventHandler::new());
+        let mut events = handler.subscribe_sync_events();
+        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![handler])
+            .await
+            .expect("client construction must succeed");
+
+        masternode_list_engine(&client)
+            .unwrap()
+            .write()
+            .await
+            .install_test_instant_lock_cycle(cyclehash, quorums);
+        client.run().await.expect("client must start");
+
+        // Messages are handled in order: had the forged lock verified, its event would come first.
+        for lock in [&forged, &genuine] {
+            client
+                .network
+                .inject(test_socket_address(1), NetworkMessage::ISLock(lock.clone()))
+                .await;
+        }
+        let verified = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(SyncEvent::InstantLockReceived {
+                    instant_lock,
+                    validated,
+                }) = events.recv().await
+                {
+                    return (instant_lock.txid, validated);
+                }
+            }
+        })
+        .await
+        .expect("the genuine lock must verify");
+        assert_eq!(verified, (genuine.txid, true));
+        client.stop().await;
+    }
 }

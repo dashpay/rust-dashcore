@@ -425,6 +425,19 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         self.rotated_quorums_per_cycle.get(cycle_hash)
     }
 
+    /// Installs `quorums` as the rotated quorums of `cycle`, replacing any it held.
+    ///
+    /// Test-only: the quorums are taken as verified, so every InstantLock signed by their keys
+    /// verifies. Use it only on throwaway clients, never to hold real chain state.
+    #[cfg(feature = "test-utils")]
+    pub fn install_test_instant_lock_cycle(
+        &mut self,
+        cycle: BlockHash,
+        quorums: BTreeMap<u16, QualifiedQuorumEntry>,
+    ) {
+        self.rotated_quorums_per_cycle.insert(cycle, quorums);
+    }
+
     #[cfg(any(test, feature = "test-utils"))]
     pub fn rotated_quorums_per_cycle(
         &self,
