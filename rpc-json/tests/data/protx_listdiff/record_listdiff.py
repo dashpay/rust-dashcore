@@ -1,6 +1,8 @@
 """Record `protx listdiff` fixtures from a throwaway regtest dashd.
 
-Usage: python3 record_listdiff.py <bin dir> <empty datadir> <output dir> <rpc port>
+Usage: python3 record_listdiff.py <bin dir> <empty datadir> <output dir> <rpc port> [--no-deprecated-service]
+
+dashd runs with `-deprecatedrpc=service` unless `--no-deprecated-service` is given.
 
 Steps, one block each (h0 = registration block):
   h1 MN1 and MN2 set a P2PKH operator payout (ProUpServTx)
@@ -19,6 +21,7 @@ import sys
 import time
 
 BIN, DATADIR, OUT, RPC_PORT = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+DEPRECATED_SERVICE = sys.argv[5:] != ["--no-deprecated-service"]
 P2P_PORT = str(int(RPC_PORT) + 1)
 
 
@@ -60,7 +63,7 @@ subprocess.run(
         os.path.join(BIN, "dashd"), "-regtest", "-daemon", f"-datadir={DATADIR}", "-listen=0",
         "-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1", f"-rpcport={RPC_PORT}", f"-port={P2P_PORT}",
         "-fallbackfee=0.0001", "-dip3params=2:2", "-testactivationheight=v20@100",
-        "-testactivationheight=mn_rr@100", "-deprecatedrpc=service",
+        "-testactivationheight=mn_rr@100", *(["-deprecatedrpc=service"] if DEPRECATED_SERVICE else []),
     ],
     check=True,
 )

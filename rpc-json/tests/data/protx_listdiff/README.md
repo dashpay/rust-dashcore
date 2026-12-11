@@ -7,10 +7,12 @@ Output of Dash Core's `protx listdiff` on a throwaway regtest node, recorded wit
 |---|---|---|
 | `v23.1.8` | `dashcore-23.1.8-arm64-apple-darwin.tar.gz` | `a3db11790722d3ca08a5205aa985cb7a8a12f649e6bed7c46d6de480b25c14b5` |
 | `v24.0.0-rc.3` | `dashcore-24.0.0-rc.3-arm64-apple-darwin.tar.gz` | `b1a63de5dd98fb1ef32e091cb02d8891c005aafb452b0a717746f1ed28ddf7ef` |
+| `v24.0.5` | `dashcore-24.0.5-arm64-apple-darwin.tar.gz` | `f4687dfcedea5eb721371e640d655ff8ab403004d2e13c45fedd5b8263fd634c` |
 
 `dashd` ran with `-regtest -listen=0 -fallbackfee=0.0001 -dip3params=2:2
--testactivationheight=v20@100 -testactivationheight=mn_rr@100 -deprecatedrpc=service`.
-DEPLOYMENT_V24 is not active on this regtest, so the v24.0.0-rc.3 recording has version 2
+-testactivationheight=v20@100 -testactivationheight=mn_rr@100 -deprecatedrpc=service`, except
+for `v24.0.5`, which ran without `-deprecatedrpc=service` and so prints no `service`.
+DEPLOYMENT_V24 is not active on this regtest, so the v24 recordings have version 2
 masternodes printed by Core v24's RPC.
 
 Three regular masternodes are registered in block 302 with an operator reward. Each later block
@@ -28,6 +30,8 @@ holds one step (`recording.json` names the masternodes, the payout addresses and
 The diffs show the operator payout reset on an operator key change (305) and on a revocation
 (310). A ProUpServTx without an operator payout also empties it, but Core's
 `protx update_service` reuses the current payout when given none, so that case is not recorded.
+Both resets also empty the core address, which only `service` shows in a diff, so the `v24.0.5`
+diffs of 305 and 310 do not show it.
 No recorded diff adds or removes a masternode (a revocation is an update).
 
 Files:
@@ -36,4 +40,5 @@ Files:
 - `listdiff_<h-1>_<h>.json`: the diff of block `h`.
 - `listdiff_302_310.json`: the whole recording as one diff.
 
-To record again: `python3 record_listdiff.py <bin dir> <empty datadir> <output dir> <rpc port>`.
+To record again: `python3 record_listdiff.py <bin dir> <empty datadir> <output dir> <rpc port>`,
+with `--no-deprecated-service` for `v24.0.5`.
