@@ -1,11 +1,14 @@
 use crate::error::{SyncError, SyncResult};
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
+use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::sync_manager::ensure_not_started;
 use crate::sync::{
     FiltersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
+use crate::validation::{FilterValidationInput, FilterValidator, Validator};
 use async_trait::async_trait;
+use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::WalletInterface;
 use std::net::SocketAddr;
@@ -144,6 +147,26 @@ impl<
                 cfilter.block_hash
             )));
         };
+
+        // A filter that does not hash to its stored header can only come from its sender.
+        let filter_header_storage = self.filter_header_storage.read().await;
+        let Some(expected_header) = filter_header_storage.get_filter_header(h).await? else {
+            // No batch wants a filter above the stored filter headers.
+            return Ok(vec![]);
+        };
+        let prev_filter_header = get_prev_filter_header(&*filter_header_storage, h).await?;
+        drop(filter_header_storage);
+        let input = FilterValidationInput {
+            height: h,
+            filter: &BlockFilter::new(&cfilter.filter),
+            prev_filter_header,
+            expected_header,
+        };
+        if let Err(e) = FilterValidator::new().validate(input) {
+            tracing::warn!("Invalid filter from {}: {}", peer, e);
+            network.ban_peer(peer).await;
+            return Ok(vec![]);
+        }
 
         // Buffer filter in pipeline
         let request_over =

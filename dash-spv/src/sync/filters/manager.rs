@@ -13,15 +13,12 @@ use dashcore::ScriptBuf;
 use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::FiltersPipeline;
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
-use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::{FiltersProgress, SyncEvent, SyncManager, SyncState};
-use crate::validation::{FilterValidationInput, FilterValidator, Validator};
 
 use crate::sync::progress::ProgressPercentage;
-use dashcore::hash_types::FilterHeader;
 use hex_conservative::DisplayHex;
 use key_wallet_manager::WalletInterface;
 use key_wallet_manager::{check_compact_filters_shard, FilterMatchKey, WalletId};
@@ -161,7 +158,7 @@ pub struct FiltersManager<
     /// Block header storage (for block hash lookups).
     pub(super) header_storage: Arc<RwLock<H>>,
     /// Filter header storage (for verification).
-    filter_header_storage: Arc<RwLock<FH>>,
+    pub(super) filter_header_storage: Arc<RwLock<FH>>,
     /// Filter storage (for storing filters).
     pub(super) filter_storage: Arc<RwLock<F>>,
     /// Wallet for matching filters.
@@ -533,37 +530,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 batch.filters().len()
             );
 
-            // Verify and store filters
+            // Store filters, verified as they arrived
             if !batch.verified() {
-                // Load filter headers for verification
-                let filter_headers = self
-                    .filter_header_storage
-                    .read()
-                    .await
-                    .load_filter_headers(batch.start_height()..batch.end_height() + 1)
-                    .await?;
-
-                let filter_headers_map: HashMap<u32, FilterHeader> = filter_headers
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, header)| (batch.start_height() + idx as u32, header))
-                    .collect();
-
-                let filter_header_storage = self.filter_header_storage.read().await;
-                let prev_filter_header =
-                    get_prev_filter_header(&*filter_header_storage, batch.start_height()).await?;
-                drop(filter_header_storage);
-
-                let validator = FilterValidator::new();
-                let validation_input = FilterValidationInput {
-                    filters: batch.filters(),
-                    expected_headers: &filter_headers_map,
-                    prev_filter_header,
-                };
-                validator
-                    .validate(validation_input)
-                    .map_err(|e| SyncError::Validation(e.to_string()))?;
-
                 // Store verified filters to disk
                 let mut filter_storage = self.filter_storage.write().await;
                 for (key, filter) in batch.filters() {
@@ -1349,6 +1317,7 @@ mod tests {
     };
     use crate::types::{HashedBlock, HashedBlockHeader};
     use dashcore::bip158::BlockFilter;
+    use dashcore::hash_types::FilterHeader;
     use dashcore::network::message::NetworkMessage;
     use dashcore::network::message_filter::CFilter;
     use dashcore::{Address, Header};
@@ -3833,7 +3802,8 @@ mod tests {
         // Fully-synced restart: `start_sync` requires `WaitingForConnections`.
         manager.set_state(SyncState::WaitingForConnections);
 
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let mock = Arc::new(MockNetworkManager::new());
+        let requests: Arc<dyn NetworkManager> = mock.clone();
 
         // Reconnect: the already-synced branch reports completion and anchors the
         // store/processing cursors at the frontier.
@@ -3859,6 +3829,20 @@ mod tests {
             )
             .await
             .unwrap();
+
+        // A filter that does not hash to its header bans its sender and is not stored.
+        let bad_peer = test_socket_address(2);
+        let bad_cfilter = CFilter {
+            filter_type: 0,
+            block_hash: headers[101].block_hash(),
+            filter: BlockFilter::new(&[1; 32]).content,
+        };
+        let events = manager
+            .handle_message(bad_peer, NetworkMessage::CFilter(bad_cfilter).into(), &requests)
+            .await
+            .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(mock.banned_peers().await, vec![bad_peer]);
 
         // The peer answers with the boundary filter body over the real path.
         let peer: SocketAddr = "127.0.0.1:19999".parse().unwrap();
@@ -4323,7 +4307,7 @@ mod tests {
             NetworkMessage::CFilter(CFilter {
                 filter_type: 0,
                 block_hash,
-                filter: vec![0; 4],
+                filter: vec![0; 32],
             })
             .into()
         };
@@ -4368,7 +4352,7 @@ mod tests {
             NetworkMessage::CFilter(CFilter {
                 filter_type: 0,
                 block_hash: *headers[height - 200_000].hash(),
-                filter: vec![0; 4],
+                filter: vec![0; 32],
             })
             .into()
         };
