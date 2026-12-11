@@ -33,7 +33,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
     "ring",
     "tls12",
 ] }
-rustls = { version = "0.23", default-features = false, features = [
+rustls = { version = "0.23.49", default-features = false, features = [
     "ring",
     "std",
     "tls12",
