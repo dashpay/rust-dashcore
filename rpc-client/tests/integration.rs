@@ -1077,6 +1077,8 @@ fn test_create_wallet(cl: &Client, node: &DashCoreNode) {
                     wallet_param.blank,
                     wallet_param.passphrase,
                     wallet_param.avoid_reuse,
+                    None,
+                    None,
                 )
                 .unwrap();
 
