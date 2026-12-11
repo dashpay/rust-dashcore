@@ -18,7 +18,7 @@ const KICKING_ATTEMPTS: u32 = 2;
 /// answer. A big answer on a slow link must fit, but a message that never finishes must
 /// not keep its request alive forever.
 pub(super) const ANSWER_TIMEOUTS: u32 = 6;
-const HEDGE_AFTER: Duration = Duration::from_secs(2);
+pub(super) const HEDGE_AFTER: Duration = Duration::from_secs(2);
 /// A request on the wire this long gets a second copy even while its peer delivers other
 /// replies, unless [`HEDGE_QUEUE_FACTOR`] gives it longer.
 const HEDGE_OVERDUE: Duration = Duration::from_secs(10);
@@ -364,16 +364,16 @@ impl Broker {
     }
 
     /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`]
-    /// picks.
+    /// picks. A stalled peer's cap counts only while every peer is stalled, so work waits for a
+    /// peer that delivers. A stalled peer still takes a request every other peer refused.
     pub async fn route(&self, peers: &[PeerHandle], costs: &ResponseCosts) -> usize {
         if peers.is_empty() {
             return 0;
         }
         // A closed peer still listed is sent nothing, so its room would pop work that only
         // goes back to the queue and wakes the router again at once.
-        let budget: u64 = peers
+        let budget: u64 = routable(peers, |_| false)
             .iter()
-            .filter(|p| !p.is_closed())
             .map(|p| p.cap().saturating_sub(p.in_flight_bytes()))
             .sum();
         if budget == 0 {
@@ -394,8 +394,7 @@ impl Broker {
             refusers(&reqs, peers)
         };
         let refuses = |peer: &PeerHandle, msg: &NetworkMessage| refuses(&refusers, peer, msg);
-        let with_room: Vec<&PeerHandle> = peers.iter().filter(|p| has_room(p)).collect();
-        // A request every peer with room refused stays queued and costs no budget, so the
+        // A request no peer with room would take stays queued and costs no budget, so the
         // requests behind it still go out.
         let msgs = self
             .queue
@@ -403,7 +402,7 @@ impl Broker {
                 budget,
                 &guaranteed,
                 |m| costs.cost(m),
-                |m| with_room.iter().all(|p| refuses(p, m)),
+                |m| routable(peers, |p| refuses(p, m)).is_empty(),
             )
             .await;
         let mut sent = 0;
@@ -413,13 +412,12 @@ impl Broker {
         let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Duration)> = Vec::new();
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
-            // `peers` can be a snapshot taken before the timeout monitor closed one of them.
-            let open = peers.iter().filter(|p| has_room(p));
-            let willing = open.clone().filter(|p| !refuses(p, &msg));
-            let Some(peer) = choose_peer(willing, classify(&msg)) else {
+            // A peer can close or stall while the batch is sent, so each message checks again.
+            let willing = routable(peers, |p| refuses(p, &msg));
+            let Some(peer) = choose_peer(willing.into_iter(), classify(&msg)) else {
                 unsent.push((height, msg));
-                // The peers with room left refused this one, so the next may still go out.
-                if open.clone().next().is_some() {
+                // No peer with room left takes this one, but the next may still go out.
+                if peers.iter().any(has_room) {
                     continue;
                 }
                 break;
@@ -523,14 +521,14 @@ impl Broker {
         self.requeue(|k, o| o.peer == peer && keys.contains(k), Requeue::Lost).await;
     }
 
-    /// Whether a queued message would go out now: a peer with room does not refuse it.
+    /// Whether a queued message would go out now: [`Broker::route`] has a budget and
+    /// [`routable`] returns a peer for the message.
     pub(super) async fn has_routable(&self, peers: &[PeerHandle]) -> bool {
-        let with_room: Vec<&PeerHandle> = peers.iter().filter(|p| has_room(p)).collect();
-        if with_room.is_empty() {
+        if routable(peers, |_| false).is_empty() {
             return false;
         }
         let refusers = refusers(&*self.requests.lock().await, peers);
-        self.queue.any(|msg| with_room.iter().any(|p| !refuses(&refusers, p, msg))).await
+        self.queue.any(|msg| !routable(peers, |p| refuses(&refusers, p, msg)).is_empty()).await
     }
 
     /// Endgame: asks a second peer for the lowest block on the wire once it is
@@ -544,10 +542,11 @@ impl Broker {
             if !o.hedges.is_empty() || !o.overdue() {
                 return None;
             }
+            // Room before rank, so a stalled peer with room still beats no copy at all.
             let others = answering
                 .into_iter()
                 .filter(|p| has_room(p) && p.id() != o.peer && !o.retry.refused_by(p.addr()));
-            let peer = hedge_peer(others, &o.msg)?;
+            let peer = hedge_peer(delivering_first(others).into_iter(), &o.msg)?;
             o.hedge_to(peer)
         };
         peer.send(&msg).await.ok().map(|()| height)
@@ -595,7 +594,7 @@ impl Broker {
                             && (o.height == lowest || p.in_flight_bytes() < p.cap())
                             && !o.retry.refused_by(p.addr())
                     });
-                    let peer = hedge_peer(others, &o.msg)?;
+                    let peer = hedge_peer(delivering_first(others).into_iter(), &o.msg)?;
                     Some(o.hedge_to(peer))
                 })?
         };
@@ -702,6 +701,14 @@ fn has_room(peer: &PeerHandle) -> bool {
     !peer.is_closed() && peer.in_flight_bytes() < peer.cap()
 }
 
+/// Returns the peers of `peers` that [`Broker::route`] sends a message to: the open ones that do
+/// not `refuse` it, after [`delivering_first`], with room. A stalled peer counts only while every
+/// peer that would take the message is stalled.
+fn routable(peers: &[PeerHandle], refuse: impl Fn(&PeerHandle) -> bool) -> Vec<&PeerHandle> {
+    let willing = peers.iter().filter(|p| !p.is_closed() && !refuse(p));
+    delivering_first(willing).into_iter().filter(|p| has_room(p)).collect()
+}
+
 /// Returns, for each queued request some of `peers` refuse, the addresses that refuse it.
 fn refusers(
     reqs: &HashMap<RequestKey, ReqState>,
@@ -727,6 +734,17 @@ fn refuses(
     msg: &NetworkMessage,
 ) -> bool {
     request_keys(msg).iter().any(|k| refusers.get(k).is_some_and(|r| r.contains(&peer.addr())))
+}
+
+/// Returns the peers of `peers` that are not stalled, or all of them when every one is. A
+/// stalled peer keeps the rate and cap it had before the stall, so ranking alone can pick it.
+fn delivering_first<'a>(peers: impl Iterator<Item = &'a PeerHandle>) -> Vec<&'a PeerHandle> {
+    let (delivering, stalled): (Vec<_>, Vec<_>) = peers.partition(|p| !p.stalled());
+    if delivering.is_empty() {
+        stalled
+    } else {
+        delivering
+    }
 }
 
 /// Picks the peer among `open` for a message of `class`. A header or block request goes to
@@ -936,8 +954,9 @@ impl MsgQueue {
 mod tests {
     use super::*;
     use crate::network::peer::{ConnectedPeer, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
-    use dashcore::network::message_blockdata::GetHeadersMessage;
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilters, get_headers, test_socket_address,
+    };
     use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::Txid;
     use futures::FutureExt;
@@ -945,13 +964,6 @@ mod tests {
     use std::slice;
     use test_case::test_case;
     use tokio::time;
-
-    fn get_headers(locator: u32) -> NetworkMessage {
-        NetworkMessage::GetHeaders(GetHeadersMessage::new(
-            vec![BlockHash::dummy(locator)],
-            BlockHash::dummy(0),
-        ))
-    }
 
     /// Requests the diff from block `base` to block 4.
     fn get_mnlistdiff(base: u32) -> NetworkMessage {

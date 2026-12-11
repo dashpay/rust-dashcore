@@ -75,7 +75,7 @@ const LINK_STALL_TIMEOUTS: u32 = 6;
 
 use crate::error::{NetworkError, NetworkResult};
 use crate::network::bans::{Ban, Bans};
-use crate::network::broker::{inventory_keys, Broker, RequestKey, ANSWER_TIMEOUTS};
+use crate::network::broker::{inventory_keys, Broker, RequestKey, ANSWER_TIMEOUTS, HEDGE_AFTER};
 use crate::network::peer_set::{Admission, PeerSet};
 use crate::network::NetworkManager;
 use crate::network::TransportPreference;
@@ -478,6 +478,11 @@ const MIN_CAP_BYTES: u64 = INITIAL_CAP_BYTES;
 /// the round trip, or a peer limited by its cap cannot show it could serve more.
 const TARGET_QUEUE_SECS: f64 = 2.0;
 
+/// A peer owing replies that gets under a tick's share of this in every tick for
+/// [`HEDGE_AFTER`] is stalled. Pings and announcements stay well below it. One tick above it
+/// clears the count, so a burst keeps a peer's rank but a steady slower trickle does not.
+const STALLED_BELOW_BYTES_PER_SEC: f64 = 8.0 * 1024.0;
+
 /// Horizon of the served rate. A burst of `n` bytes raises the cap by about `n`.
 const SERVED_RATE_SECS: f64 = 2.0;
 
@@ -576,6 +581,8 @@ struct PeerFlow {
     limiter: ByteLimiter,
     serving_rate: f64,
     serving_ticks: u32,
+    /// Consecutive ticks in which the peer owed replies and delivered nearly nothing.
+    stalled_ticks: u32,
 }
 
 impl PeerFlow {
@@ -584,12 +591,14 @@ impl PeerFlow {
             limiter: ByteLimiter::new(bytes),
             serving_rate: 0.0,
             serving_ticks: 0,
+            stalled_ticks: 0,
         }
     }
 
     /// One tick with the peer's cumulative bytes received, its bytes in flight now and
     /// whether our link is stalled. Returns its new cap.
     fn tick(&mut self, bytes: u64, in_flight: u64, link_stalled: bool) -> u64 {
+        let got = bytes.saturating_sub(self.limiter.last_bytes);
         let (cap, serving_all) = self.limiter.tick(bytes, in_flight, link_stalled);
         // A stall of our own link says nothing about the peer and would drag its average
         // for 30 s, so the limiter never counts it as serving all.
@@ -598,7 +607,51 @@ impl PeerFlow {
             let alpha = 1.0 / self.serving_ticks.min(SERVING_SAMPLE_TICKS) as f64;
             self.serving_rate += alpha * (self.limiter.rate - self.serving_rate);
         }
+        let delivering = got as f64 >= STALLED_BELOW_BYTES_PER_SEC * FLOW_TICK.as_secs_f64();
+        // Ticks of our own link's stall count too, as one tick cannot tell it from a peer's.
+        // Every owing peer then stalls, routing falls back to all of them, and a peer that
+        // delivers again clears its flag at once.
+        if in_flight == 0 || delivering {
+            self.stalled_ticks = 0;
+        } else {
+            self.stalled_ticks += 1;
+        }
         cap
+    }
+
+    /// Ticks the flow of `peer` with `in_flight` bytes owed and publishes its cap, rates and
+    /// whether it stalled. Returns whether its stall began or ended.
+    fn update(&mut self, peer: &ConnectedPeer, in_flight: u64, link_stalled: bool) -> bool {
+        let (was_stalled, stalled_for) = (self.stalled(), FLOW_TICK * self.stalled_ticks);
+        peer.set_cap(self.tick(peer.bytes_read(), in_flight, link_stalled));
+        peer.set_serving_rate(self.serving_rate());
+        peer.set_served(self.limiter.served as u64);
+        let stalled = self.stalled();
+        peer.set_stalled(stalled);
+        if stalled && !was_stalled {
+            tracing::debug!(
+                target: "dash_spv::network",
+                "{} stalled: owes {} KB and delivered under {} KB/s for {:.1}s",
+                peer.addr(),
+                in_flight >> 10,
+                STALLED_BELOW_BYTES_PER_SEC as u64 >> 10,
+                (FLOW_TICK * self.stalled_ticks).as_secs_f64(),
+            );
+        } else if was_stalled && !stalled {
+            tracing::debug!(
+                target: "dash_spv::network",
+                "{} no longer stalled after {:.1}s, owes {} KB",
+                peer.addr(),
+                stalled_for.as_secs_f64(),
+                in_flight >> 10,
+            );
+        }
+        stalled != was_stalled
+    }
+
+    /// Whether the peer owed replies and delivered nearly nothing for [`HEDGE_AFTER`].
+    fn stalled(&self) -> bool {
+        FLOW_TICK * self.stalled_ticks >= HEDGE_AFTER
     }
 
     /// Returns the peer's serving rate in bytes/s, 0 until measured.
@@ -657,11 +710,14 @@ fn spawn_flow_controller(state: Arc<NetworkState>, shutdown: CancellationToken) 
             // By the time the timeout monitor sees a stall the caps would have decayed, so the
             // silent tick itself holds them.
             let stalled = state.link_looks_stalled();
+            let mut stalls_changed = false;
             for (p, &in_flight) in g.iter().zip(&in_flights) {
                 let flow = peers.entry(p.id()).or_insert_with(|| PeerFlow::new(p.bytes_read()));
-                p.set_cap(flow.tick(p.bytes_read(), in_flight, stalled));
-                p.set_serving_rate(flow.serving_rate());
-                p.set_served(flow.limiter.served as u64);
+                stalls_changed |= flow.update(p, in_flight, stalled);
+            }
+            // Stalls decide which peers may take work, so queued work may fit now.
+            if stalls_changed {
+                state.broker.wake();
             }
 
             if ticks.is_multiple_of(2) {
@@ -751,8 +807,8 @@ fn spawn_hedger(state: Arc<NetworkState>, shutdown: CancellationToken) -> JoinHa
             if handles.is_empty() {
                 continue;
             }
-            // Queued work the peers would take gets their room first. Work every peer with room
-            // refused waits for its refusals to lapse and must not hold up the endgame.
+            // Queued work the router would send gets the peers' room first. Work it holds back,
+            // refused or waiting for a delivering peer's room, must not hold up the endgame.
             if !broker.has_routable(&handles).await {
                 if let Some(height) = broker.hedge(&handles).await {
                     tracing::debug!(target: "dash_spv::network", "endgame: hedged block {}", height);
@@ -1555,11 +1611,11 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
-    use dashcore::consensus::encode::serialize;
+    use crate::test_utils::{get_block, get_cfilters, get_headers, test_socket_address};
+    use dashcore::consensus::encode::{self, serialize};
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
-    use dashcore::network::message_blockdata::Inventory;
+    use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
     use dashcore::network::message_filter::CFilter;
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
@@ -1571,6 +1627,7 @@ mod tests {
     use tokio::net::tcp::OwnedWriteHalf;
     use tokio::net::{TcpListener, TcpStream};
     use tokio::pin;
+    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::task;
     use tokio::time;
     use tokio_util::codec::FramedRead;
@@ -1648,11 +1705,31 @@ mod tests {
         id: PeerId,
         handle: PeerHandle,
         far: OwnedWriteHalf,
+        /// What the peer's far end received.
+        inbox: UnboundedReceiver<Result<NetworkMessage, encode::Error>>,
         rate: u64,
         sent: usize,
     }
 
     impl Feeder {
+        /// Whether the peer received `msg` since the last look. Panics on a frame its recorder cannot
+        /// decode or once the recorder stopped, so neither reads as a peer that was sent nothing.
+        fn received(&mut self, msg: &NetworkMessage) -> bool {
+            let mut received = false;
+            loop {
+                match self.inbox.try_recv() {
+                    Ok(Ok(got)) => received |= got == *msg,
+                    Ok(Err(e)) => {
+                        panic!("{:?} sent a frame its recorder cannot decode: {e}", self.id)
+                    }
+                    Err(TryRecvError::Empty) => return received,
+                    Err(TryRecvError::Disconnected) => {
+                        panic!("the recorder of {:?} stopped", self.id)
+                    }
+                }
+            }
+        }
+
         /// Delivers what the peer receives in one [`FLOW_TICK`].
         async fn tick(&mut self, net: &PeerNetworkManager, frame: &[u8]) {
             let mut due = (self.rate as f64 * FLOW_TICK.as_secs_f64()) as usize;
@@ -1663,6 +1740,16 @@ mod tests {
                 self.sent += piece.len();
                 due -= piece.len();
             }
+        }
+
+        /// Delivers the rest of the frame `tick` is partway through, so the stream ends on a
+        /// message boundary whatever the peer is sent next.
+        async fn finish_frame(&mut self, net: &PeerNetworkManager, frame: &[u8]) {
+            let at = self.sent % frame.len();
+            if at > 0 {
+                deliver(net, self.id, &mut self.far, &frame[at..]).await;
+            }
+            self.sent = 0;
         }
     }
 
@@ -1676,14 +1763,13 @@ mod tests {
         })
     }
 
-    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s until the
-    /// flow controller has measured how fast every peer serves.
-    async fn measured_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+    /// Connects peer `n + 1` for each of `rates`, to be fed `rates[n]` bytes/s.
+    async fn feeders(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
         let session = net.session.lock().await.clone();
         let mut feeders = Vec::new();
         for (n, &rate) in rates.iter().enumerate() {
             let id = conn(n as u8 + 1, 0);
-            let (peer, far) = ConnectedPeer::for_test_reading(id, net.state.clone()).await;
+            let (peer, far, inbox) = ConnectedPeer::for_test_recording(id, net.state.clone()).await;
             let handle = peer.handle();
             let admitted = net
                 .state
@@ -1695,14 +1781,42 @@ mod tests {
                 id,
                 handle,
                 far,
+                inbox,
                 rate,
                 sent: 0,
             });
         }
+        feeders
+    }
+
+    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s until the
+    /// flow controller has measured how fast every peer serves.
+    async fn measured_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+        let mut feeders = feeders(net, rates).await;
         feed(net, &mut feeders, SERVING_SAMPLE_TICKS * 2, |cap| cap).await;
         let measured = net.state.connected.read().await.iter().all(|p| p.serving_rate() > 0);
         assert!(measured, "every peer has a serving rate");
         feeders
+    }
+
+    /// A framed [`filter_of`] `bytes`.
+    fn filter_frame(bytes: usize) -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload: filter_of(bytes),
+        })
+    }
+
+    /// A framed `cfilter` that answers a [`get_cfilters`]`(0)` batch.
+    fn batch_answer() -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload: NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: BlockHash::dummy(0),
+                filter: Vec::new(),
+            }),
+        })
     }
 
     /// Feeds every peer at its rate for `ticks` flow controller ticks, sending requests while
@@ -1713,10 +1827,7 @@ mod tests {
         ticks: u32,
         work: impl Fn(u64) -> u64,
     ) {
-        let frame = serialize(&RawNetworkMessage {
-            magic: Network::Regtest.magic(),
-            payload: filter_of(32 * 1024),
-        });
+        let frame = filter_frame(32 * 1024);
         for _ in 0..ticks {
             for feeder in feeders.iter() {
                 while feeder.handle.in_flight_bytes() < work(feeder.handle.cap()) {
@@ -1729,6 +1840,39 @@ mod tests {
             }
             settle().await;
         }
+    }
+
+    /// Connects peer `n + 1` for each of `rates` and feeds it `rates[n]` bytes/s in bulk
+    /// download, which then drains. Every batch is answered and counted, so each peer has a
+    /// served rate and owes nothing.
+    async fn drained_peers(net: &PeerNetworkManager, rates: &[u64]) -> Vec<Feeder> {
+        let mut feeders = feeders(net, rates).await;
+        feed(net, &mut feeders, 40, |cap| cap).await;
+        let (frame, answer) = (filter_frame(32 * 1024), batch_answer());
+        for feeder in feeders.iter_mut() {
+            feeder.finish_frame(net, &frame).await;
+            while feeder.handle.in_flight_bytes() > 0 {
+                let owed = feeder.handle.in_flight_bytes();
+                deliver(net, feeder.id, &mut feeder.far, &answer).await;
+                yield_until(|| feeder.handle.in_flight_bytes() < owed).await;
+            }
+        }
+        // The answers land in a tick of their own, so the next tick counts only its own bytes.
+        time::advance(FLOW_TICK).await;
+        settle().await;
+        feeders
+    }
+
+    /// Lets the spawned tasks run until a peer receives `msg`. Returns peer `n + 1` for the
+    /// first feeder `n` that does, 0 if none does.
+    async fn receiver_of(feeders: &mut [Feeder], msg: &NetworkMessage) -> u8 {
+        for _ in 0..100_000 {
+            if let Some(n) = feeders.iter_mut().position(|f| f.received(msg)) {
+                return n as u8 + 1;
+            }
+            task::yield_now().await;
+        }
+        0
     }
 
     /// The peers' serving rates, by connection.
@@ -3447,5 +3591,176 @@ mod tests {
             limiter.tick(bytes + delivered, cap, false).0 > earned / 2,
             "the rate is still known"
         );
+    }
+
+    /// Feeds each peer its rate for each of `phases`, one flow controller tick at a time. Peer
+    /// `n + 1` delivers `rates[n]` bytes/s of `frame` for `ticks` ticks.
+    async fn stream(
+        net: &PeerNetworkManager,
+        feeders: &mut [Feeder],
+        frame: &[u8],
+        phases: &[(u32, [u64; 2])],
+    ) {
+        for &(ticks, rates) in phases {
+            feeders.iter_mut().zip(rates).for_each(|(f, rate)| f.rate = rate);
+            for _ in 0..ticks {
+                for feeder in feeders.iter_mut() {
+                    feeder.tick(net, frame).await;
+                }
+                time::advance(FLOW_TICK).await;
+                settle().await;
+            }
+        }
+    }
+
+    /// What peer 2 does with its room once `request` is queued.
+    enum Peer2 {
+        Free,
+        /// It is filled to its cap first.
+        Full,
+        /// It takes `request` and sends `notfound` for it.
+        Refuses,
+    }
+
+    /// Peer 1 owes a header reply and peer 2 a block, and they stream `phases`. After the first
+    /// `queued_after` phases, `request` is queued and peer 2 does as `peer2` says.
+    /// Returns the peer that receives `request`, 0 while it stays queued.
+    #[test_case(&[(8, [256, 16 << 10])], 1, Peer2::Free, get_block(BlockHash::dummy(2)) => 2; "a peer owing replies that delivers next to nothing ranks last")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, Peer2::Free, get_headers(2) => 2; "so it does for a header request")]
+    #[test_case(&[(7, [256, 16 << 10])], 1, Peer2::Free, get_block(BlockHash::dummy(2)) => 1; "a reply in the making for less than the hedge delay keeps its rank")]
+    #[test_case(&[(40, [16 << 10, 16 << 10])], 1, Peer2::Free, get_block(BlockHash::dummy(2)) => 1; "a reply streaming in slowly keeps its rank")]
+    #[test_case(&[(8, [256, 256])], 1, Peer2::Free, get_block(BlockHash::dummy(2)) => 1; "a stalled peer is still picked when every peer stalled")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, Peer2::Full, get_block(BlockHash::dummy(2)) => 0; "a stalled peer gets nothing while the delivering one is full")]
+    #[test_case(&[(8, [256, 16 << 10]), (8, [256, 0])], 1, Peer2::Full, get_block(BlockHash::dummy(2)) => 1; "a stalled peer gets the request once the full one stalls too")]
+    #[test_case(&[(8, [256, 16 << 10])], 1, Peer2::Refuses, get_block(BlockHash::dummy(2)) => 1; "a stalled peer gets a request the delivering one refused")]
+    #[test_case(&[(8, [0, 0]), (1, [0, 16 << 10])], 2, Peer2::Free, get_block(BlockHash::dummy(2)) => 2; "a peer still silent once our link delivers again ranks last")]
+    #[test_case(&[(1, [0, 16 << 10]), (3, [0, 0]), (1, [0, 16 << 10]), (3, [0, 0])], 4, Peer2::Free, get_block(BlockHash::dummy(2)) => 2; "a silent peer ranks last beside one delivering in bursts")]
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_peer_gets_no_new_requests(
+        phases: &[(u32, [u64; 2])],
+        queued_after: usize,
+        peer2: Peer2,
+        request: NetworkMessage,
+    ) -> u8 {
+        let net = broker().await;
+        let mut feeders = drained_peers(&net, &[256 << 10, 16 << 10]).await;
+        let locator = GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0));
+        let owed = [NetworkMessage::GetHeaders2(locator), get_block(BlockHash::dummy(1))];
+        for (feeder, msg) in feeders.iter().zip(&owed) {
+            feeder.handle.send(msg).await.expect("loopback send");
+        }
+
+        let frame = filter_frame(32 * 1024);
+        let (before, after) = phases.split_at(queued_after);
+        stream(&net, &mut feeders, &frame, before).await;
+        let delivering = &feeders[1].handle;
+        let mut n = 3;
+        while matches!(peer2, Peer2::Full) && delivering.in_flight_bytes() < delivering.cap() {
+            delivering.send(&get_block(BlockHash::dummy(n))).await.expect("loopback send");
+            n += 1;
+        }
+        net.enqueue(0, request.clone()).await;
+        if let (Peer2::Refuses, NetworkMessage::GetData(inv)) = (peer2, &request) {
+            assert_eq!(receiver_of(&mut feeders, &request).await, 2, "peer 2 takes it first");
+            let refuser = &mut feeders[1];
+            refuser.finish_frame(&net, &frame).await;
+            let not_found = serialize(&RawNetworkMessage {
+                magic: Network::Regtest.magic(),
+                payload: NetworkMessage::NotFound(inv.clone()),
+            });
+            deliver(&net, refuser.id, &mut refuser.far, &not_found).await;
+        }
+        stream(&net, &mut feeders, &frame, after).await;
+        receiver_of(&mut feeders, &request).await
+    }
+
+    /// Set up as [`a_stalled_peer_gets_no_new_requests`]. Two blocks are queued while the
+    /// write to peer 1 is held, and peer 1 stalls before it is released. Peer 1 still ranks
+    /// first for the second block, yet it goes to peer 2.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_stalls_mid_batch_takes_no_more_of_it() {
+        let net = broker().await;
+        let mut feeders = drained_peers(&net, &[256 << 10, 16 << 10]).await;
+        let locator = GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0));
+        let owed = [NetworkMessage::GetHeaders2(locator), get_block(BlockHash::dummy(1))];
+        for (feeder, msg) in feeders.iter().zip(&owed) {
+            feeder.handle.send(msg).await.expect("loopback send");
+        }
+        let frame = filter_frame(32 * 1024);
+        let half_the_stall = [(4, [256, 16 << 10])];
+        stream(&net, &mut feeders, &frame, &half_the_stall).await;
+
+        let first = feeders[0].handle.clone();
+        let writes = first.hold_writes().await;
+        let blocks = [get_block(BlockHash::dummy(2)), get_block(BlockHash::dummy(3))];
+        for (height, block) in (2..).zip(&blocks) {
+            net.enqueue(height, block.clone()).await;
+        }
+        let key = RequestKey::Block(BlockHash::dummy(2));
+        let carrier = || net.state.broker.carrier_of(&key).now_or_never().flatten();
+        yield_until(|| carrier().is_some()).await;
+        assert_eq!(carrier(), Some(first.id()), "peer 1 takes the first block");
+
+        stream(&net, &mut feeders, &frame, &half_the_stall).await;
+        assert!(first.stalled(), "peer 1 stalls while its write is held");
+        drop(writes);
+
+        assert_eq!(receiver_of(&mut feeders, &blocks[1]).await, 2);
+    }
+
+    /// Peer 2 takes `request` and goes silent. Peer 1 owes two filter batches, streamed at `rate`
+    /// bytes/s in `filter`-byte filters. Peer 3 is filled to its cap before the copy is due if
+    /// `full`, and peer 2 too with a higher block queued if `queued`. Returns the copy's peer or 0.
+    #[test_case(256, 0, false, false, get_block(BlockHash::dummy(2)) => 3; "a peer answering next to nothing gets no copy")]
+    #[test_case(256, 0, false, false, get_cfilters(5) => 3; "so it does for a filter batch")]
+    #[test_case(64 << 10, 32 << 10, false, false, get_block(BlockHash::dummy(2)) => 1; "a peer still delivering gets it")]
+    #[test_case(256, 0, true, false, get_block(BlockHash::dummy(2)) => 1; "a peer answering next to nothing gets the copy while the delivering one is full")]
+    #[test_case(256, 0, true, true, get_block(BlockHash::dummy(2)) => 1; "so it does while queued work waits for the full ones")]
+    #[tokio::test(start_paused = true)]
+    async fn a_hedge_skips_a_stalled_peer(
+        rate: u64,
+        filter: usize,
+        full: bool,
+        queued: bool,
+        request: NetworkMessage,
+    ) -> u8 {
+        let net = broker().await;
+        let mut feeders = drained_peers(&net, &[256 << 10, 16 << 10, 16 << 10]).await;
+        for _ in 0..2 {
+            feeders[0].handle.send(&get_cfilters(0)).await.expect("loopback send");
+        }
+        feeders.iter_mut().zip([rate, 0, 0]).for_each(|(f, rate)| f.rate = rate);
+        let frame = filter_frame(filter);
+        // Peer 1 may stall in the first 8 ticks, `request` is due a copy 8 ticks after it is sent.
+        for tick in 0..20 {
+            if tick == 8 {
+                net.enqueue(0, request.clone()).await;
+                assert_eq!(receiver_of(&mut feeders, &request).await, 2, "the idle peer takes it");
+            }
+            let filled = if queued {
+                1..3
+            } else {
+                2..3
+            };
+            let mut n = 3;
+            for delivering in feeders[filled].iter().map(|f| &f.handle) {
+                while full && tick == 14 && delivering.in_flight_bytes() < delivering.cap() {
+                    delivering.send(&get_block(BlockHash::dummy(n))).await.expect("loopback send");
+                    n += 1;
+                }
+            }
+            if queued && tick == 14 {
+                net.enqueue(1, get_block(BlockHash::dummy(n))).await;
+            }
+            for feeder in feeders.iter_mut() {
+                feeder.tick(&net, &frame).await;
+            }
+            time::advance(FLOW_TICK).await;
+            settle().await;
+            if let Some(n) = feeders.iter_mut().position(|f| f.received(&request)) {
+                return n as u8 + 1;
+            }
+        }
+        0
     }
 }
