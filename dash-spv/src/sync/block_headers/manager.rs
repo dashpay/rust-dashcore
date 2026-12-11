@@ -280,8 +280,9 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         if let Some((height, ancestors)) = self.attach_point(headers).await? {
             let validator = BlockHeaderValidator::new(self.network, ancestors, height);
             if let Err(e) = validator.validate(headers) {
+                tracing::warn!("Invalid headers from {}: {}", peer, e);
                 network.ban_peer(peer).await;
-                return Err(SyncError::Validation(e.to_string()));
+                return Ok(vec![]);
             }
         }
 
@@ -289,8 +290,9 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         let matched = match self.pipeline.receive_headers(headers) {
             Ok(matched) => matched,
             Err(e) => {
+                tracing::warn!("Refused headers from {}: {}", peer, e);
                 network.ban_peer(peer).await;
-                return Err(e);
+                return Ok(vec![]);
             }
         };
 
@@ -693,12 +695,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
         manager.start_sync(&network).await.unwrap();
 
-        let result =
-            manager.handle_headers_pipeline(test_socket_address(1), &chain[1..=50], &network).await;
-        assert!(matches!(result, Err(SyncError::Validation(_))));
+        let peer = test_socket_address(1);
+        let events = manager.handle_headers_pipeline(peer, &chain[1..=50], &network).await.unwrap();
+        assert!(events.is_empty());
+        assert_eq!(mock.banned_peers().await, vec![peer]);
         manager.tick(&network).await.unwrap();
 
         assert_eq!(manager.tip().await.unwrap().height(), 0);
@@ -818,9 +822,9 @@ mod tests {
         let network: Arc<dyn NetworkManager> = mock.clone();
         let peer = test_socket_address(1);
 
-        let result = manager.handle_headers_pipeline(peer, &[header.into()], &network).await;
+        let events =
+            manager.handle_headers_pipeline(peer, &[header.into()], &network).await.unwrap();
 
-        assert_eq!(result.is_ok(), valid);
         assert_eq!(
             mock.banned_peers().await,
             if valid {
@@ -829,9 +833,7 @@ mod tests {
                 vec![peer]
             }
         );
-        let forked = result.is_ok_and(|events| {
-            events.iter().any(|event| matches!(event, SyncEvent::ForkDetected { .. }))
-        });
+        let forked = events.iter().any(|event| matches!(event, SyncEvent::ForkDetected { .. }));
         assert_eq!(forked, valid && parent < 4);
         let tip = if valid && parent == 4 {
             5
