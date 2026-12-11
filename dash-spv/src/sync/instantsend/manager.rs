@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::hash_types::{CycleHash, InstantSendLockHash};
+use dashcore::hash_types::InstantSendLockHash;
 use dashcore::Txid;
 use tokio::sync::RwLock;
 
@@ -155,16 +155,7 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
             return Ok(vec![]);
         }
 
-        let cycle = {
-            let engine = self.engine.read().await;
-            // `height_of` reads the all-zero hash as genesis, which no lock names.
-            let height = if instantlock.cyclehash == CycleHash::all_zeros() {
-                None
-            } else {
-                engine.height_of(&instantlock.cyclehash).await?
-            };
-            InstantLockCycleValidator::new(height, engine.network())
-        };
+        let cycle = InstantLockCycleValidator::new(instantlock, &*self.engine.read().await).await?;
         // A malformed lock is dropped before it is queued or cached, so it can
         // neither stay pending nor shadow the genuine lock for its txid.
         let malformed = match InstantLockStructureValidator.validate(instantlock) {

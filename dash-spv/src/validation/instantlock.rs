@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::constants::MAX_BLOCK_SIZE;
+use dashcore::hash_types::CycleHash;
 use dashcore::prelude::CoreBlockHeight;
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::message_verification_error::MessageVerificationError;
@@ -12,9 +13,10 @@ use key_wallet_manager::WalletInterface;
 use thiserror::Error;
 
 use crate::client::DashSpvClient;
+use crate::error::{StorageError, StorageResult};
 use crate::network::NetworkManager;
 use crate::sml_engine::MasternodeListEngine;
-use crate::storage::BlockHeaderStorage;
+use crate::storage::{BlockHeaderStorage, PersistentBlockHeaderStorage};
 use crate::validation::Validator;
 
 /// Why [`InstantLockStructureValidator`] refuses an InstantLock.
@@ -39,6 +41,14 @@ pub enum InstantLockValidationError {
 
     #[error("Invalid signature: {0}")]
     InvalidSignature(String),
+
+    /// The lock's `cyclehash` names no block that starts a DKG cycle, so no quorum can sign it.
+    #[error("Malformed InstantLock: {0}")]
+    Malformed(String),
+
+    /// The header chain could not be read to check the lock's cycle. The lock may still be valid.
+    #[error("Cannot read the header chain to check the InstantLock cycle: {0}")]
+    HeaderStorage(StorageError),
 }
 
 /// Rejects malformed InstantLocks. Needs no quorum data, so it runs before a
@@ -113,11 +123,22 @@ pub struct InstantLockCycleValidator {
 }
 
 impl InstantLockCycleValidator {
-    pub fn new(cycle_height: Option<CoreBlockHeight>, network: Network) -> Self {
-        Self {
+    /// A validator for `instant_lock`'s cycle block in `engine`'s header chain.
+    pub(crate) async fn new<H: BlockHeaderStorage>(
+        instant_lock: &InstantLock,
+        engine: &MasternodeListEngine<H>,
+    ) -> StorageResult<Self> {
+        // `height_of` reads the all-zero hash as genesis, which no lock names.
+        let cycle_height = if instant_lock.cyclehash == CycleHash::all_zeros() {
+            None
+        } else {
+            engine.height_of(&instant_lock.cyclehash).await?
+        };
+
+        Ok(Self {
             cycle_height,
-            network,
-        }
+            network: engine.network(),
+        })
     }
 }
 
@@ -187,19 +208,45 @@ impl InstantLockValidator {
     }
 
     /// Takes the quorums of `instant_lock`'s cycle from `client`. Fails with
-    /// [`InstantLockValidationError::MissingQuorumData`] while the client does not hold
-    /// them, or has masternodes disabled.
+    /// [`InstantLockValidationError::Malformed`] if its `cyclehash` starts no DKG cycle, and
+    /// with [`InstantLockValidationError::MissingQuorumData`] while the client does not hold
+    /// the quorums, or has masternodes disabled.
     pub async fn from_client<W: WalletInterface, N: NetworkManager>(
         client: &DashSpvClient<W, N>,
         instant_lock: &InstantLock,
     ) -> Result<Self, InstantLockValidationError> {
-        let engine = client
-            .masternode_list_engine()
-            .map_err(|_| InstantLockValidationError::MissingQuorumData)?;
+        match client.masternode_list_engine() {
+            Ok(engine) => Self::from_checked_cycle(Some(&*engine.read().await), instant_lock).await,
+            Err(_) => {
+                Self::from_checked_cycle::<PersistentBlockHeaderStorage>(None, instant_lock).await
+            }
+        }
+    }
 
-        let engine = engine.read().await;
+    /// [`Self::from_engine`] after checking that `instant_lock`'s `cyclehash` starts a DKG cycle.
+    async fn from_checked_cycle<H: BlockHeaderStorage>(
+        engine: Option<&MasternodeListEngine<H>>,
+        instant_lock: &InstantLock,
+    ) -> Result<Self, InstantLockValidationError> {
+        if instant_lock.cyclehash == CycleHash::all_zeros() {
+            return Err(InstantLockValidationError::Malformed(
+                "InstantLock cycle is the all-zero hash".to_string(),
+            ));
+        }
 
-        Self::from_engine(&engine, instant_lock)
+        let engine = engine.ok_or(InstantLockValidationError::MissingQuorumData)?;
+        let cycle = InstantLockCycleValidator::new(instant_lock, engine)
+            .await
+            .map_err(InstantLockValidationError::HeaderStorage)?;
+
+        // The header chain may lag behind the lock, so a block it does not hold yet proves nothing.
+        if cycle.cycle_height.is_some() {
+            cycle
+                .validate(instant_lock)
+                .map_err(|e| InstantLockValidationError::Malformed(e.to_string()))?;
+        }
+
+        Self::from_engine(engine, instant_lock)
     }
 
     /// The quorum of the cycle that signs the lock (DIP-24), with the lock's
@@ -265,11 +312,15 @@ impl InstantLockValidator {
 mod tests {
     use super::*;
     use crate::sml_engine::test_support::{mainnet_fixture_is_lock, TestEngine};
+    use crate::test_utils::{FailingFrom, MockHeaderStorage};
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::sml::llmq_type::LLMQType;
     use dashcore::{BlockHash, OutPoint, QuorumHash};
     use hex_conservative::DisplayHex;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
     use test_case::test_case;
+    use tokio::sync::RwLock;
 
     #[test]
     fn a_well_formed_lock_passes_the_structure_check() {
@@ -309,7 +360,10 @@ mod tests {
         network: Network,
         reason: Option<&str>,
     ) {
-        let validator = InstantLockCycleValidator::new(height, network);
+        let validator = InstantLockCycleValidator {
+            cycle_height: height,
+            network,
+        };
         match (validator.validate(&InstantLock::dummy(0..1)), reason) {
             (Ok(()), None) => {}
             (Err(InstantLockCycleValidationError::InvalidInstantLock(message)), Some(reason)) => {
@@ -317,6 +371,58 @@ mod tests {
             }
             (result, reason) => panic!("expected {reason:?}, got {result:?}"),
         }
+    }
+
+    /// A `cyclehash` that starts no DKG cycle is malformed, with or without masternodes. One the
+    /// header chain does not hold yet only lacks quorum data.
+    #[tokio::test]
+    async fn the_public_validator_rejects_a_lock_naming_no_cycle() {
+        let engine = TestEngine::mainnet_fixture();
+        let lock = mainnet_fixture_is_lock();
+        let validator = InstantLockValidator::from_checked_cycle(Some(&engine), &lock).await;
+        validator.unwrap().validate(&lock).unwrap();
+
+        let mut zero_cycle = lock.clone();
+        zero_cycle.cyclehash = BlockHash::all_zeros();
+        for engine in [Some(&engine), None] {
+            assert!(matches!(
+                InstantLockValidator::from_checked_cycle(engine, &zero_cycle).await,
+                Err(InstantLockValidationError::Malformed(_))
+            ));
+        }
+        let mut inside_cycle = lock.clone();
+        let cycle_height = engine.height_of(&lock.cyclehash).await.unwrap().unwrap();
+        inside_cycle.cyclehash = engine.block_hash_at(cycle_height + 1).unwrap();
+        assert!(matches!(
+            InstantLockValidator::from_checked_cycle(Some(&engine), &inside_cycle).await,
+            Err(InstantLockValidationError::Malformed(_))
+        ));
+
+        let mut unknown_cycle = lock.clone();
+        unknown_cycle.cyclehash = BlockHash::from_byte_array([9; 32]);
+        assert!(matches!(
+            InstantLockValidator::from_checked_cycle(Some(&engine), &unknown_cycle).await,
+            Err(InstantLockValidationError::MissingQuorumData)
+        ));
+        assert!(matches!(
+            InstantLockValidator::from_checked_cycle::<MockHeaderStorage>(None, &lock).await,
+            Err(InstantLockValidationError::MissingQuorumData)
+        ));
+
+        let unreadable = MasternodeListEngine::new_without_validation(
+            Network::Mainnet,
+            Arc::new(RwLock::new(FailingFrom {
+                inner: MockHeaderStorage::default(),
+                unreadable: lock.cyclehash,
+                readable: 0,
+                reads: AtomicUsize::new(0),
+                hangs: false,
+            })),
+        );
+        assert!(matches!(
+            InstantLockValidator::from_checked_cycle(Some(&unreadable), &lock).await,
+            Err(InstantLockValidationError::HeaderStorage(_))
+        ));
     }
 
     async fn partial_mainnet_cycle() -> (TestEngine, BlockHash) {
