@@ -1,0 +1,16 @@
+{
+  "baseHeight": 309,
+  "blockHeight": 310,
+  "addedMNs": [],
+  "removedMNs": [],
+  "updatedMNs": [
+    {
+      "dae167f18d1f6da34bb208b676daac3a1ffdfb2e35df35d206af83126559aafe": {
+        "version": 1,
+        "lastPaidHeight": 310,
+        "PoSeBanHeight": 310,
+        "pubKeyOperator": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ]
+}

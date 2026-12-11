@@ -1,0 +1,68 @@
+{
+  "subversion": "/Dash Core:24.0.5/",
+  "masternodes": {
+    "MN1": "6aaf4a6d9ed5247145b1d48a727f2223fc5ae01c6d710d063a5f57ebccc66aa3",
+    "MN2": "dae167f18d1f6da34bb208b676daac3a1ffdfb2e35df35d206af83126559aafe",
+    "MN3": "7f003d178be63b5ee48283d0a19b62c0bf54c4b64eb2635443836603de8f2b32"
+  },
+  "addresses": {
+    "mn1_operator_payout_p2pkh": {
+      "address": "ygNxDqJz1rSmW9jdAzNGcYmHFyQyNENoQz",
+      "scriptPubKey": "76a914dc0c4869715214921450031be3707a25a0dfe31188ac"
+    },
+    "mn2_operator_payout_p2pkh": {
+      "address": "yWQuhU3JnmLKXZDChzQcJ1mNa15aaGjmiE",
+      "scriptPubKey": "76a9146eb9c018dc557c2f1808a796aab5560c9d88487888ac"
+    },
+    "mn1_operator_payout_p2sh": {
+      "address": "8kyQ5EJdPeE3Dzita67V4wqnMcmJ6XDNCg",
+      "redeemScript": "512103ef2d3c81ebede947ac44158bbfea33f595f6104cba908160d8fe27498b6e8f1051ae"
+    },
+    "mn1_new_operator_payout_p2pkh": {
+      "address": "yMwwqB5w8ap1mybmaMLiNUMBJVUFJRH9xJ",
+      "scriptPubKey": "76a91411df4b289e78f83b5356289643c31ff988f55fbb88ac"
+    }
+  },
+  "steps": [
+    {
+      "from": 302,
+      "to": 303,
+      "step": "MN1 and MN2 set a P2PKH operator payout"
+    },
+    {
+      "from": 303,
+      "to": 304,
+      "step": "MN1 changes its operator payout to a P2SH address"
+    },
+    {
+      "from": 304,
+      "to": 305,
+      "step": "MN1 owner changes the operator key (PoSe ban, operator fields reset)"
+    },
+    {
+      "from": 305,
+      "to": 306,
+      "step": "MN1 new operator sets a P2PKH operator payout (revive)"
+    },
+    {
+      "from": 306,
+      "to": 307,
+      "step": "payment"
+    },
+    {
+      "from": 307,
+      "to": 308,
+      "step": "payment"
+    },
+    {
+      "from": 308,
+      "to": 309,
+      "step": "payment (MN1 paid)"
+    },
+    {
+      "from": 309,
+      "to": 310,
+      "step": "MN2 operator revokes (operator fields reset)"
+    }
+  ]
+}

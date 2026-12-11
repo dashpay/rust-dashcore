@@ -1,0 +1,91 @@
+{
+  "baseHeight": 1,
+  "blockHeight": 307,
+  "addedMNs": [
+    {
+      "type": "Regular",
+      "proTxHash": "7f003d178be63b5ee48283d0a19b62c0bf54c4b64eb2635443836603de8f2b32",
+      "collateralHash": "7f003d178be63b5ee48283d0a19b62c0bf54c4b64eb2635443836603de8f2b32",
+      "collateralIndex": 1,
+      "collateralAddress": "yWG1wg6BcgZfme7rVamctfr4YFHh7yVePS",
+      "operatorReward": 10,
+      "state": {
+        "version": 2,
+        "addresses": {
+          "core_p2p": [
+            "127.0.0.1:30002"
+          ]
+        },
+        "registeredHeight": 302,
+        "lastPaidHeight": 306,
+        "consecutivePayments": 0,
+        "PoSePenalty": 0,
+        "PoSeRevivedHeight": -1,
+        "PoSeBanHeight": -1,
+        "revocationReason": 0,
+        "ownerAddress": "ydqDxSYaTXVb4tKe8fk22vEngC6bpoMxic",
+        "votingAddress": "yNgSskTvKJsQstiF1Eh55hmcJNGHZfDHiy",
+        "payoutAddress": "yNqcw4v7oUb2k5vrUy4Coem399zYyHSsgh",
+        "pubKeyOperator": "b47c868bee031318acf4e6a1f4b2ad18bdb4637ffbd2d331a50a900d5d903ca4c3ddbedadd2a1c5ecf37dbcab8f35ab4"
+      }
+    },
+    {
+      "type": "Regular",
+      "proTxHash": "6aaf4a6d9ed5247145b1d48a727f2223fc5ae01c6d710d063a5f57ebccc66aa3",
+      "collateralHash": "6aaf4a6d9ed5247145b1d48a727f2223fc5ae01c6d710d063a5f57ebccc66aa3",
+      "collateralIndex": 1,
+      "collateralAddress": "yUsiJ2hSUrCLGvRr1j5T8an3HVRZgurzzE",
+      "operatorReward": 10,
+      "state": {
+        "version": 2,
+        "addresses": {
+          "core_p2p": [
+            "127.0.0.1:30000"
+          ]
+        },
+        "registeredHeight": 302,
+        "lastPaidHeight": 304,
+        "consecutivePayments": 0,
+        "PoSePenalty": 0,
+        "PoSeRevivedHeight": 306,
+        "PoSeBanHeight": -1,
+        "revocationReason": 0,
+        "ownerAddress": "ySnNpJAUaT9idbXg9iAie82GFMF3XLugcN",
+        "votingAddress": "yXgCY61TpYuLapuTDyPqjMUy7rxw2zsh7C",
+        "payoutAddress": "yPoXcGDE5tm1WmwZv7E7UQBMiCx62o8mT3",
+        "pubKeyOperator": "a56bb96bbf6cd57ab99f1ffa3180175ceba22ee6aa775501a3a19b832db467ca45c8561f0ac83f83b8c15f802edf3341",
+        "operatorPayoutAddress": "yMwwqB5w8ap1mybmaMLiNUMBJVUFJRH9xJ"
+      }
+    },
+    {
+      "type": "Regular",
+      "proTxHash": "dae167f18d1f6da34bb208b676daac3a1ffdfb2e35df35d206af83126559aafe",
+      "collateralHash": "dae167f18d1f6da34bb208b676daac3a1ffdfb2e35df35d206af83126559aafe",
+      "collateralIndex": 1,
+      "collateralAddress": "yLL5qxFwDmwQrFYGiA7P5fFKWcZBkF2Ev7",
+      "operatorReward": 10,
+      "state": {
+        "version": 2,
+        "addresses": {
+          "core_p2p": [
+            "127.0.0.1:30001"
+          ]
+        },
+        "registeredHeight": 302,
+        "lastPaidHeight": 307,
+        "consecutivePayments": 0,
+        "PoSePenalty": 0,
+        "PoSeRevivedHeight": -1,
+        "PoSeBanHeight": -1,
+        "revocationReason": 0,
+        "ownerAddress": "yiiUYcUg8k93QTD47XJ9ctUDPhV5xfjuUk",
+        "votingAddress": "yNRrzGNL5sGbYhvNNeC7RoA8r4BitKt2BW",
+        "payoutAddress": "yLL7jLurNU5TU6BxMQD4XoEdm3NEVRs7ns",
+        "pubKeyOperator": "a22d04fa20ca5bf78ae781bc0ff74d917e6f6b11d41b31add53d3b80144a498bf5e50031a3ff1ec72aa8f80245572737",
+        "operatorPayoutAddress": "yWQuhU3JnmLKXZDChzQcJ1mNa15aaGjmiE"
+      }
+    }
+  ],
+  "removedMNs": [],
+  "updatedMNs": []
+}
