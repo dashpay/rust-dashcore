@@ -25,7 +25,7 @@ jobs:
         with:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - uses: taiki-e/install-action@v2.90.11
+      - uses: taiki-e/install-action@v2.90.19
         with:
           tool: just
       - name: Run all fuzz targets
