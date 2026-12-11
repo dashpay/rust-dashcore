@@ -9,7 +9,7 @@ use dashcore::network::message_filter::CFHeaders;
 use tokio::sync::RwLock;
 
 use super::pipeline::FilterHeadersPipeline;
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filter_headers::util::compute_filter_headers;
@@ -107,34 +107,33 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
     /// Process a CFHeaders response - store headers and update state.
     ///
-    /// Returns `SyncError::Validation` without storing anything if the batch does
-    /// not cover exactly `start_height..=height(stop_hash)` or does not connect to
-    /// the filter header stored at `start_height - 1`.
+    /// Returns the number of stored filter headers, or `None` without storing anything if
+    /// the batch does not cover exactly `start_height..=height(stop_hash)` or does not
+    /// connect to the filter header stored at `start_height - 1`.
     pub(super) async fn process_cfheaders(
         &mut self,
         cfheaders: &CFHeaders,
         start_height: u32,
-    ) -> SyncResult<u32> {
+    ) -> SyncResult<Option<u32>> {
         let stop_height = self
             .header_storage
             .read()
             .await
             .get_header_height_by_hash(&cfheaders.stop_hash)
-            .await?
-            .ok_or_else(|| {
-                SyncError::Validation(format!(
-                    "CFHeaders stop hash {} is not in header storage",
-                    cfheaders.stop_hash
-                ))
-            })?;
+            .await?;
+        let Some(stop_height) = stop_height else {
+            tracing::warn!("CFHeaders stop hash {} is not in header storage", cfheaders.stop_hash);
+            return Ok(None);
+        };
         let expected = stop_height.checked_sub(start_height).map(|n| n as usize + 1);
         if expected != Some(cfheaders.filter_hashes.len()) {
-            return Err(SyncError::Validation(format!(
+            tracing::warn!(
                 "CFHeaders batch {}..={} has {} filter hashes",
                 start_height,
                 stop_height,
                 cfheaders.filter_hashes.len()
-            )));
+            );
+            return Ok(None);
         }
 
         let is_first_checkpoint_batch =
@@ -146,13 +145,14 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         if start_height > 0 && !is_first_checkpoint_batch {
             let stored_prev = storage.get_filter_header(start_height - 1).await?;
             if stored_prev != Some(cfheaders.previous_filter_header) {
-                return Err(SyncError::Validation(format!(
+                tracing::warn!(
                     "CFHeaders batch at {} has previous filter header {}, stored header at {} is {:?}",
                     start_height,
                     cfheaders.previous_filter_header,
                     start_height - 1,
                     stored_prev
-                )));
+                );
+                return Ok(None);
             }
         }
 
@@ -182,7 +182,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
         self.progress.add_processed(count);
 
-        Ok(count)
+        Ok(Some(count))
     }
 
     /// Queue the batches below the lowest stored filter header while block headers

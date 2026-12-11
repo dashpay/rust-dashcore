@@ -75,22 +75,17 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             let mut ready_batches = vec![(start_height, data)];
             while let Some((height, data)) = ready_batches.pop() {
                 let sender = self.pipeline.take_sender(&data.stop_hash);
-                let count = match self.process_cfheaders(&data, height).await {
-                    Ok(count) => count,
-                    Err(SyncError::Validation(reason)) => {
-                        tracing::warn!(
-                            "Rejected CFHeaders batch at {} from {:?}, requesting it again: {}",
-                            height,
-                            sender,
-                            reason
-                        );
-                        if let Some(sender) = sender {
-                            network.ban_peer(sender).await;
-                        }
-                        self.pipeline.requeue_rejected(height, data.stop_hash);
-                        break;
+                let Some(count) = self.process_cfheaders(&data, height).await? else {
+                    tracing::warn!(
+                        "Rejected CFHeaders batch at {} from {:?}, requesting it again",
+                        height,
+                        sender
+                    );
+                    if let Some(sender) = sender {
+                        network.ban_peer(sender).await;
                     }
-                    Err(e) => return Err(e),
+                    self.pipeline.requeue_rejected(height, data.stop_hash);
+                    break;
                 };
                 if count == 0 {
                     return Err(SyncError::Network(

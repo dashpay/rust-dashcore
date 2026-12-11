@@ -143,7 +143,7 @@ impl SegmentState {
                             target_hash,
                             hash
                         );
-                        return Err(SyncError::Validation(format!(
+                        return Err(SyncError::Network(format!(
                             "Block at height {} does not match checkpoint: expected {}, got {}",
                             target_height, target_hash, hash
                         )));
@@ -270,11 +270,11 @@ mod tests {
 
         let err = result.unwrap_err();
         match err {
-            SyncError::Validation(msg) => {
+            SyncError::Network(msg) => {
                 assert!(msg.contains("does not match checkpoint"));
                 assert!(msg.contains("height 1"));
             }
-            _ => panic!("Expected SyncError::Validation, got {:?}", err),
+            _ => panic!("Expected SyncError::Network, got {:?}", err),
         }
 
         // Segment should not be complete and no headers should be buffered

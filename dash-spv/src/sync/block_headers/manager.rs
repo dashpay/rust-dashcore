@@ -426,7 +426,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
                 // Validate chain continuity with current tip
                 let tip = self.tip().await?;
                 if batch_headers[0].header().prev_blockhash != *tip.hash() {
-                    return Err(SyncError::Validation(format!(
+                    return Err(SyncError::InvalidState(format!(
                         "Segment chain break: expected prev {}, got {}",
                         tip.hash(),
                         batch_headers[0].header().prev_blockhash

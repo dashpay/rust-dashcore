@@ -1,4 +1,4 @@
-use crate::error::SyncResult;
+use crate::error::{StorageError, SyncResult};
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, BlockStorage};
 use crate::sync::sync_manager::ensure_not_started;
@@ -144,11 +144,11 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
                             key.hash(),
                             hashed_block.hash(),
                         );
-                        return Err(SyncError::Validation(format!(
+                        return Err(SyncError::Storage(StorageError::Corruption(format!(
                             "Stored block hash mismatch. expected: {:?}, got {}",
                             key,
                             hashed_block.hash()
-                        )));
+                        ))));
                     }
                     // Block loaded from storage, add to pipeline for processing
                     self.pipeline.add_from_storage(hashed_block, key.height(), wallets.clone());
