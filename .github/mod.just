@@ -19,17 +19,19 @@ setup:
 verify:
     gh actions-lock --verify
 
+# List the crates CI tests
+tested-crates:
+    @cargo metadata --no-deps --format-version 1 | {{ python }} -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"] if p["name"] not in sys.argv[1:]))' {{ untested_crates }}
+
 # A test run builds its crates together, which can hide a missing feature. The test targets add
 # the features of a crate's dev-dependencies, so the library and bins are also checked without them.
 # Check that each tested crate compiles on its own
 [script("bash")]
 check-crates:
     set -euo pipefail
-    crates=$(cargo metadata --no-deps --format-version 1 | {{ python }} -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]))')
-    untested=" {{ untested_crates }} "
+    crates=$({{ just_executable() }} gha::tested-crates)
     failed=0
     for crate in $crates; do
-        [[ "$untested" == *" $crate "* ]] && continue
         echo "::group::Checking $crate"
         ok=1
         cargo check -p "$crate" --all-features || ok=0
