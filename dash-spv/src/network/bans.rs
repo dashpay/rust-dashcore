@@ -8,6 +8,8 @@ use tokio::time::Instant;
 const MAX_DIAL_BACKOFF: Duration = Duration::from_secs(60);
 const KICK_BAN: Duration = Duration::from_secs(10 * 60);
 const MISBEHAVIOUR_BAN: Duration = Duration::from_secs(24 * 60 * 60);
+/// The least capacity the ban table shrinks to, so a few new entries never reallocate it.
+const MIN_SHRINK_LEN: usize = 64;
 
 pub enum Ban {
     DialFailed,
@@ -23,6 +25,26 @@ struct Entry {
     fails: u32,
     backoff_until: Instant,
     banned_until: Instant,
+}
+
+impl Entry {
+    fn new(now: Instant) -> Self {
+        Self {
+            fails: 0,
+            backoff_until: now,
+            banned_until: now,
+        }
+    }
+
+    fn expiry(&self) -> Instant {
+        self.backoff_until.max(self.banned_until)
+    }
+
+    /// Whether the entry is `MAX_DIAL_BACKOFF` past its expiry. Until then an address that
+    /// fails again keeps its growing backoff.
+    fn is_reclaimable(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.expiry()) >= MAX_DIAL_BACKOFF
+    }
 }
 
 pub struct Bans {
@@ -46,11 +68,10 @@ impl Bans {
         }
         let mut entries = self.entries.lock().await;
         let now = Instant::now();
-        let entry = entries.entry(addr).or_insert(Entry {
-            fails: 0,
-            backoff_until: now,
-            banned_until: now,
-        });
+        let entry = entries.entry(addr).or_insert_with(|| Entry::new(now));
+        if entry.is_reclaimable(now) {
+            *entry = Entry::new(now);
+        }
         let (until, duration) = match ban {
             Ban::DialFailed => {
                 entry.fails += 1;
@@ -96,15 +117,16 @@ impl Bans {
         self.entries.lock().await
     }
 
+    /// Returns the addresses under a ban or dial backoff, and reclaims long expired entries.
     pub async fn banned(&self) -> HashSet<SocketAddr> {
         let now = Instant::now();
-        self.entries
-            .lock()
-            .await
-            .iter()
-            .filter(|(_, entry)| entry.backoff_until.max(entry.banned_until) > now)
-            .map(|(addr, _)| *addr)
-            .collect()
+        let mut entries = self.entries.lock().await;
+        entries.retain(|_, entry| !entry.is_reclaimable(now));
+        // Gives back a churn peak. `shrink_to` compares the real bucket count, which `capacity`
+        // understates once `retain` leaves tombstones. The slack keeps a steady table in place.
+        let len = entries.len();
+        entries.shrink_to((2 * len).max(MIN_SHRINK_LEN));
+        entries.iter().filter(|(_, entry)| entry.expiry() > now).map(|(addr, _)| *addr).collect()
     }
 }
 
@@ -157,5 +179,86 @@ mod tests {
         bans.ban(addr, Ban::DialFailed).await;
         advance(Duration::from_secs(2)).await;
         assert!(bans.banned().await.is_empty(), "the handshake kept the fail count");
+    }
+
+    /// `banned` reclaims an entry `MAX_DIAL_BACKOFF` past its expiry, never an active ban. A
+    /// retry before then keeps the dial backoff growing.
+    #[tokio::test(start_paused = true)]
+    async fn banned_reclaims_entries_long_expired() {
+        let bans = Bans::new([]);
+        let [flaky, kicked, misbehaved] =
+            [1, 2, 3].map(|port| SocketAddr::from(([46, 224, 41, 173], port)));
+        bans.ban(kicked, Ban::Kicked).await;
+        bans.ban(misbehaved, Ban::Misbehaved).await;
+
+        for backoff in [2, 4, 8, 16].map(Duration::from_secs) {
+            bans.ban(flaky, Ban::DialFailed).await;
+            advance(backoff - Duration::from_secs(1)).await;
+            assert!(bans.banned().await.contains(&flaky), "the dial backoff stopped growing");
+            advance(MAX_DIAL_BACKOFF).await;
+            assert!(!bans.banned().await.contains(&flaky), "the dial backoff grew too long");
+        }
+
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(bans.banned().await, HashSet::from([kicked, misbehaved]));
+        assert_eq!(bans.entries.lock().await.len(), 2, "an expired entry was kept");
+
+        bans.ban(flaky, Ban::DialFailed).await;
+        advance(Duration::from_secs(2)).await;
+        assert!(!bans.banned().await.contains(&flaky), "a reclaimed entry kept its fail count");
+
+        advance(KICK_BAN + MAX_DIAL_BACKOFF).await;
+        assert_eq!(bans.banned().await, HashSet::from([misbehaved]));
+        assert_eq!(bans.entries.lock().await.len(), 1, "an expired entry was kept");
+    }
+
+    /// A ban recorded past the reclaim window starts the entry fresh, even before `banned`
+    /// reclaims it.
+    #[tokio::test(start_paused = true)]
+    async fn ban_past_the_reclaim_window_starts_fresh() {
+        let bans = Bans::new([]);
+        let addr: SocketAddr = "46.224.41.173:19999".parse().expect("an address");
+        for _ in 0..6 {
+            bans.ban(addr, Ban::DialFailed).await;
+        }
+        advance(2 * MAX_DIAL_BACKOFF).await;
+        bans.ban(addr, Ban::DialFailed).await;
+        advance(Duration::from_secs(1)).await;
+        assert!(bans.banned().await.contains(&addr), "the dial failure set no backoff");
+        advance(Duration::from_secs(1)).await;
+        assert!(!bans.banned().await.contains(&addr), "a stale fail count grew the backoff");
+
+        for _ in 0..6 {
+            bans.ban(addr, Ban::DialFailed).await;
+        }
+        advance(2 * MAX_DIAL_BACKOFF).await;
+        bans.ban(addr, Ban::Kicked).await;
+        advance(KICK_BAN).await;
+        bans.ban(addr, Ban::DialFailed).await;
+        advance(Duration::from_secs(2)).await;
+        assert!(!bans.banned().await.contains(&addr), "the kick kept a stale fail count");
+    }
+
+    /// `banned` gives back the capacity of a burst of failed dials once it reclaims them, and
+    /// keeps enough for a few new entries.
+    #[tokio::test(start_paused = true)]
+    async fn banned_shrinks_the_table_after_a_burst() {
+        let bans = Bans::new([]);
+        // Fills the 1024-bucket table to its load limit, so the reclaim leaves tombstones that
+        // lower `capacity`.
+        for port in 0..896 {
+            bans.ban(SocketAddr::from(([46, 224, 41, 173], port)), Ban::DialFailed).await;
+        }
+        advance(Duration::from_secs(2) + MAX_DIAL_BACKOFF).await;
+        assert!(bans.banned().await.is_empty());
+        let capacity = bans.entries.lock().await.capacity();
+        let floor = HashMap::<SocketAddr, Entry>::with_capacity(MIN_SHRINK_LEN).capacity();
+        assert_eq!(capacity, floor, "the burst kept its buckets");
+
+        for port in 0..3 {
+            bans.ban(SocketAddr::from(([46, 224, 41, 174], port)), Ban::Kicked).await;
+        }
+        assert_eq!(bans.banned().await.len(), 3);
+        assert_eq!(bans.entries.lock().await.capacity(), capacity, "a few entries reallocated");
     }
 }
