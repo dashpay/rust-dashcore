@@ -4328,7 +4328,8 @@ mod tests {
 
         // A stop hash that no stored header resolves cannot reach the pipeline.
         let unknown = BlockHash::dummy(7);
-        assert!(manager.handle_message(peer, last_filter(unknown), &requests).await.is_err());
+        let events = manager.handle_message(peer, last_filter(unknown), &requests).await.unwrap();
+        assert!(events.is_empty());
         assert_eq!(mock.released_keys().await.last(), Some(&RequestKey::CFilters(unknown)));
     }
 

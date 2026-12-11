@@ -1,4 +1,4 @@
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
 use crate::sync::filters::util::get_prev_filter_header;
@@ -139,13 +139,9 @@ impl<
             tracing::warn!(
                 block_hash = %cfilter.block_hash,
                 peer = %peer,
-                "Received CFilter for unknown block hash, rejecting as invalid"
+                "Received CFilter for unknown block hash, dropping it"
             );
-            // TODO: should we penalize the peer a bit?
-            return Err(SyncError::Validation(format!(
-                "CFilter references unknown block hash {}",
-                cfilter.block_hash
-            )));
+            return Ok(vec![]);
         };
 
         // A filter that does not hash to its stored header can only come from its sender.
