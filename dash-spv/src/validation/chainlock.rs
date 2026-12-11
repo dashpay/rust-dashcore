@@ -3,10 +3,20 @@ use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::llmq_type::LLMQType;
 use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::message_verification_error::MessageVerificationError;
-use dashcore::{ChainLock, QuorumSigningRequestId};
+use dashcore::{ChainLock, QuorumHash, QuorumSigningRequestId};
+use thiserror::Error;
 
-use crate::error::{ValidationError, ValidationResult};
 use crate::validation::Validator;
+
+/// Why [`ChainLockValidator`] refuses a ChainLock.
+#[derive(Debug, Error)]
+pub enum ChainLockValidationError {
+    #[error("Invalid signature: {0}")]
+    InvalidSignature(String),
+
+    #[error("Quorum {0} is not verified: {1}")]
+    QuorumNotVerified(QuorumHash, LLMQEntryVerificationStatus),
+}
 
 /// Validates ChainLock signatures against the masternode lists around their
 /// signing height: the list at or below it, and the next list up when that
@@ -18,7 +28,9 @@ pub struct ChainLockValidator<'a> {
 }
 
 impl Validator<&ChainLock> for ChainLockValidator<'_> {
-    fn validate(&self, chain_lock: &ChainLock) -> ValidationResult<()> {
+    type Error = ChainLockValidationError;
+
+    fn validate(&self, chain_lock: &ChainLock) -> Result<(), ChainLockValidationError> {
         self.verify(chain_lock)
     }
 }
@@ -38,7 +50,7 @@ impl<'a> ChainLockValidator<'a> {
         }
     }
 
-    fn verify(&self, chain_lock: &ChainLock) -> ValidationResult<()> {
+    fn verify(&self, chain_lock: &ChainLock) -> Result<(), ChainLockValidationError> {
         let request_id = chain_lock.request_id().map_err(|e| invalid_signature(chain_lock, e))?;
         match (self.before, self.after) {
             (None, None) => {
@@ -68,13 +80,13 @@ impl<'a> ChainLockValidator<'a> {
         chain_lock: &ChainLock,
         masternode_list: &MasternodeList,
         request_id: &QuorumSigningRequestId,
-    ) -> ValidationResult<()> {
+    ) -> Result<(), ChainLockValidationError> {
         let quorum = masternode_list
             .quorum_for_request(self.quorum_type, request_id)
             .map_err(|e| invalid_signature(chain_lock, e))?;
 
         if quorum.verified != LLMQEntryVerificationStatus::Verified {
-            return Err(ValidationError::QuorumNotVerified(
+            return Err(ChainLockValidationError::QuorumNotVerified(
                 quorum.quorum_entry.quorum_hash,
                 quorum.verified.clone(),
             ));
@@ -94,8 +106,11 @@ impl<'a> ChainLockValidator<'a> {
     }
 }
 
-fn invalid_signature(chain_lock: &ChainLock, e: impl std::fmt::Display) -> ValidationError {
-    ValidationError::InvalidSignature(format!(
+fn invalid_signature(
+    chain_lock: &ChainLock,
+    e: impl std::fmt::Display,
+) -> ChainLockValidationError {
+    ChainLockValidationError::InvalidSignature(format!(
         "ChainLock signature verification failed for height {}: {e}",
         chain_lock.block_height
     ))
@@ -103,8 +118,7 @@ fn invalid_signature(chain_lock: &ChainLock, e: impl std::fmt::Display) -> Valid
 
 #[cfg(test)]
 mod tests {
-    use super::ChainLockValidator;
-    use crate::error::ValidationError;
+    use super::{ChainLockValidationError, ChainLockValidator};
     use crate::sml_engine::test_support::TestEngine;
     use crate::validation::Validator;
     use dashcore::sml::llmq_entry_verification::{
@@ -190,7 +204,7 @@ mod tests {
             assert!(result.is_ok(), "{result:?}");
         } else {
             assert!(
-                matches!(result, Err(ValidationError::QuorumNotVerified(hash, _)) if hash == quorum_hash),
+                matches!(result, Err(ChainLockValidationError::QuorumNotVerified(hash, _)) if hash == quorum_hash),
                 "{result:?}"
             );
         }
