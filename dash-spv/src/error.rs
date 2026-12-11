@@ -1,8 +1,6 @@
 //! Error types for the Dash SPV client.
 
 use dashcore::consensus::encode;
-use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
-use dashcore::QuorumHash;
 use std::io;
 use thiserror::Error;
 
@@ -96,43 +94,6 @@ impl From<encode::Error> for StorageError {
     }
 }
 
-/// Validation-related errors.
-#[derive(Debug, Error)]
-pub enum ValidationError {
-    #[error("Invalid proof of work")]
-    InvalidProofOfWork,
-
-    #[error(
-        "Invalid difficulty at height {height}: bits {actual:#010x}, required {required:#010x}"
-    )]
-    InvalidDifficulty {
-        height: u32,
-        actual: u32,
-        required: u32,
-    },
-
-    #[error("Invalid header chain: {0}")]
-    InvalidHeaderChain(String),
-
-    #[error("Invalid InstantLock: {0}")]
-    InvalidInstantLock(String),
-
-    #[error("Missing quorum data to decide the InstantLock")]
-    MissingQuorumData,
-
-    #[error("Invalid signature: {0}")]
-    InvalidSignature(String),
-
-    #[error("Invalid filter header chain: {0}")]
-    InvalidFilterHeaderChain(String),
-
-    #[error("Invalid merkle root: {0}")]
-    InvalidMerkleRoot(String),
-
-    #[error("Quorum {0} is not verified: {1}")]
-    QuorumNotVerified(QuorumHash, LLMQEntryVerificationStatus),
-}
-
 /// Synchronization-related errors.
 #[derive(Debug, Error)]
 pub enum SyncError {
@@ -180,9 +141,6 @@ pub type NetworkResult<T> = std::result::Result<T, NetworkError>;
 /// Type alias for storage operation results.
 pub type StorageResult<T> = std::result::Result<T, StorageError>;
 
-/// Type alias for validation operation results.
-pub type ValidationResult<T> = std::result::Result<T, ValidationError>;
-
 /// Type alias for sync operation results.
 pub type SyncResult<T> = std::result::Result<T, SyncError>;
 
@@ -192,11 +150,5 @@ pub type LoggingResult<T> = std::result::Result<T, LoggingError>;
 impl From<NetworkError> for SyncError {
     fn from(err: NetworkError) -> Self {
         SyncError::Network(err.to_string())
-    }
-}
-
-impl From<ValidationError> for SyncError {
-    fn from(err: ValidationError) -> Self {
-        SyncError::Validation(err.to_string())
     }
 }
