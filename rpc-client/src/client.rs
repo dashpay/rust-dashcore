@@ -263,6 +263,9 @@ pub trait RpcApi: Sized {
         self.call("unloadwallet", handle_defaults(&mut args, &[null()]))
     }
 
+    /// Creates a wallet. A `None` argument takes Core's default. Core 24 creates descriptor
+    /// wallets by default and refuses `descriptors` without `load_on_startup`.
+    #[expect(clippy::too_many_arguments, reason = "the arguments of Core's `createwallet`")]
     fn create_wallet(
         &self,
         wallet: &str,
@@ -270,6 +273,8 @@ pub trait RpcApi: Sized {
         blank: Option<bool>,
         passphrase: Option<&str>,
         avoid_reuse: Option<bool>,
+        descriptors: Option<bool>,
+        load_on_startup: Option<bool>,
     ) -> Result<json::LoadWalletResult> {
         let mut args = [
             wallet.into(),
@@ -277,11 +282,11 @@ pub trait RpcApi: Sized {
             opt_into_json(blank)?,
             opt_into_json(passphrase)?,
             opt_into_json(avoid_reuse)?,
+            opt_into_json(descriptors)?,
+            opt_into_json(load_on_startup)?,
         ];
-        self.call(
-            "createwallet",
-            handle_defaults(&mut args, &[false.into(), false.into(), into_json("")?, false.into()]),
-        )
+        let defaults = [false.into(), false.into(), into_json("")?, false.into(), null(), null()];
+        self.call("createwallet", handle_defaults(&mut args, &defaults))
     }
 
     fn list_wallets(&self) -> Result<Vec<String>> {
@@ -1755,6 +1760,7 @@ fn log_response(cmd: &str, resp: &Result<jsonrpc::Response>) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use test_case::test_case;
 
     use super::*;
@@ -1840,6 +1846,39 @@ mod tests {
     #[test]
     fn test_handle_defaults() {
         test_handle_defaults_inner().unwrap();
+    }
+
+    /// Answers `createwallet` as Core does, after checking its arguments.
+    struct CreateWalletCore {
+        expected_args: serde_json::Value,
+    }
+
+    impl RpcApi for CreateWalletCore {
+        fn call<T: for<'a> serde::de::Deserialize<'a>>(
+            &self,
+            cmd: &str,
+            args: &[serde_json::Value],
+        ) -> Result<T> {
+            assert_eq!(cmd, "createwallet");
+            assert_eq!(serde_json::Value::from(args), self.expected_args);
+            Ok(serde_json::from_value(json!({"name": "w"}))?)
+        }
+    }
+
+    #[test_case(None, None, json!(["w"]); "core defaults")]
+    #[test_case(Some(false), Some(true), json!(["w", false, false, "", false, false, true]); "legacy wallet")]
+    #[test_case(None, Some(true), json!(["w", false, false, "", false, null, true]); "core wallet type")]
+    fn create_wallet_sends_the_wallet_type(
+        descriptors: Option<bool>,
+        load_on_startup: Option<bool>,
+        expected_args: serde_json::Value,
+    ) {
+        let core = CreateWalletCore {
+            expected_args,
+        };
+        let created =
+            core.create_wallet("w", None, None, None, None, descriptors, load_on_startup).unwrap();
+        assert_eq!(created.name, "w");
     }
 
     /// Answers `getdeploymentinfo` as Core v24 does, after checking its arguments.
