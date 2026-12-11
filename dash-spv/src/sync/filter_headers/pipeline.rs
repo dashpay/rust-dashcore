@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::mem;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use dashcore::network::message::NetworkMessage;
@@ -35,6 +36,8 @@ pub(super) struct FilterHeadersPipeline {
     below_buffered: HashMap<u32, (u32, CFHeaders)>,
     /// End height of the next batch to queue below.
     below_end: Option<u32>,
+    /// Peer that sent each received batch not yet stored or rejected, by stop hash.
+    senders: HashMap<BlockHash, SocketAddr>,
 }
 
 impl Default for FilterHeadersPipeline {
@@ -55,6 +58,7 @@ impl FilterHeadersPipeline {
             below_batches: HashMap::new(),
             below_buffered: HashMap::new(),
             below_end: None,
+            senders: HashMap::new(),
         }
     }
 
@@ -167,6 +171,7 @@ impl FilterHeadersPipeline {
     ) -> SyncResult<()> {
         self.batch_starts.clear();
         self.buffered.clear();
+        self.senders.clear();
         self.next_expected = start_height;
         self.target_height = target_height;
 
@@ -292,6 +297,16 @@ impl FilterHeadersPipeline {
         for (height, hash) in dropped.into_iter().chain([(start_height, stop_hash)]) {
             self.want(hash, height);
         }
+    }
+
+    /// Record `peer` as the sender of the received batch ending at `stop_hash`.
+    pub(super) fn record_sender(&mut self, stop_hash: BlockHash, peer: SocketAddr) {
+        self.senders.insert(stop_hash, peer);
+    }
+
+    /// Returns the peer that sent the batch ending at `stop_hash`, and forgets it.
+    pub(super) fn take_sender(&mut self, stop_hash: &BlockHash) -> Option<SocketAddr> {
+        self.senders.remove(stop_hash)
     }
 
     fn want(&mut self, stop_hash: BlockHash, start_height: u32) {
