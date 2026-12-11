@@ -118,10 +118,6 @@ pub enum SyncError {
     #[error("Storage error: {0}")]
     Storage(#[from] StorageError),
 
-    /// Masternode sync failed (QRInfo or MnListDiff processing error)
-    #[error("Masternode sync failed: {0}")]
-    MasternodeSyncFailed(String),
-
     /// Operation requires the client to be fully synced
     #[error("Client is not synced")]
     NotSynced,
