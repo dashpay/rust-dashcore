@@ -1081,13 +1081,17 @@ fn test_create_wallet(cl: &Client, node: &DashCoreNode) {
                 .unwrap();
 
             assert_eq!(result.name, wallet_param.name);
-            let expected_warning = match (wallet_param.passphrase, wallet_param.avoid_reuse) {
-                (None, Some(true)) => Some(
-                    "Empty string given as passphrase, wallet will not be encrypted.".to_string(),
-                ),
-                _ => Some("".to_string()),
+            // Core 24 prints the warnings in `warnings` instead of `warning`.
+            let warnings = result.warnings.unwrap_or_else(|| {
+                result.warning.into_iter().filter(|warning| !warning.is_empty()).collect()
+            });
+            let expected_warnings = match (wallet_param.passphrase, wallet_param.avoid_reuse) {
+                (None, Some(true)) => {
+                    vec!["Empty string given as passphrase, wallet will not be encrypted."]
+                }
+                _ => vec![],
             };
-            assert_eq!(result.warning, expected_warning);
+            assert_eq!(warnings, expected_warnings);
         }
 
         let wallet_client = node.rpc_client_for_wallet(wallet_param.name);
