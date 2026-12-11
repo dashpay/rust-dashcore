@@ -180,17 +180,20 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
     }
 
     /// Store the anchor below `start` and the `downloaded` headers joining it to `start`.
+    /// Returns whether they were stored: invalid headers or ones that do not join are not.
     async fn store_below(
         &mut self,
         start: u32,
         downloaded: &[HashedBlockHeader],
-    ) -> SyncResult<()> {
+    ) -> SyncResult<bool> {
         let anchor = self.anchor_below(start);
         if !downloaded.is_empty() {
             let ancestors = anchor.headers().iter().map(|header| *header.header()).collect();
-            BlockHeaderValidator::new(self.network, ancestors, anchor.height())
-                .validate(downloaded)
-                .map_err(|e| SyncError::Validation(e.to_string()))?;
+            let validator = BlockHeaderValidator::new(self.network, ancestors, anchor.height());
+            if let Err(e) = validator.validate(downloaded) {
+                tracing::warn!("Invalid headers below {}: {}", start, e);
+                return Ok(false);
+            }
         }
         let mut headers = anchor.headers().to_vec();
         headers.extend_from_slice(downloaded);
@@ -198,14 +201,15 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         let joins = storage.get_header(start).await?.map(|header| header.header().prev_blockhash)
             == headers.last().map(|last| *last.hash());
         if !joins {
-            return Err(SyncError::Validation(format!("headers below {start} do not join it")));
+            tracing::warn!("Headers below {} do not join it", start);
+            return Ok(false);
         }
         storage.store_headers_at_height(&headers, anchor.start_height()).await?;
         if let Some(floor) = self.floor {
             self.progress.update_missing_below(anchor.start_height().saturating_sub(floor));
         }
         tracing::info!("Headers synced down to {}", anchor.start_height());
-        Ok(())
+        Ok(true)
     }
 
     /// The stored headers up to `height` the next one's difficulty is computed from.
@@ -457,10 +461,11 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             let start = start.ok_or_else(|| {
                 SyncError::MissingDependency("no headers stored to sync below".to_string())
             })?;
-            if let Err(e) = self.store_below(start, &below).await {
+            let stored = self.store_below(start, &below).await;
+            if !matches!(stored, Ok(true)) {
                 // `extend_down` starts the segments again only once none is left.
                 self.pipeline.clear_below();
-                return Err(e);
+                return stored.map(|_| ());
             }
         }
         Ok(())
@@ -974,6 +979,45 @@ mod tests {
 
         assert!(!manager.pipeline.is_syncing_below());
         assert_eq!(manager.tip().await.unwrap().height(), tip.height() + 2);
+    }
+
+    /// Headers below that fail validation are dropped without an error, and the segments
+    /// below start again.
+    #[tokio::test]
+    async fn test_invalid_headers_below_are_synced_again() {
+        let chain: Vec<HashedBlockHeader> = Header::dummy_chain(130, BlockHash::dummy(1))
+            .iter()
+            .map(HashedBlockHeader::from)
+            .collect();
+
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let headers = storage.block_headers();
+        headers.write().await.store_headers_at_height(&chain[100..], 100).await.unwrap();
+        let mut manager = BlockHeadersManager::new(
+            headers.clone(),
+            storage.metadata(),
+            Box::leak(Box::new(CheckpointManager::dummy(&chain))),
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        manager.pipeline.init(129, *chain[129].hash());
+        manager.floor = Some(30);
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        manager.tick(&network).await.unwrap();
+        assert_eq!(headers.read().await.get_start_height().await, Some(75));
+
+        let mut other = chain[50..75].to_vec();
+        let mut broken = *other[10].header();
+        broken.time += 1;
+        other[10] = HashedBlockHeader::from(broken);
+        manager.pipeline.receive_headers(&other).unwrap();
+        manager.tick(&network).await.unwrap();
+        assert_eq!(headers.read().await.get_start_height().await, Some(75));
+        assert!(!manager.pipeline.is_syncing_below());
+
+        manager.tick(&network).await.unwrap();
+        assert!(manager.pipeline.is_syncing_below(), "the segments below start again");
     }
 
     /// Syncs every checkpoint segment down to the floor at once: one adjacent to its
