@@ -4,7 +4,7 @@
 //! filters or local address matching to identify wallet-relevant
 //! transactions from the mempool.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -37,6 +37,10 @@ const PENDING_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Maximum number of in-flight getdata requests.
 const MAX_IN_FLIGHT: usize = 100;
 
+/// Maximum number of txids queued for download per peer.
+/// Bounding each peer, not the total, keeps a flooding peer from starving the others.
+const MAX_QUEUED_PER_PEER: usize = 5000;
+
 /// Maximum number of pending IS locks awaiting their corresponding transaction.
 const MAX_PENDING_IS_LOCKS: usize = 1000;
 
@@ -65,6 +69,10 @@ pub(crate) struct MempoolManager<W: WalletInterface> {
     pending_requests: HashMap<Txid, Instant>,
     /// Connected peers and their activation state.
     pub(super) peers: HashMap<SocketAddr, Option<VecDeque<Txid>>>,
+    /// Txids waiting in any peer's queue.
+    queued: HashSet<Txid>,
+    /// Peer whose queue `send_queued` took a txid from last.
+    last_served: Option<SocketAddr>,
     /// IS locks that arrived before their corresponding transaction, with insertion time.
     pending_is_locks: HashMap<Txid, (InstantLock, Instant)>,
     /// Txids already downloaded, with download timestamp.
@@ -96,6 +104,8 @@ impl<W: WalletInterface> MempoolManager<W> {
             max_transactions,
             pending_requests: HashMap::new(),
             peers: HashMap::new(),
+            queued: HashSet::new(),
+            last_served: None,
             pending_is_locks: HashMap::new(),
             seen_txids: HashMap::new(),
             last_monitor_hash: initial_monitor_hash,
@@ -226,9 +236,12 @@ impl<W: WalletInterface> MempoolManager<W> {
             return Ok(events);
         }
 
-        let total_queued: usize =
-            self.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum();
+        // Only queue on activated peers
+        let Some(Some(queue)) = self.peers.get_mut(&peer) else {
+            return Ok(events);
+        };
         let mut enqueued = 0;
+        let mut skipped = 0;
         for item in inv {
             let Inventory::Transaction(txid) = item else {
                 continue;
@@ -236,19 +249,26 @@ impl<W: WalletInterface> MempoolManager<W> {
 
             if self.seen_txids.get(txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
                 || self.pending_requests.contains_key(txid)
-                || self.is_queued(txid)
+                || self.queued.contains(txid)
                 || self.transactions.contains_key(txid)
             {
                 continue;
             }
-            if self.pending_requests.len() + total_queued + enqueued >= self.max_transactions {
-                break;
+            if queue.len() >= MAX_QUEUED_PER_PEER {
+                skipped += 1;
+                continue;
             }
-            // Only queue on activated peers
-            if let Some(Some(queue)) = self.peers.get_mut(&peer) {
-                queue.push_back(*txid);
-                enqueued += 1;
-            }
+            queue.push_back(*txid);
+            self.queued.insert(*txid);
+            enqueued += 1;
+        }
+
+        if skipped > 0 {
+            tracing::warn!(
+                "Skipped {} mempool txids announced by {}: its download queue is full",
+                skipped,
+                peer
+            );
         }
 
         if enqueued > 0 {
@@ -321,36 +341,45 @@ impl<W: WalletInterface> MempoolManager<W> {
         let now = Instant::now();
         let mut per_peer: HashMap<SocketAddr, Vec<Inventory>> = HashMap::new();
 
-        let activated_peers: Vec<SocketAddr> = self
+        let mut activated_peers: Vec<SocketAddr> = self
             .peers
             .iter()
             .filter(|(_, v)| v.as_ref().is_some_and(|q| !q.is_empty()))
             .map(|(k, _)| *k)
             .collect();
-        for peer in activated_peers {
-            if available == 0 {
-                break;
-            }
-            let Some(Some(queue)) = self.peers.get_mut(&peer) else {
-                continue;
-            };
-            while available > 0 {
-                let Some(txid) = queue.pop_front() else {
+        // Take one txid per peer in turn, starting after the peer served last, so a
+        // flooded queue cannot hold back the txids other peers announced.
+        activated_peers.sort();
+        let start = activated_peers.partition_point(|p| Some(*p) <= self.last_served);
+        activated_peers.rotate_left(start);
+        let mut progressed = true;
+        while available > 0 && progressed {
+            progressed = false;
+            for peer in &activated_peers {
+                if available == 0 {
                     break;
+                }
+                let Some(Some(queue)) = self.peers.get_mut(peer) else {
+                    continue;
                 };
+                let Some(txid) = queue.pop_front() else {
+                    continue;
+                };
+                progressed = true;
+                self.queued.remove(&txid);
                 if self.pending_requests.contains_key(&txid)
                     || self.transactions.contains_key(&txid)
                 {
                     continue;
                 }
                 self.pending_requests.insert(txid, now);
-                per_peer.entry(peer).or_default().push(Inventory::Transaction(txid));
+                per_peer.entry(*peer).or_default().push(Inventory::Transaction(txid));
+                self.last_served = Some(*peer);
                 available -= 1;
             }
         }
 
-        let total_queued: usize =
-            self.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum();
+        let total_queued = self.queued.len();
         for (peer, inventory) in per_peer {
             if inventory.is_empty() {
                 continue;
@@ -803,10 +832,6 @@ impl<W: WalletInterface> MempoolManager<W> {
         }
     }
 
-    fn is_queued(&self, txid: &Txid) -> bool {
-        self.peers.values().filter_map(|v| v.as_ref()).any(|q| q.contains(txid))
-    }
-
     /// Register a newly connected peer (not yet activated).
     pub(super) fn handle_peer_connected(&mut self, peer: SocketAddr) {
         self.peers.entry(peer).or_insert(None);
@@ -825,6 +850,9 @@ impl<W: WalletInterface> MempoolManager<W> {
                 if let Some(Some(queue)) = target {
                     queue.extend(orphaned);
                 } else {
+                    for txid in &orphaned {
+                        self.queued.remove(txid);
+                    }
                     tracing::warn!(
                         "Dropped {} orphaned txids from disconnected peer {}: no activated peers available",
                         orphaned.len(),
@@ -839,6 +867,7 @@ impl<W: WalletInterface> MempoolManager<W> {
     pub(super) fn clear_pending(&mut self) {
         self.pending_requests.clear();
         self.peers.clear();
+        self.queued.clear();
         self.pending_is_locks.clear();
     }
 
@@ -860,6 +889,7 @@ impl<W: WalletInterface> MempoolManager<W> {
         tracing::debug!("Pruned {} timed-out pending requests, re-queuing", timed_out.len());
         let target = self.peers.values_mut().filter_map(|v| v.as_mut()).choose(&mut rand::rng());
         if let Some(queue) = target {
+            self.queued.extend(&timed_out);
             queue.extend(timed_out);
         } else {
             tracing::warn!(
@@ -880,10 +910,7 @@ impl<W: WalletInterface> fmt::Debug for MempoolManager<W> {
             .field("pending_requests", &self.pending_requests.len())
             .field("peers", &self.peers.len())
             .field("activated_peers", &activated)
-            .field(
-                "queued",
-                &self.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum::<usize>(),
-            )
+            .field("queued", &self.queued.len())
             .finish()
     }
 }
@@ -1039,32 +1066,81 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handle_inv_pending_requests_limit() {
-        let wallet = Arc::new(RwLock::new(MockWallet::new()));
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+    async fn test_handle_inv_caps_each_peer_queue() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        let flooder = test_socket_address(1);
+        let other = test_socket_address(2);
+        manager.activate_peer(flooder, &requests).await.unwrap();
+        manager.activate_peer(other, &requests).await.unwrap();
 
-        let mut manager = MempoolManager::new(
-            wallet,
-            MempoolStrategy::FetchAll,
-            2,
-            0,
-            BroadcastConfig::default(),
-        );
-        manager.progress.set_state(SyncState::Synced);
+        let flood: Vec<Inventory> = (0..MAX_QUEUED_PER_PEER as u32 + 1)
+            .map(|i| {
+                let mut bytes = [0; 32];
+                bytes[0..4].copy_from_slice(&i.to_le_bytes());
+                Inventory::Transaction(Txid::from_byte_array(bytes))
+            })
+            .collect();
+        manager.handle_inv(&flood, flooder, &requests).await.unwrap();
+        let flooder_queue = manager.peers[&flooder].as_ref().unwrap();
+        assert_eq!(manager.pending_requests.len() + flooder_queue.len(), MAX_QUEUED_PER_PEER);
+
+        let txid = Txid::from_byte_array([0xff; 32]);
+        manager.handle_inv(&[Inventory::Transaction(txid)], other, &requests).await.unwrap();
+        assert!(manager.peers[&other].as_ref().unwrap().contains(&txid));
+    }
+
+    #[tokio::test]
+    async fn test_announcement_behind_spam_is_requested() {
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
-        manager.peers.insert(peer, Some(VecDeque::new()));
+        manager.activate_peer(peer, &requests).await.unwrap();
 
-        // Fill pending requests to capacity
-        let inv1: Vec<Inventory> =
-            (0..2).map(|i| Inventory::Transaction(Txid::from_byte_array([i; 32]))).collect();
-        manager.handle_inv(&inv1, peer, &requests).await.unwrap();
-        assert_eq!(manager.pending_requests.len(), 2);
+        let spam: Vec<Transaction> = (0..1000).map(test_transaction).collect();
+        let inv: Vec<Inventory> = spam.iter().map(|tx| Inventory::Transaction(tx.txid())).collect();
+        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        let payment = Inventory::Transaction(test_transaction(1000).txid());
+        manager.handle_inv(&[payment], peer, &requests).await.unwrap();
 
-        // Additional requests should be rejected when pending is at capacity
-        let extra_txid = Txid::from_byte_array([99; 32]);
-        let inv2 = vec![Inventory::Transaction(extra_txid)];
-        manager.handle_inv(&inv2, peer, &requests).await.unwrap();
-        assert!(!manager.pending_requests.contains_key(&extra_txid));
+        for tx in spam {
+            manager.handle_tx(tx, peer, &requests).await.unwrap();
+            manager.send_queued(&requests).await.unwrap();
+        }
+
+        let requested =
+            rx.sent_to_messages().await.into_iter().any(
+                |(_, msg)| matches!(msg, NetworkMessage::GetData(inv) if inv.contains(&payment)),
+            );
+        assert!(requested, "the payment announced behind the spam was never requested");
+    }
+
+    #[tokio::test]
+    async fn test_send_queued_takes_turns_between_peers() {
+        // Without turns the first peer in `HashMap` order takes every slot, and that order
+        // differs per map, so run several managers to catch it whichever peer comes first.
+        for _ in 0..16 {
+            let (mut manager, requests, rx) = create_test_manager();
+            let flooder = test_socket_address(1);
+            let payer = test_socket_address(2);
+            manager.activate_peer(flooder, &requests).await.unwrap();
+            manager.activate_peer(payer, &requests).await.unwrap();
+
+            let spam: Vec<Transaction> = (0..1000).map(test_transaction).collect();
+            let inv: Vec<Inventory> =
+                spam.iter().map(|tx| Inventory::Transaction(tx.txid())).collect();
+            manager.handle_inv(&inv, flooder, &requests).await.unwrap();
+            let payment = Inventory::Transaction(test_transaction(1000).txid());
+            manager.handle_inv(&[payment], payer, &requests).await.unwrap();
+
+            for tx in spam.into_iter().take(2) {
+                manager.handle_tx(tx, flooder, &requests).await.unwrap();
+                manager.send_queued(&requests).await.unwrap();
+            }
+
+            let requested = rx.sent_to_messages().await.into_iter().any(|(p, msg)| {
+                p == payer && matches!(msg, NetworkMessage::GetData(inv) if inv.contains(&payment))
+            });
+            assert!(requested, "the payment waited behind the flooder's queue");
+        }
     }
 
     #[test]
