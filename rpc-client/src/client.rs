@@ -111,7 +111,8 @@ fn empty_obj() -> Value {
 /// ```
 ///
 /// Elements of `args` without corresponding `defaults` value, won't
-/// be substituted, because they are required.
+/// be substituted, because they are required. A `Value::Null` default is sent
+/// as `null`, which Core reads as its own default for that argument.
 fn handle_defaults<'a>(args: &'a mut [Value], defaults: &[Value]) -> &'a [Value] {
     assert!(args.len() >= defaults.len());
 
@@ -123,9 +124,6 @@ fn handle_defaults<'a>(args: &'a mut [Value], defaults: &[Value]) -> &'a [Value]
         let defaults_i = defaults.len() - 1 - i;
         if args[args_i] == serde_json::Value::Null {
             if first_non_null_optional_idx.is_some() {
-                if defaults[defaults_i] == serde_json::Value::Null {
-                    panic!("Missing `default` for argument idx {}", args_i);
-                }
                 args[args_i] = defaults[defaults_i].clone();
             }
         } else if first_non_null_optional_idx.is_none() {
@@ -1810,6 +1808,12 @@ mod tests {
             let mut args = [null(), null()];
             let defaults = [into_json(2)?, into_json(3)?];
             let res: [serde_json::Value; 0] = [];
+            assert_eq!(handle_defaults(&mut args, &defaults), &res);
+        }
+        {
+            let mut args = [into_json(0)?, null(), into_json(5)?];
+            let defaults = [null(), into_json(3)?];
+            let res = [into_json(0)?, null(), into_json(5)?];
             assert_eq!(handle_defaults(&mut args, &defaults), &res);
         }
         {
