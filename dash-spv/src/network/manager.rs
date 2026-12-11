@@ -1741,6 +1741,16 @@ mod tests {
                 due -= piece.len();
             }
         }
+
+        /// Delivers the rest of the frame `tick` is partway through, so the stream ends on a
+        /// message boundary whatever the peer is sent next.
+        async fn finish_frame(&mut self, net: &PeerNetworkManager, frame: &[u8]) {
+            let at = self.sent % frame.len();
+            if at > 0 {
+                deliver(net, self.id, &mut self.far, &frame[at..]).await;
+            }
+            self.sent = 0;
+        }
     }
 
     /// A `cfilter` with `bytes` of filter. Its block hash is not the stop hash of
@@ -1840,12 +1850,7 @@ mod tests {
         feed(net, &mut feeders, 40, |cap| cap).await;
         let (frame, answer) = (filter_frame(32 * 1024), batch_answer());
         for feeder in feeders.iter_mut() {
-            let at = feeder.sent % frame.len();
-            if at > 0 {
-                deliver(net, feeder.id, &mut feeder.far, &frame[at..]).await;
-            }
-            // The stream ends on a message boundary, whatever frame a feeder sends next.
-            feeder.sent = 0;
+            feeder.finish_frame(net, &frame).await;
             while feeder.handle.in_flight_bytes() > 0 {
                 let owed = feeder.handle.in_flight_bytes();
                 deliver(net, feeder.id, &mut feeder.far, &answer).await;
@@ -3630,12 +3635,7 @@ mod tests {
         if let (Peer2::Refuses, NetworkMessage::GetData(inv)) = (peer2, &request) {
             assert_eq!(receiver_of(&mut feeders, &request).await, 2, "peer 2 takes it first");
             let refuser = &mut feeders[1];
-            // The `notfound` starts on a message boundary of the stream.
-            let at = refuser.sent % frame.len();
-            if at > 0 {
-                deliver(&net, refuser.id, &mut refuser.far, &frame[at..]).await;
-            }
-            refuser.sent = 0;
+            refuser.finish_frame(&net, &frame).await;
             let not_found = serialize(&RawNetworkMessage {
                 magic: Network::Regtest.magic(),
                 payload: NetworkMessage::NotFound(inv.clone()),
