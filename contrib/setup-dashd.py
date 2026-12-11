@@ -7,8 +7,8 @@ Prints DASHD_PATH, DASHD_TEST_DATA and DASHD_MN_DATADIR for GITHUB_ENV or a
 shell `eval`, or with `-- <command>...`, runs the command with them set.
 
 Environment variables:
-    DASHVERSION        - Dash Core version (default: 23.1.0)
-    TEST_DATA_VERSION  - Test data release version (default: v0.0.5)
+    DASHVERSION        - Dash Core version (default: 24.0.5)
+    TEST_DATA_VERSION  - Test data release version (default: v0.0.6)
     TEST_DATA_REPO     - GitHub repo for test data (default: dashpay/regtest-blockchain)
     CACHE_DIR          - Cache directory (default: ~/.rust-dashcore-test)
 """
@@ -23,8 +23,8 @@ import urllib.request
 import zipfile
 
 # Keep these defaults in sync with .github/workflows/build-and-test.yml
-DASHVERSION = os.environ.get("DASHVERSION", "23.1.0")
-TEST_DATA_VERSION = os.environ.get("TEST_DATA_VERSION", "v0.0.5")
+DASHVERSION = os.environ.get("DASHVERSION", "24.0.5")
+TEST_DATA_VERSION = os.environ.get("TEST_DATA_VERSION", "v0.0.6")
 TEST_DATA_REPO = os.environ.get("TEST_DATA_REPO", "dashpay/regtest-blockchain")
 
 

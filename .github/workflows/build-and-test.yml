@@ -16,9 +16,9 @@ permissions:
 
 # Keep these defaults in sync with contrib/setup-dashd.py
 env:
-  DASHVERSION: "23.1.0"
+  DASHVERSION: "24.0.5"
   TEST_DATA_REPO: "dashpay/regtest-blockchain"
-  TEST_DATA_VERSION: "v0.0.5"
+  TEST_DATA_VERSION: "v0.0.6"
 
 jobs:
   test:
