@@ -40,8 +40,20 @@ mod config_test;
 mod tests {
     use super::{ClientConfig, DashSpvClient};
     use crate::client::config::MempoolStrategy;
-    use crate::test_utils::MockNetworkManager;
+    use crate::test_utils::{
+        masternode_list_engine, test_socket_address, MockNetworkManager, TestEventHandler,
+    };
     use crate::Network;
+    use crate::SyncEvent;
+    use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature, BlsScheme, BlsSkBytes};
+    use dashcore::hash_types::QuorumVVecHash;
+    use dashcore::network::constants::NetworkExt;
+    use dashcore::network::message::NetworkMessage;
+    use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
+    use dashcore::sml::llmq_type::network::NetworkLLMQExt;
+    use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
+    use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
+    use dashcore::{InstantLock, QuorumHash};
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet_manager::WalletManager;
@@ -167,18 +179,6 @@ mod tests {
     /// handling then accepts that key's locks and refutes any other key's.
     #[tokio::test]
     async fn installed_instant_lock_cycle_makes_the_client_verify_locks() {
-        use crate::test_utils::{masternode_list_engine, test_socket_address, TestEventHandler};
-        use crate::SyncEvent;
-        use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature, BlsScheme, BlsSkBytes};
-        use dashcore::hash_types::QuorumVVecHash;
-        use dashcore::network::constants::NetworkExt;
-        use dashcore::network::message::NetworkMessage;
-        use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
-        use dashcore::sml::llmq_type::network::NetworkLLMQExt;
-        use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
-        use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
-        use dashcore::{InstantLock, QuorumHash};
-
         let network = Network::Mainnet;
         let llmq_type = network.isd_llmq_type();
         let quorum_hash = QuorumHash::from_byte_array([9; 32]);

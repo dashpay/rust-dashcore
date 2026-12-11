@@ -431,10 +431,14 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     /// verifies. Use it only on throwaway clients, never to hold real chain state.
     ///
     /// A lock verifies only when its `cyclehash` equals `cycle`, `cycle` is a cycle-start block of
-    /// the client's header chain (the genesis hash needs no headers), and `quorums` holds every
-    /// index below `isd_llmq_type().active_quorum_count()`. Otherwise the lock is dropped or waits
-    /// for quorum data without any error.
-    #[cfg(feature = "test-utils")]
+    /// the client's header chain (the genesis hash needs no headers), and `quorums` holds the slot
+    /// the lock's request id selects, signed by that entry's key. Fill every index below
+    /// `isd_llmq_type().active_quorum_count()` to cover any request id. Otherwise the lock is
+    /// dropped or waits for quorum data without any error.
+    ///
+    /// The cycle is stored as supplied and lasts only until the engine prunes, truncates or
+    /// restores its cycles, so use it on clients that do not sync masternode lists.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn install_test_instant_lock_cycle(
         &mut self,
         cycle: BlockHash,
