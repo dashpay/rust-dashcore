@@ -77,9 +77,10 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
         network.release_request(RequestKey::Block(*hashed_block.hash())).await;
 
         if let Err(e) = BlockValidator::new().validate(&hashed_block) {
+            tracing::warn!("Invalid block {} from {}: {}", hashed_block.hash(), peer, e);
             network.ban_peer(peer).await;
             self.pipeline.send_pending(network).await?;
-            return Err(SyncError::Validation(e.to_string()));
+            return Ok(vec![]);
         }
 
         // Check if this is a block we requested (pipeline handles buffering with height)
