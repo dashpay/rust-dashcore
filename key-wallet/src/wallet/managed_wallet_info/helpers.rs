@@ -286,7 +286,7 @@ impl ManagedWalletInfo {
 
     /// Returns whether `txid` is confirmed and its height, if an account holds it confirmed,
     /// InstantSend-locked or finalized. A finalized transaction keeps no height. A coin of an
-    /// unconfirmed, unlocked funding is credited when that funding settles, if it ever does.
+    /// unconfirmed, unlocked funding is credited when that funding is mined, if it ever is.
     fn funding_state(&self, txid: &Txid) -> Option<(bool, Option<u32>)> {
         let accounts = self.accounts.all_accounts();
         if let Some(record) = accounts.iter().find_map(|account| account.transactions().get(txid)) {
