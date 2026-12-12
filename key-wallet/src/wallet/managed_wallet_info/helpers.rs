@@ -236,8 +236,8 @@ impl ManagedWalletInfo {
     }
 
     /// Credits again each coin in `taken`, one list per funds account in order, that `released`
-    /// names, while an account still holds the transaction that made it. Its confirmation and
-    /// lock come from that transaction as it is now.
+    /// names, while an account holds its funding as confirmed, InstantSend-locked or finalized.
+    /// Its confirmation and lock come from that funding as it is now.
     fn give_back(&mut self, taken: Vec<Vec<Utxo>>, released: &[OutPoint]) {
         let mut funding: BTreeMap<Txid, Option<(bool, Option<u32>)>> = BTreeMap::new();
         for txid in taken.iter().flatten().map(|utxo| utxo.outpoint.txid) {
@@ -254,7 +254,10 @@ impl ManagedWalletInfo {
             })
             .collect();
         debug_assert_eq!(funds.len(), taken.len());
-        for (funds, taken) in funds.into_iter().zip(taken) {
+        for (funds, mut taken) in funds.into_iter().zip(taken) {
+            // A funding processed again after its coin was taken left a newer copy under one of
+            // the coin's spenders. The highest copy goes in last, so it is the one kept.
+            taken.sort_by_key(|utxo| utxo.height);
             for mut utxo in taken {
                 if released.binary_search(&utxo.outpoint).is_err() {
                     continue;
@@ -281,12 +284,14 @@ impl ManagedWalletInfo {
         }
     }
 
-    /// Returns whether `txid` is confirmed and its height, if an account holds it as a record or
-    /// finalized. A finalized transaction keeps no height, and an unconfirmed record has height 0.
+    /// Returns whether `txid` is confirmed and its height, if an account holds it confirmed,
+    /// InstantSend-locked or finalized. A finalized transaction keeps no height. A coin of an
+    /// unconfirmed, unlocked funding is credited when that funding settles, if it ever does.
     fn funding_state(&self, txid: &Txid) -> Option<(bool, Option<u32>)> {
         let accounts = self.accounts.all_accounts();
         if let Some(record) = accounts.iter().find_map(|account| account.transactions().get(txid)) {
-            return Some((record.is_confirmed(), Some(record.height().unwrap_or(0))));
+            let settled = record.is_confirmed() || self.instant_send_locks.contains(txid);
+            return settled.then(|| (record.is_confirmed(), Some(record.height().unwrap_or(0))));
         }
         accounts.into_iter().any(|account| account.has_transaction(txid)).then_some((true, None))
     }
