@@ -188,7 +188,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                     initial_hash,
                     config.broadcast_config(),
                 )
-                .with_activation_during_sync(config.mempool_during_sync),
+                .with_activation_during_sync(config.mempool_during_sync, config.enable_filters),
             );
         }
 

@@ -77,7 +77,7 @@ pub(crate) struct MempoolManager<W: WalletInterface> {
     pub(super) last_monitor_hash: u64,
     /// Whether peers are activated as they connect rather than once filter sync completes.
     pub(super) activate_during_sync: bool,
-    /// Whether filter sync has completed at least once.
+    /// Whether filter sync has completed at least once, or never runs because filters are off.
     pub(super) filters_synced: bool,
 }
 
@@ -110,8 +110,14 @@ impl<W: WalletInterface> MempoolManager<W> {
     }
 
     /// Activates peers as they connect when `enabled`, instead of once filter sync completes.
-    pub(crate) fn with_activation_during_sync(mut self, enabled: bool) -> Self {
+    /// With `filters_enabled` off no filter sync runs, so nothing waits for one.
+    pub(crate) fn with_activation_during_sync(
+        mut self,
+        enabled: bool,
+        filters_enabled: bool,
+    ) -> Self {
         self.activate_during_sync = enabled;
+        self.filters_synced = !filters_enabled;
         self
     }
 
@@ -194,10 +200,9 @@ impl<W: WalletInterface> MempoolManager<W> {
         Ok(())
     }
 
-    /// Requests the mempool again from every activated peer, reloading the bloom filter first.
-    /// Peers never announce a transaction twice, so the txids found irrelevant while the wallet
-    /// was still syncing are forgotten first. An unchanged monitor hash means the wallet watches
-    /// nothing it did not watch when the mempool was first requested, so nothing is requested.
+    /// Requests the mempool again from every activated peer if the monitored set changed since
+    /// it was first requested, reloading the bloom filter first. The txids found irrelevant
+    /// are forgotten before that, because peers never announce a transaction twice.
     pub(super) async fn refresh_after_filter_sync(
         &mut self,
         network: &Arc<dyn NetworkManager>,
@@ -211,12 +216,14 @@ impl<W: WalletInterface> MempoolManager<W> {
         if self.strategy == MempoolStrategy::BloomFilter {
             return self.rebuild_filter(network).await;
         }
-        let activated: Vec<SocketAddr> =
-            self.peers.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| *k).collect();
-        for peer in activated {
+        for peer in self.activated_peers() {
             network.send_to(peer, NetworkMessage::MemPool).await;
         }
         Ok(())
+    }
+
+    fn activated_peers(&self) -> Vec<SocketAddr> {
+        self.peers.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| *k).collect()
     }
 
     /// Forgets the downloaded txids the wallet found irrelevant, so a new announcement of
@@ -234,14 +241,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             return Ok(());
         }
 
-        let activated: Vec<SocketAddr> =
-            self.peers.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| *k).collect();
-
-        if activated.is_empty() {
-            return Ok(());
-        }
-
-        for peer in activated {
+        for peer in self.activated_peers() {
             network.send_to(peer, NetworkMessage::FilterClear).await;
             self.load_bloom_filter(peer, network).await?;
             network.send_to(peer, NetworkMessage::MemPool).await;

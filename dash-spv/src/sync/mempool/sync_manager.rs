@@ -1078,7 +1078,7 @@ mod tests {
             hash,
             BroadcastConfig::default(),
         )
-        .with_activation_during_sync(true);
+        .with_activation_during_sync(true, true);
         (manager, network, network_mock)
     }
 
@@ -1288,5 +1288,29 @@ mod tests {
         network_mock.clear_sent().await;
         manager.tick(&network).await.unwrap();
         assert!(network_mock.sent_to_messages().await.is_empty(), "the reload took the new hash");
+    }
+
+    /// With filters off no filter sync ever completes, so the bloom filter is reloaded as
+    /// the monitored set changes.
+    #[tokio::test]
+    async fn test_bloom_reload_does_not_wait_when_filters_are_off() {
+        let mut wallet = MockWallet::new();
+        wallet.set_addresses(vec![Address::dummy(Network::Testnet, 1)]);
+        let (manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::BloomFilter, wallet);
+        let mut manager = manager.with_activation_during_sync(true, false);
+        let peer = test_socket_address(1);
+        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        network_mock.clear_sent().await;
+
+        manager.wallet.write().await.set_addresses(vec![
+            Address::dummy(Network::Testnet, 1),
+            Address::dummy(Network::Testnet, 2),
+        ]);
+        manager.tick(&network).await.unwrap();
+        let sent = network_mock.sent_to_messages().await;
+        assert!(sent
+            .iter()
+            .any(|(p, msg)| *p == peer && matches!(msg, NetworkMessage::FilterLoad(_))));
     }
 }
