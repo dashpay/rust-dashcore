@@ -202,7 +202,7 @@ impl<W: WalletInterface> MempoolManager<W> {
 
     /// Requests the mempool again from every activated peer if the monitored set changed since
     /// it was first requested, reloading the bloom filter first. The txids found irrelevant
-    /// are forgotten before that, because peers never announce a transaction twice.
+    /// are forgotten before that, so the reply's announcements of them are downloaded again.
     pub(super) async fn refresh_after_filter_sync(
         &mut self,
         network: &Arc<dyn NetworkManager>,
