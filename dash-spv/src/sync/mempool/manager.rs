@@ -45,6 +45,10 @@ const MAX_PENDING_IS_LOCKS: usize = 1000;
 /// Covers the window where multiple peers respond to the initial `mempool` request.
 const SEEN_TXID_EXPIRY: Duration = Duration::from_secs(180);
 
+/// Most entries peer transactions can fill `seen_txids` to. Full 2 MB blocks every 150 s carry
+/// about 60 tx/s, so about 10,800 txids per `SEEN_TXID_EXPIRY`; this allows about twice that.
+const MAX_SEEN_TXIDS: usize = 20_000;
+
 /// Per-transaction interval between rebroadcast attempts (10 minutes).
 const REBROADCAST_INTERVAL: Duration = Duration::from_secs(600);
 
@@ -72,6 +76,10 @@ pub(crate) struct MempoolManager<W: WalletInterface> {
     /// Prevents duplicate downloads when multiple peers announce the same transactions.
     /// Entries expire after `SEEN_TXID_EXPIRY`.
     seen_txids: HashMap<Txid, Instant>,
+    /// `seen_txids` entries in recording order. An entry whose time no longer matches
+    /// `seen_txids` is stale and skipped.
+    seen_order: VecDeque<(Txid, Instant)>,
+    max_seen_txids: usize,
     /// Wallet monitor hash the activated peers' mempool was last judged against. Activating a
     /// single peer leaves it unchanged, so the refresh at filter sync completion covers every peer.
     pub(super) last_monitor_hash: u64,
@@ -103,6 +111,8 @@ impl<W: WalletInterface> MempoolManager<W> {
             peers: HashMap::new(),
             pending_is_locks: HashMap::new(),
             seen_txids: HashMap::new(),
+            seen_order: VecDeque::new(),
+            max_seen_txids: MAX_SEEN_TXIDS,
             last_monitor_hash: initial_monitor_hash,
             activate_during_sync: false,
             filters_synced: false,
@@ -437,11 +447,15 @@ impl<W: WalletInterface> MempoolManager<W> {
 
         // Skip if already tracked (e.g., locally broadcast then received from a peer)
         if self.transactions.contains_key(&txid) {
-            self.seen_txids.insert(txid, Instant::now());
+            self.record_seen(txid, is_local);
             return Ok(events);
         }
 
-        self.seen_txids.insert(txid, Instant::now());
+        self.record_seen(txid, is_local);
+        if !is_local && self.transactions.len() >= self.max_transactions {
+            tracing::debug!("Mempool full ({}), dropping tx {}", self.max_transactions, txid);
+            return Ok(events);
+        }
         self.progress.add_received(1);
 
         // Check for a pre-arrived IS lock before wallet processing consumes it
@@ -476,6 +490,36 @@ impl<W: WalletInterface> MempoolManager<W> {
         Ok(events)
     }
 
+    fn record_seen(&mut self, txid: Txid, is_local: bool) {
+        self.record_seen_at(txid, is_local, Instant::now());
+    }
+
+    /// Records `txid` as downloaded at `now` and drops expired entries. A new peer txid evicts
+    /// the oldest entries while `seen_txids` holds `max_seen_txids`, so peer traffic cannot grow
+    /// it without bound.
+    fn record_seen_at(&mut self, txid: Txid, is_local: bool, now: Instant) {
+        let needs_room = !is_local && !self.seen_txids.contains_key(&txid);
+        while let Some(&(oldest, recorded)) = self.seen_order.front() {
+            let current = self.seen_txids.get(&oldest) == Some(&recorded);
+            let evict = now.saturating_duration_since(recorded) >= SEEN_TXID_EXPIRY
+                || (needs_room && self.seen_txids.len() >= self.max_seen_txids);
+            if current && !evict {
+                break;
+            }
+            self.seen_order.pop_front();
+            if current {
+                self.seen_txids.remove(&oldest);
+            }
+        }
+        self.seen_txids.insert(txid, now);
+        self.seen_order.push_back((txid, now));
+        if self.seen_order.len() > 2 * self.seen_txids.len().max(self.max_seen_txids) {
+            let mut live: Vec<_> = self.seen_txids.iter().map(|(t, at)| (*t, *at)).collect();
+            live.sort_by_key(|(_, at)| *at);
+            self.seen_order = live.into();
+        }
+    }
+
     /// Acceptance evidence gathered before this node broadcast the transaction
     /// itself, with the label to log it under.
     ///
@@ -500,9 +544,9 @@ impl<W: WalletInterface> MempoolManager<W> {
             Some(_) => Some("already relayed to us by a peer"),
             // `transactions` only keeps wallet-relevant entries, but relay is relay: a
             // transaction the wallet ignored still reached us from the network. `seen_txids`
-            // records every download, and at this point it can only hold a txid some peer sent
-            // us — our own copy is inserted after `start_broadcast` runs, and a second local
-            // dispatch never reaches here (`broadcasts` short-circuits it).
+            // records recent downloads, and at this point it can only hold a txid some
+            // peer sent us — our own copy is inserted after `start_broadcast` runs, and a second
+            // local dispatch never reaches here (`broadcasts` short-circuits it).
             None => self
                 .seen_txids
                 .get(txid)
@@ -934,6 +978,7 @@ impl<W: WalletInterface> fmt::Debug for MempoolManager<W> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::thread;
 
     use super::*;
@@ -2189,6 +2234,118 @@ mod tests {
             "handle_tx must forward the verdict, otherwise the waiter never sees it: {:?}",
             events
         );
+    }
+
+    #[tokio::test]
+    async fn test_handle_tx_drops_peer_tx_when_full() {
+        let (mut manager, requests, wallet) = create_relevant_manager();
+        manager.max_transactions = 1;
+        manager.peers.insert(test_socket_address(2), None);
+        let processed = wallet.read().await.processed_transactions();
+
+        manager.handle_tx(test_transaction(1), test_socket_address(1), &requests).await.unwrap();
+        let dropped = test_transaction(2).txid();
+        manager.handle_tx(test_transaction(2), test_socket_address(1), &requests).await.unwrap();
+        assert_eq!(manager.transactions.len(), 1);
+        assert!(!manager.transactions.contains_key(&dropped));
+        assert!(!processed.lock().await.contains(&dropped));
+        assert!(manager.seen_txids.contains_key(&dropped));
+
+        let local = test_transaction(3).txid();
+        manager.handle_tx(test_transaction(3), LOCAL_SENTINEL, &requests).await.unwrap();
+        assert!(manager.transactions.contains_key(&local));
+        assert_eq!(manager.broadcasts[&local].sent_to.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_seen_txids_keeps_newest_within_bound() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        manager.max_seen_txids = 3;
+
+        for version in 0..10 {
+            manager
+                .handle_tx(test_transaction(version), test_socket_address(1), &requests)
+                .await
+                .unwrap();
+            assert!(manager.seen_txids.len() <= 3);
+        }
+
+        let newest: HashSet<Txid> = (7..10).map(|v| test_transaction(v).txid()).collect();
+        assert_eq!(manager.seen_txids.keys().copied().collect::<HashSet<_>>(), newest);
+    }
+
+    #[test]
+    fn test_seen_txids_drops_expired_before_oldest() {
+        let (mut manager, _requests, _rx) = create_test_manager();
+        manager.max_seen_txids = 3;
+        let [a, b, c, d, e, f, g] = [1, 2, 3, 4, 5, 6, 7].map(|v| test_transaction(v).txid());
+        let t0 = Instant::now();
+        let later = t0 + SEEN_TXID_EXPIRY;
+
+        manager.record_seen_at(a, false, t0);
+        manager.record_seen_at(b, false, t0 + Duration::from_secs(1));
+        manager.record_seen_at(c, false, later);
+        assert!(!manager.seen_txids.contains_key(&a));
+        assert!(manager.seen_txids.contains_key(&b));
+
+        manager.record_seen_at(d, false, later + Duration::from_secs(1));
+        manager.record_seen_at(e, false, later + Duration::from_secs(2));
+        assert_eq!(manager.seen_txids.keys().copied().collect::<HashSet<_>>(), [c, d, e].into());
+
+        for i in 0..100 {
+            manager.record_seen_at(e, false, later + Duration::from_millis(2000 + i));
+        }
+        assert!(manager.seen_order.len() <= 6);
+
+        let last = later + Duration::from_secs(3);
+        manager.record_seen_at(f, true, last);
+        assert_eq!(manager.seen_txids.len(), 4);
+        manager.record_seen_at(g, false, last + Duration::from_secs(1));
+        assert_eq!(manager.seen_txids.keys().copied().collect::<HashSet<_>>(), [e, f, g].into());
+    }
+
+    #[tokio::test]
+    async fn test_early_lock_survives_burst_of_locked_irrelevant_txs() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        manager.max_seen_txids = 8;
+        let payment = test_transaction(u16::MAX);
+        let payment_txid = payment.txid();
+        manager.process_instant_send(rich_instant_lock(payment_txid)).await;
+
+        for version in 0..(MAX_PENDING_IS_LOCKS + manager.max_seen_txids) as u16 {
+            let tx = test_transaction(version);
+            let txid = tx.txid();
+            manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
+            manager.process_instant_send(dummy_instant_lock(txid)).await;
+        }
+        assert_eq!(manager.pending_is_locks.len(), 1);
+
+        manager.wallet.write().await.set_mempool_relevant(true);
+        manager.handle_tx(payment, test_socket_address(1), &requests).await.unwrap();
+        assert!(manager.transactions[&payment_txid].is_instant_send);
+    }
+
+    #[tokio::test]
+    async fn test_early_lock_survives_burst_while_mempool_full() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        manager.max_transactions = 0;
+        manager.max_seen_txids = 8;
+        let payment = test_transaction(u16::MAX);
+        let payment_txid = payment.txid();
+        manager.process_instant_send(rich_instant_lock(payment_txid)).await;
+
+        for version in 0..(MAX_PENDING_IS_LOCKS + manager.max_seen_txids) as u16 {
+            let tx = test_transaction(version);
+            let txid = tx.txid();
+            manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
+            manager.process_instant_send(dummy_instant_lock(txid)).await;
+        }
+        assert_eq!(manager.pending_is_locks.len(), 1);
+
+        manager.max_transactions = 1;
+        manager.wallet.write().await.set_mempool_relevant(true);
+        manager.handle_tx(payment, test_socket_address(1), &requests).await.unwrap();
+        assert!(manager.transactions[&payment_txid].is_instant_send);
     }
 
     fn test_transaction(version: u16) -> Transaction {
