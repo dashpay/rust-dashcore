@@ -1273,6 +1273,12 @@ mod tests {
     /// address pre-filtering, relying on the wallet for definitive checks.
     fn create_relevant_manager(
     ) -> (MempoolManager<MockWallet>, Arc<dyn NetworkManager>, Arc<RwLock<MockWallet>>) {
+        create_relevant_manager_with_capacity(1000)
+    }
+
+    fn create_relevant_manager_with_capacity(
+        max_transactions: usize,
+    ) -> (MempoolManager<MockWallet>, Arc<dyn NetworkManager>, Arc<RwLock<MockWallet>>) {
         let mut mock = MockWallet::new();
         mock.set_mempool_relevant(true);
         let wallet = Arc::new(RwLock::new(mock));
@@ -1281,7 +1287,7 @@ mod tests {
         let manager = MempoolManager::new(
             wallet.clone(),
             MempoolStrategy::BloomFilter,
-            1000,
+            max_transactions,
             0,
             BroadcastConfig::default(),
         );
@@ -2238,9 +2244,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_tx_drops_peer_tx_when_full() {
-        let (mut manager, requests, wallet) = create_relevant_manager();
-        manager.max_transactions = 1;
-        manager.peers.insert(test_socket_address(2), None);
+        let (mut manager, requests, wallet) = create_relevant_manager_with_capacity(1);
+        manager.handle_peer_connected(test_socket_address(2));
         let processed = wallet.read().await.processed_transactions();
 
         manager.handle_tx(test_transaction(1), test_socket_address(1), &requests).await.unwrap();
@@ -2327,12 +2332,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_early_lock_survives_burst_while_mempool_full() {
-        let (mut manager, requests, _rx) = create_test_manager();
-        manager.max_transactions = 0;
+        let (mut manager, requests, _wallet) = create_relevant_manager_with_capacity(1);
         manager.max_seen_txids = 8;
         let payment = test_transaction(u16::MAX);
         let payment_txid = payment.txid();
         manager.process_instant_send(rich_instant_lock(payment_txid)).await;
+        let filler = test_transaction(u16::MAX - 1);
+        let filler_txid = filler.txid();
+        manager.handle_tx(filler, test_socket_address(1), &requests).await.unwrap();
+        assert!(manager.transactions.contains_key(&filler_txid));
 
         for version in 0..(MAX_PENDING_IS_LOCKS + manager.max_seen_txids) as u16 {
             let tx = test_transaction(version);
@@ -2342,8 +2350,7 @@ mod tests {
         }
         assert_eq!(manager.pending_is_locks.len(), 1);
 
-        manager.max_transactions = 1;
-        manager.wallet.write().await.set_mempool_relevant(true);
+        manager.remove_confirmed(&[filler_txid]);
         manager.handle_tx(payment, test_socket_address(1), &requests).await.unwrap();
         assert!(manager.transactions[&payment_txid].is_instant_send);
     }
