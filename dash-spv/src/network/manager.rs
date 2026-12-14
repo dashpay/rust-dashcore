@@ -75,7 +75,7 @@ const LINK_STALL_TIMEOUTS: u32 = 6;
 
 use crate::error::{NetworkError, NetworkResult};
 use crate::network::bans::{Ban, Bans};
-use crate::network::broker::{Broker, RequestKey, ANSWER_TIMEOUTS};
+use crate::network::broker::{inventory_keys, Broker, RequestKey, ANSWER_TIMEOUTS};
 use crate::network::peer_set::{Admission, PeerSet};
 use crate::network::NetworkManager;
 use crate::network::TransportPreference;
@@ -751,7 +751,9 @@ fn spawn_hedger(state: Arc<NetworkState>, shutdown: CancellationToken) -> JoinHa
             if handles.is_empty() {
                 continue;
             }
-            if broker.len() == 0 {
+            // Queued work the peers would take gets their room first. Work every peer with room
+            // refused waits for its refusals to lapse and must not hold up the endgame.
+            if !broker.has_routable(&handles).await {
                 if let Some(height) = broker.hedge(&handles).await {
                     tracing::debug!(target: "dash_spv::network", "endgame: hedged block {}", height);
                 }
@@ -1375,7 +1377,7 @@ fn spawn_pump(
                     total_recv += 1;
 
                     if let NetworkMessage::NotFound(inv) = &*msg {
-                        broker.not_found(peer, inv).await;
+                        broker.refused(peer, &inventory_keys(inv)).await;
                     }
 
                     // A request is settled on arrival, not when its manager gets to it: blocks
@@ -1506,6 +1508,7 @@ fn spawn_pump(
                         }
                     }
                 }
+                PeerEvent::Skipped(peer, keys) => broker.refused(peer, &keys).await,
                 PeerEvent::Disconnected(peer) => {
                     addr_answered.remove(&peer);
                     let addr = peer.addr();
@@ -1551,15 +1554,16 @@ fn spawn_pump(
 mod tests {
     use super::*;
     use crate::client::ClientConfig;
-    use crate::network::peer::build_version;
-    use crate::test_utils::{get_cfilters, test_socket_address};
+    use crate::network::peer::{build_version, WRITE_TIMEOUT};
+    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
     use dashcore::network::message_filter::CFilter;
-    use dashcore::{BlockHash, Network};
+    use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
+    use std::slice;
     use std::sync::atomic::AtomicUsize;
     use std::time::{SystemTime, UNIX_EPOCH};
     use test_case::test_case;
@@ -1746,6 +1750,7 @@ mod tests {
         closed: Arc<AtomicUsize>,
         /// Whether it sends neither filters nor pongs for now.
         silent: Arc<AtomicBool>,
+        network: Network,
     }
 
     impl HandshakingPeer {
@@ -1760,7 +1765,7 @@ mod tests {
         /// Like [`HandshakingPeer::listen`], advertising `services` and answering pings only
         /// if `pongs`.
         async fn serving(services: ServiceFlags, pongs: bool) -> Self {
-            Self::answering(services, pongs.then_some(Duration::ZERO), 0).await
+            Self::answering(services, pongs.then_some(Duration::ZERO), 0, Network::Regtest).await
         }
 
         /// One peer for each of `rates`, serving filters at that many bytes/s.
@@ -1769,17 +1774,20 @@ mod tests {
                 ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
             let mut peers = Vec::new();
             for &rate in rates {
-                peers.push(Self::answering(services, Some(Duration::ZERO), rate).await);
+                peers.push(
+                    Self::answering(services, Some(Duration::ZERO), rate, Network::Regtest).await,
+                );
             }
             peers
         }
 
-        /// Like [`HandshakingPeer::serving`], answering each ping after `pong_delay`, or never
-        /// without one, and, once asked for filters, sending `rate` bytes/s of them.
+        /// Like [`HandshakingPeer::serving`] on `network`, answering each ping after `pong_delay`,
+        /// or never without one, and, once asked for filters, sending `rate` bytes/s of them.
         async fn answering(
             services: ServiceFlags,
             pong_delay: Option<Duration>,
             rate: usize,
+            network: Network,
         ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
             let peer = HandshakingPeer {
@@ -1789,6 +1797,7 @@ mod tests {
                 pinged: Arc::new(AtomicUsize::new(0)),
                 closed: Arc::new(AtomicUsize::new(0)),
                 silent: Arc::new(AtomicBool::new(false)),
+                network,
             };
             let shared = peer.clone();
             tokio::spawn(async move {
@@ -1817,7 +1826,7 @@ mod tests {
         let mut frames = FramedRead::new(read, RawNetworkMessageCodec);
         let framed = |payload| {
             serialize(&RawNetworkMessage {
-                magic: Network::Regtest.magic(),
+                magic: peer.network.magic(),
                 payload,
             })
         };
@@ -2009,6 +2018,25 @@ mod tests {
         let net = PeerNetworkManager::new(&config).await;
 
         let dialed = DisconnectedPeer::new(node.addr, Network::Regtest)
+            .connect(net.state.clone(), CancellationToken::new())
+            .await;
+
+        assert!(dialed.is_err());
+        assert!(net.state.bans.banned().await.contains(&node.addr));
+    }
+
+    /// A node below the last checkpoint cannot serve the checkpoint segments, so it is banned.
+    /// `build_version` reports height 0.
+    #[tokio::test]
+    async fn a_node_below_the_last_checkpoint_is_banned() {
+        let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
+        let node =
+            HandshakingPeer::answering(services, Some(Duration::ZERO), 0, Network::Testnet).await;
+        node.go.notify_one();
+        let config = ClientConfig::testnet().with_transport_preference(TransportPreference::V1Only);
+        let net = PeerNetworkManager::new(&config).await;
+
+        let dialed = DisconnectedPeer::new(node.addr, Network::Testnet)
             .connect(net.state.clone(), CancellationToken::new())
             .await;
 
@@ -2472,7 +2500,9 @@ mod tests {
         let services = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
         let pong_delay = Duration::from_millis(2 * BAD_LAG_FLOOR_MS as u64);
         let mut nodes = HandshakingPeer::filtering(&[FAST, FAST, SLOW]).await;
-        nodes.push(HandshakingPeer::answering(services, Some(pong_delay), FAST).await);
+        nodes.push(
+            HandshakingPeer::answering(services, Some(pong_delay), FAST, Network::Regtest).await,
+        );
         let (net, mut events) = started(&nodes, 3).await;
 
         // One dial is for the first fill, the other for the slow peer.
@@ -2520,7 +2550,9 @@ mod tests {
         let late = Duration::from_millis(2 * BAD_LAG_FLOOR_MS as u64);
         let mut nodes = HandshakingPeer::filtering(&[SLOW; 2]).await;
         for _ in 0..1 + DIAL_MARGIN {
-            nodes.push(HandshakingPeer::answering(services, Some(late), SLOW).await);
+            nodes.push(
+                HandshakingPeer::answering(services, Some(late), SLOW, Network::Regtest).await,
+            );
         }
         nodes.extend(HandshakingPeer::filtering(&[SLOW]).await);
         let (net, mut events) = started(&nodes, 3).await;
@@ -2824,6 +2856,112 @@ mod tests {
         assert_eq!(handles[1].in_flight_bytes(), 0);
         drop(writes);
         yield_until(|| handles[1].in_flight_bytes() > 0).await;
+    }
+
+    /// Both addresses refused a filter batch, so it waits in the queue. The block overdue at the
+    /// silent peer is still hedged to the other address, reconnected with nothing owed.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_every_peer_refused_holds_up_no_block_hedge() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (broker, costs) = (&net.state.broker, &net.state.costs);
+        let silent = ConnectedPeer::for_test(conn(1, 0)).await;
+        let gone = ConnectedPeer::for_test(conn(2, 0)).await;
+        let reconnected = ConnectedPeer::for_test(conn(2, 1)).await;
+        let handles = [silent.handle(), reconnected.handle()];
+        let batch = RequestKey::CFilters(BlockHash::dummy(0));
+        broker.enqueue(0, get_cfilters(0)).await;
+        for peer in [silent.handle(), gone.handle()] {
+            assert_eq!(broker.route(slice::from_ref(&peer), costs).await, 1);
+            broker.refused(peer.id(), slice::from_ref(&batch)).await;
+        }
+        let key = RequestKey::Block(BlockHash::dummy(1));
+        broker.enqueue(1, get_block(BlockHash::dummy(1))).await;
+        assert_eq!(broker.route(&handles[..1], costs).await, 1, "only the block goes out");
+        for peer in [silent, reconnected] {
+            let admitted = net
+                .state
+                .connected
+                .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+                .await;
+            assert!(matches!(admitted, Admission::Joined));
+        }
+
+        advance_silent(3).await;
+        assert_eq!(broker.carrier_of(&key).await, Some(handles[0].id()), "the block is kept");
+        assert_eq!(broker.state_of(&batch).await, Some("queued"));
+        assert!(handles[1].in_flight_bytes() > 0, "the overdue block is hedged");
+    }
+
+    /// The only peer answers the second of two blocks first, or sends `notfound` for the first.
+    /// The first goes to the peer that joins next, not back to the peer that refused it.
+    #[test_case(NetworkMessage::Block(Block::dummy(2, Vec::new())); "a later block answered")]
+    #[test_case(NetworkMessage::NotFound(vec![Inventory::Block(Header::dummy(1).block_hash())]); "a block not found")]
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_block_goes_to_another_peer(refusal: NetworkMessage) {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (refusing, mut far) =
+            ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let handle = refusing.handle();
+        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        let other_id = other.id();
+        let max_peers = net.state.max_peers;
+        let admit =
+            |peer| net.state.connected.admit(peer, &session, &net.state.bans, max_peers, None);
+        assert!(matches!(admit(refusing).await, Admission::Joined));
+        let key = RequestKey::Block(Header::dummy(1).block_hash());
+        for n in [1, 2] {
+            net.state.broker.enqueue(n, get_block(Header::dummy(n).block_hash())).await;
+        }
+        // A request is on the wire before its ledger charge, which the skip is proved by.
+        let owed = 2 * net.state.costs.cost(&get_block(Header::dummy(1).block_hash()));
+        yield_until(|| handle.in_flight_bytes() == owed).await;
+
+        let frame = serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload: refusal,
+        });
+        deliver(&net, conn(1, 0), &mut far, &frame).await;
+        let queued = || net.state.broker.state_of(&key).now_or_never() == Some(Some("queued"));
+        yield_until(queued).await;
+        assert!(matches!(admit(other).await, Admission::Joined));
+        // The new peer sends nothing that wakes the router early.
+        time::advance(STALL_CHECK).await;
+        let moved = || net.state.broker.carrier_of(&key).now_or_never() == Some(Some(other_id));
+        yield_until(moved).await;
+    }
+
+    /// A write that times out closes the connection. The block it carried is not put back by
+    /// the router but by the loss of the connection, and goes to the peer that joins next.
+    #[tokio::test(start_paused = true)]
+    async fn a_block_whose_write_failed_goes_to_another_peer() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (stuck, _far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let handle = stuck.handle();
+        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        let other_id = other.id();
+        let max_peers = net.state.max_peers;
+        let admit =
+            |peer| net.state.connected.admit(peer, &session, &net.state.bans, max_peers, None);
+        assert!(matches!(admit(stuck).await, Admission::Joined));
+        let key = RequestKey::Block(Header::dummy(1).block_hash());
+
+        let writes = handle.hold_writes().await;
+        net.state.broker.enqueue(1, get_block(Header::dummy(1).block_hash())).await;
+        let on_wire = || net.state.broker.state_of(&key).now_or_never() == Some(Some("on_wire"));
+        yield_until(on_wire).await;
+        time::advance(WRITE_TIMEOUT).await;
+        yield_until(|| handle.is_closed()).await;
+        drop(writes);
+        let queued = || net.state.broker.state_of(&key).now_or_never() == Some(Some("queued"));
+        yield_until(queued).await;
+
+        assert!(matches!(admit(other).await, Admission::Joined));
+        time::advance(STALL_CHECK).await;
+        let moved = || net.state.broker.carrier_of(&key).now_or_never() == Some(Some(other_id));
+        yield_until(moved).await;
     }
 
     /// Two silent peers owe four filter batches. The peer that joins idle is asked for more

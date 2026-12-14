@@ -14,10 +14,11 @@ use dashcore::hash_types::{CycleHash, InstantSendLockHash};
 use dashcore::Txid;
 use tokio::sync::RwLock;
 
-use crate::error::{SyncResult, ValidationError, ValidationResult};
+use crate::error::SyncResult;
 use crate::sync::{InstantSendProgress, SyncEvent, SyncState};
 use crate::validation::{
-    InstantLockCycleValidator, InstantLockStructureValidator, InstantLockValidator, Validator,
+    InstantLockCycleValidator, InstantLockStructureValidator, InstantLockValidationError,
+    InstantLockValidator, Validator,
 };
 
 /// Maximum number of pending InstantLocks awaiting validation.
@@ -166,10 +167,11 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         };
         // A malformed lock is dropped before it is queued or cached, so it can
         // neither stay pending nor shadow the genuine lock for its txid.
-        if let Err(e) = InstantLockStructureValidator
-            .validate(instantlock)
-            .and_then(|()| cycle.validate(instantlock))
-        {
+        let malformed = match InstantLockStructureValidator.validate(instantlock) {
+            Err(e) => Some(e.to_string()),
+            Ok(()) => cycle.validate(instantlock).err().map(|e| e.to_string()),
+        };
+        if let Some(e) = malformed {
             tracing::warn!("Invalid InstantLock for txid {}: {}", txid, e);
             self.progress.add_invalid(1);
             return Ok(vec![]);
@@ -181,7 +183,7 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
                 self.progress.add_valid(1);
                 true
             }
-            Err(ValidationError::MissingQuorumData) => {
+            Err(InstantLockValidationError::MissingQuorumData) => {
                 let hash = instantlock.hash();
                 if self.pending_instantlocks.iter().any(|pending| pending.hash == hash) {
                     return Ok(vec![]);
@@ -217,12 +219,12 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
     }
 
     /// Verifies `lock` against its stored cycle.
-    async fn verify(&self, lock: &InstantLock) -> ValidationResult<()> {
+    async fn verify(&self, lock: &InstantLock) -> Result<(), InstantLockValidationError> {
         self.engine
             .read()
             .await
             .rotated_quorums_of_cycle(&lock.cyclehash)
-            .ok_or(ValidationError::MissingQuorumData)
+            .ok_or(InstantLockValidationError::MissingQuorumData)
             .and_then(|cycle| InstantLockValidator::new(cycle).validate(lock))
     }
 
@@ -316,7 +318,9 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
                     });
                 }
                 // Still can't validate, re-queue
-                Err(ValidationError::MissingQuorumData) => self.queue_pending(pending_lock),
+                Err(InstantLockValidationError::MissingQuorumData) => {
+                    self.queue_pending(pending_lock)
+                }
                 Err(_) => {
                     if self.instantlocks.get(&txid).is_some_and(|entry| !entry.validated) {
                         self.instantlocks.remove(&txid);

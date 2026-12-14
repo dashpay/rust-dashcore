@@ -514,6 +514,10 @@ pub enum HardenedKeyType {
     /// ML-DSA-44 of FIPS 204. Platform has no such key type yet, so it takes none of these keys.
     /// The number is provisional, and another number would change every key derived with it.
     MlDsa44 = 12,
+    /// The ML-KEM-768 and ECDH P-384 composite `id-MLKEM768-ECDH-P384-SHA3-256` of
+    /// draft-ietf-lamps-pq-composite-kem, Platform's `ML_KEM_768_ECDH_P384`. The number is
+    /// provisional until Platform adds the key type.
+    MlKem768EcdhP384 = 13,
 }
 
 impl From<HardenedKeyType> for u32 {

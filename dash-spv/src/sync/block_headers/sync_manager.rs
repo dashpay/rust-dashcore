@@ -55,15 +55,11 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
 
         if !self.pipeline.is_initialized() {
             let tip = self.tip().await?;
-            let target_height = self.progress.target_height();
-
-            // Initialize the pipeline with checkpoint-based segments
-            self.pipeline.init(tip.height(), *tip.hash(), target_height);
+            self.pipeline.init(tip.height(), *tip.hash());
 
             tracing::info!(
-                "Starting parallel header sync from {} to {} ({} segments)",
+                "Starting parallel header sync from {} ({} segments)",
                 tip.height(),
-                target_height,
                 self.pipeline.segment_count()
             );
         } else {
