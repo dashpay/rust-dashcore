@@ -2530,7 +2530,7 @@ pub struct DMNStateDiff {
 }
 
 impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
-    type Error = encode::Error;
+    type Error = Box<dyn Error + Send + Sync>;
 
     #[allow(deprecated)]
     fn try_from(value: DMNStateDiffIntermediate) -> Result<Self, Self::Error> {
@@ -2575,12 +2575,9 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
         // Core 24 prints `service` only with `-deprecatedrpc=service`. A diff that changes the
         // core address prints the whole new `core_p2p` in either case, led by the primary one.
         let service = match (service, addresses.as_ref().and_then(Option::as_ref)) {
-            (None, Some(addresses)) => addresses
-                .core_p2p
-                .first()
-                .map(|entry| parse_service(entry))
-                .transpose()
-                .map_err(|_| encode::Error::ParseFailed("invalid core P2P address"))?,
+            (None, Some(addresses)) => {
+                addresses.core_p2p.first().map(|entry| parse_service(entry)).transpose()?
+            }
             (service, _) => service,
         };
 
@@ -4564,6 +4561,11 @@ mod tests {
             assert!(state.is_err(), "{service:?} must fail the entry, got {state:?}");
             let diff = serde_json::from_value::<DMNStateDiff>(json!({"service": service}));
             assert!(diff.is_err(), "{service:?} must fail the diff, got {diff:?}");
+            let error = serde_json::from_value::<DMNStateDiff>(
+                json!({"addresses": {"core_p2p": [service]}}),
+            )
+            .expect_err("a malformed core address must fail the diff");
+            assert!(error.to_string().contains("invalid service"), "{service:?}: {error}");
         }
 
         // An absent or null `service` in a diff means "unchanged".
