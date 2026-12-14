@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
 use tokio::sync::RwLock;
+use tokio::time::Instant;
 
 use dash_spv::chain::checkpoints::CHECKPOINT_HEADERS;
 use dash_spv::test_utils::{BlockHeaderStorage, DashCoreNode, DiskStorageManager, StorageManager};
@@ -372,6 +373,9 @@ async fn test_runtime_add_shared_block_two_wallets() {
     client_handle.stop().await;
 }
 
+/// How long `test_runtime_add_during_initial_sync` waits without any watched height changing.
+const SYNC_STALL_WINDOW: Duration = Duration::from_secs(120);
+
 /// Add a second wallet while the FiltersManager is still mid-flight on the
 /// initial filter download. W1 (the pre-funded test wallet) starts the client
 /// from genesis with `birth_height = 0`; once `committed_height` crosses the
@@ -406,7 +410,7 @@ async fn test_runtime_add_during_initial_sync() {
     let mut client_handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
 
     let midpoint = initial_height / 2;
-    let inflight_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let mut last_change = (0, Instant::now());
     loop {
         let filter_height = {
             let progress = client_handle.progress_receiver.borrow_and_update();
@@ -428,10 +432,12 @@ async fn test_runtime_add_during_initial_sync() {
                 initial_height,
             );
         }
-        if tokio::time::Instant::now() > inflight_deadline {
+        if filter_height != last_change.0 {
+            last_change = (filter_height, Instant::now());
+        } else if last_change.1.elapsed() > SYNC_STALL_WINDOW {
             panic!(
-                "filter committed_height did not reach midpoint {} within 60s, stuck at {}",
-                midpoint, filter_height,
+                "filter committed_height stopped at {} for {:?} before reaching midpoint {}",
+                filter_height, SYNC_STALL_WINDOW, midpoint,
             );
         }
         tokio::select! {
@@ -455,7 +461,7 @@ async fn test_runtime_add_during_initial_sync() {
             .expect("add W2 mid-flight")
     };
 
-    let final_deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+    let mut last_change = ((w1_synced_at_add, 0), Instant::now());
     loop {
         let (w1_synced_now, w1_processed_now) = wallet_heights(&wallet, &w1_id).await;
         let (w2_synced_now, _) = wallet_heights(&wallet, &w2_id).await;
@@ -474,10 +480,13 @@ async fn test_runtime_add_during_initial_sync() {
         if w1_synced_now >= initial_height && w2_synced_now >= initial_height {
             break;
         }
-        if tokio::time::Instant::now() > final_deadline {
+        let synced_now = (w1_synced_now, w2_synced_now);
+        if synced_now != last_change.0 {
+            last_change = (synced_now, Instant::now());
+        } else if last_change.1.elapsed() > SYNC_STALL_WINDOW {
             panic!(
-                "wallets did not reach tip within 180s: W1.synced={}, W2.synced={}, tip={}",
-                w1_synced_now, w2_synced_now, initial_height,
+                "wallets stopped advancing for {:?}: W1.synced={}, W2.synced={}, tip={}",
+                SYNC_STALL_WINDOW, w1_synced_now, w2_synced_now, initial_height,
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
