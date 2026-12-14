@@ -20,7 +20,12 @@ bincode = [
     "dash-network/bincode",
 ]
 bls = ["dash-pkc/bls", "dash-pkc/portable", "dep:tracing"]
+ecdsa-p384 = ["dep:p384", "p384/ecdsa"]
 eddsa = ["dash-pkc/eddsa"]
+ml-dsa = ["dep:ml-dsa"]
+ml-dsa-ecdsa-p384 = ["ml-dsa", "ecdsa-p384"]
+ml-kem = ["dep:ml-kem"]
+ml-kem-ecdh-p384 = ["ml-kem", "dep:p384", "p384/ecdh", "dep:sha3"]
 rand = ["bitcoin-crypto/rand"]
 serde = [
     "dep:serde",
@@ -30,6 +35,7 @@ serde = [
     "dash-network/serde",
     "dash-pkc/serde",
 ]
+slh-dsa = ["dep:slh-dsa"]
 
 [dependencies]
 base58ck = { workspace = true }
@@ -43,7 +49,20 @@ delegate = "0.13"
 dashcore_hashes = { workspace = true }
 hex-conservative = { workspace = true }
 internals = { workspace = true }
+# Exact pins: a release that derives, signs or verifies differently would split wallets from Dash Platform.
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"], optional = true }
+# Exact pin, as `ml-dsa` is. It fixes `ml-kem` only: `module-lattice`, `sha3` and `shake` follow
+# caret requirements, so the tests pin the key of a seed, the ciphertext, the secret and the key check.
+ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"], optional = true }
+# Exact pin, as `ml-dsa` is. The crates under it (`ecdsa`, `elliptic-curve`, `primeorder`,
+# `primefield`, `crypto-bigint`, `sha2`) float, so the tests pin what is signed and refused.
+# `precomputed-tables` stays off: it needs `std` and `getrandom`, which break wasm32.
+p384 = { version = "=0.14.0", default-features = false, optional = true }
 serde = { workspace = true, features = ["derive", "alloc"], optional = true }
+# Exact pin, as `ml-dsa` is. `zeroize` wipes the state the shared secrets were absorbed into.
+sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"], optional = true }
+# Exact pin, as `ml-dsa` is. Key generation from chosen seeds is also a hidden function of this release.
+slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"], optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true, optional = true }
 zeroize = { workspace = true }

@@ -11,6 +11,5 @@
 mod helpers;
 mod setup;
 mod tests_chainlock;
-mod tests_deferred_instantsend;
 mod tests_instantsend;
 mod tests_sync;

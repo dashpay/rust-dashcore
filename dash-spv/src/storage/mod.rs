@@ -109,6 +109,36 @@ pub struct DiskStorageManager {
     _lock_file: LockFile,
 }
 
+#[cfg(test)]
+impl DiskStorageManager {
+    /// Stores dummy headers up to `tip` and corrupts the first header segment on disk.
+    /// `tip` lies past the first two segments, so the cache no longer holds the first one and
+    /// a read of its heights fails with `StorageError::Corruption`. Returns the headers.
+    pub(crate) async fn store_headers_and_corrupt_the_first_segment(
+        &self,
+        tip: u32,
+    ) -> Vec<HashedBlockHeader> {
+        use crate::storage::segments::Persistable;
+        use dashcore::block::Header as BlockHeader;
+
+        assert!(tip >= 2 * HashedBlockHeader::ITEMS_PER_SEGMENT, "the first segment stays cached");
+        let headers: Vec<_> =
+            BlockHeader::dummy_batch(0..tip + 1).iter().map(HashedBlockHeader::from).collect();
+        self.block_headers.write().await.store_headers(&headers).await.unwrap();
+        self.corrupt_file("block_headers/segment_000000.dat");
+        headers
+    }
+
+    /// Flips a bit of the file at `path`, relative to the storage directory. A read of the
+    /// heights of a segment corrupted this way fails with `StorageError::Corruption` while the
+    /// cache does not hold it.
+    pub(crate) fn corrupt_file(&self, path: &str) {
+        use crate::test_utils::corrupt_file;
+
+        corrupt_file(&self.storage_path.join(path));
+    }
+}
+
 /// Derives the lockfile path for a storage directory by appending `.lock` to
 /// the directory's full name. `Path::set_extension` is unsuitable here: it
 /// replaces everything after the last dot, so directory names containing dots
@@ -464,7 +494,7 @@ impl metadata::MetadataStorage for DiskStorageManager {
         self.metadata.write().await.store_last_target_height(height).await
     }
 
-    async fn load_last_target_height(&self) -> StorageResult<CoreBlockHeight> {
+    async fn load_last_target_height(&self) -> StorageResult<Option<CoreBlockHeight>> {
         self.metadata.read().await.load_last_target_height().await
     }
 }

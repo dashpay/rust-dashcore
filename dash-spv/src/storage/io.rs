@@ -37,9 +37,14 @@ impl<I> ChecksummedFile<I> {
         }
     }
 
-    /// Checks the file against its checksum without decoding the items.
-    pub(crate) fn verify_blocking(&self) -> StorageResult<()> {
-        self.verified(&fs::read(&self.path)?).map(|_| ())
+    /// Returns the encoded items after checking them against the checksum, without decoding them.
+    pub(crate) fn verify_blocking(&self) -> StorageResult<Vec<u8>> {
+        let mut bytes = fs::read(&self.path)?;
+        let len = self.verified(&bytes)?.len();
+
+        bytes.truncate(len);
+
+        Ok(bytes)
     }
 
     fn verified<'a>(&self, bytes: &'a [u8]) -> StorageResult<&'a [u8]> {

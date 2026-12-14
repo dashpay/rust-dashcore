@@ -5,40 +5,42 @@
 use super::initialization::WalletAccountCreationOptions;
 use super::{Wallet, WalletType};
 use crate::account::{Account, AccountType, StandardAccountType};
+use crate::derivation_hardened;
+use crate::derivation_p384::{self, ExtendedP384PrivKey};
 use crate::error::Result;
-use crate::Error;
+use crate::{ChildIndex, Error, HardenedKeyPath, P384KeyPath};
 use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSecretKey};
 use hex_conservative::DisplayHex;
 use zeroize::Zeroizing;
 
 impl Wallet {
     /// Get a bip44 account and index
-    pub fn get_bip44_account(&self, index: u32) -> Option<&Account> {
+    pub fn get_bip44_account(&self, index: ChildIndex) -> Option<&Account> {
         self.accounts.standard_bip44_accounts.get(&index)
     }
 
     /// Get a bip32 account and index
-    pub fn get_bip32_account(&self, index: u32) -> Option<&Account> {
+    pub fn get_bip32_account(&self, index: ChildIndex) -> Option<&Account> {
         self.accounts.standard_bip32_accounts.get(&index)
     }
 
     /// Get a coinjoin account and index
-    pub fn get_coinjoin_account(&self, index: u32) -> Option<&Account> {
+    pub fn get_coinjoin_account(&self, index: ChildIndex) -> Option<&Account> {
         self.accounts.coinjoin_accounts.get(&index)
     }
 
     /// Get a mutable bip44 account by index
-    pub fn get_bip44_account_mut(&mut self, index: u32) -> Option<&mut Account> {
+    pub fn get_bip44_account_mut(&mut self, index: ChildIndex) -> Option<&mut Account> {
         self.accounts.standard_bip44_accounts.get_mut(&index)
     }
 
     /// Get a mutable bip32 account and index
-    pub fn get_bip32_account_mut(&mut self, index: u32) -> Option<&mut Account> {
+    pub fn get_bip32_account_mut(&mut self, index: ChildIndex) -> Option<&mut Account> {
         self.accounts.standard_bip32_accounts.get_mut(&index)
     }
 
     /// Get a mutable coinjoin account by index
-    pub fn get_coinjoin_account_mut(&mut self, index: u32) -> Option<&mut Account> {
+    pub fn get_coinjoin_account_mut(&mut self, index: ChildIndex) -> Option<&mut Account> {
         self.accounts.coinjoin_accounts.get_mut(&index)
     }
 
@@ -53,7 +55,7 @@ impl Wallet {
     }
 
     /// Get all account indices (both standard and coinjoin)
-    pub fn account_indices(&self) -> Vec<u32> {
+    pub fn account_indices(&self) -> Vec<ChildIndex> {
         let mut indices = self.accounts.all_indices();
         indices.sort();
         indices
@@ -135,7 +137,7 @@ impl Wallet {
                 // Create default BIP32 account 0
                 self.add_account(
                     AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP32Account,
                     },
                     None,
@@ -144,7 +146,7 @@ impl Wallet {
                 // Create default BIP44 account 0
                 self.add_account(
                     AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     None,
@@ -153,7 +155,7 @@ impl Wallet {
                 // Create default CoinJoin account 0
                 self.add_account(
                     AccountType::CoinJoin {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                     },
                     None,
                 )?;
@@ -164,8 +166,8 @@ impl Wallet {
                 // Create default PlatformPayment account (account=0, key_class=0)
                 self.add_account(
                     AccountType::PlatformPayment {
-                        account: 0,
-                        key_class: 0,
+                        account: ChildIndex::ZERO,
+                        key_class: ChildIndex::ZERO,
                     },
                     None,
                 )?;
@@ -416,6 +418,35 @@ impl Wallet {
         Ok(extended.private_key.clone())
     }
 
+    /// Returns the private key at `key_path` in the Dash hardened tree, in the form Dash Platform
+    /// takes it. The tree starts from the BIP39 seed, which a wallet made from an extended private
+    /// key does not have.
+    pub fn derive_hardened_private_key(
+        &self,
+        key_path: &HardenedKeyPath,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let seed = self.bip39_seed()?;
+        derivation_hardened::derive_private_key(&seed, key_path)
+    }
+
+    /// Returns the extended private key at `key_path` in the Dash P-384 tree. The tree starts from
+    /// the BIP39 seed, which a wallet made from an extended private key does not have.
+    pub fn derive_p384_extended_private_key(
+        &self,
+        key_path: &P384KeyPath,
+    ) -> Result<ExtendedP384PrivKey> {
+        let seed = self.bip39_seed()?;
+        derivation_p384::derive_extended_private_key(&seed, key_path)
+    }
+
+    fn bip39_seed(&self) -> Result<Zeroizing<[u8; 64]>> {
+        self.wallet_seed_bytes().ok_or_else(|| {
+            Error::InvalidParameter(
+                "This key derives from the BIP39 seed, which this wallet does not have".to_string(),
+            )
+        })
+    }
+
     /// Derive a private key at a specific derivation path and return as WIF
     ///
     /// This will return the private key in WIF format for the given derivation path.
@@ -557,7 +588,7 @@ impl Wallet {
     pub fn extended_public_key_for_account_type(
         &self,
         account_type: &crate::transaction_checking::transaction_router::AccountTypeToCheck,
-        account_index: Option<u32>,
+        account_index: Option<ChildIndex>,
     ) -> Option<crate::bip32::ExtendedPubKey> {
         let coll = &self.accounts;
         match account_type {

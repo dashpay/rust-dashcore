@@ -9,6 +9,8 @@
 //!
 
 use std::collections::{HashMap, HashSet};
+use std::iter;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
@@ -132,6 +134,15 @@ async fn evo_node_endpoints() {
 
     let pro_tx_hash = ProTxHash::from_str(&ctx.metadata.masternodes[0].pro_tx_hash).unwrap();
     test_evo_node_endpoints(&evo_client, &wallet_client, pro_tx_hash);
+
+    let datadirs: Vec<PathBuf> = iter::once(&ctx.controller)
+        .chain(&ctx.masternodes)
+        .map(|node| node.datadir().to_path_buf())
+        .collect();
+    drop(ctx);
+    for datadir in datadirs {
+        assert!(!datadir.exists(), "{} was not removed", datadir.display());
+    }
 }
 fn test_wallet_node_endpoints(wallet_client: &Client, node: &DashCoreNode) {
     test_get_mining_info(wallet_client);
@@ -1257,7 +1268,7 @@ fn test_get_masternode_payments(cl: &Client) {
 fn test_get_masternode_status(cl: &Client, pro_tx_hash: ProTxHash) {
     let status = cl.get_masternode_status().unwrap();
     assert_eq!(status.state, json::MasternodeState::MasternodeReady);
-    assert_eq!(status.pro_tx_hash, pro_tx_hash);
+    assert_eq!(status.pro_tx_hash, Some(pro_tx_hash));
 }
 
 fn test_get_masternode_winners(cl: &Client) {

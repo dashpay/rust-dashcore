@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use tempfile::TempDir;
+
 /// Recursively copy a directory and all its contents.
 pub(super) fn copy_dir(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
@@ -33,6 +35,27 @@ pub fn retain_test_dir(src: &Path, label: &str) {
         return;
     }
     copy_to_retain_dir(src, label);
+}
+
+/// A [`TempDir`] that [`retain_test_dir`] copies under `label` before it is removed.
+pub(super) struct RetainedTempDir {
+    dir: TempDir,
+    label: String,
+}
+
+impl RetainedTempDir {
+    pub(super) fn new(dir: TempDir, label: String) -> Self {
+        Self {
+            dir,
+            label,
+        }
+    }
+}
+
+impl Drop for RetainedTempDir {
+    fn drop(&mut self) {
+        retain_test_dir(self.dir.path(), &self.label);
+    }
 }
 
 /// When `DASHD_TEST_RETAIN_DIR` is set, copy `src` to a test-named subdirectory now, whether or

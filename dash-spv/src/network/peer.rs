@@ -36,7 +36,9 @@ use tokio_util::codec::{Decoder, FramedRead};
 use tokio_util::either::Either;
 use tokio_util::sync::CancellationToken;
 
+use crate::chain::{Checkpoint, CheckpointManager};
 use crate::network::bans::Ban;
+use crate::network::broker::RequestKey;
 use crate::network::costs::{as_sent, Ledger, HEADERS2_RESP_BYTES};
 use crate::network::manager::{InboundMessage, NetworkState};
 use crate::network::transport::{encrypt_message, TransportPreference, V2Decoder};
@@ -87,7 +89,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the whole BIP324 handshake, from sending our key to the peer's version packet.
 const V2_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(120);
 /// A new peer's in-flight byte cap until the controller has measured it.
 pub const INITIAL_CAP_BYTES: u64 = 2 * HEADERS2_RESP_BYTES;
@@ -269,6 +271,8 @@ fn should_fall_back_to_v1(error: &ProtocolError) -> bool {
 #[allow(clippy::large_enum_variant)]
 pub enum PeerEvent {
     Message(PeerId, InboundMessage),
+    /// Requests the peer skipped, sent just before the message that proves it.
+    Skipped(PeerId, Vec<RequestKey>),
     Disconnected(PeerId),
 }
 
@@ -281,7 +285,7 @@ pub struct PeerHandle {
     /// Response bytes this peer can have in flight, sized by the controller from the rate
     /// it serves at.
     cap: Arc<AtomicU64>,
-    /// Bytes/s this peer serves while bandwidth bound, 0 until measured.
+    /// Bytes/s this peer serves while serving all it can, 0 until measured.
     serving_rate: Arc<AtomicU64>,
     /// Bytes/s this peer served over its last two seconds of serving all it could, 0 before.
     /// A rough stand-in for `serving_rate` while that is still being measured.
@@ -658,6 +662,27 @@ impl DisconnectedPeer {
             )));
         }
 
+        // A peer below the last checkpoint cannot serve the checkpoint segments, and its empty
+        // answer would mark the tip segment above them complete with no headers.
+        let last_checkpoint = CheckpointManager::for_network(self.network)
+            .last_checkpoint_before_height(u32::MAX)
+            .map_or(0, Checkpoint::height);
+
+        if (version.start_height.max(0) as u32) < last_checkpoint {
+            tracing::warn!(
+                target: "dash_spv::network",
+                "dropping {}: at height {}, below the last checkpoint {}",
+                self.addr, version.start_height, last_checkpoint
+            );
+
+            state.bans.ban(self.addr, Ban::Kicked).await;
+
+            return Err(NetworkError::ConnectionFailed(format!(
+                "peer {} is below the last checkpoint {}",
+                self.addr, last_checkpoint
+            )));
+        }
+
         // Announce sendheaders only after the handshake is fully complete, compressed
         // (DIP-25, ~half the bytes) if the peer advertises it.
         let headers2 = version.services.has(NODE_HEADERS_COMPRESSED);
@@ -777,7 +802,12 @@ fn spawn_reader(
                     if raw.magic != magic {
                         continue;
                     }
-                    ledger.settle(&raw.payload, size).await;
+                    let skipped = ledger.settle(&raw.payload, size).await;
+                    if !skipped.is_empty()
+                        && inbound.send(PeerEvent::Skipped(addr, skipped)).is_err()
+                    {
+                        break;
+                    }
                     match raw.payload {
                         NetworkMessage::Ping(nonce) => {
                             if !reader_write(&writer, &NetworkMessage::Pong(nonce)).await {

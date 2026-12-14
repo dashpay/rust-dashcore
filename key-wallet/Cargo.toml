@@ -47,6 +47,7 @@ keep-finalized-transactions = []
 [dependencies]
 dashcore_hashes = { workspace = true }
 dashcore = { workspace = true }
+dashcore-crypto = { workspace = true, features = ["ecdsa-p384"] }
 bip39 = { version = "3.0.0", default-features = false, features = [
     "std",
     "chinese-simplified",
@@ -77,6 +78,13 @@ async-trait = { workspace = true }
 bincode = { workspace = true, features = ["serde"] }
 criterion = { workspace = true }
 dashcore = { workspace = true, features = ["test-utils"] }
+dashcore-crypto = { workspace = true, features = [
+    "ml-dsa",
+    "ml-dsa-ecdsa-p384",
+    "ml-kem",
+    "ml-kem-ecdh-p384",
+    "slh-dsa",
+] }
 key-wallet = { workspace = true, features = [
     "test-utils",
     "serde",
@@ -85,6 +93,7 @@ key-wallet = { workspace = true, features = [
     "bls",
 ] }
 rand = { workspace = true, features = ["std", "std_rng", "thread_rng"] }
+serde_test = { workspace = true }
 test-case = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 

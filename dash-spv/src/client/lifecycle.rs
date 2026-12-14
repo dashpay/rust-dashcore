@@ -146,7 +146,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                         .start_from_height
                         .unwrap_or_else(|| config.network.hd_wallet_sync_floor()),
                 )
-                .await,
+                .await?,
             );
             managers.blocks = Some(
                 BlocksManager::new(wallet.clone(), storage.block_headers(), storage.blocks()).await,
@@ -172,7 +172,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                     storage.metadata(),
                     masternode_list_engine.clone(),
                 )
-                .await,
+                .await?,
             );
             managers.instantsend = Some(InstantSendManager::new(masternode_list_engine.clone()));
         }
@@ -180,13 +180,16 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         // Build mempool manager if tracking is enabled
         if config.enable_mempool_tracking {
             let initial_hash = wallet.read().await.monitor_hash();
-            managers.mempool = Some(MempoolManager::new(
-                wallet.clone(),
-                config.mempool_strategy,
-                config.max_mempool_transactions,
-                initial_hash,
-                config.broadcast_config(),
-            ));
+            managers.mempool = Some(
+                MempoolManager::new(
+                    wallet.clone(),
+                    config.mempool_strategy,
+                    config.max_mempool_transactions,
+                    initial_hash,
+                    config.broadcast_config(),
+                )
+                .with_activation_during_sync(config.mempool_during_sync, config.enable_filters),
+            );
         }
 
         Ok(managers)
