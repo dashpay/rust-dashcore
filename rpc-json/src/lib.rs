@@ -4744,8 +4744,12 @@ mod tests {
 
     #[test]
     fn entries_without_service_take_the_first_core_address() {
-        // Recorded from Dash Core v24.0.5 on regtest without `-deprecatedrpc=service`.
-        let addresses = json!({"core_p2p": ["127.0.0.1:19960"]});
+        // Recorded from Dash Core v24.0.5 on regtest without `-deprecatedrpc=service`, with a
+        // second core address added.
+        let addresses = json!({"core_p2p": ["127.0.0.1:19960", "127.0.0.2:19961"]});
+        let expected: MasternodeAddresses =
+            serde_json::from_value(addresses.clone()).expect("valid addresses");
+        assert_eq!(expected.core_p2p, ["127.0.0.1:19960", "127.0.0.2:19961"]);
         let primary: SocketAddr = "127.0.0.1:19960".parse().expect("valid socket address");
         let state = json!({
             "version": 2,
@@ -4764,6 +4768,7 @@ mod tests {
         });
         let read: DMNState = read_with_and_without_service(state.clone(), "service");
         assert_eq!(read.service, primary);
+        assert_eq!(read.addresses.as_ref(), Some(&expected));
 
         let list_entry = json!({
             "proTxHash": "225ffa7f45698da5c82b19d047f22804cd8290d12e0126f7e5e25ce44b77b821",
@@ -4782,6 +4787,7 @@ mod tests {
         });
         let read: Masternode = read_with_and_without_service(list_entry, "address");
         assert_eq!(read.address, primary);
+        assert_eq!(read.addresses.as_ref(), Some(&expected));
 
         let diff_entry = json!({
             "nVersion": 2,
@@ -4795,6 +4801,7 @@ mod tests {
         });
         let read: QuorumMasternodeListItem = read_with_and_without_service(diff_entry, "service");
         assert_eq!(read.service, primary);
+        assert_eq!(read.addresses.as_ref(), Some(&expected));
 
         // A masternode without a core address reads as `[::]:0`, which Core 23 prints for it.
         let mut no_address = state.clone();
