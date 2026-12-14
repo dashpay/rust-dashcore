@@ -120,7 +120,8 @@ impl SegmentState {
             )));
         }
 
-        // Process headers
+        // Buffer nothing until the whole reply passes its checkpoint
+        let mut accepted = Vec::new();
         let mut processed = 0;
         for hashed in headers {
             let hash = *hashed.hash();
@@ -136,7 +137,7 @@ impl SegmentState {
                             self.segment_id,
                             target_height
                         );
-                        self.buffered_headers.push(hashed.clone());
+                        accepted.push(hashed.clone());
                         processed += 1;
                         self.complete = true;
                         break;
@@ -156,9 +157,10 @@ impl SegmentState {
                 }
             }
 
-            self.buffered_headers.push(hashed.clone());
+            accepted.push(hashed.clone());
             processed += 1;
         }
+        self.buffered_headers.extend(accepted);
 
         // Update current tip for next request
         if processed > 0 {

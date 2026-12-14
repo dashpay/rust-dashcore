@@ -82,6 +82,7 @@ dashcore-crypto = { workspace = true, features = [
     "ml-dsa",
     "ml-dsa-ecdsa-p384",
     "ml-kem",
+    "ml-kem-ecdh-p384",
     "slh-dsa",
 ] }
 key-wallet = { workspace = true, features = [

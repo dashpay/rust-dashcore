@@ -19,8 +19,8 @@ const MASTER_HMAC_KEY: &[u8] = b"PQ seed";
 const SECRET_LEN: usize = 32;
 
 /// Returns the private key at `key_path`, from a BIP39 `seed`, in the form Dash Platform takes it:
-/// the seed of the scheme's key generation, or for the composite the ML-DSA-65 seed followed by the
-/// P-384 scalar.
+/// the seed of the scheme's key generation, or for a composite the seed of its post-quantum half
+/// followed by the P-384 scalar.
 pub fn derive_private_key(
     seed: &[u8; 64],
     key_path: &HardenedKeyPath,
@@ -60,8 +60,9 @@ impl Node {
         Ok(Self::from_engine(engine))
     }
 
-    /// The composite's halves are expanded under labels of their own, so neither is ever a
-    /// standalone ML-DSA-65 or P-384 key, as RFC 10073 requires.
+    /// The halves of a composite are expanded under labels of their own, so neither is ever a
+    /// standalone key or a half of the other composite. RFC 10073 and the Composite ML-KEM
+    /// specification require that.
     fn private_key(&self, key_type: HardenedKeyType) -> Result<Zeroizing<Vec<u8>>> {
         match key_type {
             HardenedKeyType::MlDsa65 => self.expand(b"Dash hardened ML_DSA_65", 32),
@@ -69,25 +70,39 @@ impl Node {
             HardenedKeyType::MlKem1024 => self.expand(b"Dash hardened ML_KEM_1024", 64),
             HardenedKeyType::SlhDsaSha2128s => self.expand(b"Dash hardened SLH_DSA_SHA2_128S", 32),
             HardenedKeyType::MlDsa65Hash256 => self.expand(b"Dash hardened ML_DSA_65_HASH256", 32),
-            HardenedKeyType::MlDsa65EcdsaP384 => {
-                let ml_dsa_seed =
-                    self.expand(b"Dash hardened ML_DSA_65_ECDSA_P384 ML_DSA_65", 32)?;
-                let scalar =
-                    self.p384_private_key(b"Dash hardened ML_DSA_65_ECDSA_P384 ECDSA_P384")?;
-                let mut key = Zeroizing::new(Vec::with_capacity(
-                    ml_dsa_seed.len() + ECDSA_P384_SECRET_KEY_LEN,
-                ));
-                key.extend_from_slice(&ml_dsa_seed);
-                key.extend_from_slice(scalar.as_slice());
-                Ok(key)
-            }
+            HardenedKeyType::MlDsa65EcdsaP384 => self.composite_private_key(
+                b"Dash hardened ML_DSA_65_ECDSA_P384 ML_DSA_65",
+                32,
+                b"Dash hardened ML_DSA_65_ECDSA_P384 ECDSA_P384",
+            ),
             HardenedKeyType::MlDsa44 => self.expand(b"Dash hardened ML_DSA_44", 32),
+            HardenedKeyType::MlKem768EcdhP384 => self.composite_private_key(
+                b"Dash hardened ML_KEM_768_ECDH_P384 ML_KEM_768",
+                64,
+                b"Dash hardened ML_KEM_768_ECDH_P384 ECDH_P384",
+            ),
         }
     }
 
     fn expand(&self, label: &[u8], len: usize) -> Result<Zeroizing<Vec<u8>>> {
         let mut key = Zeroizing::new(vec![0; len]);
         self.expand_into(label, &mut key)?;
+        Ok(key)
+    }
+
+    /// Returns `seed_len` bytes expanded under `seed_label`, followed by the P-384 scalar expanded
+    /// under `scalar_label`.
+    fn composite_private_key(
+        &self,
+        seed_label: &[u8],
+        seed_len: usize,
+        scalar_label: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        // The full capacity up front: growing would leave the seed in the freed buffer.
+        let mut key = Zeroizing::new(Vec::with_capacity(seed_len + ECDSA_P384_SECRET_KEY_LEN));
+        key.resize(seed_len, 0);
+        self.expand_into(seed_label, &mut key)?;
+        key.extend_from_slice(self.p384_private_key(scalar_label)?.as_slice());
         Ok(key)
     }
 
@@ -124,6 +139,7 @@ mod tests {
     use dashcore_crypto::ml_dsa::{MlDsa44SecretKey, MlDsa65SecretKey};
     use dashcore_crypto::ml_dsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
     use dashcore_crypto::ml_kem::{encapsulation_key_from_seed, MlKemParameterSet};
+    use dashcore_crypto::ml_kem_ecdh_p384::MlKem768EcdhP384DecapsulationKey;
     use dashcore_crypto::slh_dsa::SlhDsaSha2128sSecretKey;
     use hex_conservative::DisplayHex;
     use test_case::test_case;
@@ -204,6 +220,13 @@ mod tests {
                     .to_bytes()
                     .to_vec()
             }
+            HardenedKeyType::MlKem768EcdhP384 => MlKem768EcdhP384DecapsulationKey::from_bytes(
+                private_key.try_into().expect("112 bytes"),
+            )
+            .expect("valid scalar")
+            .encapsulation_key()
+            .to_bytes()
+            .to_vec(),
         };
         sha256::Hash::hash(&public_key).to_string()
     }
@@ -400,6 +423,47 @@ mod tests {
         "aa7143dc3ab23845d19f8089f480ab5ed5077cff5a5c50f6c4d419d55af14ebb";
         "Platform address ML-DSA-44 key"
     )]
+    #[test_case(
+        HardenedKeyPath::application_encryption(
+            Network::Mainnet,
+            HardenedKeyType::MlKem768EcdhP384,
+            IDENTITY_ID,
+            CONTRACT_ID,
+            ApplicationKeyPurpose::Encryption,
+            ChildIndex::ZERO,
+        ),
+        "m/9'/5'/5'/7'/13'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x3333333333333333333333333333333333333333333333333333333333333333'/1'/0'",
+        "171d4346562f70a649fe534cf6ef3447af66752b543c711d6c07c4574f43ec26",
+        "6d8e938e31369276c86189114d7a3f79d46bf4e38fad07a62dd50c810b7bb4aa",
+        "d43d23de3f96590e2cde3e0221be67963b071cc2e458de01f0cff58a77430c8f02a9dfea2671404023e2dcab1658d192e849d90a004a12b396b037e4a25affb4c438bbdd7dc71f89ef8576ac2ff8a773e899e6392086b57d483aceffd81161f2f5a6909701686bbcd9e2ce3741994013",
+        "0cbe622f0e73a9d4b5e83cf2e3d779d9b46c1b3db609ac442471d72b0a6475d4";
+        "application encryption composite KEM key"
+    )]
+    #[test_case(
+        HardenedKeyPath::application_encryption(
+            Network::Testnet,
+            HardenedKeyType::MlKem768EcdhP384,
+            IDENTITY_ID,
+            CONTRACT_ID,
+            ApplicationKeyPurpose::Decryption,
+            ChildIndex::new_const(1),
+        ),
+        "m/9'/1'/5'/7'/13'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x3333333333333333333333333333333333333333333333333333333333333333'/2'/1'",
+        "a32555bae0b829eabbabc2477918476533c37dd6f718c340998796c605b68185",
+        "c096daae61838184f560b1445774cdfdb77d89ec89eafdeddfb69d298e319dde",
+        "9e1005277f405708f77419b4091251f5c86d68da948e08edd331fbad32901a80142fc461bc0c55dbc350b4d259d0dd7a2432722b55648168198e47224af3469c50e67dac2e111629a69fd5b6f751a9d2c3b83a6be9838439db154835be60d13557c3f5c5d089913cb31a607b8f31b23c",
+        "e1fdc6caed713e5d787b9d512198992ec3f3ccfa32963cda700087d0be51da6a";
+        "application decryption composite KEM key"
+    )]
+    #[test_case(
+        identity_key(Network::Mainnet, HardenedKeyType::MlKem768EcdhP384, 0, 0),
+        "m/9'/5'/5'/0'/13'/0'/0'",
+        "b6ca23584511fa6590eafe7695751dfab2dada30598ff62ba996236a60d8f5cf",
+        "c4638c8aa7c9c067204cc4d4980352f4c242e46ec5cb27173fc026e7ec9dc497",
+        "cd79273adbea172b73ee63e1c44ec50c3f831be26b0bebbefc97cb7cf711d079db805d18ca5b34bd3b2b6ab30d249b20da8935f707fc46a784db2fe17a6e43c785e360bdf41297398181173f9b97bd12383aca44fc057e24af041a389e5daa9dba369a68464edbedd19a9f7a9ac6c5c9",
+        "77b5088be5a4ce7594f7cdb928ff81948c600c80e6d63382f4817d62f5b64b79";
+        "identity composite KEM key"
+    )]
     fn key_path_matches_the_pinned_vector(
         key_path: HardenedKeyPath,
         path: &str,
@@ -417,13 +481,19 @@ mod tests {
         assert_eq!(public_key_hash(key_path.key_type(), &derived), public_key_sha256);
     }
 
-    /// RFC 10073 forbids using either half of a composite key as a standalone key.
+    /// RFC 10073 and the Composite ML-KEM specification forbid using a half of a composite key
+    /// as a standalone key or in another composite key.
     #[test]
-    fn composite_ml_dsa_half_differs_from_the_standalone_key_at_the_same_node() {
+    fn composite_halves_differ_from_every_other_key_at_the_same_node() {
         let node = Node::master(&seed());
-        let composite = node.private_key(HardenedKeyType::MlDsa65EcdsaP384).expect("expand");
-        let ml_dsa = node.private_key(HardenedKeyType::MlDsa65).expect("expand");
-        assert_ne!(composite[..32], ml_dsa[..]);
+        let expand = |key_type| node.private_key(key_type).expect("expand");
+        let signature_composite = expand(HardenedKeyType::MlDsa65EcdsaP384);
+        let kem_composite = expand(HardenedKeyType::MlKem768EcdhP384);
+        assert_eq!(kem_composite.len(), 112);
+
+        assert_ne!(signature_composite[..32], expand(HardenedKeyType::MlDsa65)[..]);
+        assert_ne!(kem_composite[..64], expand(HardenedKeyType::MlKem768)[..]);
+        assert_ne!(kem_composite[64..], signature_composite[32..]);
     }
 
     #[test]
