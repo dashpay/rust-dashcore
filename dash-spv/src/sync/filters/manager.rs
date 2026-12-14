@@ -13,7 +13,7 @@ use dashcore::ScriptBuf;
 use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::FiltersPipeline;
-use crate::error::SyncResult;
+use crate::error::{SyncError, SyncResult};
 use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
 use crate::sync::filters::util::get_prev_filter_header;
@@ -560,7 +560,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                     expected_headers: &filter_headers_map,
                     prev_filter_header,
                 };
-                validator.validate(validation_input)?;
+                validator
+                    .validate(validation_input)
+                    .map_err(|e| SyncError::Validation(e.to_string()))?;
 
                 // Store verified filters to disk
                 let mut filter_storage = self.filter_storage.write().await;

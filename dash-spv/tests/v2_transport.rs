@@ -48,7 +48,8 @@ fn version_message(peer: SocketAddr) -> VersionMessage {
         sender: Address::new(&local, peer_services()),
         nonce: 1,
         user_agent: "/v2-transport-test:0.1/".to_owned(),
-        start_height: 0,
+        // Above the last checkpoint, or the client drops the peer.
+        start_height: i32::MAX,
         relay: false,
         mn_auth_challenge: [0; 32],
         masternode_connection: false,
