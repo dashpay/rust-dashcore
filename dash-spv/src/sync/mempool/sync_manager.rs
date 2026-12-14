@@ -100,8 +100,6 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         match event {
-            // Activate as soon as filter sync completes — the wallet's address
-            // and UTXO set is fully populated at this point.
             SyncEvent::FiltersSyncComplete {
                 tip_height,
             } => {

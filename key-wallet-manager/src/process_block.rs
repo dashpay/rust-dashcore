@@ -1545,10 +1545,13 @@ mod tests {
             .unwrap();
         let registered = manager.wallet_set_revision();
         manager.remove_wallet(&wallet_id).unwrap();
+        let removed = manager.wallet_set_revision();
+        assert!(removed > registered);
         let restored = manager
             .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
             .unwrap();
         assert_eq!(restored, wallet_id);
-        assert_ne!(manager.wallet_set_revision(), registered);
+        let after_restore = manager.wallet_set_revision();
+        assert!(after_restore > removed);
     }
 }

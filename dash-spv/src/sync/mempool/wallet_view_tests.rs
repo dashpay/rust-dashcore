@@ -382,3 +382,33 @@ async fn a_swept_held_spend_is_not_brought_back_by_a_replay() {
     assert_eq!(h.total(&a).await, 0, "the swept spend's change is not credited again");
     assert!(!h.manager.transactions.contains_key(&spend.txid()));
 }
+
+/// A locked transaction the replay drops gets its lock back when it is delivered again.
+#[tokio::test]
+async fn a_dropped_transaction_keeps_its_lock_when_a_wallet_is_restored() {
+    let (mut h, ids) = Harness::new(&[MNEMONIC_A]).await;
+    let a = ids[0];
+    h.filters_synced().await;
+    h.tick().await;
+
+    let to_a = next_unused_receive_address(&h.wallets, &a).await;
+    let payment = Transaction::dummy(&to_a, 15..16, &[COIN]);
+    assert!(h.announce(&payment).await);
+    h.manager.process_instant_send(lock_for(&payment)).await;
+    assert!(matches!(
+        h.context_of(&a, &payment.txid()).await,
+        Some(TransactionContext::InstantSend(_))
+    ));
+
+    h.wallets.write().await.remove_wallet(&a).unwrap();
+    let restored = register(&h.wallets, MNEMONIC_A).await;
+    h.tick().await;
+    assert!(!h.manager.transactions.contains_key(&payment.txid()));
+
+    assert!(h.announce(&payment).await);
+    assert!(matches!(
+        h.context_of(&restored, &payment.txid()).await,
+        Some(TransactionContext::InstantSend(_))
+    ));
+    assert!(h.manager.transactions[&payment.txid()].is_instant_send);
+}

@@ -62,7 +62,7 @@ struct PendingLock {
     lock: InstantLock,
     /// When the lock was remembered.
     at: Instant,
-    /// Whether its transaction arrived and matched no wallet.
+    /// Whether its transaction arrived and no wallet holds it.
     unmatched: bool,
 }
 
@@ -315,7 +315,15 @@ impl<W: WalletInterface> MempoolManager<W> {
         }
         for txid in &dropped {
             self.transactions.remove(txid);
-            self.held_locks.remove(txid);
+            if let Some(lock) = self.held_locks.remove(txid) {
+                self.park_pending_is_lock(
+                    *txid,
+                    PendingLock {
+                        unmatched: true,
+                        ..PendingLock::new(lock)
+                    },
+                );
+            }
         }
         if !dropped.is_empty() {
             self.progress.add_removed(dropped.len() as u32);
@@ -824,26 +832,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             tracing::debug!("Not parking the IS lock of irrelevant or confirmed tx {}", txid);
             None
         } else {
-            if !self.pending_is_locks.contains_key(&txid)
-                && self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
-            {
-                // A lock whose transaction already matched no wallet is the least likely used.
-                let oldest = self
-                    .pending_is_locks
-                    .iter()
-                    .min_by_key(|(_, pending)| (!pending.unmatched, pending.at))
-                    .map(|(txid, _)| *txid);
-                if let Some(evicted) = oldest {
-                    self.pending_is_locks.remove(&evicted);
-                    tracing::debug!(
-                        "Pending IS locks at capacity ({}), evicted {} for {}",
-                        MAX_PENDING_IS_LOCKS,
-                        evicted,
-                        txid
-                    );
-                }
-            }
-            self.pending_is_locks.insert(txid, PendingLock::new(instant_lock));
+            self.park_pending_is_lock(txid, PendingLock::new(instant_lock));
             tracing::debug!("IS lock arrived before tx {}, remembering for later", txid);
             None
         };
@@ -854,6 +843,29 @@ impl<W: WalletInterface> MempoolManager<W> {
             }
         }
         events
+    }
+
+    fn park_pending_is_lock(&mut self, txid: Txid, pending: PendingLock) {
+        if !self.pending_is_locks.contains_key(&txid)
+            && self.pending_is_locks.len() >= MAX_PENDING_IS_LOCKS
+        {
+            // A lock whose transaction no wallet holds is the least likely used.
+            let oldest = self
+                .pending_is_locks
+                .iter()
+                .min_by_key(|(_, parked)| (!parked.unmatched, parked.at))
+                .map(|(evicted, _)| *evicted);
+            if let Some(evicted) = oldest {
+                self.pending_is_locks.remove(&evicted);
+                tracing::debug!(
+                    "Pending IS locks at capacity ({}), evicted {} for {}",
+                    MAX_PENDING_IS_LOCKS,
+                    evicted,
+                    txid
+                );
+            }
+        }
+        self.pending_is_locks.insert(txid, pending);
     }
 
     /// Whether `txid` was received within `SEEN_TXID_EXPIRY`. Announcements of it are not
