@@ -11,6 +11,7 @@ use crate::managed_account::ManagedCoreKeysAccount;
 use crate::transaction_checking::TransactionContext;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::ChildIndex;
+use crate::Utxo;
 use dashcore::{OutPoint, Transaction, Txid};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -189,11 +190,13 @@ impl ManagedWalletInfo {
                 }
             }
         }
+        let mut taken = Vec::new();
         for account in self.accounts.all_accounts_mut() {
             if let ManagedAccountRefMut::Funds(funds) = account {
                 let swept = funds.drop_conflicted_transactions(tx, context);
                 result.txids.extend(swept.txids);
                 result.released_outpoints.extend(swept.released_outpoints);
+                taken.push(swept.taken);
             }
         }
         if !result.txids.is_empty() {
@@ -225,9 +228,72 @@ impl ManagedWalletInfo {
             result.released_outpoints.retain(|outpoint| {
                 !self.spent_claims.contains_key(outpoint)
                     && !funds.iter().any(|account| account.is_outpoint_spent(outpoint))
+                    && result.txids.binary_search(&outpoint.txid).is_err()
             });
+            self.give_back(taken, &result.released_outpoints);
         }
         result
+    }
+
+    /// Credits again each coin in `taken`, one list per funds account in order, that `released`
+    /// names, while an account holds its funding as confirmed, InstantSend-locked or finalized.
+    /// Its confirmation and lock come from that funding as it is now.
+    fn give_back(&mut self, taken: Vec<Vec<Utxo>>, released: &[OutPoint]) {
+        let mut funding: BTreeMap<Txid, Option<(bool, Option<u32>)>> = BTreeMap::new();
+        for txid in taken.iter().flatten().map(|utxo| utxo.outpoint.txid) {
+            funding.entry(txid).or_insert_with(|| self.funding_state(&txid));
+        }
+        let mut credited = false;
+        let funds: Vec<_> = self
+            .accounts
+            .all_accounts_mut()
+            .into_iter()
+            .filter_map(|account| match account {
+                ManagedAccountRefMut::Funds(funds) => Some(funds),
+                ManagedAccountRefMut::Keys(_) => None,
+            })
+            .collect();
+        debug_assert_eq!(funds.len(), taken.len());
+        for (funds, mut taken) in funds.into_iter().zip(taken) {
+            // A funding processed again after its coin was taken left a newer copy under one of
+            // the coin's spenders. The highest copy goes in last, so it is the one kept.
+            taken.sort_by_key(|utxo| utxo.height);
+            for mut utxo in taken {
+                if released.binary_search(&utxo.outpoint).is_err() {
+                    continue;
+                }
+                let Some(Some((confirmed, height))) = funding.get(&utxo.outpoint.txid) else {
+                    continue;
+                };
+                utxo.is_confirmed = *confirmed;
+                if let Some(height) = height {
+                    utxo.height = *height;
+                }
+                utxo.is_instantlocked |= self.instant_send_locks.contains(&utxo.outpoint.txid);
+                credited |= funds.take_in_output(
+                    utxo,
+                    Vec::new(),
+                    &self.observed_spent_outpoints,
+                    Some(&self.spent_claims),
+                    |_| {},
+                );
+            }
+        }
+        if credited {
+            self.update_balance();
+        }
+    }
+
+    /// Returns whether `txid` is confirmed and its height, if an account holds it confirmed,
+    /// InstantSend-locked or finalized. A finalized transaction keeps no height. A coin of an
+    /// unconfirmed, unlocked funding is credited when that funding is mined, if it ever is.
+    fn funding_state(&self, txid: &Txid) -> Option<(bool, Option<u32>)> {
+        let accounts = self.accounts.all_accounts();
+        if let Some(record) = accounts.iter().find_map(|account| account.transactions().get(txid)) {
+            let settled = record.is_confirmed() || self.instant_send_locks.contains(txid);
+            return settled.then(|| (record.is_confirmed(), Some(record.height().unwrap_or(0))));
+        }
+        accounts.into_iter().any(|account| account.has_transaction(txid)).then_some((true, None))
     }
 
     /// Release every spent-output claim whose claimant is in `removed`, with
