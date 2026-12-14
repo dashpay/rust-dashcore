@@ -21,7 +21,9 @@ import sys
 import time
 
 BIN, DATADIR, OUT, RPC_PORT = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-DEPRECATED_SERVICE = sys.argv[5:] != ["--no-deprecated-service"]
+if sys.argv[5:] not in ([], ["--no-deprecated-service"]):
+    raise SystemExit(f"unknown arguments: {sys.argv[5:]}")
+DEPRECATED_SERVICE = not sys.argv[5:]
 P2P_PORT = str(int(RPC_PORT) + 1)
 
 
