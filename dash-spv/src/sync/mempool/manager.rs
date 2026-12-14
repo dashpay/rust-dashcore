@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::network::message::NetworkMessage;
+use dashcore::network::message::{NetworkMessage, MAX_INV_SIZE};
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::{Amount, Transaction, Txid};
 use rand::seq::IteratorRandom;
@@ -40,7 +40,8 @@ const MAX_IN_FLIGHT: usize = 100;
 
 /// Maximum number of txids queued for download per peer.
 /// Bounding each peer, not the total, keeps a flooding peer from starving the others.
-const MAX_QUEUED_PER_PEER: usize = 5000;
+/// It holds a full `inv`, so a single announcement is never cut short.
+const MAX_QUEUED_PER_PEER: usize = MAX_INV_SIZE;
 
 /// Maximum number of pending IS locks awaiting their corresponding transaction.
 const MAX_PENDING_IS_LOCKS: usize = 1000;
@@ -1147,7 +1148,7 @@ mod tests {
         manager.activate_peer(flooder, &requests).await.unwrap();
         manager.activate_peer(other, &requests).await.unwrap();
 
-        let flood: Vec<Inventory> = (0..MAX_QUEUED_PER_PEER as u32 + 1)
+        let flood: Vec<Inventory> = (0..MAX_INV_SIZE as u32 + 1)
             .map(|i| {
                 let mut bytes = [0; 32];
                 bytes[0..4].copy_from_slice(&i.to_le_bytes());
@@ -1156,7 +1157,7 @@ mod tests {
             .collect();
         manager.handle_inv(&flood, flooder, &requests).await.unwrap();
         let flooder_queue = manager.peers[&flooder].as_ref().unwrap();
-        assert_eq!(manager.pending_requests.len() + flooder_queue.len(), MAX_QUEUED_PER_PEER);
+        assert_eq!(manager.pending_requests.len() + flooder_queue.len(), MAX_INV_SIZE);
 
         let txid = Txid::from_byte_array([0xff; 32]);
         manager.handle_inv(&[Inventory::Transaction(txid)], other, &requests).await.unwrap();
