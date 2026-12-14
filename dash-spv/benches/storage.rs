@@ -77,7 +77,7 @@ fn bench_disk_storage(c: &mut Criterion) {
     c.bench_function("storage/disk/reverse_index", |b| {
         b.to_async(&rt).iter_batched(
             || {
-                let height = rand::random::<u32>() % NUM_ELEMENTS;
+                let height = rng.random::<u32>() % NUM_ELEMENTS;
                 *headers[height as usize].hash()
             },
             async |hash| {
