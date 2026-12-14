@@ -1099,7 +1099,7 @@ mod tests {
     use key_wallet::transaction_checking::TransactionContext;
     use key_wallet_manager::test_utils::MockWallet;
 
-    use crate::sync::SyncState;
+    use crate::sync::{SyncManager, SyncState};
     use crate::test_utils::{test_socket_address, MockNetworkManager};
 
     fn dummy_instant_lock(txid: Txid) -> InstantLock {
@@ -1903,13 +1903,6 @@ mod tests {
         assert_eq!(manager.pending_is_locks.len(), MAX_PENDING_IS_LOCKS);
     }
 
-    fn hold(manager: &mut MempoolManager<MockWallet>, tx: Transaction) {
-        manager.transactions.insert(
-            tx.txid(),
-            UnconfirmedTransaction::new(tx, Amount::ZERO, false, false, Vec::new(), 0),
-        );
-    }
-
     /// A held transaction is replayed to the wallet with the lock it got.
     #[tokio::test]
     async fn test_replay_passes_each_held_transaction_with_its_lock() {
@@ -1933,36 +1926,62 @@ mod tests {
         assert_eq!(replayed, expected);
     }
 
-    /// A wallet registered while the held transactions are replayed is not
+    /// A wallet registered while tracked transactions are replayed is not
     /// acknowledged by that look: the next tick looks again for it.
     #[tokio::test]
     async fn test_wallet_registered_during_the_replay_is_looked_at_again() {
-        let (mut manager, requests, _rx) = create_test_manager();
-        hold(&mut manager, test_transaction(40));
+        let (mut manager, requests, rx) = create_test_manager();
+        let peer = test_socket_address(1);
+        manager.activate_peer(peer, &requests).await.unwrap();
+        manager.wallet.write().await.set_mempool_relevant(true);
+        let tx = test_transaction(40);
+        manager.handle_tx(tx.clone(), peer, &requests).await.unwrap();
         manager.wallet.write().await.set_registers_wallet_on_mempool(true);
 
-        manager.refresh_wallet_view(&requests, false).await.unwrap();
-
+        manager.refresh_wallet_view(&requests, true).await.unwrap();
         assert_eq!(manager.wallet.read().await.wallet_set_revision(), 1, "the precondition");
-        assert_eq!(manager.last_wallet_set_revision, Some(0));
+
+        manager.wallet.write().await.set_registers_wallet_on_mempool(false);
+        let processed = manager.wallet.read().await.processed_transactions();
+        processed.lock().await.clear();
+        rx.clear_sent().await;
+
+        manager.tick(&requests).await.unwrap();
+
+        assert_eq!(*processed.lock().await, vec![tx.txid()]);
+        assert!(matches!(
+            rx.sent_to_messages().await.as_slice(),
+            [(p, NetworkMessage::MemPool)] if *p == peer
+        ));
+
+        processed.lock().await.clear();
+        rx.clear_sent().await;
+        manager.tick(&requests).await.unwrap();
+        assert!(processed.lock().await.is_empty());
+        assert!(rx.sent_to_messages().await.is_empty());
     }
 
     /// The replay lets others at the wallet between batches.
     #[tokio::test]
     async fn test_replay_releases_the_wallet_between_batches() {
-        let (mut manager, _requests, _rx) = create_test_manager();
+        let (mut manager, requests, _rx) = create_test_manager();
+        manager.wallet.write().await.set_mempool_relevant(true);
         let total = 2 * REPLAY_BATCH + 1;
         for n in 0..total {
-            hold(&mut manager, test_transaction(1_000 + n as u16));
+            manager
+                .handle_tx(test_transaction(1_000 + n as u16), test_socket_address(1), &requests)
+                .await
+                .unwrap();
         }
         let wallet = Arc::clone(&manager.wallet);
         let processed = wallet.read().await.processed_transactions();
+        let baseline = processed.lock().await.len();
         let observer = tokio::spawn(async move {
             let mut seen = Vec::new();
             for _ in 0..100_000 {
                 {
                     let _guard = wallet.read().await;
-                    seen.push(processed.lock().await.len());
+                    seen.push(processed.lock().await.len() - baseline);
                 }
                 if seen.last().is_some_and(|n| *n >= total) {
                     break;

@@ -220,9 +220,7 @@ mod tests {
     use super::*;
     use crate::sync::BroadcastConfig;
     use crate::test_utils::{test_socket_address, MockNetworkManager};
-    use crate::types::UnconfirmedTransaction;
     use dashcore::network::message_blockdata::Inventory;
-    use dashcore::Amount;
     use dashcore::{Address, Network, Transaction, Txid};
     use key_wallet::ChildIndex;
     use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
@@ -1342,17 +1340,15 @@ mod tests {
         };
         manager.handle_sync_event(&complete, &network).await.unwrap();
         manager.tick(&network).await.unwrap();
-        let held = Transaction {
+        let tracked = Transaction {
             version: 3,
             lock_time: 7,
             input: vec![],
             output: vec![],
             special_transaction_payload: None,
         };
-        manager.transactions.insert(
-            held.txid(),
-            UnconfirmedTransaction::new(held.clone(), Amount::ZERO, false, false, Vec::new(), 0),
-        );
+        manager.wallet.write().await.set_mempool_relevant(true);
+        manager.handle_tx(tracked.clone(), peer, &network).await.unwrap();
 
         manager.wallet.write().await.set_wallet_set_revision(7);
         manager.tick(&network).await.unwrap();
@@ -1369,7 +1365,7 @@ mod tests {
             tip_height: 1001,
         };
         manager.handle_sync_event(&complete, &network).await.unwrap();
-        assert_eq!(*processed.lock().await, vec![held.txid()]);
+        assert_eq!(*processed.lock().await, vec![tracked.txid()]);
     }
 
     /// A wallet still behind when filter sync first completes is looked at again once it
