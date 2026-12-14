@@ -2433,7 +2433,7 @@ impl TryFrom<DMNStateIntermediate> for DMNState {
             legacy_platform_http_port,
             addresses,
         } = value;
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "Core still prints the legacy platform ports")]
         Ok(DMNState {
             service: service_or_primary("service", service, addresses.as_ref())?,
             registered_height,
