@@ -24,6 +24,39 @@ jobs:
       pull-requests: read
     uses: $/.github/workflows/draft-gate.yml
 
+  changes:
+    name: Detect Changes
+    needs: draft-gate
+    if: needs.draft-gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: taiki-e/install-action@v2.90.19
+        with:
+          tool: just
+      # Pushes and manual runs test every crate
+      - id: crates
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            crates=$(just gha::affected-crates HEAD^1)
+          else
+            crates=$(just gha::tested-crates)
+          fi
+          echo "crates=$(jq -cR 'split(" ") | map(select(. != ""))' <<< "$crates")" >> "$GITHUB_OUTPUT"
+      # dash-spv takes about as long as every other crate together, so it gets a job of its own
+      - id: matrix
+        env:
+          CRATES: ${{ steps.crates.outputs.crates }}
+        run: |
+          matrix=$(jq -c '["dash-spv", "dash-network-seeds"] as $spv
+            | [{group: "others", crates: (. - $spv)}, {group: "spv", crates: (. - (. - $spv))}]
+            | map(select(.crates != []))' <<< "$CRATES")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   security:
     name: Security Audit
     needs: draft-gate
@@ -119,34 +152,38 @@ jobs:
 
   test-ubuntu:
     name: Ubuntu
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
+    needs: [draft-gate, changes]
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
+      matrix: ${{ needs.changes.outputs.matrix }}
       os: ubuntu-latest
       coverage: true
     secrets: inherit
 
   test-ubuntu-arm:
     name: Ubuntu ARM
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
+    needs: [draft-gate, changes]
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
+      matrix: ${{ needs.changes.outputs.matrix }}
       os: ubuntu-22.04-arm
 
   test-macos:
     name: macOS
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
+    needs: [draft-gate, changes]
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
+      matrix: ${{ needs.changes.outputs.matrix }}
       os: macos-latest
 
   test-windows:
     name: Windows
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
+    needs: [draft-gate, changes]
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
+      matrix: ${{ needs.changes.outputs.matrix }}
       os: windows-latest
