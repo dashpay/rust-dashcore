@@ -925,28 +925,13 @@ impl<W: WalletInterface> MempoolManager<W> {
         self.peers.entry(peer).or_insert(None);
     }
 
-    /// Remove a disconnected peer, redistributing its queued txids to another activated peer.
+    /// Removes a disconnected peer and drops the txids queued on it.
+    /// Moving them would push another peer's queue past `MAX_QUEUED_PER_PEER` and drop its own
+    /// announcements.
     pub(super) fn handle_peer_disconnected(&mut self, peer: SocketAddr) {
         if let Some(Some(orphaned)) = self.peers.remove(&peer) {
-            if !orphaned.is_empty() {
-                let target = self
-                    .peers
-                    .iter_mut()
-                    .filter(|(_, v)| v.is_some())
-                    .map(|(_, v)| v)
-                    .choose(&mut rand::rng());
-                if let Some(Some(queue)) = target {
-                    queue.extend(orphaned);
-                } else {
-                    for txid in &orphaned {
-                        self.queued.remove(txid);
-                    }
-                    tracing::warn!(
-                        "Dropped {} orphaned txids from disconnected peer {}: no activated peers available",
-                        orphaned.len(),
-                        peer
-                    );
-                }
+            for txid in &orphaned {
+                self.queued.remove(txid);
             }
         }
     }
@@ -2010,25 +1995,31 @@ mod tests {
         assert!(manager.peers[&peer].is_none());
     }
 
-    #[test]
-    fn test_peer_disconnected_redistributes_queue() {
-        let (mut manager, _requests, _rx) = create_test_manager();
-        let peer1 = test_socket_address(1);
-        let peer2 = test_socket_address(2);
+    #[tokio::test]
+    async fn test_peer_disconnected_drops_its_queue() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        let leaving = test_socket_address(1);
+        let staying = test_socket_address(2);
+        manager.activate_peer(leaving, &requests).await.unwrap();
+        manager.activate_peer(staying, &requests).await.unwrap();
+        let announced: Vec<Inventory> = (0..MAX_IN_FLIGHT as u32 + 1)
+            .map(|i| {
+                let mut bytes = [0; 32];
+                bytes[0..4].copy_from_slice(&i.to_le_bytes());
+                Inventory::Transaction(Txid::from_byte_array(bytes))
+            })
+            .collect();
+        manager.handle_inv(&announced, leaving, &requests).await.unwrap();
+        let Inventory::Transaction(queued) = announced[MAX_IN_FLIGHT] else {
+            unreachable!()
+        };
+        assert!(manager.peers[&leaving].as_ref().unwrap().contains(&queued));
 
-        // Both peers activated with queues
-        let txid1 = Txid::from_byte_array([1; 32]);
-        let txid2 = Txid::from_byte_array([2; 32]);
-        manager.peers.insert(peer1, Some(VecDeque::from([txid1, txid2])));
-        manager.peers.insert(peer2, Some(VecDeque::new()));
+        manager.handle_peer_disconnected(leaving);
 
-        manager.handle_peer_disconnected(peer1);
-
-        assert!(!manager.peers.contains_key(&peer1));
-        // Txids should have moved to peer2
-        let peer2_queue = manager.peers[&peer2].as_ref().unwrap();
-        assert!(peer2_queue.contains(&txid1));
-        assert!(peer2_queue.contains(&txid2));
+        assert!(manager.peers[&staying].as_ref().unwrap().is_empty());
+        manager.handle_inv(&announced[MAX_IN_FLIGHT..], staying, &requests).await.unwrap();
+        assert!(manager.peers[&staying].as_ref().unwrap().contains(&queued));
     }
 
     #[test]
