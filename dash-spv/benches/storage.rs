@@ -74,6 +74,8 @@ fn bench_disk_storage(c: &mut Criterion) {
         )
     });
 
+    // Seeded like `get`'s, but its own: the lookups don't depend on how many iterations `get` ran.
+    let mut rng = StdRng::seed_from_u64(SEED);
     c.bench_function("storage/disk/reverse_index", |b| {
         b.to_async(&rt).iter_batched(
             || {
