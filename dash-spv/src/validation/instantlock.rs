@@ -384,8 +384,8 @@ mod tests {
         }
     }
 
-    /// A `cyclehash` that starts no DKG cycle is malformed, with or without masternodes. One the
-    /// header chain does not hold yet only lacks quorum data.
+    /// A `cyclehash` that starts no DKG cycle is malformed. Without masternodes only the all-zero
+    /// hash can be told apart. One the header chain does not hold yet only lacks quorum data.
     #[tokio::test]
     async fn the_public_validator_rejects_a_lock_naming_no_cycle() {
         let mut engine = TestEngine::mainnet_fixture();
