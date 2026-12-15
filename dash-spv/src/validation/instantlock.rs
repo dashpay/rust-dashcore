@@ -39,6 +39,11 @@ pub enum InstantLockValidationError {
     #[error("Missing quorum data to decide the InstantLock")]
     MissingQuorumData,
 
+    /// The client will never hold the lock's quorums: masternodes are disabled, or the lock's
+    /// cycle is older than every masternode list the client keeps.
+    #[error("The client does not keep the quorums of the InstantLock cycle")]
+    QuorumsUnavailable,
+
     #[error("Invalid signature: {0}")]
     InvalidSignature(String),
 
@@ -208,9 +213,9 @@ impl InstantLockValidator {
     }
 
     /// Takes the quorums of `instant_lock`'s cycle from `client`. Fails with
-    /// [`InstantLockValidationError::Malformed`] if its `cyclehash` starts no DKG cycle, and
-    /// with [`InstantLockValidationError::MissingQuorumData`] while the client does not hold
-    /// the quorums, or has masternodes disabled.
+    /// [`InstantLockValidationError::Malformed`] if its `cyclehash` starts no DKG cycle, with
+    /// [`InstantLockValidationError::QuorumsUnavailable`] if the client will never hold the
+    /// quorums, and with [`InstantLockValidationError::MissingQuorumData`] while it does not yet.
     pub async fn from_client<W: WalletInterface, N: NetworkManager>(
         client: &DashSpvClient<W, N>,
         instant_lock: &InstantLock,
@@ -234,16 +239,22 @@ impl InstantLockValidator {
             ));
         }
 
-        let engine = engine.ok_or(InstantLockValidationError::MissingQuorumData)?;
+        let engine = engine.ok_or(InstantLockValidationError::QuorumsUnavailable)?;
         let cycle = InstantLockCycleValidator::new(instant_lock, engine)
             .await
             .map_err(InstantLockValidationError::HeaderStorage)?;
 
         // The header chain may lag behind the lock, so a block it does not hold yet proves nothing.
-        if cycle.cycle_height.is_some() {
+        if let Some(height) = cycle.cycle_height {
             cycle
                 .validate(instant_lock)
                 .map_err(|e| InstantLockValidationError::Malformed(e.to_string()))?;
+            // The engine never fetches a cycle older than its oldest list.
+            if engine.rotated_quorums_of_cycle(&instant_lock.cyclehash).is_none()
+                && matches!(engine.masternode_lists_around_height(height), (None, Some(_)))
+            {
+                return Err(InstantLockValidationError::QuorumsUnavailable);
+            }
         }
 
         Self::from_engine(engine, instant_lock)
@@ -377,7 +388,7 @@ mod tests {
     /// header chain does not hold yet only lacks quorum data.
     #[tokio::test]
     async fn the_public_validator_rejects_a_lock_naming_no_cycle() {
-        let engine = TestEngine::mainnet_fixture();
+        let mut engine = TestEngine::mainnet_fixture();
         let lock = mainnet_fixture_is_lock();
         let validator = InstantLockValidator::from_checked_cycle(Some(&engine), &lock).await;
         validator.unwrap().validate(&lock).unwrap();
@@ -406,7 +417,17 @@ mod tests {
         ));
         assert!(matches!(
             InstantLockValidator::from_checked_cycle::<MockHeaderStorage>(None, &lock).await,
-            Err(InstantLockValidationError::MissingQuorumData)
+            Err(InstantLockValidationError::QuorumsUnavailable)
+        ));
+
+        let mut old_cycle = lock.clone();
+        let oldest = engine.masternode_lists_around_height(0).1.unwrap().known_height;
+        let old_height = Network::Mainnet.isd_llmq_type().get_cycle_base_height(oldest - 1);
+        engine.feed_block_height(old_height, BlockHash::dummy(old_height));
+        old_cycle.cyclehash = BlockHash::dummy(old_height);
+        assert!(matches!(
+            InstantLockValidator::from_checked_cycle(Some(&engine), &old_cycle).await,
+            Err(InstantLockValidationError::QuorumsUnavailable)
         ));
 
         let unreadable = MasternodeListEngine::new_without_validation(
