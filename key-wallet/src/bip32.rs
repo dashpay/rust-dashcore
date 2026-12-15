@@ -1095,6 +1095,7 @@ impl DerivationPath {
     ///
     /// assert_eq!(deriv_1, deriv_2);
     /// ```
+    #[must_use = "`extend` returns a new path and leaves `self` unchanged"]
     pub fn extend<T: AsRef<[ChildNumber]>>(&self, path: T) -> DerivationPath {
         let mut new_path = self.clone();
         new_path.0.extend_from_slice(path.as_ref());
@@ -1740,6 +1741,10 @@ mod tests {
 
     use super::ChildNumber::{Hardened, Normal};
     use super::*;
+    use crate::dip9::{
+        DerivationPathReference, DerivationPathType, IndexConstPath,
+        IDENTITY_REGISTRATION_PATH_MAINNET,
+    };
     use dashcore::Network::{self, Mainnet};
     use hex_conservative::DisplayHex;
     use test_case::{test_case, test_matrix};
@@ -2624,6 +2629,44 @@ mod tests {
             "xpub6ChXFWe26zthufCJbdF6uY3qHqfDj5C2TuBrNNxMBXuRedLp1YjWYqdXWMnn9eLzbWWZCqbi4Cdnes1SNgK9GRaBUcZPLyLEpPRi3dU3syV"
         );
         // Add correct expected value
+    }
+
+    #[test]
+    fn test_index_const_path_derives_at_the_appended_path() {
+        let seed = hex_conservative::decode_to_vec(HEX_SEED).unwrap();
+        let index = ChildIndex::new_const(7);
+        let child = Hardened(index);
+        let full = DerivationPath::identity_registration_path(Mainnet, index);
+        let root = IDENTITY_REGISTRATION_PATH_MAINNET;
+
+        assert_eq!(root.append(child), full);
+        assert_eq!(root.append_path(vec![child].into()), full);
+        assert_eq!(
+            root.derive_priv_ecdsa_for_master_seed(&seed, vec![child].into(), Mainnet).unwrap(),
+            full.derive_priv_ecdsa_for_master_seed(&seed, Mainnet).unwrap()
+        );
+        assert_eq!(
+            root.derive_pub_ecdsa_for_master_seed(&seed, vec![child].into(), Mainnet).unwrap(),
+            full.derive_pub_ecdsa_for_master_seed(&seed, Mainnet).unwrap()
+        );
+
+        // Public derivation from the master public key needs a root without hardened levels.
+        let normal_root = IndexConstPath {
+            indexes: [Normal(ChildIndex::new_const(1))],
+            reference: DerivationPathReference::Unknown,
+            path_type: DerivationPathType::UNKNOWN,
+        };
+        let master =
+            ExtendedPubKey::from_priv(&ExtendedPrivKey::new_master(Mainnet, &seed).unwrap());
+        assert_eq!(
+            normal_root
+                .derive_pub_for_master_extended_public_key(
+                    master,
+                    vec![Normal(ChildIndex::new_const(2))].into(),
+                )
+                .unwrap(),
+            master.derive_pub(&DerivationPath::from_str("m/1/2").unwrap()).unwrap()
+        );
     }
 
     #[test]
