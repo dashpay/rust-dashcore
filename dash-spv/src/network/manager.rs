@@ -339,6 +339,15 @@ impl NetworkManager for PeerNetworkManager {
         self.state.broker.enqueue(height, msg).await;
     }
 
+    async fn enqueue_from(&self, peer: SocketAddr, msg: NetworkMessage) {
+        let id =
+            self.state.connected.read().await.iter().find(|p| p.addr() == peer).map(|p| p.id());
+        // A peer gone since its announcement cannot be asked.
+        if let Some(id) = id {
+            self.state.broker.enqueue_from(id, msg).await;
+        }
+    }
+
     /// Send to one specific peer, bypassing the router. Needed for messages that set
     /// state on that remote node (`filterload`/`filterclear`/`mempool` enable relay for
     /// THAT peer). Returns false if the peer is not connected or the write failed.
