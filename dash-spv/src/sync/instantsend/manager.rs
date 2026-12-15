@@ -636,12 +636,7 @@ mod tests {
         let requested = |peers: &[u8], hashes: &[InstantSendLockHash]| {
             peers
                 .iter()
-                .flat_map(|peer| {
-                    hashes.iter().map(|h| {
-                        let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(*h)]);
-                        (test_socket_address(*peer), request)
-                    })
-                })
+                .flat_map(|peer| hashes.iter().map(|h| (test_socket_address(*peer), *h)))
                 .collect::<Vec<_>>()
         };
 
@@ -649,7 +644,7 @@ mod tests {
             let peer = test_socket_address(peer);
             manager.handle_message(peer, announce(&[lock.hash()]), &network).await.unwrap();
         }
-        assert_eq!(mock.enqueued_from_messages().await, requested(&[1, 2], &[lock.hash()]));
+        assert_eq!(mock.instant_lock_requests().await, requested(&[1, 2], &[lock.hash()]));
 
         let reply = NetworkMessage::ISLock(lock.clone()).into();
         manager.handle_message(test_socket_address(1), reply, &network).await.unwrap();
@@ -658,7 +653,7 @@ mod tests {
             .handle_message(test_socket_address(3), announce(&[lock.hash()]), &network)
             .await
             .unwrap();
-        assert_eq!(mock.enqueued_from_messages().await, requested(&[1, 2], &[lock.hash()]));
+        assert_eq!(mock.instant_lock_requests().await, requested(&[1, 2], &[lock.hash()]));
 
         mock.clear_sent().await;
         manager.tick_at(Instant::now() + RECEIVED_TTL, &network).await.unwrap();
@@ -666,7 +661,7 @@ mod tests {
             .handle_message(test_socket_address(3), announce(&[lock.hash()]), &network)
             .await
             .unwrap();
-        assert_eq!(mock.enqueued_from_messages().await, requested(&[3], &[lock.hash()]));
+        assert_eq!(mock.instant_lock_requests().await, requested(&[3], &[lock.hash()]));
 
         mock.clear_sent().await;
         let flood: Vec<InstantSendLockHash> = (0..=MAX_REQUESTS_PER_PEER as u32)
@@ -681,19 +676,19 @@ mod tests {
         manager.handle_message(flooder, announce(within), &network).await.unwrap();
         manager.handle_message(flooder, announce(beyond), &network).await.unwrap();
         let expected = requested(&[4], &flood[..MAX_REQUESTS_PER_PEER]);
-        assert_eq!(mock.enqueued_from_messages().await, expected);
+        assert_eq!(mock.instant_lock_requests().await, expected);
 
         mock.clear_sent().await;
         let last = &flood[MAX_REQUESTS_PER_PEER..];
         manager.handle_message(test_socket_address(5), announce(last), &network).await.unwrap();
         let expected = requested(&[5], last);
-        assert_eq!(mock.enqueued_from_messages().await, expected, "other peers keep their budget");
+        assert_eq!(mock.instant_lock_requests().await, expected, "other peers keep their budget");
 
         mock.clear_sent().await;
         manager.tick_at(Instant::now() + RECEIVED_TTL, &network).await.unwrap();
         let next = [create_test_instantlock(Txid::from_byte_array([2; 32])).hash()];
         manager.handle_message(flooder, announce(&next), &network).await.unwrap();
-        assert_eq!(mock.enqueued_from_messages().await, requested(&[4], &next));
+        assert_eq!(mock.instant_lock_requests().await, requested(&[4], &next));
     }
 
     /// A full set of received hashes drops the oldest for a new one.
@@ -746,8 +741,7 @@ mod tests {
 
         let announce = NetworkMessage::Inv(vec![Inventory::InstantSendLock(lock.hash())]).into();
         manager.handle_message(peer, announce, &network).await.unwrap();
-        let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(lock.hash())]);
-        assert_eq!(mock.enqueued_from_messages().await, [(peer, request)]);
+        assert_eq!(mock.instant_lock_requests().await, [(peer, lock.hash())]);
     }
 
     #[test_case(|lock| lock.txid = Txid::all_zeros(); "null txid")]

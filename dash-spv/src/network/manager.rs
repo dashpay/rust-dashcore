@@ -11,8 +11,10 @@ use std::{
 // Tokio's clock, so tests can pause time to drive the request-timeout machinery.
 use tokio::time::{self, Instant};
 
+use dashcore::hash_types::InstantSendLockHash;
 use dashcore::network::constants::ServiceFlags;
 use dashcore::network::message::NetworkMessage;
+use dashcore::network::message_blockdata::Inventory;
 use dashcore::{BlockHash, Header};
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -339,12 +341,13 @@ impl NetworkManager for PeerNetworkManager {
         self.state.broker.enqueue(height, msg).await;
     }
 
-    async fn enqueue_from(&self, peer: SocketAddr, msg: NetworkMessage) {
+    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) {
         let id =
             self.state.connected.read().await.iter().find(|p| p.addr() == peer).map(|p| p.id());
         // A peer gone since its announcement cannot be asked.
         if let Some(id) = id {
-            self.state.broker.enqueue_from(id, msg).await;
+            let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(hash)]);
+            self.state.broker.enqueue_from(id, request).await;
         }
     }
 
