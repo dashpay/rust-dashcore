@@ -35,6 +35,7 @@ pub enum DerivationPathReference {
     // Declared after `Root` so the bincode variant index of every earlier variant is unchanged.
     ApplicationSessionAuthentication = 19,
     ApplicationEncryption = 20,
+    KeyExchangeSenderRecovery = 21,
 }
 
 bitflags! {
@@ -142,6 +143,10 @@ pub const FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATI
 /// DIP-13 application encryption sub-feature:
 /// `m/9'/coin_type'/5'/7'/key_type'/identity_id'/contract_id'/key_purpose'`.
 pub const FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION: u32 = 7;
+/// DIP-13 key exchange sender recovery sub-feature: `m/9'/coin_type'/5'/8'/identity_index'`, every
+/// level hardened. The 32-byte private key at the path is the identity's sender recovery secret.
+/// No public key of the path is ever published.
+pub const FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY: u32 = 8;
 pub const FEATURE_PURPOSE_DASHPAY: u32 = 15;
 /// DIP-15 auto-accept feature index: the derivation family
 /// `m/9'/coin_type'/16'/expiry'` holding the shareable, expiry-bounded
@@ -428,6 +433,34 @@ pub const APPLICATION_ENCRYPTION_PATH_TESTNET: IndexConstPath<4> = IndexConstPat
     ],
     reference: DerivationPathReference::ApplicationEncryption,
     path_type: DerivationPathType::SINGLE_USER_AUTHENTICATION,
+};
+
+// Key Exchange Sender Recovery Paths. The secret is neither funds nor an authentication key, so
+// the path type sets no flag.
+pub const KEY_EXCHANGE_SENDER_RECOVERY_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
+    indexes: [
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
+        )),
+    ],
+    reference: DerivationPathReference::KeyExchangeSenderRecovery,
+    path_type: DerivationPathType::UNKNOWN,
+};
+
+pub const KEY_EXCHANGE_SENDER_RECOVERY_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
+    indexes: [
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(DASH_TESTNET_COIN_TYPE)),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES)),
+        ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
+        )),
+    ],
+    reference: DerivationPathReference::KeyExchangeSenderRecovery,
+    path_type: DerivationPathType::UNKNOWN,
 };
 
 // DIP-17: Platform Payment Address Paths
@@ -911,5 +944,16 @@ impl DerivationPath {
             ChildNumber::Hardened256(contract_id),
             ChildNumber::Hardened(ChildIndex::new_const(key_purpose.into())),
         ])
+    }
+
+    /// Returns the DIP-13 key exchange sender recovery path,
+    /// `m/9'/coin_type'/5'/8'/identity_index'`.
+    pub fn key_exchange_sender_recovery_path(network: Network, identity_index: ChildIndex) -> Self {
+        let root_derivation_path: DerivationPath = match network {
+            Network::Mainnet => KEY_EXCHANGE_SENDER_RECOVERY_PATH_MAINNET,
+            _ => KEY_EXCHANGE_SENDER_RECOVERY_PATH_TESTNET,
+        }
+        .into();
+        root_derivation_path.extend([ChildNumber::Hardened(identity_index)])
     }
 }
