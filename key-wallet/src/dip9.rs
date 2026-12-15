@@ -435,8 +435,8 @@ pub const APPLICATION_ENCRYPTION_PATH_TESTNET: IndexConstPath<4> = IndexConstPat
     path_type: DerivationPathType::SINGLE_USER_AUTHENTICATION,
 };
 
-// Key Exchange Sender Recovery Paths. The secret is neither funds nor an authentication key, so
-// the path type sets no flag.
+/// Root of the key exchange sender recovery paths on mainnet, `m/9'/5'/5'/8'`.
+/// [`DerivationPath::key_exchange_sender_recovery_path`] appends the hardened identity index.
 pub const KEY_EXCHANGE_SENDER_RECOVERY_PATH_MAINNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
         ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
@@ -447,9 +447,12 @@ pub const KEY_EXCHANGE_SENDER_RECOVERY_PATH_MAINNET: IndexConstPath<4> = IndexCo
         )),
     ],
     reference: DerivationPathReference::KeyExchangeSenderRecovery,
+    // The secret is neither funds nor an authentication key, so the path type sets no flag.
     path_type: DerivationPathType::UNKNOWN,
 };
 
+/// Root of the key exchange sender recovery paths on every network but mainnet, `m/9'/1'/5'/8'`.
+/// [`DerivationPath::key_exchange_sender_recovery_path`] appends the hardened identity index.
 pub const KEY_EXCHANGE_SENDER_RECOVERY_PATH_TESTNET: IndexConstPath<4> = IndexConstPath {
     indexes: [
         ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
