@@ -307,16 +307,19 @@ mod tests {
 
     /// Only a height whose walk-back span the lists hold, with no gap longer than a quorum's
     /// shortest life, proves a quorum absent. A `PLATFORM_TYPE` quorum lives at least 88 blocks
-    /// and is read back 384 blocks.
-    #[test_case(&[], 1000, false; "no lists")]
-    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 984, true; "walk-back down to the oldest list")]
-    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 1040, true; "between lists")]
-    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 1080, true; "at the newest list")]
-    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 1081, false; "above the newest list")]
-    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 980, false; "walk-back below the oldest list")]
-    #[test_case(&[600, 680, 760, 848, 920, 1000], 1000, true; "lists a shortest life apart")]
-    #[test_case(&[600, 680, 760, 849, 920, 1000], 1000, false; "lists further apart in the walk-back")]
+    /// and is read back 384 blocks. A rotating `LlmqtypeTestDIP0024` one lives at least 16.
+    #[test_case(PLATFORM_TYPE, &[], 1000, false; "no lists")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 984, true; "walk-back down to the oldest list")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 1040, true; "between lists")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 1080, true; "at the newest list")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 1081, false; "above the newest list")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 980, false; "walk-back below the oldest list")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 848, 920, 1000], 1000, true; "lists a shortest life apart")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 849, 920, 1000], 1000, false; "lists further apart in the walk-back")]
+    #[test_case(LLMQType::LlmqtypeTestDIP0024, &(800..=1008).step_by(16).collect::<Vec<_>>(), 1000, true; "rotating lists a shortest life apart")]
+    #[test_case(LLMQType::LlmqtypeTestDIP0024, &(800..=1004).step_by(17).collect::<Vec<_>>(), 1000, false; "rotating lists further apart")]
     fn an_unknown_quorum_is_proven_absent_only_between_the_lists(
+        llmq_type: LLMQType,
         heights: &[u32],
         height: u32,
         covered: bool,
@@ -326,7 +329,7 @@ mod tests {
             engine.masternode_lists.insert(*list_height, list_with_quorums(*list_height, &[]));
         }
 
-        assert_eq!(engine.lists_cover_height(PLATFORM_TYPE, height), covered);
+        assert_eq!(engine.lists_cover_height(llmq_type, height), covered);
     }
 
     /// An `Invalid` entry is skipped, even when it is the only list holding the hash.
