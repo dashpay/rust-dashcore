@@ -173,13 +173,15 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             })
     }
 
-    /// Whether the lists can tell a quorum of `llmq_type` active at `height`
-    /// is absent. The nearest lists at or below and at or above `height` must
-    /// be closer than such a quorum's shortest life, or it can be mined and
-    /// retired between them unseen.
+    /// Whether the lists can tell a quorum of `llmq_type` usable at `height` is absent.
+    /// They must reach as far back as `quorum_entry_at_height` reads, with no two lists further
+    /// apart than such a quorum's shortest life, or it can be mined and retired between them unseen.
     pub(crate) fn lists_cover_height(&self, llmq_type: LLMQType, height: CoreBlockHeight) -> bool {
-        let (Some((below, _)), Some((above, _))) = (
-            self.masternode_lists.range(..=height).next_back(),
+        let floor = height.saturating_sub(
+            llmq_type.active_window().saturating_mul(QUORUM_WALK_BACK_ACTIVE_WINDOWS),
+        );
+        let (Some((&first, _)), Some((&last, _))) = (
+            self.masternode_lists.range(..=floor).next_back(),
             self.masternode_lists.range(height..).next(),
         ) else {
             return false;
@@ -195,7 +197,9 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         let mining = llmq_type.dkg_window_at_cycle(0);
         let shortest_life =
             active_life.saturating_sub(mining.mining_end.saturating_sub(mining.mining_start));
-        above - below <= shortest_life
+        let heights: Vec<CoreBlockHeight> =
+            self.masternode_lists.range(first..=last).map(|(height, _)| *height).collect();
+        heights.windows(2).all(|pair| pair[1] - pair[0] <= shortest_life)
     }
 }
 
@@ -301,16 +305,17 @@ mod tests {
         assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, CoreBlockHeight::MAX).is_none());
     }
 
-    /// Only heights between two lists closer than a quorum's shortest life
-    /// prove a quorum absent. A `PLATFORM_TYPE` quorum lives at least 88 blocks.
-    #[test_case(&[], 148, false; "no lists")]
-    #[test_case(&[148, 208], 147, false; "below the oldest list")]
-    #[test_case(&[148, 208], 148, true; "at the oldest list")]
-    #[test_case(&[148, 208], 160, true; "between lists")]
-    #[test_case(&[148, 208], 208, true; "at the newest list")]
-    #[test_case(&[148, 208], 209, false; "above the newest list")]
-    #[test_case(&[148, 236], 160, true; "between lists a shortest life apart")]
-    #[test_case(&[148, 237], 160, false; "between lists further apart")]
+    /// Only a height whose walk-back span the lists hold, with no gap longer than a quorum's
+    /// shortest life, proves a quorum absent. A `PLATFORM_TYPE` quorum lives at least 88 blocks
+    /// and is read back 384 blocks.
+    #[test_case(&[], 1000, false; "no lists")]
+    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 984, true; "walk-back down to the oldest list")]
+    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 1040, true; "between lists")]
+    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 1080, true; "at the newest list")]
+    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 1081, false; "above the newest list")]
+    #[test_case(&[600, 680, 760, 840, 920, 1000, 1080], 980, false; "walk-back below the oldest list")]
+    #[test_case(&[600, 680, 760, 848, 920, 1000], 1000, true; "lists a shortest life apart")]
+    #[test_case(&[600, 680, 760, 849, 920, 1000], 1000, false; "lists further apart in the walk-back")]
     fn an_unknown_quorum_is_proven_absent_only_between_the_lists(
         heights: &[u32],
         height: u32,

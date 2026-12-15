@@ -101,8 +101,8 @@ async fn test_masternode_list_sync() {
         assert_eq!(client_handle.client.latest_coinbase().await, engine_coinbase);
     }
 
-    // A lookup finds a listed quorum, proves an unknown one absent at the
-    // newest list, and cannot tell above it.
+    // A lookup finds a listed quorum. A fresh sync holds too little history to
+    // prove an unknown one absent, at the newest list or above it.
     {
         let (tip, llmq_type, quorum_hash) = {
             let engine = client_handle.engine.read().await;
@@ -117,7 +117,7 @@ async fn test_masternode_list_sync() {
         assert_eq!(quorum.expect("a listed quorum").quorum_entry.quorum_hash, quorum_hash);
         assert!(matches!(
             client.get_quorum_at_height(tip, llmq_type, unknown).await,
-            Err(SpvError::QuorumLookupError(_))
+            Err(SpvError::QuorumHistoryNotCovered(height)) if height == tip
         ));
         assert!(matches!(
             client.get_quorum_at_height(tip + 1, llmq_type, unknown).await,
