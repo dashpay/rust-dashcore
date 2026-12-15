@@ -84,7 +84,7 @@ impl<const N: usize> IndexConstPath<N> {
     }
 
     pub fn append(&self, child_number: ChildNumber) -> DerivationPath {
-        DerivationPath::from(self.indexes.as_ref()).extend([child_number])
+        DerivationPath::from(self.indexes.as_ref()).into_child(child_number)
     }
 
     pub fn derive_priv_ecdsa_for_master_seed(
