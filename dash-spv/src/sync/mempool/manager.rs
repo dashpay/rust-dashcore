@@ -75,8 +75,8 @@ pub(crate) struct MempoolManager<W: WalletInterface> {
     pending_requests: HashMap<Txid, Instant>,
     /// Connected peers and their activation state.
     pub(super) peers: HashMap<SocketAddr, Option<VecDeque<Txid>>>,
-    /// Txids waiting in any peer's queue.
-    queued: HashSet<Txid>,
+    /// Txids waiting in a peer's queue, with that peer. Each announcer queues its own copy.
+    queued: HashSet<(SocketAddr, Txid)>,
     /// Peer whose queue `send_queued` took a txid from last.
     last_served: Option<SocketAddr>,
     /// IS locks that arrived before their corresponding transaction, with insertion time.
@@ -304,7 +304,7 @@ impl<W: WalletInterface> MempoolManager<W> {
 
             if self.seen_txids.get(txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
                 || self.pending_requests.contains_key(txid)
-                || self.queued.contains(txid)
+                || self.queued.contains(&(peer, *txid))
                 || self.transactions.contains_key(txid)
             {
                 continue;
@@ -314,7 +314,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                 continue;
             }
             queue.push_back(*txid);
-            self.queued.insert(*txid);
+            self.queued.insert((peer, *txid));
             enqueued += 1;
         }
 
@@ -421,8 +421,10 @@ impl<W: WalletInterface> MempoolManager<W> {
                     continue;
                 };
                 progressed = true;
-                self.queued.remove(&txid);
-                if self.pending_requests.contains_key(&txid)
+                self.queued.remove(&(*peer, txid));
+                // Another announcer's queue may have had it requested or downloaded first.
+                if self.seen_txids.get(&txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
+                    || self.pending_requests.contains_key(&txid)
                     || self.transactions.contains_key(&txid)
                 {
                     continue;
@@ -927,12 +929,11 @@ impl<W: WalletInterface> MempoolManager<W> {
     }
 
     /// Removes a disconnected peer and drops the txids queued on it.
-    /// Moving them would push another peer's queue past `MAX_QUEUED_PER_PEER` and drop its own
-    /// announcements.
+    /// Every peer queues what it announces, so another announcer still holds them.
     pub(super) fn handle_peer_disconnected(&mut self, peer: SocketAddr) {
         if let Some(Some(orphaned)) = self.peers.remove(&peer) {
-            for txid in &orphaned {
-                self.queued.remove(txid);
+            for txid in orphaned {
+                self.queued.remove(&(peer, txid));
             }
         }
     }
@@ -961,9 +962,13 @@ impl<W: WalletInterface> MempoolManager<W> {
             return;
         }
         tracing::debug!("Pruned {} timed-out pending requests, re-queuing", timed_out.len());
-        let target = self.peers.values_mut().filter_map(|v| v.as_mut()).choose(&mut rand::rng());
-        if let Some(queue) = target {
-            self.queued.extend(&timed_out);
+        let target = self
+            .peers
+            .iter_mut()
+            .filter_map(|(peer, queue)| Some((*peer, queue.as_mut()?)))
+            .choose(&mut rand::rng());
+        if let Some((peer, queue)) = target {
+            self.queued.extend(timed_out.iter().map(|txid| (peer, *txid)));
             queue.extend(timed_out);
         } else {
             tracing::warn!(
@@ -2011,6 +2016,7 @@ mod tests {
             })
             .collect();
         manager.handle_inv(&announced, leaving, &requests).await.unwrap();
+        manager.handle_inv(&announced[MAX_IN_FLIGHT..], staying, &requests).await.unwrap();
         let Inventory::Transaction(queued) = announced[MAX_IN_FLIGHT] else {
             unreachable!()
         };
@@ -2018,8 +2024,7 @@ mod tests {
 
         manager.handle_peer_disconnected(leaving);
 
-        assert!(manager.peers[&staying].as_ref().unwrap().is_empty());
-        manager.handle_inv(&announced[MAX_IN_FLIGHT..], staying, &requests).await.unwrap();
+        assert!(!manager.peers.contains_key(&leaving));
         assert!(manager.peers[&staying].as_ref().unwrap().contains(&queued));
     }
 
