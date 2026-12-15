@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
+use dashcore::hash_types::InstantSendLockHash;
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
@@ -58,7 +59,7 @@ struct Subscriber {
 pub struct MockNetworkManager {
     sent: Mutex<Vec<NetworkMessage>>,
     sent_to: Mutex<Vec<(SocketAddr, NetworkMessage)>>,
-    enqueued_from: Mutex<Vec<(SocketAddr, NetworkMessage)>>,
+    instant_lock_requests: Mutex<Vec<(SocketAddr, InstantSendLockHash)>>,
     broadcasts: Mutex<Vec<NetworkMessage>>,
     released: Mutex<Vec<RequestKey>>,
     banned: Mutex<Vec<SocketAddr>>,
@@ -83,7 +84,7 @@ impl MockNetworkManager {
         Self {
             sent: Mutex::new(Vec::new()),
             sent_to: Mutex::new(Vec::new()),
-            enqueued_from: Mutex::new(Vec::new()),
+            instant_lock_requests: Mutex::new(Vec::new()),
             broadcasts: Mutex::new(Vec::new()),
             released: Mutex::new(Vec::new()),
             banned: Mutex::new(Vec::new()),
@@ -109,10 +110,10 @@ impl MockNetworkManager {
         self.sent_to.lock().await.clone()
     }
 
-    /// Returns every [`NetworkManager::enqueue_from`] call. Adding a holder to a registered
-    /// request is the broker's work, so none is de-duplicated here.
-    pub async fn enqueued_from_messages(&self) -> Vec<(SocketAddr, NetworkMessage)> {
-        self.enqueued_from.lock().await.clone()
+    /// Returns every [`NetworkManager::request_instant_lock`] call. Adding a holder to a
+    /// registered request is the broker's work, so none is de-duplicated here.
+    pub async fn instant_lock_requests(&self) -> Vec<(SocketAddr, InstantSendLockHash)> {
+        self.instant_lock_requests.lock().await.clone()
     }
 
     pub async fn broadcast_messages(&self) -> Vec<NetworkMessage> {
@@ -132,7 +133,7 @@ impl MockNetworkManager {
     pub async fn clear_sent(&self) {
         self.sent.lock().await.clear();
         self.sent_to.lock().await.clear();
-        self.enqueued_from.lock().await.clear();
+        self.instant_lock_requests.lock().await.clear();
         self.broadcasts.lock().await.clear();
     }
 
@@ -195,8 +196,8 @@ impl NetworkManager for MockNetworkManager {
         self.sent.lock().await.push(msg);
     }
 
-    async fn enqueue_from(&self, peer: SocketAddr, msg: NetworkMessage) {
-        self.enqueued_from.lock().await.push((peer, msg));
+    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) {
+        self.instant_lock_requests.lock().await.push((peer, hash));
     }
 
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool {

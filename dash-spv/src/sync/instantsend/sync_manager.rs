@@ -6,7 +6,6 @@ use crate::sync::{
 };
 use async_trait::async_trait;
 use dashcore::network::message::NetworkMessage;
-use dashcore::network::message_blockdata::Inventory;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
@@ -58,8 +57,7 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
                     );
                 }
                 for hash in islocks_to_request {
-                    let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(hash)]);
-                    network.enqueue_from(peer, request).await;
+                    network.request_instant_lock(peer, hash).await;
                 }
                 Ok(vec![])
             }
