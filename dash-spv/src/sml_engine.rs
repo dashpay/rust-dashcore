@@ -986,9 +986,12 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             }
             self.set_quorum_status(llmq_type, quorum_hash, status.clone());
         }
-        let fully_verified_count = statuses
+        let fully_verified_count = qualified_last_commitment_per_index
             .iter()
-            .filter(|status| **status == LLMQEntryVerificationStatus::Verified)
+            .filter(|quorum| {
+                self.quorum_status(quorum.quorum_entry.llmq_type, quorum.quorum_entry.quorum_hash)
+                    == LLMQEntryVerificationStatus::Verified
+            })
             .count();
         let stored_cycle_height = match cycle_key {
             Some(key) => {
@@ -2456,10 +2459,11 @@ mod tests {
         let mut fed = 0;
         for readable in 0..reads {
             let mut failing = with_reads_failing(&engine, unreadable, readable);
-            if failing.feed_qr_info(qr_info.clone()).await.is_ok() {
+            if let Ok(result) = failing.feed_qr_info(qr_info.clone()).await {
                 fed += 1;
                 let status = failing.quorum_status(quorum.llmq_type, quorum.quorum_hash);
                 assert_eq!(status, verified, "reads failing from {readable} on");
+                assert_eq!(result.fully_verified_count, 32, "reads failing from {readable} on");
             }
         }
         assert!(fed > 0, "some failing read only informs the feed");
