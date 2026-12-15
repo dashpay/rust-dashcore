@@ -45,8 +45,9 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
             NetworkMessage::ISLock(instantlock) => {
                 let hash = instantlock.hash();
                 network.release_request(RequestKey::InstantLock(hash)).await;
+                let events = self.process_instantlock(instantlock).await?;
                 self.record_received(hash, Instant::now());
-                self.process_instantlock(instantlock).await
+                Ok(events)
             }
             NetworkMessage::Inv(inv) => {
                 let islocks_to_request = self.locks_to_request(peer, inv, Instant::now());
