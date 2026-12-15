@@ -53,6 +53,13 @@ macro_rules! do_impl {
             }
         }
 
+        impl fmt::Debug for $ty {
+            #[inline]
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "{}({:#x})", stringify!($ty), self.0)
+            }
+        }
+
         impl fmt::Display for $ty {
             #[inline]
             fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -211,7 +218,7 @@ fn split_in_half(a: [u8; 32]) -> ([u8; 16], [u8; 16]) {
 /// Work is a measure of how difficult it is to find a hash below a given [`Target`].
 ///
 /// ref: <https://en.bitcoin.it/wiki/Work>
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Work(Arith256);
 
 impl Work {
@@ -252,7 +259,7 @@ impl Sub for Work {
 /// a block. (See also [`Work`].)
 ///
 /// ref: <https://en.bitcoin.it/wiki/Target>
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Target(Arith256);
 
 impl Target {
@@ -721,6 +728,20 @@ mod tests {
     fn invalid_compact_has_no_work(n_bits: u32) {
         let target = Target::from_compact(CompactTarget::from_consensus(n_bits));
         assert_eq!(target.to_work(), Work(Arith256::ZERO));
+    }
+
+    #[test]
+    fn work_and_target_format() {
+        let hex = "00000000000000000000000000000000000000000000000000000000deadbeef";
+        let be = hex_conservative::decode_to_array::<32>(hex).unwrap();
+
+        let work = Work::from_be_bytes(be);
+        assert_eq!(format!("{}", work), hex);
+        assert_eq!(format!("{:?}", work), format!("Work(0x{})", hex));
+
+        let target = Target::from_be_bytes(be);
+        assert_eq!(format!("{}", target), hex);
+        assert_eq!(format!("{:?}", target), format!("Target(0x{})", hex));
     }
 
     #[cfg(feature = "serde")]
