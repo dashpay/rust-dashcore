@@ -493,12 +493,15 @@ mod tests {
     use crate::network::{MessageType, NetworkManager, RequestKey};
     use crate::sml_engine::test_support::{mainnet_fixture_is_lock, TestEngine};
     use crate::sync::{ManagerIdentifier, SyncManager, SyncManagerProgress, SyncState};
-    use crate::test_utils::{test_socket_address, MockHeaderStorage, MockNetworkManager};
+    use crate::test_utils::{
+        test_socket_address, FailingFrom, MockHeaderStorage, MockNetworkManager,
+    };
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::hash_types::CycleHash;
     use dashcore::network::message::NetworkMessage;
     use dashcore::sml::masternode_list::MasternodeList;
     use dashcore::{BlockHash, Network, OutPoint};
+    use std::sync::atomic::AtomicUsize;
     use test_case::test_case;
 
     /// Insert an empty masternode list at `height` so the shared engine reports a
@@ -739,6 +742,35 @@ mod tests {
         }
         assert!(manager.pending_instantlocks.iter().all(|pending| pending.hash != lock.hash()));
 
+        let announce = NetworkMessage::Inv(vec![Inventory::InstantSendLock(lock.hash())]).into();
+        manager.handle_message(peer, announce, &network).await.unwrap();
+        assert_eq!(mock.instant_lock_requests().await, [(peer, lock.hash())]);
+    }
+
+    /// A lock whose processing fails is requested again when another peer announces it.
+    #[tokio::test]
+    async fn test_islock_failing_to_process_is_requested_again() {
+        let cycle = BlockHash::dummy(CYCLE_START);
+        let headers = FailingFrom {
+            inner: MockHeaderStorage::new([(cycle, CYCLE_START)].into()),
+            unreadable: cycle,
+            readable: 0,
+            reads: AtomicUsize::new(0),
+            hangs: false,
+        };
+        let engine = MasternodeListEngine::new_without_validation(
+            Network::Testnet,
+            Arc::new(RwLock::new(headers)),
+        );
+        let mut manager = InstantSendManager::new(Arc::new(RwLock::new(engine)));
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let lock = create_test_instantlock(Txid::from_byte_array([1; 32]));
+
+        let reply = NetworkMessage::ISLock(lock.clone()).into();
+        assert!(manager.handle_message(test_socket_address(1), reply, &network).await.is_err());
+
+        let peer = test_socket_address(2);
         let announce = NetworkMessage::Inv(vec![Inventory::InstantSendLock(lock.hash())]).into();
         manager.handle_message(peer, announce, &network).await.unwrap();
         assert_eq!(mock.instant_lock_requests().await, [(peer, lock.hash())]);
