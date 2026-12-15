@@ -161,6 +161,9 @@ impl<
         if let Err(e) = FilterValidator::new().validate(input) {
             tracing::warn!("Invalid filter from {}: {}", peer, e);
             network.ban_peer(peer).await;
+            // This may be the last filter of its batch, which then is requested again.
+            network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+            self.filter_pipeline.forget_stop(&cfilter.block_hash);
             return Ok(vec![]);
         }
 
