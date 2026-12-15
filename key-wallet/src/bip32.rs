@@ -2450,6 +2450,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_key_exchange_sender_recovery_path() {
+        let path =
+            DerivationPath::key_exchange_sender_recovery_path(Network::Mainnet, ChildIndex::ZERO);
+        assert_eq!(path.to_string(), "m/9'/5'/5'/8'/0'");
+
+        let path = DerivationPath::key_exchange_sender_recovery_path(
+            Network::Testnet,
+            ChildIndex::new_const(3),
+        );
+        assert_eq!(path.to_string(), "m/9'/1'/5'/8'/3'");
+    }
+
     /// Pinned public keys for the all-zero-entropy test mnemonic. A change here orphans registered
     /// encryption keys, which wallets re-derive from seed. The uniform ids match the vectors
     /// dashpay/platform pins; the non-uniform ones catch a byte-order or argument-order change.
