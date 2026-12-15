@@ -116,6 +116,9 @@ struct Retry {
     attempts: u32,
     /// Peers that let the request expire, skipped it or sent `notfound`, and when.
     refused: HashMap<SocketAddr, Instant>,
+    /// The peers that announced the reply, the only ones the request is asked of. `None` lets
+    /// any peer that did not refuse it be asked.
+    holders: Option<Vec<PeerId>>,
 }
 
 impl Retry {
@@ -156,7 +159,7 @@ impl OnWire {
 }
 
 /// The request queue plus the registry of every keyed request in play, queued, on the
-/// wire or arrived. A key stays registered until released, so re-declaring it is a no-op.
+/// wire or arrived. A key stays registered until released, so re-declaring it sends nothing.
 pub struct Broker {
     queue: MsgQueue,
     requests: Mutex<HashMap<RequestKey, ReqState>>,
@@ -183,14 +186,45 @@ impl Broker {
     }
 
     pub async fn enqueue(&self, height: u32, msg: NetworkMessage) {
+        self.register(height, msg, None).await;
+    }
+
+    /// Queues `msg`, a request `peer` announced it can answer. It is asked only of `peer` and
+    /// of the peers that announce it while it is registered.
+    pub async fn enqueue_from(&self, peer: PeerId, msg: NetworkMessage) {
+        self.register(0, msg, Some(peer)).await;
+    }
+
+    async fn register(&self, height: u32, msg: NetworkMessage, holder: Option<PeerId>) {
         let keys = request_keys(&msg);
         if !keys.is_empty() {
             let mut reqs = self.requests.lock().await;
-            if keys.iter().any(|k| reqs.contains_key(k)) {
+            let mut registered = false;
+            for key in &keys {
+                let Some(state) = reqs.get_mut(key) else {
+                    continue;
+                };
+                registered = true;
+                let holders = match state {
+                    ReqState::Queued(retry) => retry.holders.as_mut(),
+                    ReqState::OnWire(o) => o.retry.holders.as_mut(),
+                    ReqState::Arrived => None,
+                };
+                if let (Some(holders), Some(peer)) = (holders, holder) {
+                    if !holders.contains(&peer) {
+                        holders.push(peer);
+                    }
+                }
+            }
+            if registered {
                 return;
             }
             for key in keys {
-                reqs.insert(key, ReqState::Queued(Retry::default()));
+                let retry = Retry {
+                    holders: holder.map(|peer| vec![peer]),
+                    ..Retry::default()
+                };
+                reqs.insert(key, ReqState::Queued(retry));
             }
         }
         self.queue.push(height, msg).await;
@@ -226,6 +260,8 @@ impl Broker {
         self.queue.pop_n(self.queue.len()).await;
     }
 
+    /// Re-queues the on-wire requests `matches` selects. A request bound to its holders is no
+    /// longer asked of its carrier, which is gone, refused it or did not answer.
     async fn requeue(&self, matches: impl Fn(&RequestKey, &OnWire) -> bool, why: Requeue) -> usize {
         let retried: Vec<(u32, NetworkMessage)> = {
             let mut reqs = self.requests.lock().await;
@@ -246,7 +282,9 @@ impl Broker {
                             mut retry,
                             ..
                         } = *o;
-                        if why != Requeue::Lost {
+                        if let Some(holders) = retry.holders.as_mut() {
+                            holders.retain(|holder| *holder != peer);
+                        } else if why != Requeue::Lost {
                             retry.refuse(peer.addr());
                         }
                         reqs.insert(key, ReqState::Queued(retry));
@@ -330,6 +368,7 @@ impl Broker {
     /// Returns the peers of stalled requests, each with the earliest instant it is blamed from. A
     /// stall is a timeout without progress, or [`ANSWER_TIMEOUTS`] timeouts unanswered. Routed
     /// writes count toward [`KICKING_ATTEMPTS`], hedge copies do not. Past it, stalls blame no one.
+    /// A request bound to its holders moves on to the next holder a timeout after its send.
     pub async fn expire(&self, timeout: impl Fn(&PeerId) -> Duration) -> HashMap<PeerId, Instant> {
         let now = Instant::now();
         let mut culprits: HashMap<PeerId, Instant> = HashMap::new();
@@ -339,6 +378,14 @@ impl Broker {
                 continue;
             };
             let timeout = timeout(&o.peer);
+            // Answers to other requests must not keep it at a peer that never sends it, and
+            // the peer may simply have dropped the lock, so it is not blamed.
+            if o.retry.holders.is_some() {
+                if now.duration_since(o.sent) > timeout {
+                    unanswerable.insert(key.clone());
+                }
+                continue;
+            }
             let silent_since = if now.duration_since(o.last_answer) > timeout * ANSWER_TIMEOUTS {
                 // Blamed from the answer, not the later bytes, so those bytes show our
                 // link works and the peer is not held as a link stall.
@@ -368,7 +415,8 @@ impl Broker {
     }
 
     /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`]
-    /// picks.
+    /// picks. A request bound to its holders goes to one of them, and is forgotten while none
+    /// is connected.
     pub async fn route(&self, peers: &[PeerHandle], costs: &ResponseCosts) -> usize {
         if peers.is_empty() {
             return 0;
@@ -387,7 +435,7 @@ impl Broker {
         // A class with almost nothing on the wire goes first, so strict priority
         // never parks a stage.
         let mut guaranteed = [MIN_IN_FLIGHT_PER_CLASS; MSG_CLASSES];
-        let refusers = {
+        let (refusers, holders) = {
             let reqs = self.requests.lock().await;
             for state in reqs.values() {
                 if let ReqState::OnWire(o) = state {
@@ -395,7 +443,7 @@ impl Broker {
                     *slot = slot.saturating_sub(1);
                 }
             }
-            refusers(&reqs, peers)
+            (refusers(&reqs, peers), holders(&reqs))
         };
         let refuses = |peer: &PeerHandle, msg: &NetworkMessage| refuses(&refusers, peer, msg);
         let with_room: Vec<&PeerHandle> = peers.iter().filter(|p| has_room(p)).collect();
@@ -407,7 +455,7 @@ impl Broker {
                 budget,
                 &guaranteed,
                 |m| costs.cost(m),
-                |m| with_room.iter().all(|p| refuses(p, m)),
+                |m| bound_to(&holders, m).is_none() && with_room.iter().all(|p| refuses(p, m)),
             )
             .await;
         let mut sent = 0;
@@ -415,8 +463,20 @@ impl Broker {
         // would stall its pipeline.
         let mut unsent: Vec<(u32, NetworkMessage)> = Vec::new();
         let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Duration)> = Vec::new();
+        let mut unheld: Vec<(u32, NetworkMessage)> = Vec::new();
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
+            if let Some(bound) = bound_to(&holders, &msg) {
+                // Its reply is small and no other peer can be asked, so it waits for no room.
+                let holding = peers.iter().filter(|p| !p.is_closed() && bound.contains(&p.id()));
+                match choose_peer(holding, classify(&msg)) {
+                    Some(peer) => {
+                        sent += self.write(peer, height, msg, &mut on_wire, &mut unsent).await
+                    }
+                    None => unheld.push((height, msg)),
+                }
+                continue;
+            }
             // `peers` can be a snapshot taken before the timeout monitor closed one of them.
             let open = peers.iter().filter(|p| has_room(p));
             let willing = open.clone().filter(|p| !refuses(p, &msg));
@@ -428,23 +488,35 @@ impl Broker {
                 }
                 break;
             };
-            // Recorded before the write, so a reply that proves it skipped finds it on the wire.
-            let tracked = self.put_on_wire(&msg, height, peer.id()).await;
-            if peer.send(&msg).await.is_ok() {
-                sent += 1;
-                // Before the next send, which queues behind this request.
-                let overdue_after = overdue_after(peer);
-                on_wire.push((msg, peer.id(), Instant::now(), overdue_after));
-            } else {
-                tracing::warn!(target: "dash_spv::network", "router: send to {} failed", peer.addr());
-                if tracked {
-                    self.requeue_unsent(&msg, peer.id()).await;
-                } else {
+            sent += self.write(peer, height, msg, &mut on_wire, &mut unsent).await;
+        }
+        unsent.extend(msgs);
+        if !unheld.is_empty() {
+            let mut reqs = self.requests.lock().await;
+            for (height, msg) in unheld {
+                let keys = request_keys(&msg);
+                // A connected peer can have announced it since the snapshot.
+                let announced = keys.iter().any(|k| {
+                    let holders = reqs.get(k).and_then(|s| match s {
+                        ReqState::Queued(retry) => retry.holders.as_ref(),
+                        _ => None,
+                    });
+                    holders.is_some_and(|h| {
+                        peers.iter().any(|p| !p.is_closed() && h.contains(&p.id()))
+                    })
+                });
+                if announced {
                     unsent.push((height, msg));
+                    continue;
+                }
+                // Each peer announces a lock once it holds it, which registers it again.
+                for key in keys {
+                    if matches!(reqs.get(&key), Some(ReqState::Queued(_))) {
+                        reqs.remove(&key);
+                    }
                 }
             }
         }
-        unsent.extend(msgs);
         self.queue.push_front_all(unsent).await;
 
         // Timed from the end of its write and silent from the end of the pass, not from
@@ -476,6 +548,33 @@ impl Broker {
             );
         }
         sent
+    }
+
+    /// Writes `msg` to `peer` and returns how many messages went out. A failed write goes back
+    /// to the queue.
+    async fn write(
+        &self,
+        peer: &PeerHandle,
+        height: u32,
+        msg: NetworkMessage,
+        on_wire: &mut Vec<(NetworkMessage, PeerId, Instant, Duration)>,
+        unsent: &mut Vec<(u32, NetworkMessage)>,
+    ) -> usize {
+        // Recorded before the write, so a reply that proves it skipped finds it on the wire.
+        let tracked = self.put_on_wire(&msg, height, peer.id()).await;
+        if peer.send(&msg).await.is_ok() {
+            // Before the next send, which queues behind this request.
+            let overdue_after = overdue_after(peer);
+            on_wire.push((msg, peer.id(), Instant::now(), overdue_after));
+            return 1;
+        }
+        tracing::warn!(target: "dash_spv::network", "router: send to {} failed", peer.addr());
+        if tracked {
+            self.requeue_unsent(&msg, peer.id()).await;
+        } else {
+            unsent.push((height, msg));
+        }
+        0
     }
 
     /// Puts the registered requests of `msg` on the wire at `peer`. Returns whether it had any.
@@ -527,14 +626,23 @@ impl Broker {
         self.requeue(|k, o| o.peer == peer && keys.contains(k), Requeue::Lost).await;
     }
 
-    /// Whether a queued message would go out now: a peer with room does not refuse it.
+    /// Whether a queued message would go out now: a peer with room does not refuse it, or it is
+    /// bound to its holders and one of them is open.
     pub(super) async fn has_routable(&self, peers: &[PeerHandle]) -> bool {
         let with_room: Vec<&PeerHandle> = peers.iter().filter(|p| has_room(p)).collect();
         if with_room.is_empty() {
             return false;
         }
-        let refusers = refusers(&*self.requests.lock().await, peers);
-        self.queue.any(|msg| with_room.iter().any(|p| !refuses(&refusers, p, msg))).await
+        let (refusers, holders) = {
+            let reqs = self.requests.lock().await;
+            (refusers(&reqs, peers), holders(&reqs))
+        };
+        self.queue
+            .any(|msg| match bound_to(&holders, msg) {
+                Some(bound) => peers.iter().any(|p| !p.is_closed() && bound.contains(&p.id())),
+                None => with_room.iter().any(|p| !refuses(&refusers, p, msg)),
+            })
+            .await
     }
 
     /// Endgame: asks a second peer for the lowest block on the wire once it is
@@ -722,6 +830,24 @@ fn refusers(
         }
     }
     refusers
+}
+
+/// Returns the holders of each queued request bound to them.
+fn holders(reqs: &HashMap<RequestKey, ReqState>) -> HashMap<RequestKey, Vec<PeerId>> {
+    reqs.iter()
+        .filter_map(|(key, state)| match state {
+            ReqState::Queued(retry) => Some((key.clone(), retry.holders.clone()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Returns the holders `msg` is bound to, after [`holders`].
+fn bound_to<'a>(
+    holders: &'a HashMap<RequestKey, Vec<PeerId>>,
+    msg: &NetworkMessage,
+) -> Option<&'a [PeerId]> {
+    request_keys(msg).iter().find_map(|k| holders.get(k)).map(Vec::as_slice)
 }
 
 /// Whether `peer` refuses a request of `msg`, after [`refusers`].
@@ -1218,24 +1344,113 @@ mod tests {
         assert_eq!(broker.len(), 0);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn an_unanswered_instant_lock_is_retried_at_another_peer() {
+    /// An InstantLock is asked only of the peers that announced it, also of one that announces
+    /// it again after a refusal, and is forgotten once none of them is left to ask.
+    #[tokio::test]
+    async fn an_instant_lock_is_asked_only_of_the_peers_that_announced_it() {
         let broker = Broker::new();
         let costs = ResponseCosts::new();
-        let silent = ConnectedPeer::for_test(conn(1, 0)).await;
-        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        let first = ConnectedPeer::for_test(conn(1, 0)).await;
+        let second = ConnectedPeer::for_test(conn(2, 0)).await;
+        let idle = ConnectedPeer::for_test(conn(3, 0)).await;
+        let peers = [idle.handle(), first.handle(), second.handle()];
         let key = RequestKey::InstantLock(lock_hash(1));
+        let request = || NetworkMessage::GetData(vec![lock(1)]);
 
-        broker.enqueue(0, NetworkMessage::GetData(vec![lock(1)])).await;
-        assert_eq!(broker.route(&[silent.handle()], &costs).await, 1);
-        time::advance(Duration::from_secs(1)).await;
-        let culprits: HashSet<PeerId> =
-            broker.expire(|_| Duration::ZERO).await.into_keys().collect();
-        assert_eq!(culprits, HashSet::from([silent.id()]));
+        first.set_cap(0);
+        broker.enqueue_from(first.id(), request()).await;
+        broker.notified().await;
+        assert_eq!(broker.route(&peers, &costs).await, 1);
+        assert_eq!(broker.carrier_of(&key).await, Some(first.id()), "an announcer at its cap");
+        assert!(broker.notified().now_or_never().is_none(), "the router was woken again");
 
-        broker.requeue_from(&culprits).await;
-        assert_eq!(broker.route(&[other.handle()], &costs).await, 1);
-        assert_eq!(broker.carrier_of(&key).await, Some(other.id()));
+        broker.enqueue_from(second.id(), request()).await;
+        assert_eq!(broker.len(), 0, "a second announcement sends nothing");
+        broker.refused(idle.id(), &[RequestKey::InstantLock(lock_hash(1))]).await;
+        assert_eq!(broker.carrier_of(&key).await, Some(first.id()));
+
+        broker.refused(first.id(), &[RequestKey::InstantLock(lock_hash(1))]).await;
+        assert_eq!(broker.route(&peers, &costs).await, 1);
+        assert_eq!(broker.carrier_of(&key).await, Some(second.id()));
+
+        broker.enqueue_from(first.id(), request()).await;
+        broker.refused(second.id(), &[RequestKey::InstantLock(lock_hash(1))]).await;
+        assert_eq!(broker.route(&peers, &costs).await, 1);
+        assert_eq!(broker.carrier_of(&key).await, Some(first.id()), "announced after its refusal");
+
+        broker.refused(first.id(), &[RequestKey::InstantLock(lock_hash(1))]).await;
+        assert_eq!(broker.route(&peers, &costs).await, 0);
+        assert_eq!(broker.state_of(&key).await, None);
+        assert_eq!(broker.len(), 0);
+
+        broker.enqueue_from(second.id(), request()).await;
+        assert_eq!(broker.len(), 1, "a later announcement asks again");
+    }
+
+    /// A `notfound` or an announcement can arrive while the router is still sending. A lock
+    /// refused then moves on to the next announcer, and one announced then is not forgotten. A
+    /// `notfound` from a peer never asked for a lock does not cancel it.
+    #[tokio::test]
+    async fn a_send_pass_heeds_refusals_and_announcements_that_overtake_it() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let carrier = ConnectedPeer::for_test(conn(1, 0)).await.handle();
+        let other = ConnectedPeer::for_test(conn(2, 0)).await.handle();
+        let peers = [carrier.clone(), other.clone()];
+        let (refused, announced) =
+            (RequestKey::InstantLock(lock_hash(1)), RequestKey::InstantLock(lock_hash(2)));
+        for peer in &peers {
+            broker.enqueue_from(peer.id(), NetworkMessage::GetData(vec![lock(1)])).await;
+        }
+        broker.enqueue_from(conn(3, 0), NetworkMessage::GetData(vec![lock(2)])).await;
+        broker.refused(conn(3, 0), &[RequestKey::InstantLock(lock_hash(1))]).await;
+        assert_eq!(broker.state_of(&refused).await, Some("queued"));
+
+        let writes = carrier.hold_writes().await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the write is held");
+        broker.refused(carrier.id(), &[RequestKey::InstantLock(lock_hash(1))]).await;
+        broker.enqueue_from(other.id(), NetworkMessage::GetData(vec![lock(2)])).await;
+        drop(writes);
+        assert_eq!(route.await, 1);
+        assert_eq!(broker.state_of(&refused).await, Some("queued"));
+        assert_eq!(broker.state_of(&announced).await, Some("queued"));
+
+        assert_eq!(broker.route(&peers, &costs).await, 2);
+        assert_eq!(broker.carrier_of(&refused).await, Some(other.id()));
+        assert_eq!(broker.carrier_of(&announced).await, Some(other.id()));
+    }
+
+    /// An InstantLock not answered a timeout after its send moves on to the next announcer, also
+    /// while its peer answers other requests, and its peer is not blamed.
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_instant_lock_moves_on_to_the_next_announcer() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let first = ConnectedPeer::for_test(conn(1, 0)).await;
+        let second = ConnectedPeer::for_test(conn(2, 0)).await;
+        let peers = [first.handle(), second.handle()];
+        let key = RequestKey::InstantLock(lock_hash(1));
+        let timeout = Duration::from_secs(10);
+        for peer in &peers {
+            broker.enqueue_from(peer.id(), NetworkMessage::GetData(vec![lock(1)])).await;
+        }
+        assert_eq!(broker.route(&peers, &costs).await, 1);
+        assert_eq!(broker.carrier_of(&key).await, Some(first.id()));
+
+        time::advance(timeout).await;
+        broker.progress(first.id()).await;
+        assert!(broker.expire(|_| timeout).await.is_empty());
+        assert_eq!(broker.carrier_of(&key).await, Some(first.id()), "not timed out yet");
+        time::advance(Duration::from_millis(1)).await;
+        assert!(broker.expire(|_| timeout).await.is_empty());
+        assert_eq!(broker.route(&peers, &costs).await, 1);
+        assert_eq!(broker.carrier_of(&key).await, Some(second.id()));
+
+        time::advance(timeout * 2).await;
+        assert!(broker.expire(|_| timeout).await.is_empty());
+        assert_eq!(broker.route(&peers, &costs).await, 0);
+        assert_eq!(broker.state_of(&key).await, None);
     }
 
     /// Peers at their caps must not stop it: the batch blocks the store, and every bulk

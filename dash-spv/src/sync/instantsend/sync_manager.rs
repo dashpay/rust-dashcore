@@ -1,5 +1,5 @@
 use crate::error::SyncResult;
-use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey, SendRequest};
+use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::BlockHeaderStorage;
 use crate::sync::{
     InstantSendManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
@@ -58,9 +58,8 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
                     );
                 }
                 for hash in islocks_to_request {
-                    network
-                        .send(NetworkMessage::GetData(vec![Inventory::InstantSendLock(hash)]))
-                        .await;
+                    let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(hash)]);
+                    network.enqueue_from(peer, request).await;
                 }
                 Ok(vec![])
             }
