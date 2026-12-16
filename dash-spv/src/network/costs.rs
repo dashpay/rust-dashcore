@@ -79,9 +79,13 @@ impl Reply {
 
     /// Whether a peer sends this reply for every such request it serves, and never unasked.
     /// Peers answer in request order, so such a reply proves the peer skipped every earlier
-    /// request of these kinds it still owes.
+    /// request of these kinds it still owes. Dash Core serves block and InstantLock `getdata`
+    /// items from one queue, so a lock reply proves an earlier block was skipped.
     fn in_order(&self) -> bool {
-        matches!(self, Reply::CfHeaders(_) | Reply::CFilters(_) | Reply::Block(_))
+        matches!(
+            self,
+            Reply::CfHeaders(_) | Reply::CFilters(_) | Reply::Block(_) | Reply::InstantLock(_)
+        )
     }
 
     /// Returns the broker key of the request this reply answers, if the broker tracks it.
@@ -333,7 +337,7 @@ mod tests {
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
-    use dashcore::{Block, Header};
+    use dashcore::{Block, Header, InstantLock};
     use test_case::test_case;
     use tokio::time;
 
@@ -351,6 +355,10 @@ mod tests {
 
     fn block(n: u32) -> NetworkMessage {
         NetworkMessage::Block(Block::dummy(n, Vec::new()))
+    }
+
+    fn get_lock() -> NetworkMessage {
+        NetworkMessage::GetData(vec![Inventory::InstantSendLock(InstantLock::default().hash())])
     }
 
     fn headers2() -> NetworkMessage {
@@ -452,6 +460,7 @@ mod tests {
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(3).block_hash()) => true; "blocks")]
     #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), Some(cfilter(0)), block(2), get_cfilters(3) => true; "a filter batch before a block")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(1).block_hash()) => false; "a block asked again")]
+    #[test_case(get_block(Header::dummy(1).block_hash()), get_lock(), None, NetworkMessage::ISLock(InstantLock::default()), get_block(Header::dummy(3).block_hash()) => true; "a block before an InstantLock")]
     #[tokio::test]
     async fn a_reply_settles_the_requests_its_peer_skipped(
         skipped: NetworkMessage,
