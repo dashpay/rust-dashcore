@@ -3,6 +3,7 @@
 //! This module contains the implementation of ManagedAccountOperations trait for ManagedWalletInfo.
 
 use super::{managed_account_operations::ManagedAccountOperations, ManagedWalletInfo};
+use crate::account::account_collection::PlatformPaymentAccountKey;
 #[cfg(feature = "bls")]
 use crate::account::BLSAccount;
 #[cfg(feature = "eddsa")]
@@ -10,6 +11,7 @@ use crate::account::EdDSAAccount;
 use crate::account::{Account, AccountType, ManagedCoreFundsAccount};
 use crate::bip32::ExtendedPubKey;
 use crate::error::{Error, Result};
+use crate::managed_account::managed_account_collection::ManagedAccountCollection;
 #[cfg(any(feature = "bls", feature = "eddsa"))]
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::managed_account::{ManagedCoreKeysAccount, OwnedManagedCoreAccount};
@@ -65,23 +67,7 @@ impl ManagedAccountOperations for ManagedWalletInfo {
             ))
         })?;
 
-        // Wrap as the right managed-account variant for the account type.
-        let managed_account = owned_from_account(account)?;
-
-        // Check if managed account already exists
-        if self.accounts.contains_managed_account_type(managed_account.managed_account_type()) {
-            return Err(Error::InvalidParameter(format!(
-                "Managed account type {:?} already exists for network {:?}",
-                account_type, self.network
-            )));
-        }
-
-        // Insert into the collection
-        self.accounts.insert(managed_account)?;
-        // A newly added account has no filter coverage, so the sync certificate
-        // must be invalidated or pruning could reopen #649 for its coins.
-        self.rewind_sync_checkpoint_for_new_account();
-        Ok(())
+        self.insert_managed_account(account)
     }
 
     fn add_managed_account_from_xpub(
@@ -99,24 +85,7 @@ impl ManagedAccountOperations for ManagedWalletInfo {
 
         // Create an Account with no wallet ID (standalone managed account)
         let account = Account::new(None, account_type, account_xpub, self.network)?;
-
-        // Wrap as the right managed-account variant for the account type.
-        let managed_account = owned_from_account(&account)?;
-
-        // Check if managed account already exists
-        if self.accounts.contains_managed_account_type(managed_account.managed_account_type()) {
-            return Err(Error::InvalidParameter(format!(
-                "Managed account type {:?} already exists for network {:?}",
-                account_type, self.network
-            )));
-        }
-
-        // Insert into the collection
-        self.accounts.insert(managed_account)?;
-        // A newly added account has no filter coverage, so the sync certificate
-        // must be invalidated or pruning could reopen #649 for its coins.
-        self.rewind_sync_checkpoint_for_new_account();
-        Ok(())
+        self.insert_managed_account(&account)
     }
 
     #[cfg(feature = "bls")]
@@ -289,6 +258,52 @@ impl ManagedAccountOperations for ManagedWalletInfo {
         self.accounts.insert(managed_account)?;
         // A newly added account has no filter coverage, so the sync certificate
         // must be invalidated or pruning could reopen #649 for its coins.
+        self.rewind_sync_checkpoint_for_new_account();
+        Ok(())
+    }
+}
+
+impl ManagedWalletInfo {
+    /// Registers `account` as a managed account, refusing one the info already holds.
+    fn insert_managed_account(&mut self, account: &Account) -> Result<()> {
+        let account_type = account.account_type;
+        let network = self.network;
+        let already_exists = || {
+            Error::InvalidParameter(format!(
+                "Managed account type {:?} already exists for network {:?}",
+                account_type, network
+            ))
+        };
+
+        if let AccountType::PlatformPayment {
+            account: account_index,
+            key_class,
+        } = account_type
+        {
+            if self.has_platform_payment_account(account_index, key_class) {
+                return Err(already_exists());
+            }
+            let key = PlatformPaymentAccountKey {
+                account: account_index,
+                key_class,
+            };
+            let platform_account =
+                ManagedAccountCollection::create_managed_platform_account_from_account(
+                    account, &key,
+                )?;
+            // Platform payment addresses are never matched against core blocks, so the
+            // sync checkpoint has nothing to rescan for them.
+            self.accounts.insert_platform_account(platform_account);
+            return Ok(());
+        }
+
+        let managed_account = owned_from_account(account)?;
+        if self.accounts.contains_managed_account_type(managed_account.managed_account_type()) {
+            return Err(already_exists());
+        }
+        self.accounts.insert(managed_account)?;
+        // A new core account has no filter coverage yet, so the synced height no longer
+        // holds for the wallet and must not let pruning drop spends its coins still need.
         self.rewind_sync_checkpoint_for_new_account();
         Ok(())
     }
