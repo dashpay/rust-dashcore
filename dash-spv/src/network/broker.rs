@@ -415,8 +415,8 @@ impl Broker {
     }
 
     /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`]
-    /// picks. A request bound to its holders goes to one of them, and is forgotten while none
-    /// is connected.
+    /// picks. A request bound to its holders goes to one of them whatever their caps, and is
+    /// forgotten while none is connected.
     pub async fn route(&self, peers: &[PeerHandle], costs: &ResponseCosts) -> usize {
         if peers.is_empty() {
             return 0;
@@ -428,9 +428,6 @@ impl Broker {
             .filter(|p| !p.is_closed())
             .map(|p| p.cap().saturating_sub(p.in_flight_bytes()))
             .sum();
-        if budget == 0 {
-            return 0;
-        }
 
         // A class with almost nothing on the wire goes first, so strict priority
         // never parks a stage.
@@ -445,19 +442,32 @@ impl Broker {
             }
             (refusers(&reqs, peers), holders(&reqs))
         };
+        if budget == 0 && holders.is_empty() {
+            return 0;
+        }
         let refuses = |peer: &PeerHandle, msg: &NetworkMessage| refuses(&refusers, peer, msg);
         let with_room: Vec<&PeerHandle> = peers.iter().filter(|p| has_room(p)).collect();
+        // Bound requests wait for no room, so they spend none of the budget.
+        let mut msgs = if holders.is_empty() {
+            Vec::new()
+        } else {
+            let unbound = |m: &NetworkMessage| bound_to(&holders, m).is_none();
+            self.queue.pop_guaranteed(u64::MAX, &[0; MSG_CLASSES], |_| 0, unbound).await
+        };
         // A request every peer with room refused stays queued and costs no budget, so the
         // requests behind it still go out.
-        let msgs = self
-            .queue
-            .pop_guaranteed(
-                budget,
-                &guaranteed,
-                |m| costs.cost(m),
-                |m| bound_to(&holders, m).is_none() && with_room.iter().all(|p| refuses(p, m)),
-            )
-            .await;
+        if budget > 0 {
+            let popped = self
+                .queue
+                .pop_guaranteed(
+                    budget,
+                    &guaranteed,
+                    |m| costs.cost(m),
+                    |m| bound_to(&holders, m).is_none() && with_room.iter().all(|p| refuses(p, m)),
+                )
+                .await;
+            msgs.extend(popped);
+        }
         let mut sent = 0;
         // Popped but unsent goes back: its key is registered, so a dropped message
         // would stall its pipeline.
@@ -630,13 +640,13 @@ impl Broker {
     /// bound to its holders and one of them is open.
     pub(super) async fn has_routable(&self, peers: &[PeerHandle]) -> bool {
         let with_room: Vec<&PeerHandle> = peers.iter().filter(|p| has_room(p)).collect();
-        if with_room.is_empty() {
-            return false;
-        }
         let (refusers, holders) = {
             let reqs = self.requests.lock().await;
             (refusers(&reqs, peers), holders(&reqs))
         };
+        if with_room.is_empty() && holders.is_empty() {
+            return false;
+        }
         self.queue
             .any(|msg| match bound_to(&holders, msg) {
                 Some(bound) => peers.iter().any(|p| !p.is_closed() && bound.contains(&p.id())),
@@ -1344,8 +1354,9 @@ mod tests {
         assert_eq!(broker.len(), 0);
     }
 
-    /// An InstantLock is asked only of the peers that announced it, also of one that announces
-    /// it again after a refusal, and is forgotten once none of them is left to ask.
+    /// An InstantLock is asked only of the peers that announced it, even while every peer is at
+    /// its cap, also of one that announces it again after a refusal, and is forgotten once none
+    /// of them is left to ask.
     #[tokio::test]
     async fn an_instant_lock_is_asked_only_of_the_peers_that_announced_it() {
         let broker = Broker::new();
@@ -1357,9 +1368,12 @@ mod tests {
         let key = RequestKey::InstantLock(lock_hash(1));
         let request = || NetworkMessage::GetData(vec![lock(1)]);
 
-        first.set_cap(0);
+        for peer in [&idle, &first, &second] {
+            peer.set_cap(0);
+        }
         broker.enqueue_from(first.id(), request()).await;
         broker.notified().await;
+        assert!(broker.has_routable(&peers).await);
         assert_eq!(broker.route(&peers, &costs).await, 1);
         assert_eq!(broker.carrier_of(&key).await, Some(first.id()), "an announcer at its cap");
         assert!(broker.notified().now_or_never().is_none(), "the router was woken again");
