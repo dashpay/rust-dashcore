@@ -30,6 +30,17 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         self.masternode_lists.range(..=reach).next_back().map(|(_, list)| list)
     }
 
+    /// The base height of the oldest cycle whose rotated quorums the engine fetches: the
+    /// cycle before its newest list's. `None` before the engine holds a list.
+    pub(crate) fn oldest_fetched_cycle_height(&self) -> Option<CoreBlockHeight> {
+        let isd_type = self.network.isd_llmq_type();
+        self.latest_masternode_list().map(|newest| {
+            isd_type
+                .get_cycle_base_height(newest.known_height)
+                .saturating_sub(isd_type.dkg_interval())
+        })
+    }
+
     /// How far below the newest list the engine still reads a list: the QRInfo
     /// base and quarters, the work block of every active quorum, and Platform's
     /// walk-back.

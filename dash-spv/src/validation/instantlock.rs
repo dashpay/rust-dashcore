@@ -249,15 +249,8 @@ impl InstantLockValidator {
             cycle
                 .validate(instant_lock)
                 .map_err(|e| InstantLockValidationError::Malformed(e.to_string()))?;
-            // The engine fetches only the quorums of its newest list's cycle and the one before it.
-            let isd_type = engine.network().isd_llmq_type();
-            let oldest_fetched = engine.latest_masternode_list().map(|newest| {
-                isd_type
-                    .get_cycle_base_height(newest.known_height)
-                    .saturating_sub(isd_type.dkg_interval())
-            });
             if engine.rotated_quorums_of_cycle(&instant_lock.cyclehash).is_none()
-                && oldest_fetched.is_some_and(|oldest| height < oldest)
+                && engine.oldest_fetched_cycle_height().is_some_and(|oldest| height < oldest)
             {
                 return Err(InstantLockValidationError::QuorumsUnavailable);
             }
