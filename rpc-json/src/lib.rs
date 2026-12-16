@@ -1994,15 +1994,11 @@ pub struct Masternode {
     #[serde(rename = "platformNodeID")]
     pub platform_node_id: Option<String>,
     /// `None` for a regular masternode, from Core 24 unless it runs with `-deprecatedrpc=service`,
-    /// and for an Evo with extended addresses but no address (Core prints `-1`). A legacy Evo
-    /// prints its stored port even without an address. Otherwise [`addresses`](Self::addresses)
-    /// holds the port in `platform_p2p`.
+    /// and for an Evo with extended addresses but no address (Core prints `-1`). A legacy Evo keeps
+    /// its stored port. Otherwise [`addresses`](Self::addresses) holds it in `platform_p2p`.
     #[serde(rename = "platformP2PPort")]
     pub platform_p2p_port: Option<u32>,
-    /// `None` for a regular masternode, from Core 24 unless it runs with `-deprecatedrpc=service`,
-    /// and for an Evo with extended addresses but no address (Core prints `-1`). A legacy Evo
-    /// prints its stored port even without an address. Otherwise [`addresses`](Self::addresses)
-    /// holds the port in `platform_https`.
+    /// Like [`platform_p2p_port`](Self::platform_p2p_port), with the port in `platform_https`.
     #[serde(rename = "platformHTTPPort")]
     pub platform_http_port: Option<u32>,
     #[serde(rename = "pospenaltyscore")]
