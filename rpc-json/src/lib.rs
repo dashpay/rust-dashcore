@@ -114,7 +114,8 @@ pub struct AddMultiSigAddressResult {
 pub struct LoadWalletResult {
     pub name: String,
     /// Newline-separated warnings. Core 24 prints them only with
-    /// `-deprecatedrpc=walletwarningfield`, and then also in [`warnings`](Self::warnings).
+    /// `-deprecatedrpc=walletwarningfield`, and then also in [`warnings`](Self::warnings) when
+    /// there are any.
     pub warning: Option<String>,
     /// One warning per entry. Absent when there are none or on nodes older than Core 24.
     pub warnings: Option<Vec<String>>,
@@ -123,7 +124,8 @@ pub struct LoadWalletResult {
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 pub struct UnloadWalletResult {
     /// Newline-separated warnings. Core 24 prints them only with
-    /// `-deprecatedrpc=walletwarningfield`, and then also in [`warnings`](Self::warnings).
+    /// `-deprecatedrpc=walletwarningfield`, and then also in [`warnings`](Self::warnings) when
+    /// there are any.
     pub warning: Option<String>,
     /// One warning per entry. Absent when there are none or on nodes older than Core 24.
     pub warnings: Option<Vec<String>>,
