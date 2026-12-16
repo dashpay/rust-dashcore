@@ -1331,6 +1331,7 @@ mod tests {
     use key_wallet_manager::WalletManager;
     use std::net::SocketAddr;
     use std::sync::atomic::AtomicUsize;
+    use test_case::test_case;
 
     type TestFiltersManager = FiltersManager<
         PersistentBlockHeaderStorage,
@@ -4287,9 +4288,14 @@ mod tests {
     }
 
     /// The broker settles a request when the last filter of its reply arrives, so
-    /// only the manager can tell that the reply was not enough.
+    /// only the manager can tell that the reply was not enough. An invalid one ends it too.
+    #[test_case(vec![0; 32], false ; "a valid last filter")]
+    #[test_case(BlockFilter::new(&[1; 32]).content, true ; "an invalid last filter")]
     #[tokio::test]
-    async fn a_reply_that_leaves_its_batch_incomplete_is_requested_again() {
+    async fn a_reply_that_leaves_its_batch_incomplete_is_requested_again(
+        first_filter: Vec<u8>,
+        invalid: bool,
+    ) {
         let mut manager = create_anchored_test_manager(200_000, 10).await;
         manager.filter_storage.write().await.clear_filters().await.unwrap();
         manager.progress.update_stored_height(0);
@@ -4313,7 +4319,16 @@ mod tests {
         };
         let peer: SocketAddr = "127.0.0.1:19999".parse().unwrap();
 
-        manager.handle_message(peer, last_filter(stop_hash), &requests).await.unwrap();
+        let first = CFilter {
+            filter_type: 0,
+            block_hash: stop_hash,
+            filter: first_filter,
+        };
+        manager
+            .handle_message(peer, NetworkMessage::CFilter(first).into(), &requests)
+            .await
+            .unwrap();
+        assert_eq!(mock.banned_peers().await.contains(&peer), invalid);
         assert_eq!(mock.released_keys().await, vec![RequestKey::CFilters(stop_hash)]);
 
         manager.tick(&requests).await.unwrap();
@@ -4331,38 +4346,6 @@ mod tests {
         let events = manager.handle_message(peer, last_filter(unknown), &requests).await.unwrap();
         assert!(events.is_empty());
         assert_eq!(mock.released_keys().await.last(), Some(&RequestKey::CFilters(unknown)));
-    }
-
-    /// An invalid last filter also ends its reply, so the batch is requested again.
-    #[tokio::test]
-    async fn an_invalid_last_filter_has_its_batch_requested_again() {
-        let mut manager = create_anchored_test_manager(200_000, 10).await;
-        manager.filter_storage.write().await.clear_filters().await.unwrap();
-        manager.progress.update_stored_height(0);
-        manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_004);
-
-        let mock = Arc::new(MockNetworkManager::new());
-        let requests: Arc<dyn NetworkManager> = mock.clone();
-        manager.handle_new_filter_headers(200_010, &requests).await.unwrap();
-        assert_eq!(drain_getcfilters(&mock).await, 1);
-
-        let stop_hash =
-            *manager.header_storage.read().await.get_header(200_010).await.unwrap().unwrap().hash();
-        let invalid = CFilter {
-            filter_type: 0,
-            block_hash: stop_hash,
-            filter: BlockFilter::new(&[1; 32]).content,
-        };
-        let peer: SocketAddr = "127.0.0.1:19999".parse().unwrap();
-        manager
-            .handle_message(peer, NetworkMessage::CFilter(invalid).into(), &requests)
-            .await
-            .unwrap();
-        assert_eq!(mock.banned_peers().await, vec![peer]);
-        assert_eq!(mock.released_keys().await, vec![RequestKey::CFilters(stop_hash)]);
-
-        manager.tick(&requests).await.unwrap();
-        assert_eq!(drain_getcfilters(&mock).await, 1, "the batch must return");
     }
 
     /// A rescan must not request a batch that overlaps a reply of the run before it. Either
