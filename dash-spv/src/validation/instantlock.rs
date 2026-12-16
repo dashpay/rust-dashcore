@@ -40,7 +40,7 @@ pub enum InstantLockValidationError {
     MissingQuorumData,
 
     /// The client will never hold the lock's quorums: masternodes are disabled, or the lock's
-    /// cycle is older than every masternode list the client keeps.
+    /// cycle is older than the cycle before the newest masternode list's.
     #[error("The client does not keep the quorums of the InstantLock cycle")]
     QuorumsUnavailable,
 
@@ -249,9 +249,15 @@ impl InstantLockValidator {
             cycle
                 .validate(instant_lock)
                 .map_err(|e| InstantLockValidationError::Malformed(e.to_string()))?;
-            // The engine never fetches a cycle older than its oldest list.
+            // The engine fetches only the quorums of its newest list's cycle and the one before it.
+            let isd_type = engine.network().isd_llmq_type();
+            let oldest_fetched = engine.latest_masternode_list().map(|newest| {
+                isd_type
+                    .get_cycle_base_height(newest.known_height)
+                    .saturating_sub(isd_type.dkg_interval())
+            });
             if engine.rotated_quorums_of_cycle(&instant_lock.cyclehash).is_none()
-                && matches!(engine.masternode_lists_around_height(height), (None, Some(_)))
+                && oldest_fetched.is_some_and(|oldest| height < oldest)
             {
                 return Err(InstantLockValidationError::QuorumsUnavailable);
             }
@@ -420,15 +426,20 @@ mod tests {
             Err(InstantLockValidationError::QuorumsUnavailable)
         ));
 
-        let mut old_cycle = lock.clone();
+        let isd_type = Network::Mainnet.isd_llmq_type();
         let oldest = engine.masternode_lists_around_height(0).1.unwrap().known_height;
-        let old_height = Network::Mainnet.isd_llmq_type().get_cycle_base_height(oldest - 1);
-        engine.feed_block_height(old_height, BlockHash::dummy(old_height));
-        old_cycle.cyclehash = BlockHash::dummy(old_height);
-        assert!(matches!(
-            InstantLockValidator::from_checked_cycle(Some(&engine), &old_cycle).await,
-            Err(InstantLockValidationError::QuorumsUnavailable)
-        ));
+        let newest = engine.latest_masternode_list().unwrap().known_height;
+        let two_cycles_back = isd_type.get_cycle_base_height(newest) - 2 * isd_type.dkg_interval();
+        assert!(two_cycles_back > oldest, "the fixture keeps lists of that cycle");
+        for old_height in [isd_type.get_cycle_base_height(oldest - 1), two_cycles_back] {
+            let mut old_cycle = lock.clone();
+            engine.feed_block_height(old_height, BlockHash::dummy(old_height));
+            old_cycle.cyclehash = BlockHash::dummy(old_height);
+            assert!(matches!(
+                InstantLockValidator::from_checked_cycle(Some(&engine), &old_cycle).await,
+                Err(InstantLockValidationError::QuorumsUnavailable)
+            ));
+        }
 
         let unreadable = MasternodeListEngine::new_without_validation(
             Network::Mainnet,
