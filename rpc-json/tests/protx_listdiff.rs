@@ -154,8 +154,9 @@ impl Recording {
     }
 
     /// Core's full list at `height`, except that an operator payout Core reset in that block
-    /// keeps the payout it had: no diff prints such a reset. Without `service`, no diff prints
-    /// the reset of the core address either, so the address stays too.
+    /// keeps the payout it had: no diff prints such a reset. Without `service`, the diff of an
+    /// operator key change does not print the reset of the core address either, so the address
+    /// stays too.
     fn full_list_without_payout_resets(&self, height: u32) -> MasternodeList {
         let mut list = self.full_list(height);
         for (masternode, reset_height) in
@@ -167,7 +168,7 @@ impl Recording {
                 let previous = masternode_state(&previous, &pro_tx_hash, self.version);
                 let state = list.get_mut(&pro_tx_hash).expect("listed");
                 state.operator_payout_address = previous.operator_payout_address.clone();
-                if !self.prints_service {
+                if !self.prints_service && height == MN1_OPERATOR_CHANGE_HEIGHT {
                     keep_core_address(state, previous);
                 }
             }
@@ -327,16 +328,6 @@ fn one_diff_over_every_recorded_block_ends_at_cores_full_list() {
         );
         let mut list = recording.full_list(FIRST_HEIGHT);
         apply(&mut list, whole_diff);
-        let mut expected = recording.full_list(LAST_HEIGHT);
-        if !recording.prints_service {
-            // MN2's revocation empties its core address, which only `service` can show.
-            let mn2 = recording.masternode("MN2");
-            let previous = recording.full_list(LAST_HEIGHT - 1);
-            keep_core_address(
-                expected.get_mut(&mn2).expect("listed"),
-                masternode_state(&previous, &mn2, recording.version),
-            );
-        }
-        assert_eq!(list, expected, "{}", recording.version);
+        assert_eq!(list, recording.full_list(LAST_HEIGHT), "{}", recording.version);
     }
 }
