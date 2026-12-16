@@ -109,6 +109,8 @@ pub trait NetworkManager: Send + Sync + 'static {
 
     /// Fire-and-forget: keyed requests are de-duplicated, paced, timed out and retried.
     /// Within a message class, the lowest `height` is sent first. Use [`SendRequest::send`].
+    /// A message that repeats any registered key is dropped whole, so send one inventory item
+    /// per message.
     async fn enqueue(&self, height: u32, msg: NetworkMessage);
 
     /// Requests the InstantLock `hash` that `peer` announced. It is asked only of `peer` and of
