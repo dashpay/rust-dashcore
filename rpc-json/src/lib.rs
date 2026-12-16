@@ -2503,8 +2503,8 @@ impl DMNState {
 #[serde(try_from = "DMNStateDiffIntermediate")]
 pub struct DMNStateDiff {
     /// The new primary core P2P address. Without `-deprecatedrpc=service`, Core 24 prints no
-    /// field when it empties the address (a revocation or an operator key change), so that
-    /// change reads as `None`.
+    /// field when it empties the address. A revocation still reads as `[::]:0` from the null
+    /// operator key it prints, but an operator key change reads as `None`.
     pub service: Option<SocketAddr>,
     pub registered_height: Option<u32>,
     pub last_paid_height: Option<u32>,
@@ -2583,6 +2583,14 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
         let service = match (service, addresses.as_ref().and_then(Option::as_ref)) {
             (None, Some(addresses)) => {
                 addresses.core_p2p.first().map(|entry| parse_service(entry)).transpose()?
+            }
+            (service, _) => service,
+        };
+        // Only a revocation leaves the operator key null, and a masternode without an operator
+        // has no address. Core 24 prints no `service` for that change otherwise.
+        let service = match (service, pub_key_operator.as_deref()) {
+            (None, Some(key)) if !key.is_empty() && key.iter().all(|byte| *byte == 0) => {
+                Some(UNSPECIFIED_SERVICE)
             }
             (service, _) => service,
         };
