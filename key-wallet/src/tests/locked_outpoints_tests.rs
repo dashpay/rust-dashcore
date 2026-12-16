@@ -909,6 +909,24 @@ async fn reservation_only_funding_drops_a_collateral_seeded_after_it() {
     assert!(matches!(result, Err(BuilderError::CoinSelection(SelectionError::NoUtxosAvailable))));
 }
 
+/// Naming a coin the account holds locked is an error rather than a silent drop.
+#[tokio::test]
+async fn funding_outpoints_refuses_a_locked_collateral() {
+    let (mut ctx, collateral, _) = registered_wallet(None).await;
+    let account =
+        ctx.wallet.accounts.standard_bip44_accounts.get(&ChildIndex::ZERO).expect("BIP44").clone();
+    let funds = ctx
+        .managed_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .expect("BIP44");
+
+    let result = TransactionBuilder::new().add_funding_outpoints(funds, &account, [collateral]);
+
+    assert!(matches!(result, Err(BuilderError::InvalidData(msg)) if msg.contains("locked")));
+}
+
 /// A build that takes only final coins says when coins awaiting finality
 /// would fund it. A copy of the locked collateral that is not final yet is no
 /// such coin.
