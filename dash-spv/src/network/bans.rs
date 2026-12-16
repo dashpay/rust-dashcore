@@ -8,8 +8,6 @@ use tokio::time::Instant;
 const MAX_DIAL_BACKOFF: Duration = Duration::from_secs(60);
 const KICK_BAN: Duration = Duration::from_secs(10 * 60);
 const MISBEHAVIOUR_BAN: Duration = Duration::from_secs(24 * 60 * 60);
-/// The least capacity the ban table shrinks to, so a few new entries never reallocate it.
-const MIN_SHRINK_LEN: usize = 64;
 
 pub enum Ban {
     DialFailed,
@@ -122,10 +120,6 @@ impl Bans {
         let now = Instant::now();
         let mut entries = self.entries.lock().await;
         entries.retain(|_, entry| !entry.is_reclaimable(now));
-        // Gives back a churn peak. `shrink_to` compares the real bucket count, which `capacity`
-        // understates once `retain` leaves tombstones. The slack keeps a steady table in place.
-        let len = entries.len();
-        entries.shrink_to((2 * len).max(MIN_SHRINK_LEN));
         entries.iter().filter(|(_, entry)| entry.expiry() > now).map(|(addr, _)| *addr).collect()
     }
 }
@@ -237,28 +231,5 @@ mod tests {
         bans.ban(addr, Ban::DialFailed).await;
         advance(Duration::from_secs(2)).await;
         assert!(!bans.banned().await.contains(&addr), "the kick kept a stale fail count");
-    }
-
-    /// `banned` gives back the capacity of a burst of failed dials once it reclaims them, and
-    /// keeps enough for a few new entries.
-    #[tokio::test(start_paused = true)]
-    async fn banned_shrinks_the_table_after_a_burst() {
-        let bans = Bans::new([]);
-        // Fills the 1024-bucket table to its load limit, so the reclaim leaves tombstones that
-        // lower `capacity`.
-        for port in 0..896 {
-            bans.ban(SocketAddr::from(([46, 224, 41, 173], port)), Ban::DialFailed).await;
-        }
-        advance(Duration::from_secs(2) + MAX_DIAL_BACKOFF).await;
-        assert!(bans.banned().await.is_empty());
-        let capacity = bans.entries.lock().await.capacity();
-        let floor = HashMap::<SocketAddr, Entry>::with_capacity(MIN_SHRINK_LEN).capacity();
-        assert_eq!(capacity, floor, "the burst kept its buckets");
-
-        for port in 0..3 {
-            bans.ban(SocketAddr::from(([46, 224, 41, 174], port)), Ban::Kicked).await;
-        }
-        assert_eq!(bans.banned().await.len(), 3);
-        assert_eq!(bans.entries.lock().await.capacity(), capacity, "a few entries reallocated");
     }
 }
