@@ -4497,9 +4497,14 @@ mod tests {
         assert_eq!(core_23.warning, Some(String::new()));
         let core_24: UnloadWalletResult = serde_json::from_value(json!({})).expect("Core 24");
         assert_eq!((core_24.warning, core_24.warnings), (None, None));
+        let unload_warning = "Wallet load on startup setting could not be updated, so wallet may still be loaded next node startup.";
         let core_24: UnloadWalletResult =
-            serde_json::from_value(json!({"warnings": [warning]})).expect("Core 24 warnings");
-        assert_eq!((core_24.warning, core_24.warnings), (None, Some(vec![warning.to_string()])));
+            serde_json::from_value(json!({"warnings": [unload_warning]}))
+                .expect("Core 24 warnings");
+        assert_eq!(
+            (core_24.warning, core_24.warnings),
+            (None, Some(vec![unload_warning.to_string()]))
+        );
 
         // `getwalletinfo` of a descriptor wallet from Dash Core v24.0.5, without the legacy
         // wallet fields.
