@@ -368,7 +368,6 @@ impl Broker {
     /// Returns the peers of stalled requests, each with the earliest instant it is blamed from. A
     /// stall is a timeout without progress, or [`ANSWER_TIMEOUTS`] timeouts unanswered. Routed
     /// writes count toward [`KICKING_ATTEMPTS`], hedge copies do not. Past it, stalls blame no one.
-    /// A request bound to its holders moves on to the next holder a timeout after its send.
     pub async fn expire(&self, timeout: impl Fn(&PeerId) -> Duration) -> HashMap<PeerId, Instant> {
         let now = Instant::now();
         let mut culprits: HashMap<PeerId, Instant> = HashMap::new();
