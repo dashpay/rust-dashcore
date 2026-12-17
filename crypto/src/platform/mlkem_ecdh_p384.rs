@@ -35,9 +35,10 @@ use sha3::{Digest, Sha3_256};
 use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
+use crate::mlkem::fixed_randomness::{FixedRandomness, MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN};
 use crate::mlkem::{
-    MlKem768DecapKey, MlKem768EncapKey, MlKem768Error, MLKEM_768_CAPSULE_LEN, MLKEM_768_DK_LEN,
-    MLKEM_768_EK_LEN, MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN, MLKEM_768_SHARED_LEN,
+    MlKem768Capsule, MlKem768DecapKey, MlKem768EncapKey, MlKem768Error, MlKem768Shared,
+    MLKEM_768_CAPSULE_LEN, MLKEM_768_DK_LEN, MLKEM_768_EK_LEN,
 };
 use crate::platform::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
 
@@ -141,13 +142,14 @@ impl MlKem768EcdhP384DecapsulationKey {
         &self,
         ciphertext: &[u8],
     ) -> Result<Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]>, MlKem768EcdhP384Error> {
-        if ciphertext.len() != MLKEM_768_ECDH_P384_CIPHERTEXT_LEN {
-            return Err(MlKem768EcdhP384Error::InvalidCiphertextLength(ciphertext.len()));
-        }
-        let (ml_kem_ciphertext, ephemeral) = ciphertext.split_at(MLKEM_768_CAPSULE_LEN);
+        let (ml_kem_ciphertext, ephemeral) = ciphertext
+            .split_first_chunk()
+            .filter(|(_, ephemeral)| ephemeral.len() == COMPRESSED_POINT_LEN)
+            .ok_or(MlKem768EcdhP384Error::InvalidCiphertextLength(ciphertext.len()))?;
         let ephemeral = decode_compressed_point(ephemeral)
             .ok_or(MlKem768EcdhP384Error::InvalidCiphertextPoint)?;
-        let ml_kem_secret = self.ml_kem.decapsulate(ml_kem_ciphertext)?;
+        let ml_kem_secret =
+            self.ml_kem.decapsulate(&MlKem768Capsule::from_bytes(*ml_kem_ciphertext));
         let ecdh_secret = diffie_hellman(&*self.ecdh, ephemeral.as_affine());
         Ok(combine(&ml_kem_secret, &ecdh_secret, &ephemeral, &self.ecdh_public))
     }
@@ -165,10 +167,10 @@ impl MlKem768EcdhP384EncapsulationKey {
     /// must pass the checks of FIPS 203 section 7.2, and the point must be on the curve. A
     /// key that passes is not thereby one whose secret key anyone holds.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MlKem768EcdhP384Error> {
-        if bytes.len() != MLKEM_768_ECDH_P384_ENCAPSULATION_KEY_LEN {
-            return Err(MlKem768EcdhP384Error::InvalidEncapsulationKeyLength(bytes.len()));
-        }
-        let (ml_kem, ecdh) = bytes.split_at(MLKEM_768_EK_LEN);
+        let (ml_kem, ecdh) = bytes
+            .split_first_chunk()
+            .filter(|(_, ecdh)| ecdh.len() == COMPRESSED_POINT_LEN)
+            .ok_or(MlKem768EcdhP384Error::InvalidEncapsulationKeyLength(bytes.len()))?;
         Ok(Self {
             ml_kem: MlKem768EncapKey::from_bytes(ml_kem)?,
             ecdh: decode_compressed_point(ecdh)
@@ -221,15 +223,15 @@ impl MlKem768EcdhP384EncapsulationKey {
         let mut scalar_randomness = Zeroizing::new(FieldBytes::default());
         scalar_randomness.copy_from_slice(scalar_bytes);
 
-        let (ml_kem_ciphertext, ml_kem_secret) =
-            self.ml_kem.encapsulate_deterministic(&ml_kem_randomness);
+        let (ml_kem_secret, ml_kem_ciphertext) =
+            self.ml_kem.encapsulate(&mut FixedRandomness(&ml_kem_randomness));
         let ephemeral_scalar = Zeroizing::new(NonZeroScalar::reduce_nonzero(&*scalar_randomness));
         let ephemeral = PublicKey::from_secret_scalar(&ephemeral_scalar);
         let ecdh_secret = diffie_hellman(&*ephemeral_scalar, self.ecdh.as_affine());
 
         let mut ciphertext = [0; MLKEM_768_ECDH_P384_CIPHERTEXT_LEN];
         let (ml_kem_half, ecdh_half) = ciphertext.split_at_mut(MLKEM_768_CAPSULE_LEN);
-        ml_kem_half.copy_from_slice(&ml_kem_ciphertext);
+        ml_kem_half.copy_from_slice(ml_kem_ciphertext.as_bytes());
         ecdh_half.copy_from_slice(ephemeral.as_affine().to_sec1_point(true).as_bytes());
         (ciphertext, combine(&ml_kem_secret, &ecdh_secret, &ephemeral, &self.ecdh))
     }
@@ -238,13 +240,13 @@ impl MlKem768EcdhP384EncapsulationKey {
 /// Returns `SHA3-256(mlkemSS || tradSS || tradCT || tradPK || Label)`, the KEM combiner. The
 /// two points enter it uncompressed, as the specification encodes them.
 fn combine(
-    ml_kem_secret: &[u8; MLKEM_768_SHARED_LEN],
+    ml_kem_secret: &MlKem768Shared,
     ecdh_secret: &SharedSecret,
     ephemeral: &PublicKey,
     public: &PublicKey,
 ) -> Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]> {
     let mut hasher = Sha3_256::new();
-    hasher.update(ml_kem_secret);
+    hasher.update(ml_kem_secret.as_bytes());
     hasher.update(ecdh_secret.raw_secret_bytes());
     hasher.update(ephemeral.as_affine().to_sec1_point(false).as_bytes());
     hasher.update(public.as_affine().to_sec1_point(false).as_bytes());
