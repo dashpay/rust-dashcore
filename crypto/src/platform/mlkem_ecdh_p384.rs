@@ -35,12 +35,12 @@ use sha3::{Digest, Sha3_256};
 use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
-use crate::ml_kem::{
+use crate::platform::mlkem::{
     MlKemDecapsulationKey, MlKemEncapsulationKey, MlKemError, MlKemParameterSet,
     ML_KEM_768_CIPHERTEXT_LEN, ML_KEM_768_ENCAPSULATION_KEY_LEN,
     ML_KEM_ENCAPSULATION_RANDOMNESS_LEN, ML_KEM_SEED_LEN, ML_KEM_SHARED_SECRET_LEN,
 };
-use crate::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
+use crate::platform::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
 
 /// Encoded encapsulation key length: the ML-KEM-768 key and the compressed P-384 point.
 pub const ML_KEM_768_ECDH_P384_ENCAPSULATION_KEY_LEN: usize =
@@ -269,10 +269,10 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::p384_encoding::test_utils::{
+    use crate::platform::p384_encoding::test_utils::{
         bytes, compress_trailing_point, unwrap_trailing_scalar, ORDER, SMALL_X_ON_THE_CURVE,
     };
-    use crate::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
+    use crate::platform::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN] =
         [7; ML_KEM_768_ECDH_P384_SECRET_KEY_LEN];
@@ -294,7 +294,7 @@ mod tests {
 
     fn specification_vector() -> SpecificationVector {
         let json: Value = serde_json::from_str(include_str!(
-            "../tests/data/draft_composite_kem_24_mlkem768_ecdh_p384.json"
+            "../../tests/data/draft_composite_kem_24_mlkem768_ecdh_p384.json"
         ))
         .expect("parse the vector");
         let field = |name: &str| bytes(json[name].as_str().expect("a string field"));

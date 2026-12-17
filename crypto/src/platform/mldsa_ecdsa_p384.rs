@@ -10,7 +10,7 @@
 //! the label as its FIPS 204 context, and ECDSA P-384 with SHA-384. A signature verifies only
 //! if both halves do, so the caller's context binds both.
 //!
-//! The ECDSA half is encoded as [`crate::ecdsa_p384`] encodes it, not as the RFC does: a
+//! The ECDSA half is encoded as [`crate::platform::ecdsa_p384`] encodes it, not as the RFC does: a
 //! compressed point, `r || s` with the lower `s`, and the raw scalar. RFC public keys and
 //! signatures convert to this encoding with public operations only.
 
@@ -18,13 +18,13 @@ use hashes::sha512;
 use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
-use crate::ecdsa_p384::{
-    EcdsaP384Error, EcdsaP384PublicKey, EcdsaP384SecretKey, ECDSA_P384_PK_LEN,
-    ECDSA_P384_SECRET_KEY_LEN, ECDSA_P384_SIG_LEN,
-};
-use crate::ml_dsa::{
+use crate::mldsa::{
     MlDsa65Error, MlDsa65PublicKey, MlDsa65SecretKey, ML_DSA_65_PK_LEN, ML_DSA_65_SEED_LEN,
     ML_DSA_65_SIG_LEN,
+};
+use crate::platform::ecdsa_p384::{
+    EcdsaP384Error, EcdsaP384PublicKey, EcdsaP384SecretKey, ECDSA_P384_PK_LEN,
+    ECDSA_P384_SECRET_KEY_LEN, ECDSA_P384_SIG_LEN,
 };
 use crate::MAX_CONTEXT_LEN;
 
@@ -201,11 +201,11 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::p384_encoding::test_utils::{
-        bytes, compress_trailing_point, unwrap_trailing_scalar,
-    };
-    use crate::platform_address::{
+    use crate::platform::address::{
         P2pqkhHash, P2pqshKeyHash, PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384,
+    };
+    use crate::platform::p384_encoding::test_utils::{
+        bytes, compress_trailing_point, unwrap_trailing_scalar,
     };
 
     const SECRET_KEY: [u8; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN] =
@@ -233,7 +233,7 @@ mod tests {
 
     fn rfc_vector() -> RfcVector {
         let json: Value =
-            serde_json::from_str(include_str!("../tests/data/rfc10073_mldsa65_ecdsa_p384.json"))
+            serde_json::from_str(include_str!("../../tests/data/rfc10073_mldsa65_ecdsa_p384.json"))
                 .expect("parse the vector");
         let field = |name: &str| bytes(json[name].as_str().expect("a string field"));
         RfcVector {
