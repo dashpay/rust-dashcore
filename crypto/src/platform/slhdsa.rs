@@ -40,6 +40,7 @@ mod tests {
     use hex_conservative::DisplayHex;
 
     use super::*;
+    use crate::slhdsa::SlhDsaCtxStr;
 
     const MESSAGE: &[u8] = b"message";
     const CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS";
@@ -54,9 +55,9 @@ mod tests {
         let secret_key =
             secret_key_from_seed(&[7; SLHDSA_SHA2_128S_SEED_LEN]).expect("generate the key");
         let public_key = secret_key.public_key().to_bytes();
-        let signature = secret_key.sign_message(MESSAGE, CONTEXT).expect("sign under the context");
-        let under_no_context =
-            secret_key.sign_message(MESSAGE, &[]).expect("sign under no context");
+        let context = SlhDsaCtxStr::from_bytes(CONTEXT).expect("a short context");
+        let signature = secret_key.sign_message(MESSAGE, context).to_bytes();
+        let under_no_context = secret_key.sign_message(MESSAGE, SlhDsaCtxStr::default()).to_bytes();
 
         assert_eq!(
             public_key.to_lower_hex_string(),

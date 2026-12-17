@@ -24,5 +24,4 @@ pub mod key;
 pub mod mldsa;
 pub mod platform;
 pub mod sighash;
-#[cfg(feature = "slhdsa")]
 pub mod slhdsa;
