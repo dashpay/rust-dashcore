@@ -820,7 +820,8 @@ fn spawn_reader(
                     error,
                 })) => {
                     let name = command.as_ref().map_or("unnamed", AsRef::as_ref);
-                    if !warned {
+                    // A `headers2` failure ends the connection, so its cause is always logged.
+                    if !warned || name == "headers2" {
                         warned = true;
                         tracing::warn!(
                             target: "dash_spv::network",
