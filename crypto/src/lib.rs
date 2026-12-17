@@ -25,7 +25,6 @@ mod macros;
 pub mod mldsa;
 pub mod platform;
 pub mod sighash;
-#[cfg(feature = "slhdsa")]
 pub mod slhdsa;
 #[cfg(test)]
 mod tests;

@@ -35,7 +35,7 @@ serde = [
     "dash-network/serde",
     "dash-pkc/serde",
 ]
-slhdsa = ["dep:slh-dsa"]
+slhdsa = ["dash-pkc/slhdsa"]
 
 [dependencies]
 base58ck = { workspace = true }
@@ -61,8 +61,6 @@ p384 = { version = "=0.14.0", default-features = false, optional = true }
 serde = { workspace = true, features = ["derive", "alloc"], optional = true }
 # Exact pin, as `ml-dsa` is. `zeroize` wipes the state the shared secrets were absorbed into.
 sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"], optional = true }
-# Exact pin, as `ml-dsa` is. Key generation from chosen seeds is also a hidden function of this release.
-slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"], optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true, optional = true }
 zeroize = { workspace = true }
