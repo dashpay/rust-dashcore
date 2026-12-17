@@ -78,9 +78,8 @@ impl Reply {
     }
 
     /// Whether a peer sends this reply for every such request it serves, and never unasked.
-    /// Peers answer in request order, so such a reply proves the peer skipped every earlier
-    /// request of these kinds it still owes. Dash Core serves block and InstantLock `getdata`
-    /// items from one queue, so a lock reply proves an earlier block was skipped.
+    /// Peers answer these requests in order, InstantLocks included, so such a reply proves the
+    /// peer skipped every earlier one it still owes.
     fn in_order(&self) -> bool {
         matches!(
             self,
