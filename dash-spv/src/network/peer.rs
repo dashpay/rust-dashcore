@@ -810,9 +810,13 @@ fn spawn_reader(
             match next {
                 None => break,
                 // Our decoder can be the one at fault, so a stream it cannot resync costs the
-                // connection but no ban. Dash Core only logs a message it cannot parse.
+                // connection and a short dial backoff but no ban. Dash Core only logs a message it
+                // cannot parse.
                 Some(Err(e)) => {
                     tracing::error!("NETWORK: reader {} stopped: {}", addr, e);
+                    if !matches!(e, encode::Error::Io(_)) {
+                        state.bans.ban(addr.addr(), Ban::DialFailed).await;
+                    }
                     break;
                 }
                 Some(Ok(Frame::Skipped {
