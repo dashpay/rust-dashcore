@@ -22,10 +22,10 @@ bincode = [
 bls = ["dash-pkc/bls", "dash-pkc/portable", "dep:tracing"]
 ecdsa-p384 = ["dep:p384", "p384/ecdsa"]
 eddsa = ["dash-pkc/eddsa"]
-ml-dsa = ["dep:ml-dsa"]
-ml-dsa-ecdsa-p384 = ["ml-dsa", "ecdsa-p384"]
-ml-kem = ["dep:ml-kem"]
-ml-kem-ecdh-p384 = ["ml-kem", "dep:p384", "p384/ecdh", "dep:sha3"]
+mldsa = ["dep:ml-dsa"]
+mldsa-ecdsa-p384 = ["mldsa", "ecdsa-p384"]
+mlkem = ["dep:ml-kem"]
+mlkem-ecdh-p384 = ["mlkem", "dep:p384", "p384/ecdh", "dep:sha3"]
 rand = ["bitcoin-crypto/rand"]
 serde = [
     "dep:serde",
@@ -35,7 +35,7 @@ serde = [
     "dash-network/serde",
     "dash-pkc/serde",
 ]
-slh-dsa = ["dep:slh-dsa"]
+slhdsa = ["dep:slh-dsa"]
 
 [dependencies]
 base58ck = { workspace = true }

@@ -180,7 +180,7 @@ mod tests {
     use hex_conservative::DisplayHex;
 
     use super::*;
-    use crate::platform_address::{P2pqkhHash, PLATFORM_KEY_TYPE_ML_DSA_65};
+    use crate::platform::address::{P2pqkhHash, PLATFORM_KEY_TYPE_ML_DSA_65};
 
     const MESSAGE: &[u8] = b"message";
     const CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS";

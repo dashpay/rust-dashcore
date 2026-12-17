@@ -32,12 +32,12 @@ pub(crate) fn decode_compressed_point(bytes: &[u8]) -> Option<PublicKey> {
 
 #[cfg(test)]
 pub(crate) mod test_utils {
-    #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
+    #[cfg(any(feature = "mldsa-ecdsa-p384", feature = "mlkem-ecdh-p384"))]
     use p384::elliptic_curve::sec1::ToSec1Point;
-    #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
+    #[cfg(any(feature = "mldsa-ecdsa-p384", feature = "mlkem-ecdh-p384"))]
     use p384::PublicKey;
 
-    #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
+    #[cfg(any(feature = "mldsa-ecdsa-p384", feature = "mlkem-ecdh-p384"))]
     use super::SCALAR_LEN;
 
     /// The order of the curve, `n`, in hex.
@@ -56,7 +56,7 @@ pub(crate) mod test_utils {
     /// Returns `encoded` with the uncompressed point after its first `prefix_len` bytes
     /// compressed. RFC 10073 and the Composite ML-KEM specification store that point
     /// uncompressed after the post-quantum half.
-    #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
+    #[cfg(any(feature = "mldsa-ecdsa-p384", feature = "mlkem-ecdh-p384"))]
     pub(crate) fn compress_trailing_point(encoded: &[u8], prefix_len: usize) -> Vec<u8> {
         let (prefix, uncompressed) = encoded.split_at(prefix_len);
         assert_eq!(uncompressed.len(), 97, "the point is uncompressed");
@@ -67,7 +67,7 @@ pub(crate) mod test_utils {
     /// Returns `encoded` with the DER `ECPrivateKey` after its first `prefix_len` bytes replaced
     /// by its scalar. RFC 10073 and the Composite ML-KEM specification store the scalar in
     /// that wrapper, without a public key, after the seed of the post-quantum half.
-    #[cfg(any(feature = "ml-dsa-ecdsa-p384", feature = "ml-kem-ecdh-p384"))]
+    #[cfg(any(feature = "mldsa-ecdsa-p384", feature = "mlkem-ecdh-p384"))]
     pub(crate) fn unwrap_trailing_scalar(encoded: &[u8], prefix_len: usize) -> Vec<u8> {
         let (prefix, der) = encoded.split_at(prefix_len);
         // SEQUENCE { INTEGER 1, OCTET STRING (48 bytes), [0] OID secp384r1 }

@@ -2,7 +2,7 @@
 //! SLIP-0010 derives Ed25519, for the Platform keys BIP32 cannot derive. It has no extended public
 //! keys, so a watch-only wallet cannot derive these keys or their addresses.
 
-use dashcore_crypto::ecdsa_p384::{
+use dashcore_crypto::platform::ecdsa_p384::{
     private_key_from_extra_random_bits, ECDSA_P384_EXTRA_RANDOM_BITS_LEN, ECDSA_P384_SECRET_KEY_LEN,
 };
 use dashcore_hashes::bitcoin_hashes::hkdf::Hkdf;
@@ -136,11 +136,11 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
-    use dashcore_crypto::ml_dsa::{MlDsa44SecretKey, MlDsa65SecretKey};
-    use dashcore_crypto::ml_dsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
-    use dashcore_crypto::ml_kem::{encapsulation_key_from_seed, MlKemParameterSet};
-    use dashcore_crypto::ml_kem_ecdh_p384::MlKem768EcdhP384DecapsulationKey;
-    use dashcore_crypto::slh_dsa::SlhDsaSha2128sSecretKey;
+    use dashcore_crypto::mldsa::{MlDsa44SecretKey, MlDsa65SecretKey};
+    use dashcore_crypto::platform::mldsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
+    use dashcore_crypto::platform::mlkem::{encapsulation_key_from_seed, MlKemParameterSet};
+    use dashcore_crypto::platform::mlkem_ecdh_p384::MlKem768EcdhP384DecapsulationKey;
+    use dashcore_crypto::slhdsa::SlhDsaSha2128sSecretKey;
     use hex_conservative::DisplayHex;
     use test_case::test_case;
 
