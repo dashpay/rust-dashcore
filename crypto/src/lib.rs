@@ -22,7 +22,6 @@ pub mod ecdsa;
 pub mod eddsa;
 pub mod key;
 mod macros;
-#[cfg(feature = "mldsa")]
 pub mod mldsa;
 pub mod platform;
 pub mod sighash;
