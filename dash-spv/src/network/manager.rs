@@ -2143,7 +2143,8 @@ mod tests {
 
     /// A frame other than `headers2` that fails to decode costs no ban. A whole one is skipped, in
     /// the handshake too, so the peer answers the ping after it and stays connected. A declared
-    /// length over the limit leaves no frame boundary to resync on, so the peer is dropped.
+    /// length over the limit leaves no frame boundary to resync on, so the peer is dropped and its
+    /// next dial backed off.
     #[test_case(headers_with_a_transaction(), true; "a payload that fails to parse")]
     #[test_case(oversized_ping(), false; "a length over the limit")]
     #[tokio::test]
@@ -2166,7 +2167,8 @@ mod tests {
         } else {
             eventually(|| async { net.connected_count().await == 0 }).await;
         }
-        assert!(net.state.bans.banned().await.is_empty());
+        assert!(!net.state.bans.is_banned(node.addr).await);
+        assert_eq!(net.state.bans.banned().await.is_empty(), skipped);
     }
 
     /// A `headers2` whose first compressed header refers to a previous header it does not carry.
@@ -2263,7 +2265,7 @@ mod tests {
             .admit(live, &session, &net.state.bans, net.state.max_peers, None)
             .await;
         assert!(matches!(admitted, Admission::Joined));
-        // Configured peers are only ever backed off after a failed dial.
+        // Configured peers are only ever backed off, never banned.
         for addr in &addrs[1..9] {
             net.state.bans.ban(*addr, Ban::DialFailed).await;
         }
