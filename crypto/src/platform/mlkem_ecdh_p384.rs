@@ -27,6 +27,7 @@
 
 #[cfg(feature = "rand")]
 use bitcoin_crypto::key::rand;
+use dash_pkc::rng::{RngError, RngPattern};
 use p384::ecdh::{diffie_hellman, SharedSecret};
 use p384::elliptic_curve::ops::ReduceNonZero;
 use p384::elliptic_curve::sec1::ToSec1Point;
@@ -36,8 +37,8 @@ use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
 use crate::mlkem::{
-    MlKem768DecapKey, MlKem768EncapKey, MlKem768Error, MLKEM_768_CAPSULE_LEN, MLKEM_768_DK_LEN,
-    MLKEM_768_EK_LEN, MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN, MLKEM_768_SHARED_LEN,
+    MlKem768Capsule, MlKem768DecapKey, MlKem768EncapKey, MlKem768Error, MlKem768Shared,
+    MLKEM_768_CAPSULE_LEN, MLKEM_768_DK_LEN, MLKEM_768_EK_LEN,
 };
 use crate::platform::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
 
@@ -58,6 +59,9 @@ pub const MLKEM_768_ECDH_P384_SHARED_SECRET_LEN: usize = 32;
 /// for the ephemeral P-384 scalar.
 pub const MLKEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN: usize =
     MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN + SCALAR_LEN;
+
+/// Length of the randomness one ML-KEM-768 encapsulation draws.
+const MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN: usize = 32;
 
 /// The KEM combiner label of `id-MLKEM768-ECDH-P384-SHA3-256`.
 const LABEL: &[u8] = b"MLKEM768-P384";
@@ -80,6 +84,10 @@ pub enum MlKem768EcdhP384Error {
     /// The ML-KEM-768 half failed.
     #[error("ML-KEM-768 half: {0}")]
     MlKem768(#[from] MlKem768Error),
+
+    /// The ML-KEM-768 half drew more than its 32 bytes of randomness.
+    #[error("ML-KEM-768 randomness: {0}")]
+    Randomness(#[from] RngError),
 
     /// The P-384 half of the encapsulation key does not start with the byte of a compressed
     /// point, or its x coordinate is not that of a point of the curve.
@@ -141,13 +149,14 @@ impl MlKem768EcdhP384DecapsulationKey {
         &self,
         ciphertext: &[u8],
     ) -> Result<Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]>, MlKem768EcdhP384Error> {
-        if ciphertext.len() != MLKEM_768_ECDH_P384_CIPHERTEXT_LEN {
-            return Err(MlKem768EcdhP384Error::InvalidCiphertextLength(ciphertext.len()));
-        }
-        let (ml_kem_ciphertext, ephemeral) = ciphertext.split_at(MLKEM_768_CAPSULE_LEN);
+        let (ml_kem_ciphertext, ephemeral) = ciphertext
+            .split_first_chunk()
+            .filter(|(_, ephemeral)| ephemeral.len() == COMPRESSED_POINT_LEN)
+            .ok_or(MlKem768EcdhP384Error::InvalidCiphertextLength(ciphertext.len()))?;
         let ephemeral = decode_compressed_point(ephemeral)
             .ok_or(MlKem768EcdhP384Error::InvalidCiphertextPoint)?;
-        let ml_kem_secret = self.ml_kem.decapsulate(ml_kem_ciphertext)?;
+        let ml_kem_secret =
+            self.ml_kem.decapsulate(&MlKem768Capsule::from_bytes(*ml_kem_ciphertext));
         let ecdh_secret = diffie_hellman(&*self.ecdh, ephemeral.as_affine());
         Ok(combine(&ml_kem_secret, &ecdh_secret, &ephemeral, &self.ecdh_public))
     }
@@ -165,10 +174,10 @@ impl MlKem768EcdhP384EncapsulationKey {
     /// must pass the checks of FIPS 203 section 7.2, and the point must be on the curve. A
     /// key that passes is not thereby one whose secret key anyone holds.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MlKem768EcdhP384Error> {
-        if bytes.len() != MLKEM_768_ECDH_P384_ENCAPSULATION_KEY_LEN {
-            return Err(MlKem768EcdhP384Error::InvalidEncapsulationKeyLength(bytes.len()));
-        }
-        let (ml_kem, ecdh) = bytes.split_at(MLKEM_768_EK_LEN);
+        let (ml_kem, ecdh) = bytes
+            .split_first_chunk()
+            .filter(|(_, ecdh)| ecdh.len() == COMPRESSED_POINT_LEN)
+            .ok_or(MlKem768EcdhP384Error::InvalidEncapsulationKeyLength(bytes.len()))?;
         Ok(Self {
             ml_kem: MlKem768EncapKey::from_bytes(ml_kem)?,
             ecdh: decode_compressed_point(ecdh)
@@ -191,10 +200,13 @@ impl MlKem768EcdhP384EncapsulationKey {
     pub fn encapsulate<R: rand::Rng + rand::CryptoRng + ?Sized>(
         &self,
         rng: &mut R,
-    ) -> (
-        [u8; MLKEM_768_ECDH_P384_CIPHERTEXT_LEN],
-        Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]>,
-    ) {
+    ) -> Result<
+        (
+            [u8; MLKEM_768_ECDH_P384_CIPHERTEXT_LEN],
+            Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]>,
+        ),
+        MlKem768EcdhP384Error,
+    > {
         let mut randomness = Zeroizing::new([0; MLKEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN]);
         rng.fill_bytes(randomness.as_mut_slice());
         self.encapsulate_deterministic(&randomness)
@@ -210,41 +222,42 @@ impl MlKem768EcdhP384EncapsulationKey {
     pub fn encapsulate_deterministic(
         &self,
         randomness: &[u8; MLKEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN],
-    ) -> (
-        [u8; MLKEM_768_ECDH_P384_CIPHERTEXT_LEN],
-        Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]>,
-    ) {
-        let (ml_kem_bytes, scalar_bytes) =
+    ) -> Result<
+        (
+            [u8; MLKEM_768_ECDH_P384_CIPHERTEXT_LEN],
+            Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]>,
+        ),
+        MlKem768EcdhP384Error,
+    > {
+        let (ml_kem_randomness, scalar_bytes) =
             randomness.split_at(MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN);
-        let mut ml_kem_randomness = Zeroizing::new([0; MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN]);
-        ml_kem_randomness.copy_from_slice(ml_kem_bytes);
         let mut scalar_randomness = Zeroizing::new(FieldBytes::default());
         scalar_randomness.copy_from_slice(scalar_bytes);
 
-        let (ml_kem_ciphertext, ml_kem_secret) =
-            self.ml_kem.encapsulate_deterministic(&ml_kem_randomness);
+        let (ml_kem_secret, ml_kem_ciphertext) =
+            self.ml_kem.encapsulate(&mut RngPattern::new(ml_kem_randomness))?;
         let ephemeral_scalar = Zeroizing::new(NonZeroScalar::reduce_nonzero(&*scalar_randomness));
         let ephemeral = PublicKey::from_secret_scalar(&ephemeral_scalar);
         let ecdh_secret = diffie_hellman(&*ephemeral_scalar, self.ecdh.as_affine());
 
         let mut ciphertext = [0; MLKEM_768_ECDH_P384_CIPHERTEXT_LEN];
         let (ml_kem_half, ecdh_half) = ciphertext.split_at_mut(MLKEM_768_CAPSULE_LEN);
-        ml_kem_half.copy_from_slice(&ml_kem_ciphertext);
+        ml_kem_half.copy_from_slice(ml_kem_ciphertext.as_bytes());
         ecdh_half.copy_from_slice(ephemeral.as_affine().to_sec1_point(true).as_bytes());
-        (ciphertext, combine(&ml_kem_secret, &ecdh_secret, &ephemeral, &self.ecdh))
+        Ok((ciphertext, combine(&ml_kem_secret, &ecdh_secret, &ephemeral, &self.ecdh)))
     }
 }
 
 /// Returns `SHA3-256(mlkemSS || tradSS || tradCT || tradPK || Label)`, the KEM combiner. The
 /// two points enter it uncompressed, as the specification encodes them.
 fn combine(
-    ml_kem_secret: &[u8; MLKEM_768_SHARED_LEN],
+    ml_kem_secret: &MlKem768Shared,
     ecdh_secret: &SharedSecret,
     ephemeral: &PublicKey,
     public: &PublicKey,
 ) -> Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]> {
     let mut hasher = Sha3_256::new();
-    hasher.update(ml_kem_secret);
+    hasher.update(ml_kem_secret.as_bytes());
     hasher.update(ecdh_secret.raw_secret_bytes());
     hasher.update(ephemeral.as_affine().to_sec1_point(false).as_bytes());
     hasher.update(public.as_affine().to_sec1_point(false).as_bytes());
@@ -263,7 +276,7 @@ pub fn validate_encapsulation_key(encapsulation_key: &[u8]) -> Result<(), MlKem7
 #[cfg(test)]
 mod tests {
     use hashes::sha256;
-    use hex_conservative::DisplayHex;
+    use hex_conservative::{hex, DisplayHex};
     use serde_json::Value;
 
     use super::*;
@@ -274,8 +287,11 @@ mod tests {
 
     const SECRET_KEY: [u8; MLKEM_768_ECDH_P384_SECRET_KEY_LEN] =
         [7; MLKEM_768_ECDH_P384_SECRET_KEY_LEN];
-    const RANDOMNESS: [u8; MLKEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN] =
-        [9; MLKEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN];
+    const RANDOMNESS: [u8; MLKEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN] = hex!(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+         090909090909090909090909090909090909090909090909\
+         090909090909090909090909090909090909090909090909"
+    );
 
     /// The x coordinate of the generator of the curve, whose y coordinate is odd.
     const GENERATOR_X: &str = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a38\
@@ -352,18 +368,20 @@ mod tests {
 
         let encapsulation_key = MlKem768EcdhP384EncapsulationKey::from_bytes(&encapsulation_key)
             .expect("decode the specification's key");
-        let (ours, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+        let (ours, sent) =
+            encapsulation_key.encapsulate_deterministic(&RANDOMNESS).expect("encapsulate");
         assert_eq!(decapsulation_key.decapsulate(&ours), Ok(sent));
     }
 
     /// The values are the ones OpenSSL 4.1.0 gives for each half, combined by Python's
     /// SHA3-256. ML-KEM-768: `openssl genpkey -pkeyopt hexseed:0707..07` and `openssl pkeyutl
-    /// -encap -pkeyopt hexikme:0909..09`. P-384: `openssl ec -pubout -conv_form compressed`
+    /// -encap -pkeyopt hexikme:0001..1f`. P-384: `openssl ec -pubout -conv_form compressed`
     /// for the scalars `07..07` and `0909..090a`, and `openssl pkeyutl -derive` between them.
     #[test]
     fn secret_key_and_randomness_give_the_pinned_key_ciphertext_and_secret() {
         let (decapsulation_key, encapsulation_key) = key_pair();
-        let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+        let (ciphertext, sent) =
+            encapsulation_key.encapsulate_deterministic(&RANDOMNESS).expect("encapsulate");
 
         assert_eq!(
             sha256::Hash::hash(&encapsulation_key.to_bytes()).to_string(),
@@ -376,7 +394,7 @@ mod tests {
         );
         assert_eq!(
             sha256::Hash::hash(&ciphertext).to_string(),
-            "b60676a9189d53b562fa0cf8862d772c168cb9fd914edf0868a4453d77210df0"
+            "262f80febabd8cdd54ff411f4d9b0e1582d7ceb9c4513f4551329484d0a38823"
         );
         assert_eq!(
             ciphertext[MLKEM_768_CAPSULE_LEN..].to_lower_hex_string(),
@@ -385,7 +403,7 @@ mod tests {
         );
         assert_eq!(
             sent.to_lower_hex_string(),
-            "0ddb7e9ac94decc617c47d9327f349a426384253219d904cfaba9d987a197148"
+            "008f4cbe60af543ddd6b3ba723186c575798926993e036cea2cc5d563c2d609f"
         );
         assert_eq!(decapsulation_key.decapsulate(&ciphertext), Ok(sent));
     }
@@ -408,7 +426,8 @@ mod tests {
             (order_less(2), COMPRESSED_EVEN_Y),
         ] {
             let randomness = randomness_with(&scalar_randomness);
-            let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&randomness);
+            let (ciphertext, sent) =
+                encapsulation_key.encapsulate_deterministic(&randomness).expect("encapsulate");
             let ephemeral = &ciphertext[MLKEM_768_CAPSULE_LEN..];
             assert_eq!(ephemeral[0], tag);
             assert_eq!(ephemeral[1..].to_lower_hex_string(), GENERATOR_X);
@@ -421,8 +440,9 @@ mod tests {
     fn encapsulation_draws_new_randomness_that_the_key_holder_decapsulates() {
         let mut rng = rand::rng();
         let (decapsulation_key, encapsulation_key) = key_pair();
-        let (ciphertext, sent) = encapsulation_key.encapsulate(&mut rng);
-        let (other_ciphertext, other_sent) = encapsulation_key.encapsulate(&mut rng);
+        let (ciphertext, sent) = encapsulation_key.encapsulate(&mut rng).expect("encapsulate");
+        let (other_ciphertext, other_sent) =
+            encapsulation_key.encapsulate(&mut rng).expect("encapsulate");
 
         assert_eq!(decapsulation_key.decapsulate(&ciphertext), Ok(sent.clone()));
         assert_ne!(ciphertext[..MLKEM_768_CAPSULE_LEN], other_ciphertext[..MLKEM_768_CAPSULE_LEN]);
@@ -436,16 +456,19 @@ mod tests {
     #[test]
     fn each_half_of_the_randomness_changes_the_secret() {
         let (_, encapsulation_key) = key_pair();
-        let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+        let (ciphertext, sent) =
+            encapsulation_key.encapsulate_deterministic(&RANDOMNESS).expect("encapsulate");
 
-        let (other_scalar, secret) =
-            encapsulation_key.encapsulate_deterministic(&randomness_with(&[8; SCALAR_LEN]));
+        let (other_scalar, secret) = encapsulation_key
+            .encapsulate_deterministic(&randomness_with(&[8; SCALAR_LEN]))
+            .expect("encapsulate");
         assert_eq!(other_scalar[..MLKEM_768_CAPSULE_LEN], ciphertext[..MLKEM_768_CAPSULE_LEN]);
         assert_ne!(secret, sent);
 
         let mut other_ml_kem = RANDOMNESS;
         other_ml_kem[0] ^= 1;
-        let (other_ml_kem, secret) = encapsulation_key.encapsulate_deterministic(&other_ml_kem);
+        let (other_ml_kem, secret) =
+            encapsulation_key.encapsulate_deterministic(&other_ml_kem).expect("encapsulate");
         assert_eq!(other_ml_kem[MLKEM_768_CAPSULE_LEN..], ciphertext[MLKEM_768_CAPSULE_LEN..]);
         assert_ne!(secret, sent);
     }
@@ -455,7 +478,8 @@ mod tests {
     #[test]
     fn ciphertext_not_made_for_the_key_gives_another_secret() {
         let (decapsulation_key, encapsulation_key) = key_pair();
-        let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+        let (ciphertext, sent) =
+            encapsulation_key.encapsulate_deterministic(&RANDOMNESS).expect("encapsulate");
 
         let mut other_seed = SECRET_KEY;
         other_seed[..MLKEM_768_DK_LEN].fill(8);
@@ -480,7 +504,8 @@ mod tests {
     #[test]
     fn ciphertext_altered_in_its_p384_half_gives_another_secret_or_an_error() {
         let (decapsulation_key, encapsulation_key) = key_pair();
-        let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+        let (ciphertext, sent) =
+            encapsulation_key.encapsulate_deterministic(&RANDOMNESS).expect("encapsulate");
 
         let mut other_y = ciphertext;
         other_y[MLKEM_768_CAPSULE_LEN] ^= 1;
@@ -524,7 +549,8 @@ mod tests {
             assert_eq!(validate_encapsulation_key(&bytes[..len]), Err(error));
         }
 
-        let (ciphertext, _) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+        let (ciphertext, _) =
+            encapsulation_key.encapsulate_deterministic(&RANDOMNESS).expect("encapsulate");
         let bytes = [&ciphertext[..], &[0; 48]].concat();
         for len in [0, MLKEM_768_CAPSULE_LEN, 1136, 1138, 1185] {
             assert_eq!(
@@ -557,7 +583,8 @@ mod tests {
     fn point_that_is_not_in_the_compressed_form_is_refused() {
         let (decapsulation_key, encapsulation_key) = key_pair();
         let encoded_key = encapsulation_key.to_bytes();
-        let (ciphertext, _) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+        let (ciphertext, _) =
+            encapsulation_key.encapsulate_deterministic(&RANDOMNESS).expect("encapsulate");
 
         for first_byte in
             (0..=u8::MAX).filter(|byte| !matches!(*byte, COMPRESSED_EVEN_Y | COMPRESSED_ODD_Y))
@@ -598,7 +625,8 @@ mod tests {
     fn point_that_is_not_on_the_curve_is_refused() {
         let (decapsulation_key, encapsulation_key) = key_pair();
         let encoded_key = encapsulation_key.to_bytes();
-        let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
+        let (ciphertext, sent) =
+            encapsulation_key.encapsulate_deterministic(&RANDOMNESS).expect("encapsulate");
         let with_points = |point: &[u8; COMPRESSED_POINT_LEN]| {
             let mut key = encoded_key;
             key[MLKEM_768_EK_LEN..].copy_from_slice(point);
