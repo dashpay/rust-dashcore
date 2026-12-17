@@ -93,6 +93,7 @@ impl Reply {
             Reply::CfHeaders(hash) => Some(RequestKey::CfHeaders(*hash)),
             Reply::CFilters(hash) => Some(RequestKey::CFilters(*hash)),
             Reply::Block(hash) => Some(RequestKey::Block(*hash)),
+            Reply::InstantLock(hash) => Some(RequestKey::InstantLock(*hash)),
             _ => None,
         }
     }
@@ -437,6 +438,7 @@ mod tests {
     #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), Some(cfilter(0)), block(2), get_cfilters(3) => true; "a filter batch before a block")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(1).block_hash()) => false; "a block asked again")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_lock(), None, NetworkMessage::ISLock(InstantLock::default()), get_block(Header::dummy(3).block_hash()) => true; "a block before an InstantLock")]
+    #[test_case(get_lock(), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(3).block_hash()) => true; "an InstantLock before a block")]
     #[tokio::test]
     async fn a_reply_settles_the_requests_its_peer_skipped(
         skipped: NetworkMessage,
