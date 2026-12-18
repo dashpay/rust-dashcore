@@ -724,7 +724,8 @@ mod tests {
             Network::Regtest,
             None,
         )
-        .await;
+        .await
+        .unwrap();
         manager.progress.update_block_header_tip_height(tip);
 
         let mock = Arc::new(MockNetworkManager::new());
@@ -790,7 +791,8 @@ mod tests {
         let engine = Arc::new(RwLock::new(engine));
         let mut manager =
             MasternodesManager::new(block_headers, Arc::clone(&engine), Network::Regtest, None)
-                .await;
+                .await
+                .unwrap();
         manager.set_state(SyncState::Synced);
         manager.progress.update_block_header_tip_height(TIP + 1);
         let mock = Arc::new(MockNetworkManager::new());

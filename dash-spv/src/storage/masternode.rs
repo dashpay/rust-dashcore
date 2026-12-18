@@ -89,7 +89,7 @@ impl<H: BlockHeaderStorage> PersistentMasternodeStorage<H> {
             tracing::info!(
                 "Restoring the masternode engine snapshot up to {in_chain}, the newest list in the header chain"
             );
-            engine.truncate_above(in_chain).await;
+            engine.truncate_above(in_chain).await?;
         }
 
         Ok(Some(engine))
@@ -152,7 +152,7 @@ impl<H: BlockHeaderStorage> PersistentMasternodeStorage<H> {
 #[async_trait]
 impl<H: BlockHeaderStorage> MasternodeStorage for PersistentMasternodeStorage<H> {
     async fn truncate_above(&mut self, height: CoreBlockHeight) -> StorageResult<()> {
-        self.engine.write().await.truncate_above(height).await;
+        self.engine.write().await.truncate_above(height).await?;
 
         self.persist().await
     }

@@ -169,7 +169,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         self.running.load(Ordering::Acquire)
     }
 
-    pub async fn tip_header(&self) -> Option<BlockHeaderTip> {
+    pub async fn tip_header(&self) -> StorageResult<Option<BlockHeaderTip>> {
         self.storage.lock().await.get_tip().await
     }
 

@@ -82,7 +82,7 @@ mod tests {
             DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![Arc::new(())])
                 .await
                 .expect("client construction must succeed");
-        let tip = client.tip_header().await;
+        let tip = client.tip_header().await.unwrap();
         (tip.as_ref().map_or(0, |tip| tip.height()), tip.map(|tip| *tip.hash()))
     }
 
