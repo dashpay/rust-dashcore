@@ -552,7 +552,8 @@ impl DashCoreNode {
         Some(self.rpc.base.get_or_init(|| client))
     }
 
-    /// Load a wallet by name, creating it only if dashd reports it doesn't exist.
+    /// Load a wallet by name, creating it only if dashd reports it doesn't exist. A created
+    /// wallet is a legacy wallet, which the legacy-only RPCs such as `dumpprivkey` need.
     pub fn ensure_wallet(&self, wallet_name: &str) {
         let client = self.rpc_client();
         match client.load_wallet(wallet_name) {
@@ -562,7 +563,7 @@ impl DashCoreNode {
             }
             Err(e) if rpc_error_code(&e) == Some(RPC_WALLET_NOT_FOUND) => {
                 client
-                    .create_wallet(wallet_name, None, None, None, None)
+                    .create_wallet(wallet_name, None, None, None, None, Some(false), Some(true))
                     .unwrap_or_else(|e| panic!("failed to create wallet '{}': {}", wallet_name, e));
                 tracing::info!("Created wallet: {}", wallet_name);
             }
