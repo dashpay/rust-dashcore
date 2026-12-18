@@ -260,7 +260,7 @@ mod tests {
     #[test_case(|_, bytes| bytes[6] ^= 1, false; "of a newer version off the masternode list root")]
     #[test_case(|_, bytes| bytes[38] ^= 1, false; "of a newer version off the quorum list root")]
     #[test_case(
-        |_, bytes| bytes[..2].copy_from_slice(&4u16.to_le_bytes()),
+        |_, bytes| bytes[..2].copy_from_slice(&5u16.to_le_bytes()),
         false;
         "of a known version with bytes left over"
     )]
