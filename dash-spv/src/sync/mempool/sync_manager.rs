@@ -1,7 +1,7 @@
 use super::manager::MEMPOOL_TX_EXPIRY;
 use crate::client::config::MempoolStrategy;
 use crate::error::SyncResult;
-use crate::network::{InboundMessage, MessageType, NetworkEvent, NetworkManager};
+use crate::network::{InboundMessage, MessageType, NetworkEvent, NetworkManager, PeerInfo};
 use crate::sync::{
     ManagerIdentifier, MempoolManager, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
@@ -53,7 +53,10 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         match event {
-            NetworkEvent::PeerConnected(addr) => {
+            NetworkEvent::PeerConnected(PeerInfo {
+                addr,
+                ..
+            }) => {
                 self.handle_peer_connected(*addr);
                 // If synced, or activating during sync, activate the new peer immediately;
                 // otherwise `FiltersSyncComplete` (or `start_sync`) will.
@@ -66,7 +69,10 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
                 }
                 Ok(vec![])
             }
-            NetworkEvent::PeerDisconnected(addr) => {
+            NetworkEvent::PeerDisconnected(PeerInfo {
+                addr,
+                ..
+            }) => {
                 // Hands this peer's queued txids to another activated peer.
                 self.handle_peer_disconnected(*addr);
                 Ok(vec![])
@@ -314,7 +320,7 @@ mod tests {
 
         // New peer connects while synced => should activate immediately
         let peer2 = test_socket_address(2);
-        let connect = NetworkEvent::PeerConnected(peer2);
+        let connect = NetworkEvent::PeerConnected(PeerInfo::dummy(peer2));
         let events = manager.handle_network_event(&connect, &network).await.unwrap();
         assert!(events.is_empty());
         assert!(matches!(manager.peers.get(&peer2), Some(Some(_))));
@@ -328,17 +334,17 @@ mod tests {
         let peer2 = test_socket_address(2);
 
         // Connecting peers should return empty events (not synced yet)
-        let connect1 = NetworkEvent::PeerConnected(peer1);
+        let connect1 = NetworkEvent::PeerConnected(PeerInfo::dummy(peer1));
         let events = manager.handle_network_event(&connect1, &network).await.unwrap();
         assert!(events.is_empty());
         assert!(manager.peers.contains_key(&peer1));
 
-        let connect2 = NetworkEvent::PeerConnected(peer2);
+        let connect2 = NetworkEvent::PeerConnected(PeerInfo::dummy(peer2));
         let events = manager.handle_network_event(&connect2, &network).await.unwrap();
         assert!(events.is_empty());
         assert_eq!(manager.peers.len(), 2);
 
-        let disconnect1 = NetworkEvent::PeerDisconnected(peer1);
+        let disconnect1 = NetworkEvent::PeerDisconnected(PeerInfo::dummy(peer1));
         let events = manager.handle_network_event(&disconnect1, &network).await.unwrap();
         assert!(events.is_empty());
 
@@ -667,7 +673,7 @@ mod tests {
         manager.handle_sync_event(&sync, &network).await.unwrap();
 
         // Disconnect the only peer
-        let disconnect = NetworkEvent::PeerDisconnected(peer);
+        let disconnect = NetworkEvent::PeerDisconnected(PeerInfo::dummy(peer));
         let events = manager.handle_network_event(&disconnect, &network).await.unwrap();
         assert!(events.is_empty());
         assert!(manager.peers.is_empty());
@@ -714,7 +720,7 @@ mod tests {
         assert_eq!(manager.state(), SyncState::Synced);
 
         // Disconnect peer
-        let disconnect = NetworkEvent::PeerDisconnected(peer);
+        let disconnect = NetworkEvent::PeerDisconnected(PeerInfo::dummy(peer));
         manager.handle_network_event(&disconnect, &network).await.unwrap();
 
         // Losing the last peer makes the coordinator reset the manager
@@ -722,19 +728,13 @@ mod tests {
         manager.set_state(SyncState::WaitingForConnections);
 
         // PeersUpdated with 1 but no peers tracked yet: stays WaitingForConnections
-        let update = NetworkEvent::PeersUpdated {
-            addresses: vec![peer],
-            best_height: 1000,
-        };
+        let update = NetworkEvent::PeersUpdated(vec![PeerInfo::dummy(peer)]);
         manager.handle_network_event(&update, &network).await.unwrap();
         assert_eq!(manager.state(), SyncState::WaitingForConnections);
 
         // Peer reconnects and PeersUpdated fires again
         manager.handle_peer_connected(peer);
-        let update = NetworkEvent::PeersUpdated {
-            addresses: vec![peer],
-            best_height: 1000,
-        };
+        let update = NetworkEvent::PeersUpdated(vec![PeerInfo::dummy(peer)]);
         manager.handle_network_event(&update, &network).await.unwrap();
         assert_eq!(manager.state(), SyncState::Synced);
         assert!(matches!(manager.peers.get(&peer), Some(Some(_))));
@@ -1103,7 +1103,10 @@ mod tests {
         let network: Arc<dyn NetworkManager> = network_mock.clone();
         let (mut manager, _) = create_test_manager();
         let peer = test_socket_address(1);
-        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        manager
+            .handle_network_event(&NetworkEvent::PeerConnected(PeerInfo::dummy(peer)), &network)
+            .await
+            .unwrap();
 
         assert_eq!(manager.state(), SyncState::WaitForEvents);
         assert!(matches!(manager.peers.get(&peer), Some(None)));
@@ -1117,7 +1120,10 @@ mod tests {
         let (mut manager, network, network_mock) =
             during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
         let peer = test_socket_address(1);
-        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        manager
+            .handle_network_event(&NetworkEvent::PeerConnected(PeerInfo::dummy(peer)), &network)
+            .await
+            .unwrap();
 
         assert_eq!(manager.state(), SyncState::Synced);
         assert!(matches!(manager.peers.get(&peer), Some(Some(_))));
@@ -1147,16 +1153,13 @@ mod tests {
         let (mut manager, network, network_mock) =
             during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
         let peer = test_socket_address(1);
-        let connect = NetworkEvent::PeerConnected(peer);
+        let connect = NetworkEvent::PeerConnected(PeerInfo::dummy(peer));
         manager.handle_network_event(&connect, &network).await.unwrap();
         manager
-            .handle_network_event(&NetworkEvent::PeerDisconnected(peer), &network)
+            .handle_network_event(&NetworkEvent::PeerDisconnected(PeerInfo::dummy(peer)), &network)
             .await
             .unwrap();
-        let none = NetworkEvent::PeersUpdated {
-            addresses: vec![],
-            best_height: 0,
-        };
+        let none = NetworkEvent::PeersUpdated(vec![]);
         manager.handle_network_event(&none, &network).await.unwrap();
         assert_eq!(manager.state(), SyncState::WaitingForConnections);
         network_mock.clear_sent().await;
@@ -1173,7 +1176,10 @@ mod tests {
         let (mut manager, network, network_mock) =
             during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
         let peer = test_socket_address(1);
-        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        manager
+            .handle_network_event(&NetworkEvent::PeerConnected(PeerInfo::dummy(peer)), &network)
+            .await
+            .unwrap();
         let tx = Transaction {
             version: 1,
             lock_time: 0,
@@ -1206,7 +1212,7 @@ mod tests {
         let (mut manager, network, network_mock) =
             during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
         let peer = test_socket_address(1);
-        let connect = NetworkEvent::PeerConnected(peer);
+        let connect = NetworkEvent::PeerConnected(PeerInfo::dummy(peer));
         manager.handle_network_event(&connect, &network).await.unwrap();
         let tx = Transaction {
             version: 1,
@@ -1220,13 +1226,10 @@ mod tests {
         manager.handle_inv(&inv, peer, &network).await.unwrap();
         manager.handle_tx(tx, peer, &network).await.unwrap();
         manager
-            .handle_network_event(&NetworkEvent::PeerDisconnected(peer), &network)
+            .handle_network_event(&NetworkEvent::PeerDisconnected(PeerInfo::dummy(peer)), &network)
             .await
             .unwrap();
-        let none = NetworkEvent::PeersUpdated {
-            addresses: vec![],
-            best_height: 0,
-        };
+        let none = NetworkEvent::PeersUpdated(vec![]);
         manager.handle_network_event(&none, &network).await.unwrap();
 
         let complete = SyncEvent::FiltersSyncComplete {
@@ -1246,7 +1249,10 @@ mod tests {
         let (mut manager, network, network_mock) =
             during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
         let peer = test_socket_address(1);
-        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        manager
+            .handle_network_event(&NetworkEvent::PeerConnected(PeerInfo::dummy(peer)), &network)
+            .await
+            .unwrap();
         network_mock.clear_sent().await;
 
         let complete = SyncEvent::FiltersSyncComplete {
@@ -1265,7 +1271,10 @@ mod tests {
         let (mut manager, network, network_mock) =
             during_sync_manager(MempoolStrategy::BloomFilter, wallet);
         let peer = test_socket_address(1);
-        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        manager
+            .handle_network_event(&NetworkEvent::PeerConnected(PeerInfo::dummy(peer)), &network)
+            .await
+            .unwrap();
         network_mock.clear_sent().await;
 
         manager.wallet.write().await.set_addresses(vec![
@@ -1300,7 +1309,10 @@ mod tests {
             during_sync_manager(MempoolStrategy::BloomFilter, wallet);
         let mut manager = manager.with_activation_during_sync(true, false);
         let peer = test_socket_address(1);
-        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        manager
+            .handle_network_event(&NetworkEvent::PeerConnected(PeerInfo::dummy(peer)), &network)
+            .await
+            .unwrap();
         network_mock.clear_sent().await;
 
         manager.wallet.write().await.set_addresses(vec![

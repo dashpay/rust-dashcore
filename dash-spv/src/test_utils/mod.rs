@@ -4,8 +4,8 @@ mod checkpoint;
 mod event_handler;
 mod filter;
 mod header_storage;
-mod metadata_storage;
 mod network;
+mod peer_info;
 mod types;
 mod wallet;
 
@@ -32,7 +32,6 @@ pub use dashcore_rpc::test_utils::{
 };
 pub use event_handler::TestEventHandler;
 pub use header_storage::{FailingFrom, MockHeaderStorage};
-pub use metadata_storage::FailingMetadataStorage;
 pub use network::{
     get_block, get_cfheaders, get_cfilter_range, get_cfilters, test_socket_address,
     MockNetworkManager,
