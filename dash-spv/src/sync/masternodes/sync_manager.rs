@@ -110,7 +110,10 @@ impl<H: BlockHeaderStorage> SyncManager for MasternodesManager<H> {
                         // the next peer, and the existing budget still gives up on a
                         // deterministically-bad response after MAX_RETRY_ATTEMPTS.
                         self.sync_state.qrinfo_rejected();
-                        return Err(e.into_sync_error());
+                        return match e {
+                            FeedError::HeaderStorage(e) => Err(e.into()),
+                            FeedError::Refused(_) => Ok(vec![]),
+                        };
                     }
                 };
 
@@ -188,7 +191,7 @@ impl<H: BlockHeaderStorage> SyncManager for MasternodesManager<H> {
                             e
                         );
                         network.ban_peer(peer).await;
-                        return Err(e.into_sync_error());
+                        return Ok(vec![]);
                     }
                     Err(FeedError::HeaderStorage(e)) => return Err(e.into()),
                     Err(e) => {
@@ -1103,15 +1106,16 @@ mod tests {
             ..MnListDiff::dummy_between(0, 0)
         };
 
-        let result = manager
+        let events = manager
             .handle_message(
                 test_socket_address(1),
                 NetworkMessage::MnListDiff(Box::new(contradictory)).into(),
                 &network,
             )
-            .await;
+            .await
+            .unwrap();
 
-        assert!(matches!(result, Err(SyncError::MasternodeSyncFailed(_))), "got {result:?}");
+        assert!(events.is_empty(), "got {events:?}");
         assert_eq!(mock.banned_peers().await, vec![test_socket_address(1)]);
         assert!(
             !mock.released_keys().await.contains(&RequestKey::MnListDiff(block_hash)),
@@ -1378,15 +1382,8 @@ mod tests {
         };
 
         for attempt in 0..MAX_RETRY_ATTEMPTS - 1 {
-            let err = manager
-                .handle_message(peer, bad_response(), &network)
-                .await
-                .expect_err("the engine must reject this filler QRInfo");
-            assert!(
-                matches!(err, SyncError::MasternodeSyncFailed(_)),
-                "expected MasternodeSyncFailed, got {:?}",
-                err
-            );
+            let events = manager.handle_message(peer, bad_response(), &network).await.unwrap();
+            assert!(events.is_empty(), "got {events:?}");
 
             let in_flight = manager
                 .sync_state
@@ -1417,10 +1414,8 @@ mod tests {
         // Budget spent. The last rejection must terminate rather than dispatch
         // again. On an empty engine it leaves the manager `Syncing` with nothing
         // in flight, since nothing leaves `Error`.
-        manager
-            .handle_message(peer, bad_response(), &network)
-            .await
-            .expect_err("the engine must reject this filler QRInfo");
+        let events = manager.handle_message(peer, bad_response(), &network).await.unwrap();
+        assert!(events.is_empty(), "got {events:?}");
         manager.tick(&network).await.expect("giving up is not a tick error");
         assert!(
             !mock.sent_messages().await.iter().any(|m| matches!(m, NetworkMessage::GetQRInfo(_))),

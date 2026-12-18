@@ -124,10 +124,6 @@ fn test_sync_error_variants_and_categories() {
             "Missing dependency: Previous block not found",
         ),
         (SyncError::Network("Connection lost".to_string()), "Network error: Connection lost"),
-        (
-            SyncError::Validation("Invalid block header".to_string()),
-            "Validation error: Invalid block header",
-        ),
     ];
 
     for (error, expected_msg) in test_cases {

@@ -418,8 +418,8 @@ impl FilterHeaderStorage for DiskStorageManager {
         self.filter_headers.write().await.store_filter_headers_at_height(headers, height).await
     }
 
-    async fn load_filter_headers(&self, range: Range<u32>) -> StorageResult<Vec<FilterHeader>> {
-        self.filter_headers.read().await.load_filter_headers(range).await
+    async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>> {
+        self.filter_headers.read().await.get_filter_header(height).await
     }
 
     async fn get_filter_tip_height(&self) -> StorageResult<Option<u32>> {
