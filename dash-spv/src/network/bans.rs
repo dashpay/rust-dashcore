@@ -10,6 +10,7 @@ const KICK_BAN: Duration = Duration::from_secs(10 * 60);
 const MISBEHAVIOUR_BAN: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub enum Ban {
+    /// A dial failed, or the stream of a connected peer broke. Only backs off the next dial.
     DialFailed,
     Kicked,
     /// Lacks a service the client needs, which does not change within a session.
@@ -27,8 +28,9 @@ struct Entry {
 
 pub struct Bans {
     entries: Mutex<HashMap<SocketAddr, Entry>>,
-    /// The configured peers: never kicked out of the dial set, only backed off on a
-    /// failed dial. Banning one can leave a restricted client with nothing to dial.
+    /// The configured peers: never kicked out of the dial set, only backed off after a
+    /// failed dial or a broken stream. Banning one can leave a restricted client with
+    /// nothing to dial.
     configured: HashSet<SocketAddr>,
 }
 
