@@ -10,6 +10,7 @@ use crate::error::{Result, SpvError};
 use crate::network::NetworkManager;
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::PersistentBlockHeaderStorage;
+use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::llmq_type::LLMQType;
 use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
@@ -77,11 +78,12 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         engine.read().await.latest_coinbase().cloned()
     }
 
-    /// Get a quorum entry by type and hash at a specific block height.
+    /// Get a quorum entry by type and hash at a specific block height, with its
+    /// verification status.
     ///
     /// The newest list at or below `height` holding the quorum answers, else the
     /// next list above `height`. Lists more than a few active windows below
-    /// `height` and `Invalid` copies are not read. The engine keeps lists within
+    /// `height` are not read, and an `Invalid` quorum is not returned. The engine keeps lists within
     /// its retention window below its newest list, a few days of blocks, and
     /// right after a restart only up to the newest list it stored, until sync
     /// catches up.
@@ -92,13 +94,12 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         height: u32,
         quorum_type: LLMQType,
         quorum_hash: QuorumHash,
-    ) -> Result<QualifiedQuorumEntry> {
+    ) -> Result<(QualifiedQuorumEntry, LLMQEntryVerificationStatus)> {
         let engine = self.masternode_list_engine()?;
+        let engine = engine.read().await;
         let quorum = engine
-            .read()
-            .await
             .quorum_entry_at_height(quorum_type, quorum_hash, height)
-            .map(|(_, quorum)| quorum.clone());
+            .map(|(_, quorum)| (quorum.clone(), engine.quorum_status(quorum_type, quorum_hash)));
 
         quorum.ok_or_else(|| {
             let message = format!(

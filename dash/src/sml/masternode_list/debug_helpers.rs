@@ -41,9 +41,7 @@ impl MasternodeList {
     pub fn quorums_short_description(&self) -> String {
         self.quorums.iter().fold(String::new(), |mut acc, (ty, map)| {
             let s = map.values().fold(String::new(), |mut acc, q| {
-                acc.push_str(
-                    format!("\t\t\t{}: {}\n", q.quorum_entry.quorum_hash, q.verified).as_str(),
-                );
+                acc.push_str(format!("\t\t\t{}\n", q.quorum_entry.quorum_hash).as_str());
                 acc
             });
             acc.push_str(format!("\t\t{ty}: \n{s}").as_str());
