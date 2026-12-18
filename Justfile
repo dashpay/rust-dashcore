@@ -112,4 +112,4 @@ tsan *crates:
 [env("CARGO_TARGET_WASM32_WASIP1_RUNNER", "wasmtime")]
 test-wasm32:
     rustup target add wasm32-wasip1
-    cargo test --target wasm32-wasip1 -p dashcore-crypto --all-features --lib --tests
+    cargo test --target wasm32-wasip1 -p dashcore -p dashcore-crypto -p dashcore_hashes -p dash-network -p dash-network-seeds -p dashcore-rpc-json --all-features --lib --tests

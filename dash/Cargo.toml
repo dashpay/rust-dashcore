@@ -89,6 +89,8 @@ dashcore = { workspace = true, features = [
     "quorum_validation",
     "signer",
 ] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = { workspace = true }
 
 [[example]]
