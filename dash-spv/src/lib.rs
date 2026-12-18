@@ -91,6 +91,10 @@ pub use sync::{
 };
 pub use tracing::level_filters::LevelFilter;
 pub use types::{FilterMatch, ValidationMode};
+pub use validation::{
+    InstantLockStructureValidationError, InstantLockStructureValidator, InstantLockValidationError,
+    InstantLockValidator, Validator,
+};
 
 // Re-export commonly used dashcore types
 pub use dashcore::{Address, BlockHash, Network, OutPoint, QuorumHash, ScriptBuf};

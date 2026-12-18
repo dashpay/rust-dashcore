@@ -1891,8 +1891,7 @@ mod tests {
         let mut lock = mainnet_fixture_is_lock();
         lock.cyclehash = cycle_hash;
         assert!(matches!(
-            InstantLockValidator::new(engine.rotated_quorums_of_cycle(&lock.cyclehash).unwrap())
-                .validate(&lock),
+            InstantLockValidator::from_engine(&engine, &lock).unwrap().validate(&lock),
             Err(InstantLockValidationError::InvalidSignature(_))
         ));
 
@@ -2575,7 +2574,7 @@ mod tests {
             "DIP-24 selects the missing slot"
         );
         assert!(matches!(
-            InstantLockValidator::new(cycle).validate(&lock),
+            InstantLockValidator::from_engine(&engine, &lock).unwrap().validate(&lock),
             Err(InstantLockValidationError::MissingQuorumData)
         ));
 
@@ -2610,7 +2609,7 @@ mod tests {
         }
         lock.cyclehash = cycle_key;
         assert!(matches!(
-            InstantLockValidator::new(cycle).validate(&lock),
+            InstantLockValidator::from_engine(&engine, &lock).unwrap().validate(&lock),
             Err(InstantLockValidationError::InvalidSignature(_))
         ));
 
@@ -2622,7 +2621,7 @@ mod tests {
         engine.store_cycle_if_fully_verified(lock.cyclehash, vec![quorum], ty).await.unwrap();
         let cycle = engine.rotated_quorums_of_cycle(&lock.cyclehash).unwrap();
         assert_eq!(cycle.len(), 1);
-        InstantLockValidator::new(cycle).validate(&lock).unwrap();
+        InstantLockValidator::from_engine(&engine, &lock).unwrap().validate(&lock).unwrap();
     }
 
     /// Complete cycles stay immutable, while partial cycles accept missing slots.
