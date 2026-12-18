@@ -186,6 +186,15 @@ pub struct CoinbaseTxDetails {
     merkle_root_mn_list: Vec<u8>,
     #[serde(rename = "merkleRootQuorums", with = "serde_hex")]
     merkle_root_quorums: Vec<u8>,
+    /// Block size control for this block, in units of 1/256 byte.
+    #[serde(default, rename = "blockSizeControl")]
+    pub block_size_control: Option<u64>,
+    /// Block size buffer for this block, in units of 1/256 byte.
+    #[serde(default, rename = "blockSizeBuffer")]
+    pub block_size_buffer: Option<u64>,
+    /// Serialized size of the block's transactions other than the coinbase, in bytes.
+    #[serde(default, rename = "blockSizeCounted")]
+    pub block_size_counted: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
@@ -959,6 +968,9 @@ pub struct GetBlockchainInfoResult {
     /// Total amount of work in active chain, in hexadecimal
     #[serde(with = "serde_hex")]
     pub chainwork: Vec<u8>,
+    /// Maximum serialized size of the next block, in bytes. Reported by Core v25 and later.
+    #[serde(default, rename = "blocksizelimit")]
+    pub block_size_limit: Option<u64>,
     /// The estimated size of the block and undo files on disk
     pub size_on_disk: u64,
     /// If the blocks are subject to pruning
@@ -3717,11 +3729,11 @@ mod tests {
     use serde_json::json;
 
     use crate::{
-        Bip9SoftforkStatus, DMNPayout, DMNState, DMNStateDiff, ExtendedQuorumListResult,
-        GetBlockchainInfoResult, GetDeploymentInfoResult, Masternode, MasternodeAddresses,
-        MasternodeListDiff, MasternodeState, MasternodeStatus, MnSyncStatus, ProTxInfo,
-        QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType, deserialize_u32_opt,
-        parse_host_port,
+        Bip9SoftforkStatus, CoinbaseTxDetails, DMNPayout, DMNState, DMNStateDiff,
+        ExtendedQuorumListResult, GetBlockchainInfoResult, GetDeploymentInfoResult, Masternode,
+        MasternodeAddresses, MasternodeListDiff, MasternodeState, MasternodeStatus, MnSyncStatus,
+        ProTxInfo, QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType,
+        deserialize_u32_opt, parse_host_port,
     };
     use hex_conservative::DisplayHex;
 
@@ -5533,6 +5545,40 @@ mod tests {
             "74b4fb2caeeebbc7cd5dcc50b58532d983f0e5c87f3ac729c6d47f0ace76b97d"
         );
         assert!(info.softforks.is_empty());
+        assert_eq!(info.block_size_limit, None);
+    }
+
+    #[test]
+    fn deserialize_getblockchaininfo_with_block_size_limit() {
+        let mut response: serde_json::Value =
+            serde_json::from_str(CORE_V24_GETBLOCKCHAININFO).unwrap();
+        response["blocksizelimit"] = json!(2_000_000);
+
+        let info: GetBlockchainInfoResult = serde_json::from_value(response).unwrap();
+        assert_eq!(info.block_size_limit, Some(2_000_000));
+    }
+
+    #[test]
+    fn deserialize_getblock_coinbase_block_size_fields() {
+        let mut cb_tx = json!({
+            "version": 4,
+            "height": 440,
+            "merkleRootMNList": "00".repeat(32),
+            "merkleRootQuorums": "00".repeat(32),
+        });
+        let v4: CoinbaseTxDetails = serde_json::from_value(cb_tx.clone()).unwrap();
+        assert_eq!(v4.block_size_control, None);
+        assert_eq!(v4.block_size_buffer, None);
+        assert_eq!(v4.block_size_counted, None);
+
+        cb_tx["version"] = json!(5);
+        cb_tx["blockSizeControl"] = json!(256_000_010);
+        cb_tx["blockSizeBuffer"] = json!(256_000_020);
+        cb_tx["blockSizeCounted"] = json!(1_024);
+        let v5: CoinbaseTxDetails = serde_json::from_value(cb_tx).unwrap();
+        assert_eq!(v5.block_size_control, Some(256_000_010));
+        assert_eq!(v5.block_size_buffer, Some(256_000_020));
+        assert_eq!(v5.block_size_counted, Some(1_024));
     }
 
     /// `getdeploymentinfo` of the same Core v24 node, at the same tip.
@@ -5686,6 +5732,7 @@ mod tests {
         assert_eq!(info.blocks, 440);
         assert_eq!(info.softforks.len(), 17);
         assert_eq!(info.softforks.get("mn_rr"), Some(&buried(true, 432)));
+        assert_eq!(info.block_size_limit, None);
     }
 
     /// Core builds `getdeploymentinfo`'s deployments with the function that built
