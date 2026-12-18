@@ -912,11 +912,10 @@ impl tokio_util::codec::Decoder for RawNetworkMessageCodec {
 
         // Reject an absurd declared length *before* reserving buffer for it.
         if payload_len > MAX_MSG_SIZE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "declared payload length exceeds MAX_MSG_SIZE",
-            )
-            .into());
+            return Err(encode::Error::OversizedVectorAllocation {
+                requested: payload_len,
+                max: MAX_MSG_SIZE,
+            });
         }
 
         let frame_len = MESSAGE_HEADER_SIZE + payload_len;
@@ -964,6 +963,7 @@ impl tokio_util::codec::Encoder<RawNetworkMessage> for RawNetworkMessageCodec {
 mod codec_tests {
     use super::test::message_bytes;
     use super::{MAX_MSG_SIZE, NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec};
+    use crate::consensus::encode;
     use bytes::BytesMut;
     use test_case::test_case;
     use tokio_util::codec::{Decoder, Encoder};
@@ -1016,7 +1016,13 @@ mod codec_tests {
         assert!(codec.decode(&mut at_limit).unwrap().is_none());
 
         let mut over = header(MAX_MSG_SIZE as u32 + 1);
-        assert!(codec.decode(&mut over).is_err());
+        assert!(matches!(
+            codec.decode(&mut over),
+            Err(encode::Error::OversizedVectorAllocation {
+                requested,
+                max: MAX_MSG_SIZE,
+            }) if requested == MAX_MSG_SIZE + 1
+        ));
         assert!(over.capacity() < MAX_MSG_SIZE, "nothing reserved");
         assert_eq!(over.len(), 24, "the header stays buffered");
     }
