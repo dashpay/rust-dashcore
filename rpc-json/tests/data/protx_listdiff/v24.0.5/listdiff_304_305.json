@@ -1,0 +1,20 @@
+{
+  "baseHeight": 304,
+  "blockHeight": 305,
+  "addedMNs": [],
+  "removedMNs": [],
+  "updatedMNs": [
+    {
+      "dae167f18d1f6da34bb208b676daac3a1ffdfb2e35df35d206af83126559aafe": {
+        "lastPaidHeight": 305
+      }
+    },
+    {
+      "6aaf4a6d9ed5247145b1d48a727f2223fc5ae01c6d710d063a5f57ebccc66aa3": {
+        "version": 2,
+        "PoSeBanHeight": 305,
+        "pubKeyOperator": "a56bb96bbf6cd57ab99f1ffa3180175ceba22ee6aa775501a3a19b832db467ca45c8561f0ac83f83b8c15f802edf3341"
+      }
+    }
+  ]
+}

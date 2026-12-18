@@ -1,4 +1,4 @@
-//! `protx listdiff` output recorded from Dash Core v23.1.8 and v24.0.0-rc.3 on regtest
+//! `protx listdiff` output recorded from Dash Core v23.1.8, v24.0.0-rc.3 and v24.0.5 on regtest
 //! (`tests/data/protx_listdiff/README.md`), followed the way a client keeps a masternode list:
 //! start from the full list at the first height and apply each block's diff.
 
@@ -27,9 +27,10 @@ macro_rules! fixture {
 }
 
 macro_rules! recording {
-    ($version:literal) => {
+    ($version:literal, $prints_service:literal) => {
         Recording {
             version: $version,
+            prints_service: $prints_service,
             metadata: fixture!($version, "recording"),
             full_lists: [
                 fixture!($version, "listdiff_1_302"),
@@ -61,6 +62,8 @@ type MasternodeList = BTreeMap<ProTxHash, DMNState>;
 
 struct Recording {
     version: &'static str,
+    /// Whether dashd ran with `-deprecatedrpc=service`, which Core 24 needs to print `service`.
+    prints_service: bool,
     metadata: &'static str,
     /// `protx listdiff 1 h` for every recorded height.
     full_lists: [&'static str; (LAST_HEIGHT - FIRST_HEIGHT + 1) as usize],
@@ -70,8 +73,8 @@ struct Recording {
     whole_diff: &'static str,
 }
 
-fn recordings() -> [Recording; 2] {
-    [recording!("v23.1.8"), recording!("v24.0.0-rc.3")]
+fn recordings() -> [Recording; 3] {
+    [recording!("v23.1.8", true), recording!("v24.0.0-rc.3", true), recording!("v24.0.5", false)]
 }
 
 fn parse_diff(json: &str) -> MasternodeListDiff {
@@ -93,6 +96,11 @@ fn updated_entry<'a>(diff: &'a MasternodeListDiff, pro_tx_hash: &ProTxHash) -> &
         .find(|(hash, _)| hash == pro_tx_hash)
         .unwrap_or_else(|| panic!("expected {pro_tx_hash} to be updated in this diff"))
         .1
+}
+
+fn keep_core_address(state: &mut DMNState, previous: &DMNState) {
+    state.service = previous.service;
+    state.addresses = previous.addresses.clone();
 }
 
 fn apply(list: &mut MasternodeList, diff: MasternodeListDiff) {
@@ -146,7 +154,9 @@ impl Recording {
     }
 
     /// Core's full list at `height`, except that an operator payout Core reset in that block
-    /// keeps the payout it had: no diff prints such a reset.
+    /// keeps the payout it had: no diff prints such a reset. Without `service`, the diff of an
+    /// operator key change does not print the reset of the core address either, so the address
+    /// stays too.
     fn full_list_without_payout_resets(&self, height: u32) -> MasternodeList {
         let mut list = self.full_list(height);
         for (masternode, reset_height) in
@@ -154,12 +164,13 @@ impl Recording {
         {
             if height == reset_height {
                 let pro_tx_hash = self.masternode(masternode);
-                let previous_payout =
-                    masternode_state(&self.full_list(height - 1), &pro_tx_hash, self.version)
-                        .operator_payout_address
-                        .clone();
-                list.get_mut(&pro_tx_hash).expect("listed").operator_payout_address =
-                    previous_payout;
+                let previous = self.full_list(height - 1);
+                let previous = masternode_state(&previous, &pro_tx_hash, self.version);
+                let state = list.get_mut(&pro_tx_hash).expect("listed");
+                state.operator_payout_address = previous.operator_payout_address.clone();
+                if !self.prints_service && height == MN1_OPERATOR_CHANGE_HEIGHT {
+                    keep_core_address(state, previous);
+                }
             }
         }
         list
