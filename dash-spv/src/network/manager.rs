@@ -11,8 +11,10 @@ use std::{
 // Tokio's clock, so tests can pause time to drive the request-timeout machinery.
 use tokio::time::{self, Instant};
 
+use dashcore::hash_types::InstantSendLockHash;
 use dashcore::network::constants::ServiceFlags;
 use dashcore::network::message::NetworkMessage;
+use dashcore::network::message_blockdata::Inventory;
 use dashcore::{BlockHash, Header};
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -337,6 +339,16 @@ impl NetworkManager for PeerNetworkManager {
     /// control `getdata`) are queued untracked.
     async fn enqueue(&self, height: u32, msg: NetworkMessage) {
         self.state.broker.enqueue(height, msg).await;
+    }
+
+    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) {
+        let id =
+            self.state.connected.read().await.iter().find(|p| p.addr() == peer).map(|p| p.id());
+        // A peer gone since its announcement cannot be asked.
+        if let Some(id) = id {
+            let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(hash)]);
+            self.state.broker.enqueue_from(id, request).await;
+        }
     }
 
     /// Send to one specific peer, bypassing the router. Needed for messages that set
@@ -1392,6 +1404,7 @@ fn spawn_pump(
                         NetworkMessage::CFHeaders(headers) => {
                             Some(RequestKey::CfHeaders(headers.stop_hash))
                         }
+                        NetworkMessage::ISLock(lock) => Some(RequestKey::InstantLock(lock.hash())),
                         _ => None,
                     };
                     if let Some(key) = arrived {
@@ -1408,6 +1421,8 @@ fn spawn_pump(
                             | NetworkMessage::Block(_)
                             | NetworkMessage::Headers(_)
                             | NetworkMessage::Headers2(_)
+                            | NetworkMessage::ISLock(_)
+                            | NetworkMessage::NotFound(_)
                     ) {
                         broker.progress(peer).await;
                     }
@@ -1561,7 +1576,7 @@ mod tests {
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
     use dashcore::network::message_filter::CFilter;
-    use dashcore::{Block, BlockHash, Header, Network};
+    use dashcore::{Block, BlockHash, Header, InstantLock, Network};
     use futures::{poll, FutureExt};
     use std::slice;
     use std::sync::atomic::AtomicUsize;
@@ -2694,17 +2709,29 @@ mod tests {
     enum Feed {
         Nothing,
         /// A complete answer from this peer every second.
-        Answers(u8),
+        Answers(u8, fn() -> NetworkMessage),
         /// More bytes of one long message from this peer every second.
         Streams(u8),
         /// Small complete messages, such as pings, from this peer every second.
         Chatters(u8),
     }
 
+    fn filter_piece() -> NetworkMessage {
+        NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: BlockHash::dummy(1),
+            filter: vec![0; 4],
+        })
+    }
+
     /// Peer 1 carries a request for `secs` seconds while idle peer 2 keeps receiving.
     #[test_case(Feed::Nothing, 12, true; "a silent request")]
-    #[test_case(Feed::Answers(1), 20, false; "the carrier answering keeps it alive")]
-    #[test_case(Feed::Answers(2), 12, true; "another peer answering is not progress")]
+    #[test_case(Feed::Answers(1, filter_piece), 20, false; "the carrier answering keeps it alive")]
+    #[test_case(Feed::Answers(1, || NetworkMessage::ISLock(InstantLock::default())), 20, false;
+        "the carrier answering with InstantLocks keeps it alive")]
+    #[test_case(Feed::Answers(1, || NetworkMessage::NotFound(Vec::new())), 20, false;
+        "the carrier answering with notfound keeps it alive")]
+    #[test_case(Feed::Answers(2, filter_piece), 12, true; "another peer answering is not progress")]
     #[test_case(Feed::Streams(1), 55, false; "the carrier streaming one long answer keeps it alive")]
     #[test_case(Feed::Streams(1), 61, true; "the carrier streaming one answer past the bound stalls")]
     #[test_case(Feed::Streams(2), 12, true; "another peer streaming is not progress")]
@@ -2746,15 +2773,10 @@ mod tests {
             }
             match feed {
                 Feed::Nothing => {}
-                Feed::Answers(peer) => {
-                    let piece = NetworkMessage::CFilter(CFilter {
-                        filter_type: 0,
-                        block_hash: BlockHash::dummy(1),
-                        filter: vec![0u8; 4],
-                    });
+                Feed::Answers(peer, answer) => {
                     net.state
                         .inbound
-                        .send(PeerEvent::Message(conn(peer, 0), piece.into()))
+                        .send(PeerEvent::Message(conn(peer, 0), answer().into()))
                         .expect("the pump is running");
                 }
                 Feed::Streams(peer) => {
