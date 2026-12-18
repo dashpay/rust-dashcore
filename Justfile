@@ -106,3 +106,10 @@ tsan *crates="dash-spv":
 [windows]
 tsan *crates:
     {{ error(unix_only) }}
+
+# Dash Platform builds these crates for wasm32
+# Run the tests of the crates Dash Platform builds for wasm32, under wasmtime
+[env("CARGO_TARGET_WASM32_WASIP1_RUNNER", "wasmtime")]
+test-wasm32:
+    rustup target add wasm32-wasip1
+    cargo test --target wasm32-wasip1 -p dashcore-crypto --all-features --lib --tests
