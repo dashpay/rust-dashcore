@@ -45,11 +45,10 @@ dash-pow = { workspace = true, optional = true, features = ["portable"] }
 
 [dev-dependencies]
 serde_test = { workspace = true }
-criterion = { workspace = true }
 test-case = { workspace = true }
 
-[target.wasm32-unknown-unknown.dev-dependencies]
-wasm-bindgen-test = "0.3"
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = { workspace = true }
 
 [[bench]]
 name = "hashes"

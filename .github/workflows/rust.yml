@@ -150,6 +150,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: just gha::setup gha::verify
 
+  test-wasm32:
+    name: Tests on wasm32
+    needs: draft-gate
+    if: needs.draft-gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Resolve dependencies into the cache key
+        run: cargo generate-lockfile
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - uses: taiki-e/install-action@v2.90.19
+        with:
+          tool: just,wasmtime
+      - name: Run the tests on wasm32
+        run: just test-wasm32
+
   test-ubuntu:
     name: Ubuntu
     needs: [draft-gate, changes]
