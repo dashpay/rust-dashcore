@@ -9,10 +9,9 @@
 #[cfg(feature = "bls")]
 use dash_pkc::__deps::ff::PrimeField;
 #[cfg(feature = "bls")]
-use dash_pkc::bls::{
-    BlsPublicKey as PkcPublicKey, BlsScChia, BlsScIetf, BlsScheme as PkcScheme,
-    BlsSecretKey as PkcSecretKey, BlsSignature as PkcSignature, Fr,
-};
+use dash_pkc::bls::{BlsScChia, BlsScIetf, BlsScheme as PkcScheme};
+#[cfg(feature = "bls")]
+use dash_pkc::bls12::{Bls12PublicKey, Bls12SecretKey, Bls12Signature, Fr};
 use dash_types::{make_bytes, make_sbytes};
 use hex_conservative::DecodeFixedLengthBytesError;
 #[cfg(feature = "bls")]
@@ -221,7 +220,7 @@ impl BlsPublicKey {
     }
 
     /// Reads the key in its own encoding and carries it to `S`.
-    fn carry_to<S: PkcScheme>(self) -> Result<PkcPublicKey<S>, BlsError> {
+    fn carry_to<S: PkcScheme>(self) -> Result<Bls12PublicKey<S>, BlsError> {
         match self.scheme {
             BlsScheme::Legacy => self.point::<BlsScChia>()?.to_scheme::<S>(),
             BlsScheme::Modern => self.point::<BlsScIetf>()?.to_scheme::<S>(),
@@ -229,8 +228,8 @@ impl BlsPublicKey {
         .map_err(|e| BlsError::InvalidPublicKey(e.to_string()))
     }
 
-    fn point<S: PkcScheme>(self) -> Result<PkcPublicKey<S>, BlsError> {
-        PkcPublicKey::<S>::from_bytes(self.bytes.as_bytes())
+    fn point<S: PkcScheme>(self) -> Result<Bls12PublicKey<S>, BlsError> {
+        Bls12PublicKey::<S>::from_bytes(self.bytes.as_bytes())
             .map_err(|e| BlsError::InvalidPublicKey(e.to_string()))
     }
 }
@@ -325,8 +324,9 @@ impl BlsSecretKey<'_> {
         Ok(BlsSigBytes::from_bytes(signature))
     }
 
-    fn scalar<S: PkcScheme>(self) -> Result<PkcSecretKey<S>, BlsError> {
-        PkcSecretKey::<S>::from_bytes(self.bytes.as_bytes()).map_err(|_| BlsError::InvalidSecretKey)
+    fn scalar<S: PkcScheme>(self) -> Result<Bls12SecretKey<S>, BlsError> {
+        Bls12SecretKey::<S>::from_bytes(self.bytes.as_bytes())
+            .map_err(|_| BlsError::InvalidSecretKey)
     }
 }
 
@@ -427,8 +427,8 @@ impl BlsSignature {
         }
     }
 
-    fn point<S: PkcScheme>(self) -> Result<PkcSignature<S>, BlsError> {
-        PkcSignature::<S>::from_bytes(self.bytes.as_bytes())
+    fn point<S: PkcScheme>(self) -> Result<Bls12Signature<S>, BlsError> {
+        Bls12Signature::<S>::from_bytes(self.bytes.as_bytes())
             .map_err(|_| BlsError::InvalidSignature(self.bytes.as_bytes().to_lower_hex_string()))
     }
     fn verify_secure_in<'a, S, I>(self, digest: &[u8; 32], keys: I) -> Result<(), BlsError>
@@ -436,7 +436,7 @@ impl BlsSignature {
         S: PkcScheme,
         I: IntoIterator<Item = (BlsScheme, &'a BlsPkBytes)>,
     {
-        let carried: Vec<PkcPublicKey<S>> = keys
+        let carried: Vec<Bls12PublicKey<S>> = keys
             .into_iter()
             .filter_map(|(encoding, key)| {
                 key.as_scheme(encoding)
@@ -445,7 +445,7 @@ impl BlsSignature {
                     .ok()
             })
             .collect();
-        let refs: Vec<&PkcPublicKey<S>> = carried.iter().collect();
+        let refs: Vec<&Bls12PublicKey<S>> = carried.iter().collect();
 
         self.point::<S>()?
             .secure_verify_aggregates_digest(digest, &refs)
