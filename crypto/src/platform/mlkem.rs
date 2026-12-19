@@ -24,25 +24,25 @@ use thiserror::Error as ThisError;
 use zeroize::{Zeroize, Zeroizing};
 
 /// Encoded ML-KEM-768 encapsulation key length.
-pub const ML_KEM_768_ENCAPSULATION_KEY_LEN: usize = 1184;
+pub const MLKEM_768_ENCAPSULATION_KEY_LEN: usize = 1184;
 
 /// Encoded ML-KEM-1024 encapsulation key length.
-pub const ML_KEM_1024_ENCAPSULATION_KEY_LEN: usize = 1568;
+pub const MLKEM_1024_ENCAPSULATION_KEY_LEN: usize = 1568;
 
 /// ML-KEM-768 ciphertext length.
-pub const ML_KEM_768_CIPHERTEXT_LEN: usize = 1088;
+pub const MLKEM_768_CIPHERTEXT_LEN: usize = 1088;
 
 /// ML-KEM-1024 ciphertext length.
-pub const ML_KEM_1024_CIPHERTEXT_LEN: usize = 1568;
+pub const MLKEM_1024_CIPHERTEXT_LEN: usize = 1568;
 
 /// Length of the shared secret, for both parameter sets.
-pub const ML_KEM_SHARED_SECRET_LEN: usize = 32;
+pub const MLKEM_SHARED_SECRET_LEN: usize = 32;
 
 /// Length of the seed a key pair is expanded from, for both parameter sets.
-pub const ML_KEM_SEED_LEN: usize = 64;
+pub const MLKEM_SEED_LEN: usize = 64;
 
 /// Length of the randomness one encapsulation consumes.
-pub const ML_KEM_ENCAPSULATION_RANDOMNESS_LEN: usize = 32;
+pub const MLKEM_ENCAPSULATION_RANDOMNESS_LEN: usize = 32;
 
 /// An ML-KEM parameter set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,16 +57,16 @@ impl MlKemParameterSet {
     /// Returns the length of an encoded encapsulation key of the parameter set.
     pub const fn encapsulation_key_len(&self) -> usize {
         match self {
-            MlKemParameterSet::MlKem768 => ML_KEM_768_ENCAPSULATION_KEY_LEN,
-            MlKemParameterSet::MlKem1024 => ML_KEM_1024_ENCAPSULATION_KEY_LEN,
+            MlKemParameterSet::MlKem768 => MLKEM_768_ENCAPSULATION_KEY_LEN,
+            MlKemParameterSet::MlKem1024 => MLKEM_1024_ENCAPSULATION_KEY_LEN,
         }
     }
 
     /// Returns the length of a ciphertext of the parameter set.
     pub const fn ciphertext_len(&self) -> usize {
         match self {
-            MlKemParameterSet::MlKem768 => ML_KEM_768_CIPHERTEXT_LEN,
-            MlKemParameterSet::MlKem1024 => ML_KEM_1024_CIPHERTEXT_LEN,
+            MlKemParameterSet::MlKem768 => MLKEM_768_CIPHERTEXT_LEN,
+            MlKemParameterSet::MlKem1024 => MLKEM_1024_CIPHERTEXT_LEN,
         }
     }
 }
@@ -125,7 +125,7 @@ pub struct MlKemDecapsulationKey(DecapsulationKeyOf);
 
 impl MlKemDecapsulationKey {
     /// Expands `seed` into its key pair, as `ML-KEM.KeyGen_internal` does.
-    pub fn from_seed(parameter_set: MlKemParameterSet, seed: &[u8; ML_KEM_SEED_LEN]) -> Self {
+    pub fn from_seed(parameter_set: MlKemParameterSet, seed: &[u8; MLKEM_SEED_LEN]) -> Self {
         let mut owned = Seed::from(*seed);
         let key = match parameter_set {
             MlKemParameterSet::MlKem768 => {
@@ -166,7 +166,7 @@ impl MlKemDecapsulationKey {
     pub fn decapsulate(
         &self,
         ciphertext: &[u8],
-    ) -> Result<Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>, MlKemError> {
+    ) -> Result<Zeroizing<[u8; MLKEM_SHARED_SECRET_LEN]>, MlKemError> {
         let invalid_length = ciphertext_length_error(self.parameter_set(), ciphertext);
         with_key!(&self.0, DecapsulationKeyOf, key => {
             let ciphertext = ciphertext.try_into().map_err(|_| invalid_length)?;
@@ -222,8 +222,8 @@ impl MlKemEncapsulationKey {
     pub fn encapsulate<R: rand::Rng + rand::CryptoRng + ?Sized>(
         &self,
         rng: &mut R,
-    ) -> (Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>) {
-        let mut randomness = Zeroizing::new([0; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN]);
+    ) -> (Vec<u8>, Zeroizing<[u8; MLKEM_SHARED_SECRET_LEN]>) {
+        let mut randomness = Zeroizing::new([0; MLKEM_ENCAPSULATION_RANDOMNESS_LEN]);
         rng.fill_bytes(randomness.as_mut_slice());
         self.encapsulate_deterministic(&randomness)
     }
@@ -236,8 +236,8 @@ impl MlKemEncapsulationKey {
     /// not a Rust one, and for test vectors.
     pub fn encapsulate_deterministic(
         &self,
-        randomness: &[u8; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN],
-    ) -> (Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>) {
+        randomness: &[u8; MLKEM_ENCAPSULATION_RANDOMNESS_LEN],
+    ) -> (Vec<u8>, Zeroizing<[u8; MLKEM_SHARED_SECRET_LEN]>) {
         with_key!(&self.0, EncapsulationKeyOf, key => {
             let (ciphertext, mut shared_secret) = key.encapsulate_deterministic(randomness.into());
             (ciphertext.to_vec(), protect(&mut shared_secret))
@@ -254,8 +254,8 @@ fn ciphertext_length_error(parameter_set: MlKemParameterSet, ciphertext: &[u8]) 
 
 /// Copies `shared_secret` into a buffer that is zeroized on drop, and wipes `shared_secret`.
 /// It is borrowed because `SharedKey` is `Copy`: a by-value argument would wipe only a copy.
-fn protect(shared_secret: &mut SharedKey) -> Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]> {
-    let mut protected = Zeroizing::new([0; ML_KEM_SHARED_SECRET_LEN]);
+fn protect(shared_secret: &mut SharedKey) -> Zeroizing<[u8; MLKEM_SHARED_SECRET_LEN]> {
+    let mut protected = Zeroizing::new([0; MLKEM_SHARED_SECRET_LEN]);
     protected.copy_from_slice(shared_secret);
     shared_secret.as_mut_slice().zeroize();
     protected
@@ -272,7 +272,7 @@ pub fn validate_encapsulation_key(
 /// Returns the encoded encapsulation key of the key pair `seed` expands into.
 pub fn encapsulation_key_from_seed(
     parameter_set: MlKemParameterSet,
-    seed: &[u8; ML_KEM_SEED_LEN],
+    seed: &[u8; MLKEM_SEED_LEN],
 ) -> Vec<u8> {
     MlKemDecapsulationKey::from_seed(parameter_set, seed).encapsulation_key().to_bytes()
 }
@@ -284,7 +284,7 @@ pub fn encapsulate<R: rand::Rng + rand::CryptoRng + ?Sized>(
     parameter_set: MlKemParameterSet,
     encapsulation_key: &[u8],
     rng: &mut R,
-) -> Result<(Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>), MlKemError> {
+) -> Result<(Vec<u8>, Zeroizing<[u8; MLKEM_SHARED_SECRET_LEN]>), MlKemError> {
     Ok(MlKemEncapsulationKey::from_bytes(parameter_set, encapsulation_key)?.encapsulate(rng))
 }
 
@@ -293,8 +293,8 @@ pub fn encapsulate<R: rand::Rng + rand::CryptoRng + ?Sized>(
 pub fn encapsulate_deterministic(
     parameter_set: MlKemParameterSet,
     encapsulation_key: &[u8],
-    randomness: &[u8; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN],
-) -> Result<(Vec<u8>, Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>), MlKemError> {
+    randomness: &[u8; MLKEM_ENCAPSULATION_RANDOMNESS_LEN],
+) -> Result<(Vec<u8>, Zeroizing<[u8; MLKEM_SHARED_SECRET_LEN]>), MlKemError> {
     Ok(MlKemEncapsulationKey::from_bytes(parameter_set, encapsulation_key)?
         .encapsulate_deterministic(randomness))
 }
@@ -305,8 +305,8 @@ pub fn encapsulate_deterministic(
 pub fn decapsulate(
     parameter_set: MlKemParameterSet,
     ciphertext: &[u8],
-    seed: &[u8; ML_KEM_SEED_LEN],
-) -> Result<Zeroizing<[u8; ML_KEM_SHARED_SECRET_LEN]>, MlKemError> {
+    seed: &[u8; MLKEM_SEED_LEN],
+) -> Result<Zeroizing<[u8; MLKEM_SHARED_SECRET_LEN]>, MlKemError> {
     if ciphertext.len() != parameter_set.ciphertext_len() {
         return Err(ciphertext_length_error(parameter_set, ciphertext));
     }
@@ -320,9 +320,9 @@ mod tests {
 
     use super::*;
 
-    const SEED: [u8; ML_KEM_SEED_LEN] = [7; ML_KEM_SEED_LEN];
-    const RANDOMNESS: [u8; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN] =
-        [9; ML_KEM_ENCAPSULATION_RANDOMNESS_LEN];
+    const SEED: [u8; MLKEM_SEED_LEN] = [7; MLKEM_SEED_LEN];
+    const RANDOMNESS: [u8; MLKEM_ENCAPSULATION_RANDOMNESS_LEN] =
+        [9; MLKEM_ENCAPSULATION_RANDOMNESS_LEN];
     const PARAMETER_SETS: [MlKemParameterSet; 2] =
         [MlKemParameterSet::MlKem768, MlKemParameterSet::MlKem1024];
 
@@ -422,8 +422,8 @@ mod tests {
                 encapsulate_deterministic(parameter_set, &encapsulation_key, &RANDOMNESS)
                     .expect("encapsulate");
 
-            let with_another_seed = decapsulate(parameter_set, &ciphertext, &[8; ML_KEM_SEED_LEN])
-                .expect("decapsulate");
+            let with_another_seed =
+                decapsulate(parameter_set, &ciphertext, &[8; MLKEM_SEED_LEN]).expect("decapsulate");
             assert_ne!(with_another_seed, sent);
 
             let mut altered = ciphertext;
