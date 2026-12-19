@@ -91,15 +91,19 @@ version = "0.47.0"
 [patch.crates-io]
 dashcore_hashes = { path = "hashes" }
 
-[profile.release.package.dash-fuzz]
+[profile.release.package]
 # Disable LTO and keep debuginfo for honggfuzz to avoid link GC issues
-codegen-units = 16
-debug = 1
+dash-fuzz.codegen-units = 16
+dash-fuzz.debug = 1
 
-[profile.dev.package.dash-pow]
+[profile.dev.package]
+# Unoptimized big integer arithmetic slows down elliptic curve operations
+crypto-bigint.opt-level = 3
+# Unoptimized curve and hash code in `dash-pkc` slows down BLS key operations
+dash-pkc.opt-level = 3
 # Unoptimized X11 is slow enough to stall header sync
-opt-level = 3
-
-[profile.dev.package.dashcore]
+dash-pow.opt-level = 3
 # Unoptimized hashing through `dashcore_hashes` slows down filter matching
-opt-level = 3
+dashcore.opt-level = 3
+# Unoptimized SHA-2 slows down SLH-DSA, which hashes with it throughout
+sha2.opt-level = 3
