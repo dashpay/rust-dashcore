@@ -54,8 +54,9 @@ mod tests {
         let secret_key =
             secret_key_from_seed(&[7; SLHDSA_SHA2_128S_SEED_LEN]).expect("generate the key");
         let public_key = secret_key.public_key().to_bytes();
-        let signature = secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
-        let under_no_context = secret_key.sign(MESSAGE, &[]).expect("sign under no context");
+        let signature = secret_key.sign_message(MESSAGE, CONTEXT).expect("sign under the context");
+        let under_no_context =
+            secret_key.sign_message(MESSAGE, &[]).expect("sign under no context");
 
         assert_eq!(
             public_key.to_lower_hex_string(),
