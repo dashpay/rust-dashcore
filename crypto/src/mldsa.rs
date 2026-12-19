@@ -158,9 +158,9 @@ parameter_set!(
     MlDsa44SecretKey,
     MlDsa44PublicKey,
     MlDsa44Error,
-    ML_DSA_44_PK_LEN = 1312,
-    ML_DSA_44_SIG_LEN = 2420,
-    ML_DSA_44_SEED_LEN
+    MLDSA_44_PK_LEN = 1312,
+    MLDSA_44_SIG_LEN = 2420,
+    MLDSA_44_SEED_LEN
 );
 
 parameter_set!(
@@ -169,9 +169,9 @@ parameter_set!(
     MlDsa65SecretKey,
     MlDsa65PublicKey,
     MlDsa65Error,
-    ML_DSA_65_PK_LEN = 1952,
-    ML_DSA_65_SIG_LEN = 3309,
-    ML_DSA_65_SEED_LEN
+    MLDSA_65_PK_LEN = 1952,
+    MLDSA_65_SIG_LEN = 3309,
+    MLDSA_65_SEED_LEN
 );
 
 #[cfg(test)]
@@ -191,7 +191,7 @@ mod tests {
     /// `-pkeyopt context-string:DASH_PLATFORM_ADDRESS` for the signature under the context.
     #[test]
     fn ml_dsa_65_seed_gives_the_pinned_public_key_and_signatures() {
-        let secret_key = MlDsa65SecretKey::from_seed(&[7; ML_DSA_65_SEED_LEN]);
+        let secret_key = MlDsa65SecretKey::from_seed(&[7; MLDSA_65_SEED_LEN]);
         let public_key = secret_key.public_key().to_bytes();
         let signature = secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
         let under_no_context = secret_key.sign(MESSAGE, &[]).expect("sign under no context");
@@ -222,7 +222,7 @@ mod tests {
     /// `-algorithm ML-DSA-44`.
     #[test]
     fn ml_dsa_44_seed_gives_the_pinned_public_key_and_signatures() {
-        let secret_key = MlDsa44SecretKey::from_seed(&[7; ML_DSA_44_SEED_LEN]);
+        let secret_key = MlDsa44SecretKey::from_seed(&[7; MLDSA_44_SEED_LEN]);
         let public_key = secret_key.public_key().to_bytes();
         let signature = secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
         let under_no_context = secret_key.sign(MESSAGE, &[]).expect("sign under no context");
@@ -380,9 +380,9 @@ mod tests {
         MlDsa44SecretKey,
         MlDsa44PublicKey,
         MlDsa44Error,
-        ML_DSA_44_PK_LEN,
-        ML_DSA_44_SIG_LEN,
-        ML_DSA_44_SEED_LEN
+        MLDSA_44_PK_LEN,
+        MLDSA_44_SIG_LEN,
+        MLDSA_44_SEED_LEN
     );
 
     parameter_set_tests!(
@@ -390,8 +390,8 @@ mod tests {
         MlDsa65SecretKey,
         MlDsa65PublicKey,
         MlDsa65Error,
-        ML_DSA_65_PK_LEN,
-        ML_DSA_65_SIG_LEN,
-        ML_DSA_65_SEED_LEN
+        MLDSA_65_PK_LEN,
+        MLDSA_65_SIG_LEN,
+        MLDSA_65_SEED_LEN
     );
 }

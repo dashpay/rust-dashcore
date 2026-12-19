@@ -26,13 +26,13 @@ use zeroize::Zeroizing;
 use crate::MAX_CONTEXT_LEN;
 
 /// Encoded SLH-DSA-SHA2-128s public key length (`PK.seed || PK.root`).
-pub const SLH_DSA_SHA2_128S_PK_LEN: usize = 32;
+pub const SLHDSA_SHA2_128S_PK_LEN: usize = 32;
 
 /// Encoded SLH-DSA-SHA2-128s signature length.
-pub const SLH_DSA_SHA2_128S_SIG_LEN: usize = 7856;
+pub const SLHDSA_SHA2_128S_SIG_LEN: usize = 7856;
 
 /// Length of the seed an SLH-DSA-SHA2-128s key pair is generated from.
-pub const SLH_DSA_SHA2_128S_SEED_LEN: usize = 32;
+pub const SLHDSA_SHA2_128S_SEED_LEN: usize = 32;
 
 const KEY_GENERATION_INFO: &[u8] = b"SLH-DSA-SHA2-128s";
 
@@ -44,13 +44,13 @@ const N: usize = 16;
 pub enum SlhDsaSha2128sError {
     /// The public key does not have the length of an encoded key.
     #[error(
-        "invalid SLH-DSA-SHA2-128s public key length {0} (expected {SLH_DSA_SHA2_128S_PK_LEN})"
+        "invalid SLH-DSA-SHA2-128s public key length {0} (expected {SLHDSA_SHA2_128S_PK_LEN})"
     )]
     InvalidPublicKeyLength(usize),
 
     /// The signature does not have the length of an encoded signature.
     #[error(
-        "invalid SLH-DSA-SHA2-128s signature length {0} (expected {SLH_DSA_SHA2_128S_SIG_LEN})"
+        "invalid SLH-DSA-SHA2-128s signature length {0} (expected {SLHDSA_SHA2_128S_SIG_LEN})"
     )]
     InvalidSignatureLength(usize),
 
@@ -78,7 +78,7 @@ pub struct SlhDsaSha2128sSecretKey(SigningKey<Sha2_128s>);
 impl SlhDsaSha2128sSecretKey {
     /// Generates the key pair of `seed`. Generating it is slow, so keep the key to both
     /// read its public key and sign.
-    pub fn from_seed(seed: &[u8; SLH_DSA_SHA2_128S_SEED_LEN]) -> Result<Self, SlhDsaSha2128sError> {
+    pub fn from_seed(seed: &[u8; SLHDSA_SHA2_128S_SEED_LEN]) -> Result<Self, SlhDsaSha2128sError> {
         let input = key_generation_input(seed)?;
         let (sk_seed, rest) = input.split_at(N);
         let (sk_prf, pk_seed) = rest.split_at(N);
@@ -95,7 +95,7 @@ impl SlhDsaSha2128sSecretKey {
         &self,
         message: &[u8],
         context: &[u8],
-    ) -> Result<[u8; SLH_DSA_SHA2_128S_SIG_LEN], SlhDsaSha2128sError> {
+    ) -> Result<[u8; SLHDSA_SHA2_128S_SIG_LEN], SlhDsaSha2128sError> {
         check_context(context)?;
         self.0
             .try_sign_with_context(message, context, None)
@@ -109,7 +109,7 @@ impl SlhDsaSha2128sSecretKey {
 pub struct SlhDsaSha2128sPublicKey(VerifyingKey<Sha2_128s>);
 
 impl SlhDsaSha2128sPublicKey {
-    /// Decodes a public key. Every string of [`SLH_DSA_SHA2_128S_PK_LEN`] bytes is one.
+    /// Decodes a public key. Every string of [`SLHDSA_SHA2_128S_PK_LEN`] bytes is one.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SlhDsaSha2128sError> {
         VerifyingKey::try_from(bytes)
             .map(Self)
@@ -117,7 +117,7 @@ impl SlhDsaSha2128sPublicKey {
     }
 
     /// Returns the encoded public key.
-    pub fn to_bytes(&self) -> [u8; SLH_DSA_SHA2_128S_PK_LEN] {
+    pub fn to_bytes(&self) -> [u8; SLHDSA_SHA2_128S_PK_LEN] {
         self.0.to_bytes().into()
     }
 
@@ -146,7 +146,7 @@ fn check_context(context: &[u8]) -> Result<(), SlhDsaSha2128sError> {
 
 /// Returns `SK.seed || SK.prf || PK.seed`, the three inputs of `slh_keygen_internal`.
 fn key_generation_input(
-    seed: &[u8; SLH_DSA_SHA2_128S_SEED_LEN],
+    seed: &[u8; SLHDSA_SHA2_128S_SEED_LEN],
 ) -> Result<Zeroizing<[u8; 3 * N]>, SlhDsaSha2128sError> {
     let mut input = Zeroizing::new([0; 3 * N]);
     Hkdf::<sha256::HashEngine>::new(&[], seed)
@@ -164,15 +164,15 @@ mod tests {
 
     use super::*;
 
-    const SEED: [u8; SLH_DSA_SHA2_128S_SEED_LEN] = [7; SLH_DSA_SHA2_128S_SEED_LEN];
+    const SEED: [u8; SLHDSA_SHA2_128S_SEED_LEN] = [7; SLHDSA_SHA2_128S_SEED_LEN];
     const MESSAGE: &[u8] = b"message";
     const CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS";
 
     struct Signed {
         secret_key: SlhDsaSha2128sSecretKey,
         public_key: SlhDsaSha2128sPublicKey,
-        signature: [u8; SLH_DSA_SHA2_128S_SIG_LEN],
-        under_no_context: [u8; SLH_DSA_SHA2_128S_SIG_LEN],
+        signature: [u8; SLHDSA_SHA2_128S_SIG_LEN],
+        under_no_context: [u8; SLHDSA_SHA2_128S_SIG_LEN],
     }
 
     /// A signature takes seconds in a debug build, so the tests share these.
@@ -251,7 +251,7 @@ mod tests {
             Err(SlhDsaSha2128sError::VerificationFailed)
         );
 
-        for index in [0, SLH_DSA_SHA2_128S_SIG_LEN / 2, SLH_DSA_SHA2_128S_SIG_LEN - 1] {
+        for index in [0, SLHDSA_SHA2_128S_SIG_LEN / 2, SLHDSA_SHA2_128S_SIG_LEN - 1] {
             let mut tampered_signature = *signature;
             tampered_signature[index] ^= 1;
             assert_eq!(
@@ -260,7 +260,7 @@ mod tests {
             );
         }
 
-        for index in [0, SLH_DSA_SHA2_128S_PK_LEN - 1] {
+        for index in [0, SLHDSA_SHA2_128S_PK_LEN - 1] {
             let mut tampered_key = public_key.to_bytes();
             tampered_key[index] ^= 1;
             let tampered_key =
@@ -281,14 +281,14 @@ mod tests {
             ..
         } = &*SIGNED;
 
-        for len in [0, 16, SLH_DSA_SHA2_128S_PK_LEN - 1, SLH_DSA_SHA2_128S_PK_LEN + 1] {
+        for len in [0, 16, SLHDSA_SHA2_128S_PK_LEN - 1, SLHDSA_SHA2_128S_PK_LEN + 1] {
             assert_eq!(
-                SlhDsaSha2128sPublicKey::from_bytes(&[9; SLH_DSA_SHA2_128S_PK_LEN + 1][..len]),
+                SlhDsaSha2128sPublicKey::from_bytes(&[9; SLHDSA_SHA2_128S_PK_LEN + 1][..len]),
                 Err(SlhDsaSha2128sError::InvalidPublicKeyLength(len))
             );
         }
         let bytes = [&signature[..], &[0]].concat();
-        for len in [0, SLH_DSA_SHA2_128S_SIG_LEN - 1, SLH_DSA_SHA2_128S_SIG_LEN + 1] {
+        for len in [0, SLHDSA_SHA2_128S_SIG_LEN - 1, SLHDSA_SHA2_128S_SIG_LEN + 1] {
             assert_eq!(
                 public_key.verify(MESSAGE, CONTEXT, &bytes[..len]),
                 Err(SlhDsaSha2128sError::InvalidSignatureLength(len))
