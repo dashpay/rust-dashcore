@@ -15,7 +15,7 @@ use ml_dsa::{
 };
 use thiserror::Error as ThisError;
 
-use crate::MAX_CONTEXT_LEN;
+use crate::mldsa::MLDSA_CTX_MAX_LEN;
 
 /// Encoded ML-DSA-44 public key length.
 pub const MLDSA_44_PK_LEN: usize = 1312;
@@ -38,7 +38,7 @@ pub enum MlDsa44Error {
     InvalidSignatureLength(usize),
 
     /// The context string is longer than FIPS 204 allows.
-    #[error("invalid ML-DSA-44 context length {0} (at most {MAX_CONTEXT_LEN})")]
+    #[error("invalid ML-DSA-44 context length {0} (at most {MLDSA_CTX_MAX_LEN})")]
     InvalidContextLength(usize),
 
     /// The signature has the right length, but its hints are not canonically encoded or
@@ -57,7 +57,7 @@ pub enum MlDsa44Error {
 
 impl MlDsa44Error {
     fn check_context(context: &[u8]) -> Result<(), Self> {
-        if context.len() > MAX_CONTEXT_LEN {
+        if context.len() > MLDSA_CTX_MAX_LEN {
             return Err(Self::InvalidContextLength(context.len()));
         }
         Ok(())
