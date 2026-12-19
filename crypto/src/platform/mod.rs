@@ -14,7 +14,7 @@ pub mod mldsa_44;
 #[cfg(feature = "mldsa-ecdsa-p384")]
 pub mod mldsa_ecdsa_p384;
 #[cfg(feature = "mlkem")]
-pub mod mlkem;
+pub mod mlkem_1024;
 #[cfg(feature = "mlkem-ecdh-p384")]
 pub mod mlkem_ecdh_p384;
 #[cfg(any(feature = "ecdsa-p384", feature = "mlkem-ecdh-p384"))]

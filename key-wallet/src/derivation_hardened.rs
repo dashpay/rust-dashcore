@@ -137,9 +137,10 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use dashcore_crypto::mldsa::MlDsa65SecretKey;
+    use dashcore_crypto::mlkem::MlKem768DecapsulationKey;
     use dashcore_crypto::platform::mldsa_44::MlDsa44SecretKey;
     use dashcore_crypto::platform::mldsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
-    use dashcore_crypto::platform::mlkem::{encapsulation_key_from_seed, MlKemParameterSet};
+    use dashcore_crypto::platform::mlkem_1024::MlKem1024DecapsulationKey;
     use dashcore_crypto::platform::mlkem_ecdh_p384::MlKem768EcdhP384DecapsulationKey;
     use dashcore_crypto::platform::slhdsa::secret_key_from_seed;
     use hex_conservative::DisplayHex;
@@ -190,16 +191,17 @@ mod tests {
                     .to_bytes()
                     .to_vec()
             }
-            HardenedKeyType::MlKem768 | HardenedKeyType::MlKem1024 => {
-                let parameter_set = if key_type == HardenedKeyType::MlKem768 {
-                    MlKemParameterSet::MlKem768
-                } else {
-                    MlKemParameterSet::MlKem1024
-                };
-                encapsulation_key_from_seed(
-                    parameter_set,
-                    private_key.try_into().expect("64-byte seed"),
-                )
+            HardenedKeyType::MlKem768 => {
+                MlKem768DecapsulationKey::from_seed(private_key.try_into().expect("64-byte seed"))
+                    .encapsulation_key()
+                    .to_bytes()
+                    .to_vec()
+            }
+            HardenedKeyType::MlKem1024 => {
+                MlKem1024DecapsulationKey::from_seed(private_key.try_into().expect("64-byte seed"))
+                    .encapsulation_key()
+                    .to_bytes()
+                    .to_vec()
             }
             HardenedKeyType::SlhDsaSha2128s => {
                 secret_key_from_seed(private_key.try_into().expect("32-byte seed"))
