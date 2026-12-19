@@ -9,6 +9,8 @@
 pub mod address;
 #[cfg(feature = "ecdsa-p384")]
 pub mod ecdsa_p384;
+#[cfg(feature = "mldsa")]
+pub mod mldsa_44;
 #[cfg(feature = "mldsa-ecdsa-p384")]
 pub mod mldsa_ecdsa_p384;
 #[cfg(feature = "mlkem")]
