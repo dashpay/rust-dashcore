@@ -136,7 +136,8 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
-    use dashcore_crypto::mldsa::{MlDsa44SecretKey, MlDsa65SecretKey};
+    use dashcore_crypto::mldsa::MlDsa65SecretKey;
+    use dashcore_crypto::platform::mldsa_44::MlDsa44SecretKey;
     use dashcore_crypto::platform::mldsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
     use dashcore_crypto::platform::mlkem::{encapsulation_key_from_seed, MlKemParameterSet};
     use dashcore_crypto::platform::mlkem_ecdh_p384::MlKem768EcdhP384DecapsulationKey;
