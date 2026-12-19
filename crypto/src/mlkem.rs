@@ -17,16 +17,16 @@ use thiserror::Error as ThisError;
 use zeroize::{Zeroize, Zeroizing};
 
 /// Encoded ML-KEM-768 encapsulation key length.
-pub const MLKEM_768_ENCAPSULATION_KEY_LEN: usize = 1184;
+pub const MLKEM_768_EK_LEN: usize = 1184;
 
 /// ML-KEM-768 ciphertext length.
-pub const MLKEM_768_CIPHERTEXT_LEN: usize = 1088;
+pub const MLKEM_768_CAPSULE_LEN: usize = 1088;
 
 /// Length of the shared secret.
-pub const MLKEM_768_SHARED_SECRET_LEN: usize = 32;
+pub const MLKEM_768_SHARED_LEN: usize = 32;
 
 /// Length of the seed `d || z` an ML-KEM-768 key pair is expanded from.
-pub const MLKEM_768_SEED_LEN: usize = 64;
+pub const MLKEM_768_DK_LEN: usize = 64;
 
 /// Length of the randomness one encapsulation consumes.
 pub const MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN: usize = 32;
@@ -35,27 +35,27 @@ pub const MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
 pub enum MlKem768Error {
     /// The encapsulation key does not have the length of an encoded key.
-    #[error("invalid ML-KEM-768 encapsulation key length {0} (expected {MLKEM_768_ENCAPSULATION_KEY_LEN})")]
+    #[error("invalid ML-KEM-768 encapsulation key length {0} (expected {MLKEM_768_EK_LEN})")]
     InvalidEncapsulationKeyLength(usize),
 
     /// The encapsulation key holds a coefficient that is not below the modulus.
     #[error("ML-KEM-768 encapsulation key holds a coefficient that is not below the modulus")]
-    InvalidEncapsulationKey,
+    InvalidEncapKey,
 
     /// The ciphertext does not have the length of a ciphertext.
-    #[error("invalid ML-KEM-768 ciphertext length {0} (expected {MLKEM_768_CIPHERTEXT_LEN})")]
+    #[error("invalid ML-KEM-768 ciphertext length {0} (expected {MLKEM_768_CAPSULE_LEN})")]
     InvalidCiphertextLength(usize),
 }
 
 /// An ML-KEM-768 decapsulation key. Its key material is zeroized when it is dropped.
-pub struct MlKem768DecapsulationKey(
+pub struct MlKem768DecapKey(
     // The box keeps moves from copying the key material.
     Box<DecapsulationKey<MlKem768>>,
 );
 
-impl MlKem768DecapsulationKey {
+impl MlKem768DecapKey {
     /// Expands `seed` into its key pair, as `ML-KEM.KeyGen_internal` does.
-    pub fn from_seed(seed: &[u8; MLKEM_768_SEED_LEN]) -> Self {
+    pub fn from_bytes(seed: &[u8; MLKEM_768_DK_LEN]) -> Self {
         let mut owned = Seed::from(*seed);
         let key = Box::new(DecapsulationKey::from_seed(owned));
         owned.as_mut_slice().zeroize();
@@ -63,8 +63,8 @@ impl MlKem768DecapsulationKey {
     }
 
     /// Returns the encapsulation key of this key pair.
-    pub fn encapsulation_key(&self) -> MlKem768EncapsulationKey {
-        MlKem768EncapsulationKey(self.0.encapsulation_key().clone())
+    pub fn encap_key(&self) -> MlKem768EncapKey {
+        MlKem768EncapKey(self.0.encapsulation_key().clone())
     }
 
     /// Returns the shared secret `ciphertext` carries, as `ML-KEM.Decaps` does.
@@ -74,7 +74,7 @@ impl MlKem768DecapsulationKey {
     pub fn decapsulate(
         &self,
         ciphertext: &[u8],
-    ) -> Result<Zeroizing<[u8; MLKEM_768_SHARED_SECRET_LEN]>, MlKem768Error> {
+    ) -> Result<Zeroizing<[u8; MLKEM_768_SHARED_LEN]>, MlKem768Error> {
         let ciphertext = ciphertext
             .try_into()
             .map_err(|_| MlKem768Error::InvalidCiphertextLength(ciphertext.len()))?;
@@ -84,9 +84,9 @@ impl MlKem768DecapsulationKey {
 
 /// An ML-KEM-768 encapsulation key that passed the checks of FIPS 203 section 7.2.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MlKem768EncapsulationKey(EncapsulationKey<MlKem768>);
+pub struct MlKem768EncapKey(EncapsulationKey<MlKem768>);
 
-impl MlKem768EncapsulationKey {
+impl MlKem768EncapKey {
     /// Decodes an encapsulation key. FIPS 203 section 7.2 requires both checks before
     /// encapsulating: the length, and that every coefficient is below the modulus. A key that
     /// passes is not thereby one whose seed anyone holds.
@@ -94,11 +94,11 @@ impl MlKem768EncapsulationKey {
         let encoded = bytes
             .try_into()
             .map_err(|_| MlKem768Error::InvalidEncapsulationKeyLength(bytes.len()))?;
-        EncapsulationKey::new(encoded).map(Self).map_err(|_| MlKem768Error::InvalidEncapsulationKey)
+        EncapsulationKey::new(encoded).map(Self).map_err(|_| MlKem768Error::InvalidEncapKey)
     }
 
     /// Returns the encoded key.
-    pub fn to_bytes(&self) -> [u8; MLKEM_768_ENCAPSULATION_KEY_LEN] {
+    pub fn to_bytes(&self) -> [u8; MLKEM_768_EK_LEN] {
         self.0.to_bytes().into()
     }
 
@@ -108,7 +108,7 @@ impl MlKem768EncapsulationKey {
     pub fn encapsulate<R: rand::Rng + rand::CryptoRng + ?Sized>(
         &self,
         rng: &mut R,
-    ) -> ([u8; MLKEM_768_CIPHERTEXT_LEN], Zeroizing<[u8; MLKEM_768_SHARED_SECRET_LEN]>) {
+    ) -> ([u8; MLKEM_768_CAPSULE_LEN], Zeroizing<[u8; MLKEM_768_SHARED_LEN]>) {
         let mut randomness = Zeroizing::new([0; MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN]);
         rng.fill_bytes(randomness.as_mut_slice());
         self.encapsulate_deterministic(&randomness)
@@ -123,7 +123,7 @@ impl MlKem768EncapsulationKey {
     pub fn encapsulate_deterministic(
         &self,
         randomness: &[u8; MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN],
-    ) -> ([u8; MLKEM_768_CIPHERTEXT_LEN], Zeroizing<[u8; MLKEM_768_SHARED_SECRET_LEN]>) {
+    ) -> ([u8; MLKEM_768_CAPSULE_LEN], Zeroizing<[u8; MLKEM_768_SHARED_LEN]>) {
         let (ciphertext, mut shared_secret) = self.0.encapsulate_deterministic(randomness.into());
         (ciphertext.into(), protect(&mut shared_secret))
     }
@@ -131,8 +131,8 @@ impl MlKem768EncapsulationKey {
 
 /// Copies `shared_secret` into a buffer that is zeroized on drop, and wipes `shared_secret`.
 /// It is borrowed because `SharedKey` is `Copy`: a by-value argument would wipe only a copy.
-fn protect(shared_secret: &mut SharedKey) -> Zeroizing<[u8; MLKEM_768_SHARED_SECRET_LEN]> {
-    let mut protected = Zeroizing::new([0; MLKEM_768_SHARED_SECRET_LEN]);
+fn protect(shared_secret: &mut SharedKey) -> Zeroizing<[u8; MLKEM_768_SHARED_LEN]> {
+    let mut protected = Zeroizing::new([0; MLKEM_768_SHARED_LEN]);
     protected.copy_from_slice(shared_secret);
     shared_secret.as_mut_slice().zeroize();
     protected
@@ -151,9 +151,9 @@ mod tests {
     /// The modulus `q`. A coefficient is 12 bits and must be below it.
     const MODULUS: u16 = 3329;
 
-    fn key_pair() -> (MlKem768DecapsulationKey, MlKem768EncapsulationKey) {
-        let decapsulation_key = MlKem768DecapsulationKey::from_seed(&[7; MLKEM_768_SEED_LEN]);
-        let encapsulation_key = decapsulation_key.encapsulation_key();
+    fn key_pair() -> (MlKem768DecapKey, MlKem768EncapKey) {
+        let decapsulation_key = MlKem768DecapKey::from_bytes(&[7; MLKEM_768_DK_LEN]);
+        let encapsulation_key = decapsulation_key.encap_key();
         (decapsulation_key, encapsulation_key)
     }
 
@@ -185,7 +185,7 @@ mod tests {
             "afcf18dfd6b710a09b5cf591d0eb8229d83aa10904934a3ca60a52da5ff36b96"
         );
         assert_eq!(decapsulation_key.decapsulate(&ciphertext), Ok(sent));
-        assert_eq!(MlKem768EncapsulationKey::from_bytes(&encoded_key), Ok(encapsulation_key));
+        assert_eq!(MlKem768EncapKey::from_bytes(&encoded_key), Ok(encapsulation_key));
     }
 
     #[cfg(feature = "rand")]
@@ -208,7 +208,7 @@ mod tests {
         let (decapsulation_key, encapsulation_key) = key_pair();
         let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
 
-        let other_key = MlKem768DecapsulationKey::from_seed(&[8; MLKEM_768_SEED_LEN]);
+        let other_key = MlKem768DecapKey::from_bytes(&[8; MLKEM_768_DK_LEN]);
         assert_ne!(other_key.decapsulate(&ciphertext).expect("decapsulate"), sent);
 
         let mut altered = ciphertext;
@@ -219,14 +219,14 @@ mod tests {
     #[test]
     fn wrong_lengths_are_errors() {
         let (decapsulation_key, _) = key_pair();
-        let expected = MLKEM_768_ENCAPSULATION_KEY_LEN;
+        let expected = MLKEM_768_EK_LEN;
         for len in [0, 20, 33, 1568, expected - 1, expected + 1] {
             assert_eq!(
-                MlKem768EncapsulationKey::from_bytes(&vec![0; len]),
+                MlKem768EncapKey::from_bytes(&vec![0; len]),
                 Err(MlKem768Error::InvalidEncapsulationKeyLength(len))
             );
         }
-        let expected = MLKEM_768_CIPHERTEXT_LEN;
+        let expected = MLKEM_768_CAPSULE_LEN;
         for len in [0, expected - 1, expected + 1] {
             assert_eq!(
                 decapsulation_key.decapsulate(&vec![0; len]),
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn key_with_a_coefficient_not_below_the_modulus_is_refused() {
         let encoded_key = key_pair().1.to_bytes();
-        let check = |bytes: &[u8]| MlKem768EncapsulationKey::from_bytes(bytes).map(|_| ());
+        let check = |bytes: &[u8]| MlKem768EncapKey::from_bytes(bytes).map(|_| ());
 
         let mut altered = encoded_key;
         set_first_coefficient(&mut altered, MODULUS - 1);
@@ -250,7 +250,7 @@ mod tests {
             set_first_coefficient(&mut altered, coefficient);
             assert_eq!(
                 check(&altered),
-                Err(MlKem768Error::InvalidEncapsulationKey),
+                Err(MlKem768Error::InvalidEncapKey),
                 "coefficient {coefficient}"
             );
         }
@@ -260,11 +260,7 @@ mod tests {
         let end_of_coefficients = encoded_key.len() - 32;
         let mut altered = encoded_key;
         altered[end_of_coefficients - 1] = 0xff;
-        assert_eq!(
-            check(&altered),
-            Err(MlKem768Error::InvalidEncapsulationKey),
-            "the last coefficient"
-        );
+        assert_eq!(check(&altered), Err(MlKem768Error::InvalidEncapKey), "the last coefficient");
         let mut altered = encoded_key;
         altered[end_of_coefficients..].fill(0xff);
         assert_eq!(check(&altered), Ok(()), "the seed of the matrix");
