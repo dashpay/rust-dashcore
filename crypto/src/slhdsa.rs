@@ -14,8 +14,6 @@ use slh_dsa::signature::Keypair;
 use slh_dsa::{Sha2_128s, Signature, SigningKey, VerifyingKey};
 use thiserror::Error as ThisError;
 
-use crate::MAX_CONTEXT_LEN;
-
 /// Encoded SLH-DSA-SHA2-128s public key length (`PK.seed || PK.root`).
 pub const SLHDSA_SHA2_128S_PK_LEN: usize = 32;
 
@@ -27,6 +25,9 @@ const N: usize = 16;
 
 /// Length of the `SK.seed || SK.prf || PK.seed` an SLH-DSA-SHA2-128s key pair is generated from.
 pub const SLHDSA_SHA2_128S_SK_LEN: usize = 3 * N;
+
+/// The longest context string SLH-DSA signs under.
+pub const SLHDSA_CTX_MAX_LEN: usize = 255;
 
 /// Errors produced by SLH-DSA-SHA2-128s operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
@@ -44,12 +45,12 @@ pub enum SlhDsaSha2128sError {
     InvalidSignatureLength(usize),
 
     /// The context string is longer than FIPS 205 allows.
-    #[error("invalid SLH-DSA-SHA2-128s context length {0} (at most {MAX_CONTEXT_LEN})")]
+    #[error("invalid SLH-DSA-SHA2-128s context length {0} (at most {SLHDSA_CTX_MAX_LEN})")]
     InvalidContextLength(usize),
 
     /// The signature is not one the key made over the message under the context.
     #[error("SLH-DSA-SHA2-128s verification failed")]
-    VerificationFailed,
+    VerifyFailed,
 
     /// Signing made no signature. The pinned `slh-dsa` release fails only on the context
     /// length, which is checked first, so this is not expected.
@@ -75,7 +76,7 @@ impl SlhDsaSha2128sSecretKey {
     }
 
     /// Signs `message` under `context`, which may be empty.
-    pub fn sign(
+    pub fn sign_message(
         &self,
         message: &[u8],
         context: &[u8],
@@ -106,7 +107,7 @@ impl SlhDsaSha2128sPublicKey {
     }
 
     /// Verifies that `signature` is over `message` under `context`.
-    pub fn verify(
+    pub fn verify_message(
         &self,
         message: &[u8],
         context: &[u8],
@@ -117,12 +118,12 @@ impl SlhDsaSha2128sPublicKey {
             .map_err(|_| SlhDsaSha2128sError::InvalidSignatureLength(signature.len()))?;
         self.0
             .try_verify_with_context(message, context, &signature)
-            .map_err(|_| SlhDsaSha2128sError::VerificationFailed)
+            .map_err(|_| SlhDsaSha2128sError::VerifyFailed)
     }
 }
 
 fn check_context(context: &[u8]) -> Result<(), SlhDsaSha2128sError> {
-    if context.len() > MAX_CONTEXT_LEN {
+    if context.len() > SLHDSA_CTX_MAX_LEN {
         return Err(SlhDsaSha2128sError::InvalidContextLength(context.len()));
     }
     Ok(())
@@ -149,8 +150,8 @@ mod tests {
         let secret_key = SlhDsaSha2128sSecretKey::from_bytes(&[7; SLHDSA_SHA2_128S_SK_LEN]);
         Signed {
             public_key: secret_key.public_key(),
-            signature: secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context"),
-            under_no_context: secret_key.sign(MESSAGE, &[]).expect("sign under no context"),
+            signature: secret_key.sign_message(MESSAGE, CONTEXT).expect("sign under the context"),
+            under_no_context: secret_key.sign_message(MESSAGE, &[]).expect("sign under no context"),
             secret_key,
         }
     });
@@ -164,14 +165,14 @@ mod tests {
             ..
         } = &*SIGNED;
 
-        assert_eq!(public_key.verify(MESSAGE, CONTEXT, signature), Ok(()));
-        assert_eq!(public_key.verify(MESSAGE, &[], under_no_context), Ok(()));
+        assert_eq!(public_key.verify_message(MESSAGE, CONTEXT, signature), Ok(()));
+        assert_eq!(public_key.verify_message(MESSAGE, &[], under_no_context), Ok(()));
         for (context, signature) in
             [(&b""[..], signature), (b"another context", signature), (CONTEXT, under_no_context)]
         {
             assert_eq!(
-                public_key.verify(MESSAGE, context, signature),
-                Err(SlhDsaSha2128sError::VerificationFailed)
+                public_key.verify_message(MESSAGE, context, signature),
+                Err(SlhDsaSha2128sError::VerifyFailed)
             );
         }
     }
@@ -185,16 +186,16 @@ mod tests {
         } = &*SIGNED;
 
         assert_eq!(
-            public_key.verify(b"another message", CONTEXT, signature),
-            Err(SlhDsaSha2128sError::VerificationFailed)
+            public_key.verify_message(b"another message", CONTEXT, signature),
+            Err(SlhDsaSha2128sError::VerifyFailed)
         );
 
         for index in [0, SLHDSA_SHA2_128S_SIG_LEN / 2, SLHDSA_SHA2_128S_SIG_LEN - 1] {
             let mut tampered_signature = *signature;
             tampered_signature[index] ^= 1;
             assert_eq!(
-                public_key.verify(MESSAGE, CONTEXT, &tampered_signature),
-                Err(SlhDsaSha2128sError::VerificationFailed)
+                public_key.verify_message(MESSAGE, CONTEXT, &tampered_signature),
+                Err(SlhDsaSha2128sError::VerifyFailed)
             );
         }
 
@@ -204,8 +205,8 @@ mod tests {
             let tampered_key =
                 SlhDsaSha2128sPublicKey::from_bytes(&tampered_key).expect("decode the key");
             assert_eq!(
-                tampered_key.verify(MESSAGE, CONTEXT, signature),
-                Err(SlhDsaSha2128sError::VerificationFailed)
+                tampered_key.verify_message(MESSAGE, CONTEXT, signature),
+                Err(SlhDsaSha2128sError::VerifyFailed)
             );
         }
     }
@@ -228,16 +229,16 @@ mod tests {
         let bytes = [&signature[..], &[0]].concat();
         for len in [0, SLHDSA_SHA2_128S_SIG_LEN - 1, SLHDSA_SHA2_128S_SIG_LEN + 1] {
             assert_eq!(
-                public_key.verify(MESSAGE, CONTEXT, &bytes[..len]),
+                public_key.verify_message(MESSAGE, CONTEXT, &bytes[..len]),
                 Err(SlhDsaSha2128sError::InvalidSignatureLength(len))
             );
         }
         assert_eq!(
-            public_key.verify(MESSAGE, &[0; 256], signature),
+            public_key.verify_message(MESSAGE, &[0; 256], signature),
             Err(SlhDsaSha2128sError::InvalidContextLength(256))
         );
         assert_eq!(
-            secret_key.sign(MESSAGE, &[0; 256]).map(|_| ()),
+            secret_key.sign_message(MESSAGE, &[0; 256]).map(|_| ()),
             Err(SlhDsaSha2128sError::InvalidContextLength(256))
         );
     }
