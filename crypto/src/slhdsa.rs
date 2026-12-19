@@ -9,19 +9,10 @@
 //! A signature is over the message itself (the pure scheme, not HashSLH-DSA), under a
 //! context string of at most 255 bytes. Signing is the deterministic variant, so a seed,
 //! a message and a context always give the same signature.
-//!
-//! FIPS 205 generates a key pair from three 16 byte values and names no shorter form.
-//! A 32 byte seed is expanded into them with HKDF-SHA256 (RFC 5869): no salt, the seed as
-//! input keying material, `SLH-DSA-SHA2-128s` as info, and 48 bytes of output read as
-//! `SK.seed || SK.prf || PK.seed`. The key is no stronger than its seed, so the seed must
-//! not also be the private key of a classical key.
 
-use hashes::bitcoin_hashes::hkdf::Hkdf;
-use hashes::sha256;
 use slh_dsa::signature::Keypair;
 use slh_dsa::{Sha2_128s, Signature, SigningKey, VerifyingKey};
 use thiserror::Error as ThisError;
-use zeroize::Zeroizing;
 
 use crate::MAX_CONTEXT_LEN;
 
@@ -31,13 +22,11 @@ pub const SLHDSA_SHA2_128S_PK_LEN: usize = 32;
 /// Encoded SLH-DSA-SHA2-128s signature length.
 pub const SLHDSA_SHA2_128S_SIG_LEN: usize = 7856;
 
-/// Length of the seed an SLH-DSA-SHA2-128s key pair is generated from.
-pub const SLHDSA_SHA2_128S_SEED_LEN: usize = 32;
-
-const KEY_GENERATION_INFO: &[u8] = b"SLH-DSA-SHA2-128s";
-
 /// The security parameter `n`: the length of `SK.seed`, of `SK.prf` and of `PK.seed`.
 const N: usize = 16;
+
+/// Length of the `SK.seed || SK.prf || PK.seed` an SLH-DSA-SHA2-128s key pair is generated from.
+pub const SLHDSA_SHA2_128S_SK_LEN: usize = 3 * N;
 
 /// Errors produced by SLH-DSA-SHA2-128s operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
@@ -62,10 +51,6 @@ pub enum SlhDsaSha2128sError {
     #[error("SLH-DSA-SHA2-128s verification failed")]
     VerificationFailed,
 
-    /// The seed could not be expanded into a key pair.
-    #[error("SLH-DSA-SHA2-128s key generation failed")]
-    KeyGenerationFailed,
-
     /// Signing made no signature. The pinned `slh-dsa` release fails only on the context
     /// length, which is checked first, so this is not expected.
     #[error("SLH-DSA-SHA2-128s signing failed")]
@@ -76,13 +61,12 @@ pub enum SlhDsaSha2128sError {
 pub struct SlhDsaSha2128sSecretKey(SigningKey<Sha2_128s>);
 
 impl SlhDsaSha2128sSecretKey {
-    /// Generates the key pair of `seed`. Generating it is slow, so keep the key to both
-    /// read its public key and sign.
-    pub fn from_seed(seed: &[u8; SLHDSA_SHA2_128S_SEED_LEN]) -> Result<Self, SlhDsaSha2128sError> {
-        let input = key_generation_input(seed)?;
-        let (sk_seed, rest) = input.split_at(N);
+    /// Generates the key pair of `SK.seed || SK.prf || PK.seed`. Generating it is slow, so
+    /// keep the key to both read its public key and sign.
+    pub fn from_bytes(bytes: &[u8; SLHDSA_SHA2_128S_SK_LEN]) -> Self {
+        let (sk_seed, rest) = bytes.split_at(N);
         let (sk_prf, pk_seed) = rest.split_at(N);
-        Ok(Self(SigningKey::slh_keygen_internal(sk_seed, sk_prf, pk_seed)))
+        Self(SigningKey::slh_keygen_internal(sk_seed, sk_prf, pk_seed))
     }
 
     /// Returns the public key of this key pair.
@@ -144,27 +128,12 @@ fn check_context(context: &[u8]) -> Result<(), SlhDsaSha2128sError> {
     Ok(())
 }
 
-/// Returns `SK.seed || SK.prf || PK.seed`, the three inputs of `slh_keygen_internal`.
-fn key_generation_input(
-    seed: &[u8; SLHDSA_SHA2_128S_SEED_LEN],
-) -> Result<Zeroizing<[u8; 3 * N]>, SlhDsaSha2128sError> {
-    let mut input = Zeroizing::new([0; 3 * N]);
-    Hkdf::<sha256::HashEngine>::new(&[], seed)
-        .expand(KEY_GENERATION_INFO, input.as_mut_slice())
-        .map_err(|_| SlhDsaSha2128sError::KeyGenerationFailed)?;
-    Ok(input)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::LazyLock;
 
-    use hashes::sha256d;
-    use hex_conservative::DisplayHex;
-
     use super::*;
 
-    const SEED: [u8; SLHDSA_SHA2_128S_SEED_LEN] = [7; SLHDSA_SHA2_128S_SEED_LEN];
     const MESSAGE: &[u8] = b"message";
     const CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS";
 
@@ -177,7 +146,7 @@ mod tests {
 
     /// A signature takes seconds in a debug build, so the tests share these.
     static SIGNED: LazyLock<Signed> = LazyLock::new(|| {
-        let secret_key = SlhDsaSha2128sSecretKey::from_seed(&SEED).expect("generate the key");
+        let secret_key = SlhDsaSha2128sSecretKey::from_bytes(&[7; SLHDSA_SHA2_128S_SK_LEN]);
         Signed {
             public_key: secret_key.public_key(),
             signature: secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context"),
@@ -185,37 +154,6 @@ mod tests {
             secret_key,
         }
     });
-
-    /// The values are the ones OpenSSL 4.1.0 gives for the seed: `openssl kdf -keylen 48
-    /// -kdfopt digest:SHA2-256 -kdfopt hexkey:0707..07 -kdfopt info:SLH-DSA-SHA2-128s HKDF`,
-    /// `openssl genpkey -algorithm SLH-DSA-SHA2-128s -pkeyopt hexseed:<those 48 bytes>` and
-    /// `openssl pkeyutl -sign -rawin -pkeyopt deterministic:1` over `message`, with
-    /// `-pkeyopt context-string:DASH_PLATFORM_ADDRESS` for the signature under the context.
-    #[test]
-    fn seed_gives_the_pinned_public_key_and_signatures() {
-        let public_key = SIGNED.public_key.to_bytes();
-
-        assert_eq!(
-            public_key.to_lower_hex_string(),
-            "af1fbe5703daa9cbb33c3a269f19df645c88ea3df50acd75ee36b3b950d7f0e0"
-        );
-        assert_eq!(
-            SIGNED.under_no_context[..16].to_lower_hex_string(),
-            "9ce64a3e64cd4f31f5c97e1c6ec907bc"
-        );
-        assert_eq!(
-            sha256d::Hash::hash(&SIGNED.under_no_context).as_byte_array().to_lower_hex_string(),
-            "0725b46a18ffd7772a372d8cb1c3ba457213fc47a7db54c08d0df5734520bcf9"
-        );
-        assert_eq!(
-            sha256::Hash::hash(&public_key).to_string(),
-            "06848b272512fc883c392dd36533be6a7ee0485a7f1e695eeee0e86cf252e667"
-        );
-        assert_eq!(
-            sha256::Hash::hash(&SIGNED.signature).to_string(),
-            "067e591c73756d3a086eee992f2f763c3cd43d88d9fcfaa20156c71965b3a7b4"
-        );
-    }
 
     #[test]
     fn signature_verifies_only_under_its_context() {

@@ -141,7 +141,7 @@ mod tests {
     use dashcore_crypto::platform::mldsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
     use dashcore_crypto::platform::mlkem::{encapsulation_key_from_seed, MlKemParameterSet};
     use dashcore_crypto::platform::mlkem_ecdh_p384::MlKem768EcdhP384DecapsulationKey;
-    use dashcore_crypto::slhdsa::SlhDsaSha2128sSecretKey;
+    use dashcore_crypto::platform::slhdsa::secret_key_from_seed;
     use hex_conservative::DisplayHex;
     use test_case::test_case;
 
@@ -202,7 +202,7 @@ mod tests {
                 )
             }
             HardenedKeyType::SlhDsaSha2128s => {
-                SlhDsaSha2128sSecretKey::from_seed(private_key.try_into().expect("32-byte seed"))
+                secret_key_from_seed(private_key.try_into().expect("32-byte seed"))
                     .expect("generate the key")
                     .public_key()
                     .to_bytes()
