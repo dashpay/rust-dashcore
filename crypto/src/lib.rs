@@ -23,6 +23,8 @@ pub mod eddsa;
 pub mod key;
 mod macros;
 pub mod mldsa;
+#[cfg(feature = "mlkem")]
+pub mod mlkem;
 pub mod platform;
 pub mod sighash;
 pub mod slhdsa;

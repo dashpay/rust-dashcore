@@ -35,10 +35,10 @@ use sha3::{Digest, Sha3_256};
 use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
-use crate::platform::mlkem::{
-    MlKemDecapsulationKey, MlKemEncapsulationKey, MlKemError, MlKemParameterSet,
-    MLKEM_768_CIPHERTEXT_LEN, MLKEM_768_ENCAPSULATION_KEY_LEN, MLKEM_ENCAPSULATION_RANDOMNESS_LEN,
-    MLKEM_SEED_LEN, MLKEM_SHARED_SECRET_LEN,
+use crate::mlkem::{
+    MlKem768DecapsulationKey, MlKem768EncapsulationKey, MlKem768Error, MLKEM_768_CIPHERTEXT_LEN,
+    MLKEM_768_ENCAPSULATION_KEY_LEN, MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN, MLKEM_768_SEED_LEN,
+    MLKEM_768_SHARED_SECRET_LEN,
 };
 use crate::platform::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
 
@@ -51,7 +51,7 @@ pub const MLKEM_768_ECDH_P384_CIPHERTEXT_LEN: usize =
     MLKEM_768_CIPHERTEXT_LEN + COMPRESSED_POINT_LEN;
 
 /// Encoded secret key length: the ML-KEM-768 seed `d || z` and the P-384 scalar.
-pub const MLKEM_768_ECDH_P384_SECRET_KEY_LEN: usize = MLKEM_SEED_LEN + SCALAR_LEN;
+pub const MLKEM_768_ECDH_P384_SECRET_KEY_LEN: usize = MLKEM_768_SEED_LEN + SCALAR_LEN;
 
 /// Length of the shared secret.
 pub const MLKEM_768_ECDH_P384_SHARED_SECRET_LEN: usize = 32;
@@ -59,7 +59,7 @@ pub const MLKEM_768_ECDH_P384_SHARED_SECRET_LEN: usize = 32;
 /// Length of the randomness one encapsulation consumes: 32 bytes for ML-KEM-768 and 48 bytes
 /// for the ephemeral P-384 scalar.
 pub const MLKEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN: usize =
-    MLKEM_ENCAPSULATION_RANDOMNESS_LEN + SCALAR_LEN;
+    MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN + SCALAR_LEN;
 
 /// The KEM combiner label of `id-MLKEM768-ECDH-P384-SHA3-256`.
 const LABEL: &[u8] = b"MLKEM768-P384";
@@ -81,7 +81,7 @@ pub enum MlKem768EcdhP384Error {
 
     /// The ML-KEM-768 half failed.
     #[error("ML-KEM-768 half: {0}")]
-    MlKem768(#[from] MlKemError),
+    MlKem768(#[from] MlKem768Error),
 
     /// The P-384 half of the encapsulation key does not start with the byte of a compressed
     /// point, or its x coordinate is not that of a point of the curve.
@@ -101,7 +101,7 @@ pub enum MlKem768EcdhP384Error {
 /// An ML-KEM-768 and ECDH P-384 composite decapsulation key. Its key material is zeroized
 /// when it is dropped.
 pub struct MlKem768EcdhP384DecapsulationKey {
-    ml_kem: MlKemDecapsulationKey,
+    ml_kem: MlKem768DecapsulationKey,
     ecdh: Zeroizing<NonZeroScalar>,
     ecdh_public: PublicKey,
 }
@@ -113,14 +113,14 @@ impl MlKem768EcdhP384DecapsulationKey {
     pub fn from_bytes(
         bytes: &[u8; MLKEM_768_ECDH_P384_SECRET_KEY_LEN],
     ) -> Result<Self, MlKem768EcdhP384Error> {
-        let (seed_bytes, scalar) = bytes.split_at(MLKEM_SEED_LEN);
+        let (seed_bytes, scalar) = bytes.split_at(MLKEM_768_SEED_LEN);
         let ecdh = NonZeroScalar::try_from(scalar)
             .map(Zeroizing::new)
             .map_err(|_| MlKem768EcdhP384Error::InvalidSecretKey)?;
-        let mut seed = Zeroizing::new([0; MLKEM_SEED_LEN]);
+        let mut seed = Zeroizing::new([0; MLKEM_768_SEED_LEN]);
         seed.copy_from_slice(seed_bytes);
         Ok(Self {
-            ml_kem: MlKemDecapsulationKey::from_seed(MlKemParameterSet::MlKem768, &seed),
+            ml_kem: MlKem768DecapsulationKey::from_seed(&seed),
             ecdh_public: PublicKey::from_secret_scalar(&ecdh),
             ecdh,
         })
@@ -158,7 +158,7 @@ impl MlKem768EcdhP384DecapsulationKey {
 /// An ML-KEM-768 and ECDH P-384 composite encapsulation key that passed its checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MlKem768EcdhP384EncapsulationKey {
-    ml_kem: MlKemEncapsulationKey,
+    ml_kem: MlKem768EncapsulationKey,
     ecdh: PublicKey,
 }
 
@@ -172,7 +172,7 @@ impl MlKem768EcdhP384EncapsulationKey {
         }
         let (ml_kem, ecdh) = bytes.split_at(MLKEM_768_ENCAPSULATION_KEY_LEN);
         Ok(Self {
-            ml_kem: MlKemEncapsulationKey::from_bytes(MlKemParameterSet::MlKem768, ml_kem)?,
+            ml_kem: MlKem768EncapsulationKey::from_bytes(ml_kem)?,
             ecdh: decode_compressed_point(ecdh)
                 .ok_or(MlKem768EcdhP384Error::InvalidEncapsulationKeyPoint)?,
         })
@@ -216,8 +216,9 @@ impl MlKem768EcdhP384EncapsulationKey {
         [u8; MLKEM_768_ECDH_P384_CIPHERTEXT_LEN],
         Zeroizing<[u8; MLKEM_768_ECDH_P384_SHARED_SECRET_LEN]>,
     ) {
-        let (ml_kem_bytes, scalar_bytes) = randomness.split_at(MLKEM_ENCAPSULATION_RANDOMNESS_LEN);
-        let mut ml_kem_randomness = Zeroizing::new([0; MLKEM_ENCAPSULATION_RANDOMNESS_LEN]);
+        let (ml_kem_bytes, scalar_bytes) =
+            randomness.split_at(MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN);
+        let mut ml_kem_randomness = Zeroizing::new([0; MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN]);
         ml_kem_randomness.copy_from_slice(ml_kem_bytes);
         let mut scalar_randomness = Zeroizing::new(FieldBytes::default());
         scalar_randomness.copy_from_slice(scalar_bytes);
@@ -239,7 +240,7 @@ impl MlKem768EcdhP384EncapsulationKey {
 /// Returns `SHA3-256(mlkemSS || tradSS || tradCT || tradPK || Label)`, the KEM combiner. The
 /// two points enter it uncompressed, as the specification encodes them.
 fn combine(
-    ml_kem_secret: &[u8; MLKEM_SHARED_SECRET_LEN],
+    ml_kem_secret: &[u8; MLKEM_768_SHARED_SECRET_LEN],
     ecdh_secret: &SharedSecret,
     ephemeral: &PublicKey,
     public: &PublicKey,
@@ -317,7 +318,7 @@ mod tests {
         scalar_randomness: &[u8],
     ) -> [u8; MLKEM_768_ECDH_P384_ENCAPSULATION_RANDOMNESS_LEN] {
         let mut randomness = RANDOMNESS;
-        randomness[MLKEM_ENCAPSULATION_RANDOMNESS_LEN..].copy_from_slice(scalar_randomness);
+        randomness[MLKEM_768_ENCAPSULATION_RANDOMNESS_LEN..].copy_from_slice(scalar_randomness);
         randomness
     }
 
@@ -336,7 +337,7 @@ mod tests {
     #[test]
     fn specification_vector_decapsulates_after_conversion() {
         let vector = specification_vector();
-        let secret_key = unwrap_trailing_scalar(&vector.secret_key, MLKEM_SEED_LEN)
+        let secret_key = unwrap_trailing_scalar(&vector.secret_key, MLKEM_768_SEED_LEN)
             .try_into()
             .expect("112 bytes");
         let decapsulation_key = MlKem768EcdhP384DecapsulationKey::from_bytes(&secret_key)
@@ -471,9 +472,9 @@ mod tests {
         let (ciphertext, sent) = encapsulation_key.encapsulate_deterministic(&RANDOMNESS);
 
         let mut other_seed = SECRET_KEY;
-        other_seed[..MLKEM_SEED_LEN].fill(8);
+        other_seed[..MLKEM_768_SEED_LEN].fill(8);
         let mut other_scalar = SECRET_KEY;
-        other_scalar[MLKEM_SEED_LEN..].fill(8);
+        other_scalar[MLKEM_768_SEED_LEN..].fill(8);
         for other_key in [other_seed, other_scalar, [8; MLKEM_768_ECDH_P384_SECRET_KEY_LEN]] {
             let other_key =
                 MlKem768EcdhP384DecapsulationKey::from_bytes(&other_key).expect("read the key");
@@ -555,7 +556,7 @@ mod tests {
         let mut encoded_key = encapsulation_key.to_bytes();
         encoded_key[0] = 0x01;
         encoded_key[1] = (encoded_key[1] & 0xf0) | 0x0d;
-        let error = MlKem768EcdhP384Error::MlKem768(MlKemError::InvalidEncapsulationKey);
+        let error = MlKem768EcdhP384Error::MlKem768(MlKem768Error::InvalidEncapsulationKey);
         assert_eq!(MlKem768EcdhP384EncapsulationKey::from_bytes(&encoded_key), Err(error));
         assert_eq!(validate_encapsulation_key(&encoded_key), Err(error));
 
@@ -661,7 +662,7 @@ mod tests {
     fn secret_key_whose_scalar_is_zero_or_not_below_the_order_is_refused() {
         let with_scalar = |scalar: &[u8]| {
             let mut secret_key = SECRET_KEY;
-            secret_key[MLKEM_SEED_LEN..].copy_from_slice(scalar);
+            secret_key[MLKEM_768_SEED_LEN..].copy_from_slice(scalar);
             MlKem768EcdhP384DecapsulationKey::from_bytes(&secret_key).map(|_| ())
         };
         let order = bytes(ORDER);
