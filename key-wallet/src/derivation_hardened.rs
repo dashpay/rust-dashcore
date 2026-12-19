@@ -137,7 +137,7 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use dashcore_crypto::mldsa::MlDsa65SecretKey;
-    use dashcore_crypto::mlkem::MlKem768DecapsulationKey;
+    use dashcore_crypto::mlkem::MlKem768DecapKey;
     use dashcore_crypto::platform::mldsa_44::MlDsa44SecretKey;
     use dashcore_crypto::platform::mldsa_ecdsa_p384::MlDsa65EcdsaP384SecretKey;
     use dashcore_crypto::platform::mlkem_1024::MlKem1024DecapsulationKey;
@@ -192,8 +192,8 @@ mod tests {
                     .to_vec()
             }
             HardenedKeyType::MlKem768 => {
-                MlKem768DecapsulationKey::from_seed(private_key.try_into().expect("64-byte seed"))
-                    .encapsulation_key()
+                MlKem768DecapKey::from_bytes(private_key.try_into().expect("64-byte seed"))
+                    .encap_key()
                     .to_bytes()
                     .to_vec()
             }
