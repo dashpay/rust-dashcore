@@ -185,7 +185,7 @@ mod tests {
     fn public_key_hash(key_type: HardenedKeyType, private_key: &[u8]) -> String {
         let public_key = match key_type {
             HardenedKeyType::MlDsa65 | HardenedKeyType::MlDsa65Hash256 => {
-                MlDsa65SecretKey::from_seed(private_key.try_into().expect("32-byte seed"))
+                MlDsa65SecretKey::from_bytes(private_key.try_into().expect("32-byte seed"))
                     .public_key()
                     .to_bytes()
                     .to_vec()

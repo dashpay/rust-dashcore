@@ -20,13 +20,12 @@ use zeroize::Zeroizing;
 
 use crate::mldsa::{
     MlDsa65Error, MlDsa65PublicKey, MlDsa65SecretKey, MLDSA_65_PK_LEN, MLDSA_65_SEED_LEN,
-    MLDSA_65_SIG_LEN,
+    MLDSA_65_SIG_LEN, MLDSA_CTX_MAX_LEN,
 };
 use crate::platform::ecdsa_p384::{
     EcdsaP384Error, EcdsaP384PublicKey, EcdsaP384SecretKey, ECDSA_P384_PK_LEN,
     ECDSA_P384_SECRET_KEY_LEN, ECDSA_P384_SIG_LEN,
 };
-use crate::MAX_CONTEXT_LEN;
 
 /// Encoded public key length: the ML-DSA-65 key and the compressed P-384 point.
 pub const MLDSA_65_ECDSA_P384_PK_LEN: usize = MLDSA_65_PK_LEN + ECDSA_P384_PK_LEN;
@@ -59,7 +58,7 @@ pub enum MlDsa65EcdsaP384Error {
     InvalidSignatureLength(usize),
 
     /// The context string is longer than RFC 10073 allows.
-    #[error("invalid ML-DSA-65 + ECDSA P-384 context length {0} (at most {MAX_CONTEXT_LEN})")]
+    #[error("invalid ML-DSA-65 + ECDSA P-384 context length {0} (at most {MLDSA_CTX_MAX_LEN})")]
     InvalidContextLength(usize),
 
     /// The ML-DSA-65 half failed.
@@ -100,7 +99,7 @@ impl MlDsa65EcdsaP384SecretKey {
     ) -> Result<Self, MlDsa65EcdsaP384Error> {
         let ecdsa = EcdsaP384SecretKey::from_bytes(ecdsa_scalar)?;
         Ok(Self {
-            ml_dsa: MlDsa65SecretKey::from_seed(ml_dsa_seed),
+            ml_dsa: MlDsa65SecretKey::from_bytes(ml_dsa_seed),
             ecdsa,
         })
     }
@@ -120,7 +119,7 @@ impl MlDsa65EcdsaP384SecretKey {
         context: &[u8],
     ) -> Result<[u8; MLDSA_65_ECDSA_P384_SIG_LEN], MlDsa65EcdsaP384Error> {
         let representative = message_representative(message, context_len(context)?, context);
-        let ml_dsa = self.ml_dsa.sign(&representative, LABEL)?;
+        let ml_dsa = self.ml_dsa.sign_message(&representative, LABEL)?;
         let ecdsa = self.ecdsa.sign(&representative)?;
 
         let mut signature = [0; MLDSA_65_ECDSA_P384_SIG_LEN];
@@ -175,7 +174,7 @@ impl MlDsa65EcdsaP384PublicKey {
         }
         let representative = message_representative(message, context_len, context);
         let (ml_dsa, ecdsa) = signature.split_at(MLDSA_65_SIG_LEN);
-        self.ml_dsa.verify(&representative, LABEL, ml_dsa)?;
+        self.ml_dsa.verify_message(&representative, LABEL, ml_dsa)?;
         self.ecdsa.verify(&representative, ecdsa)?;
         Ok(())
     }
@@ -397,7 +396,7 @@ mod tests {
         ml_dsa_altered[0] ^= 1;
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &ml_dsa_altered),
-            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerificationFailed))
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
         );
 
         let mut ecdsa_altered = signature;
@@ -408,8 +407,8 @@ mod tests {
         );
 
         let (seed, scalar) = SECRET_KEY.split_at(MLDSA_65_SEED_LEN);
-        let standalone_ml_dsa = MlDsa65SecretKey::from_seed(seed.try_into().expect("32 bytes"))
-            .sign(MESSAGE, CONTEXT)
+        let standalone_ml_dsa = MlDsa65SecretKey::from_bytes(seed.try_into().expect("32 bytes"))
+            .sign_message(MESSAGE, CONTEXT)
             .expect("sign with ML-DSA-65 alone");
         let ecdsa_key =
             EcdsaP384SecretKey::from_bytes(scalar.try_into().expect("48 bytes")).expect("read");
@@ -420,7 +419,7 @@ mod tests {
             [&signature[..MLDSA_65_SIG_LEN], &standalone_ecdsa[..]].concat();
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &with_standalone_ml_dsa),
-            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerificationFailed))
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
         );
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &with_standalone_ecdsa),
@@ -433,8 +432,8 @@ mod tests {
         let ml_dsa_key = MlDsa65PublicKey::from_bytes(ml_dsa_key).expect("decode the key");
         for context in [CONTEXT, LABEL, &[]] {
             assert_eq!(
-                ml_dsa_key.verify(MESSAGE, context, ml_dsa_half),
-                Err(MlDsa65Error::VerificationFailed)
+                ml_dsa_key.verify_message(MESSAGE, context, ml_dsa_half),
+                Err(MlDsa65Error::VerifyFailed)
             );
         }
         assert_eq!(

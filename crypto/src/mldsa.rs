@@ -15,8 +15,6 @@ use ml_dsa::{
 };
 use thiserror::Error as ThisError;
 
-use crate::MAX_CONTEXT_LEN;
-
 /// Encoded ML-DSA-65 public key length.
 pub const MLDSA_65_PK_LEN: usize = 1952;
 
@@ -25,6 +23,9 @@ pub const MLDSA_65_SIG_LEN: usize = 3309;
 
 /// Length of the seed an ML-DSA-65 key pair is expanded from.
 pub const MLDSA_65_SEED_LEN: usize = 32;
+
+/// The longest context string ML-DSA signs under.
+pub const MLDSA_CTX_MAX_LEN: usize = 255;
 
 /// Errors produced by ML-DSA-65 operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ThisError)]
@@ -38,7 +39,7 @@ pub enum MlDsa65Error {
     InvalidSignatureLength(usize),
 
     /// The context string is longer than FIPS 204 allows.
-    #[error("invalid ML-DSA-65 context length {0} (at most {MAX_CONTEXT_LEN})")]
+    #[error("invalid ML-DSA-65 context length {0} (at most {MLDSA_CTX_MAX_LEN})")]
     InvalidContextLength(usize),
 
     /// The signature has the right length, but its hints are not canonically encoded or
@@ -48,7 +49,7 @@ pub enum MlDsa65Error {
 
     /// The signature is not one the key made over the message under the context.
     #[error("ML-DSA-65 verification failed")]
-    VerificationFailed,
+    VerifyFailed,
 
     /// Signing found no signature.
     #[error("ML-DSA-65 signing failed")]
@@ -57,7 +58,7 @@ pub enum MlDsa65Error {
 
 impl MlDsa65Error {
     fn check_context(context: &[u8]) -> Result<(), Self> {
-        if context.len() > MAX_CONTEXT_LEN {
+        if context.len() > MLDSA_CTX_MAX_LEN {
             return Err(Self::InvalidContextLength(context.len()));
         }
         Ok(())
@@ -69,7 +70,7 @@ pub struct MlDsa65SecretKey(ExpandedSigningKey<MlDsa65>);
 
 impl MlDsa65SecretKey {
     /// Expands `seed` into its key pair, as `ML-DSA.KeyGen_internal` does.
-    pub fn from_seed(seed: &[u8; MLDSA_65_SEED_LEN]) -> Self {
+    pub fn from_bytes(seed: &[u8; MLDSA_65_SEED_LEN]) -> Self {
         Self(ExpandedSigningKey::from_seed(seed.into()))
     }
 
@@ -79,7 +80,7 @@ impl MlDsa65SecretKey {
     }
 
     /// Signs `message` under `context`, which may be empty.
-    pub fn sign(
+    pub fn sign_message(
         &self,
         message: &[u8],
         context: &[u8],
@@ -110,7 +111,7 @@ impl MlDsa65PublicKey {
     }
 
     /// Verifies that `signature` is over `message` under `context`.
-    pub fn verify(
+    pub fn verify_message(
         &self,
         message: &[u8],
         context: &[u8],
@@ -124,7 +125,7 @@ impl MlDsa65PublicKey {
         if self.0.verify_with_context(message, context, &signature) {
             Ok(())
         } else {
-            Err(MlDsa65Error::VerificationFailed)
+            Err(MlDsa65Error::VerifyFailed)
         }
     }
 }
@@ -146,10 +147,11 @@ mod tests {
     /// `-pkeyopt context-string:DASH_PLATFORM_ADDRESS` for the signature under the context.
     #[test]
     fn ml_dsa_65_seed_gives_the_pinned_public_key_and_signatures() {
-        let secret_key = MlDsa65SecretKey::from_seed(&[7; MLDSA_65_SEED_LEN]);
+        let secret_key = MlDsa65SecretKey::from_bytes(&[7; MLDSA_65_SEED_LEN]);
         let public_key = secret_key.public_key().to_bytes();
-        let signature = secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
-        let under_no_context = secret_key.sign(MESSAGE, &[]).expect("sign under no context");
+        let signature = secret_key.sign_message(MESSAGE, CONTEXT).expect("sign under the context");
+        let under_no_context =
+            secret_key.sign_message(MESSAGE, &[]).expect("sign under no context");
 
         assert_eq!(
             sha256::Hash::hash(&public_key).to_string(),
@@ -174,7 +176,7 @@ mod tests {
     }
 
     fn key_pair() -> (MlDsa65SecretKey, MlDsa65PublicKey) {
-        let secret_key = MlDsa65SecretKey::from_seed(&[7; MLDSA_65_SEED_LEN]);
+        let secret_key = MlDsa65SecretKey::from_bytes(&[7; MLDSA_65_SEED_LEN]);
         let public_key = secret_key.public_key();
         (secret_key, public_key)
     }
@@ -184,19 +186,24 @@ mod tests {
         let (secret_key, encoded_key) = key_pair();
         let encoded_key = encoded_key.to_bytes();
         let public_key = MlDsa65PublicKey::from_bytes(&encoded_key).expect("decode the key");
-        let signature = secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
-        let under_no_context = secret_key.sign(MESSAGE, &[]).expect("sign under no context");
+        let signature = secret_key.sign_message(MESSAGE, CONTEXT).expect("sign under the context");
+        let under_no_context =
+            secret_key.sign_message(MESSAGE, &[]).expect("sign under no context");
 
         assert_eq!(public_key.to_bytes(), encoded_key);
-        assert_eq!(secret_key.sign(MESSAGE, CONTEXT), Ok(signature), "signing is deterministic");
-        assert_eq!(public_key.verify(MESSAGE, CONTEXT, &signature), Ok(()));
-        assert_eq!(public_key.verify(MESSAGE, &[], &under_no_context), Ok(()));
+        assert_eq!(
+            secret_key.sign_message(MESSAGE, CONTEXT),
+            Ok(signature),
+            "signing is deterministic"
+        );
+        assert_eq!(public_key.verify_message(MESSAGE, CONTEXT, &signature), Ok(()));
+        assert_eq!(public_key.verify_message(MESSAGE, &[], &under_no_context), Ok(()));
         for (context, signature) in
             [(&b""[..], &signature), (b"another context", &signature), (CONTEXT, &under_no_context)]
         {
             assert_eq!(
-                public_key.verify(MESSAGE, context, signature),
-                Err(MlDsa65Error::VerificationFailed)
+                public_key.verify_message(MESSAGE, context, signature),
+                Err(MlDsa65Error::VerifyFailed)
             );
         }
     }
@@ -204,32 +211,32 @@ mod tests {
     #[test]
     fn tampered_message_signature_or_key_does_not_verify() {
         let (secret_key, public_key) = key_pair();
-        let signature = secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
+        let signature = secret_key.sign_message(MESSAGE, CONTEXT).expect("sign under the context");
 
         assert_eq!(
-            public_key.verify(b"another message", CONTEXT, &signature),
-            Err(MlDsa65Error::VerificationFailed)
+            public_key.verify_message(b"another message", CONTEXT, &signature),
+            Err(MlDsa65Error::VerifyFailed)
         );
 
         let mut tampered_signature = signature;
         tampered_signature[0] ^= 1;
         assert_eq!(
-            public_key.verify(MESSAGE, CONTEXT, &tampered_signature),
-            Err(MlDsa65Error::VerificationFailed)
+            public_key.verify_message(MESSAGE, CONTEXT, &tampered_signature),
+            Err(MlDsa65Error::VerifyFailed)
         );
 
         let mut tampered_key = public_key.to_bytes();
         tampered_key[0] ^= 1;
         let tampered_key = MlDsa65PublicKey::from_bytes(&tampered_key).expect("decode the key");
         assert_eq!(
-            tampered_key.verify(MESSAGE, CONTEXT, &signature),
-            Err(MlDsa65Error::VerificationFailed)
+            tampered_key.verify_message(MESSAGE, CONTEXT, &signature),
+            Err(MlDsa65Error::VerifyFailed)
         );
 
-        let other_key = MlDsa65SecretKey::from_seed(&[8; MLDSA_65_SEED_LEN]).public_key();
+        let other_key = MlDsa65SecretKey::from_bytes(&[8; MLDSA_65_SEED_LEN]).public_key();
         assert_eq!(
-            other_key.verify(MESSAGE, CONTEXT, &signature),
-            Err(MlDsa65Error::VerificationFailed)
+            other_key.verify_message(MESSAGE, CONTEXT, &signature),
+            Err(MlDsa65Error::VerifyFailed)
         );
     }
 
@@ -238,11 +245,12 @@ mod tests {
     #[test]
     fn signature_with_a_non_canonical_hint_is_malformed() {
         let (secret_key, public_key) = key_pair();
-        let mut signature = secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
+        let mut signature =
+            secret_key.sign_message(MESSAGE, CONTEXT).expect("sign under the context");
         signature[MLDSA_65_SIG_LEN - 1] = 0xff;
 
         assert_eq!(
-            public_key.verify(MESSAGE, CONTEXT, &signature),
+            public_key.verify_message(MESSAGE, CONTEXT, &signature),
             Err(MlDsa65Error::MalformedSignature)
         );
     }
@@ -250,7 +258,7 @@ mod tests {
     #[test]
     fn wrong_lengths_are_errors() {
         let (secret_key, public_key) = key_pair();
-        let signature = secret_key.sign(MESSAGE, CONTEXT).expect("sign under the context");
+        let signature = secret_key.sign_message(MESSAGE, CONTEXT).expect("sign under the context");
         let encoded_key = public_key.to_bytes();
 
         let bytes = [&encoded_key[..], &[0]].concat();
@@ -263,18 +271,18 @@ mod tests {
         let bytes = [&signature[..], &[0]].concat();
         for len in [0, MLDSA_65_SIG_LEN - 1, MLDSA_65_SIG_LEN + 1] {
             assert_eq!(
-                public_key.verify(MESSAGE, CONTEXT, &bytes[..len]),
+                public_key.verify_message(MESSAGE, CONTEXT, &bytes[..len]),
                 Err(MlDsa65Error::InvalidSignatureLength(len))
             );
         }
         assert_eq!(
-            secret_key.sign(MESSAGE, &[0; 256]),
+            secret_key.sign_message(MESSAGE, &[0; 256]),
             Err(MlDsa65Error::InvalidContextLength(256))
         );
         assert_eq!(
-            public_key.verify(MESSAGE, &[0; 256], &signature),
+            public_key.verify_message(MESSAGE, &[0; 256], &signature),
             Err(MlDsa65Error::InvalidContextLength(256))
         );
-        assert!(secret_key.sign(MESSAGE, &[0; 255]).is_ok());
+        assert!(secret_key.sign_message(MESSAGE, &[0; 255]).is_ok());
     }
 }
