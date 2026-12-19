@@ -19,3 +19,5 @@ pub mod mlkem;
 pub mod mlkem_ecdh_p384;
 #[cfg(any(feature = "ecdsa-p384", feature = "mlkem-ecdh-p384"))]
 mod p384_encoding;
+#[cfg(feature = "slhdsa")]
+pub mod slhdsa;
