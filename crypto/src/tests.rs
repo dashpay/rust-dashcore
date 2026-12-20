@@ -27,3 +27,52 @@ pub mod bls12 {
     pub const CHAINLOCK_BLOCK_HASH: [u8; 32] =
         hex!("00000000000000029eabbaa19ca5f694b863b3f64a682c376fa50b4119ae0029");
 }
+
+#[cfg(feature = "bls")]
+pub mod bls24 {
+    use dash_types::Numeric;
+
+    use crate::bls::{Bls24SecretKey, BlsShareId};
+
+    /// A digest to sign.
+    pub const DIGEST: [u8; 32] = [7; 32];
+
+    /// Build a key from a seed byte.
+    pub fn make_key(seed: u8) -> Bls24SecretKey {
+        Bls24SecretKey::from_ikm(&[seed; 32]).unwrap()
+    }
+
+    /// Build a participant id from a byte.
+    pub fn make_id(n: u8) -> BlsShareId {
+        BlsShareId::from_lendian([n; 32])
+    }
+}
+
+#[cfg(feature = "bls")]
+pub mod rng {
+    use core::convert::Infallible;
+
+    use dash_pkc::__deps::rand_core::{TryCryptoRng, TryRng};
+
+    /// A counter, not a random source: enough for reproducible draws.
+    pub struct CounterRng(pub u8);
+
+    impl TryRng for CounterRng {
+        type Error = Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+            self.0 = self.0.wrapping_add(1);
+            Ok(self.0.into())
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+            self.try_next_u32().map(u64::from)
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+            self.try_next_u32().map(|_| dst.fill(self.0))
+        }
+    }
+
+    impl TryCryptoRng for CounterRng {}
+}
