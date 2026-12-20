@@ -419,7 +419,7 @@ impl BlsSignature {
 
     /// Dash Core's `CBLSSignature::IsValid()` for these bytes under this
     /// scheme: false for all-zero bytes, bytes that do not decode to a
-    /// signature, and the identity element (`src/bls/bls.h:90-122`).
+    /// signature, and the identity element.
     pub fn is_valid(self) -> bool {
         match self.scheme {
             BlsScheme::Legacy => self.point::<BlsScChia>().is_ok(),
@@ -569,7 +569,7 @@ mod tests {
             }
         }
 
-        /// Dash Core's `CBLSSignature::IsValid()` (`src/bls/bls.h:90-122`).
+        /// Dash Core's `CBLSSignature::IsValid()`.
         #[test_case::test_case(CHAINLOCK_SIG, true; "a real signature")]
         #[test_case::test_case([0; BLS_SIG_LEN], false; "all zero")]
         #[test_case::test_case(
