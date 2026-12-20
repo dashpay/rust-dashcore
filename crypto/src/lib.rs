@@ -23,6 +23,7 @@ pub mod ecdsa;
 pub mod ecdsa_p384;
 pub mod eddsa;
 pub mod key;
+mod macros;
 #[cfg(feature = "ml-dsa")]
 pub mod ml_dsa;
 #[cfg(feature = "ml-dsa-ecdsa-p384")]

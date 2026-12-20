@@ -19,6 +19,7 @@ use tracing::error;
 
 #[cfg(feature = "bls")]
 use super::{BlsError, BlsPkBytes, BlsScheme};
+use crate::macros::impl_bincode_bytes;
 
 /// Raw BLS signature length (G2 compressed).
 pub const BLS_SIG_LEN: usize = 96;
@@ -49,33 +50,7 @@ impl BlsSigBytes {
     }
 }
 
-#[cfg(feature = "bincode")]
-impl bincode::Encode for BlsSigBytes {
-    fn encode<E: bincode::enc::Encoder>(
-        &self,
-        encoder: &mut E,
-    ) -> Result<(), bincode::error::EncodeError> {
-        bincode::Encode::encode(self.as_bytes(), encoder)
-    }
-}
-
-#[cfg(feature = "bincode")]
-impl<C> bincode::Decode<C> for BlsSigBytes {
-    fn decode<D: bincode::de::Decoder<Context = C>>(
-        decoder: &mut D,
-    ) -> Result<Self, bincode::error::DecodeError> {
-        <[u8; BLS_SIG_LEN] as bincode::Decode<C>>::decode(decoder).map(Self::from_bytes)
-    }
-}
-
-#[cfg(feature = "bincode")]
-impl<'de, C> bincode::BorrowDecode<'de, C> for BlsSigBytes {
-    fn borrow_decode<D: bincode::de::BorrowDecoder<'de, Context = C>>(
-        decoder: &mut D,
-    ) -> Result<Self, bincode::error::DecodeError> {
-        <Self as bincode::Decode<C>>::decode(decoder)
-    }
-}
+impl_bincode_bytes!(BlsSigBytes, BLS_SIG_LEN);
 
 /// A [`BlsSigBytes`] paired with the scheme to read it under.
 #[cfg(feature = "bls")]

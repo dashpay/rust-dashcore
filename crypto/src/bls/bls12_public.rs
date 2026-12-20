@@ -17,6 +17,7 @@ use hex_conservative::DecodeFixedLengthBytesError;
 use super::scheme::reduce;
 #[cfg(feature = "bls")]
 use super::{BlsError, BlsScheme, BlsSigBytes};
+use crate::macros::impl_bincode_bytes;
 
 /// Raw BLS public key length (G1 compressed).
 pub const BLS_PK_LEN: usize = 48;
@@ -47,33 +48,7 @@ impl BlsPkBytes {
     }
 }
 
-#[cfg(feature = "bincode")]
-impl bincode::Encode for BlsPkBytes {
-    fn encode<E: bincode::enc::Encoder>(
-        &self,
-        encoder: &mut E,
-    ) -> Result<(), bincode::error::EncodeError> {
-        bincode::Encode::encode(self.as_bytes(), encoder)
-    }
-}
-
-#[cfg(feature = "bincode")]
-impl<C> bincode::Decode<C> for BlsPkBytes {
-    fn decode<D: bincode::de::Decoder<Context = C>>(
-        decoder: &mut D,
-    ) -> Result<Self, bincode::error::DecodeError> {
-        <[u8; BLS_PK_LEN] as bincode::Decode<C>>::decode(decoder).map(Self::from_bytes)
-    }
-}
-
-#[cfg(feature = "bincode")]
-impl<'de, C> bincode::BorrowDecode<'de, C> for BlsPkBytes {
-    fn borrow_decode<D: bincode::de::BorrowDecoder<'de, Context = C>>(
-        decoder: &mut D,
-    ) -> Result<Self, bincode::error::DecodeError> {
-        <Self as bincode::Decode<C>>::decode(decoder)
-    }
-}
+impl_bincode_bytes!(BlsPkBytes, BLS_PK_LEN);
 
 /// A [`BlsPkBytes`] paired with the scheme to read it under.
 #[cfg(feature = "bls")]
