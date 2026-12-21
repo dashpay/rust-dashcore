@@ -144,7 +144,7 @@ impl MasternodeTestContext {
         let mut datadirs = Vec::new();
         copy_dir(&mn_datadir.join(&metadata.controller.datadir), controller_temp.path())
             .expect("failed to copy controller datadir");
-        let controller_config = DashCoreConfig {
+        let mut controller_config = DashCoreConfig {
             dashd_path: dashd_path.clone(),
             datadir: controller_temp.path().to_path_buf(),
             wallet: metadata.controller.wallet.clone(),
@@ -152,6 +152,10 @@ impl MasternodeTestContext {
             rpc_port: find_available_port(),
             extra_args: shared_args.clone(),
         };
+        if !controller_only {
+            // The wallet resubmits pending transactions before the first RPC can set their age.
+            controller_config.extra_args.push(format!("-mocktime={}", setup_transaction_time()));
+        }
         let mut controller = DashCoreNode::with_config(controller_config);
         let controller_addr = controller.start().await;
         datadirs.push(RetainedTempDir::new(controller_temp, "controller".to_string()));
@@ -198,6 +202,8 @@ impl MasternodeTestContext {
                 masternodes.push(node);
             }
 
+            // Backdated handshakes could hit the peer idle timeout when signing starts.
+            controller.set_mocktime(0);
             connect_all_nodes(&controller, &masternodes).await;
         }
 
@@ -1191,6 +1197,11 @@ async fn wait_for_peers(node: &DashCoreNode, expected: usize, ready: impl Fn(&Va
     }
 }
 
+fn setup_transaction_time() -> u64 {
+    let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+    now.saturating_sub(WAIT_FOR_ISLOCK_SECONDS + 1)
+}
+
 /// Update each masternode's registered service address to match its actual P2P port.
 ///
 /// The proTx entries from generation reference the original ports. After restarting
@@ -1204,10 +1215,8 @@ fn update_mn_service_addresses(
     // Wallet-aware client needed because protx update_service sends a transaction
     let client = controller.rpc_client_for_wallet(&metadata.controller.wallet);
 
-    // Backdate the updates so they can be mined at wall time. Advancing the clock
-    // for both mining and signing would exhaust the peers' 20-minute idle timeout.
-    let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
-    controller.set_mocktime(now.saturating_sub(WAIT_FOR_ISLOCK_SECONDS + 1));
+    // Backdate the updates so they can be mined at wall time.
+    controller.set_mocktime(setup_transaction_time());
 
     let mut failures = Vec::new();
     for (mn, mn_info) in masternodes.iter().zip(metadata.masternodes.iter()) {

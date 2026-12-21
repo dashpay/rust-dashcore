@@ -129,12 +129,14 @@ async fn evo_node_endpoints() {
     let Some(mut ctx) = MasternodeTestContext::new(false).await else {
         return;
     };
+    let wallet_client = ctx.controller.rpc_client_for_wallet(&ctx.metadata.controller.wallet);
+    let pending = wallet_client.get_raw_mempool().unwrap();
+    assert!(pending.is_empty(), "setup left transactions for the first block: {pending:?}");
     assert_eq!(
         ctx.mine_blocks_and_wait_for_chainlock(1, 15),
         Some(ctx.expected_height + 1),
         "masternodes must sign the first block after setup"
     );
-    let wallet_client = ctx.controller.rpc_client_for_wallet(&ctx.metadata.controller.wallet);
     let service_block = ctx.controller.get_block_hash(ctx.metadata.chain_height + 1);
     let tip = ctx.controller.get_best_block_hash();
     let service_time = wallet_client.get_block_header(&service_block).unwrap().time;
