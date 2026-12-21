@@ -263,8 +263,9 @@ pub trait RpcApi: Sized {
         self.call("unloadwallet", handle_defaults(&mut args, &[null()]))
     }
 
-    /// Creates a wallet. A `None` argument takes Core's default. Core 24 creates descriptor
-    /// wallets by default and refuses `descriptors` without `load_on_startup`.
+    /// Creates a wallet using Core's defaults for omitted arguments. Core 24 defaults to
+    /// descriptor wallets and requires `load_on_startup` for either value of `descriptors`.
+    /// Core 23 requires it only for `descriptors = true`.
     #[expect(clippy::too_many_arguments, reason = "the arguments of Core's `createwallet`")]
     fn create_wallet(
         &self,
@@ -285,7 +286,7 @@ pub trait RpcApi: Sized {
             opt_into_json(descriptors)?,
             opt_into_json(load_on_startup)?,
         ];
-        let defaults = [false.into(), false.into(), into_json("")?, false.into(), null(), null()];
+        let defaults = [false.into(), false.into(), null(), false.into(), null(), null()];
         self.call("createwallet", handle_defaults(&mut args, &defaults))
     }
 
@@ -1760,6 +1761,7 @@ fn log_response(cmd: &str, resp: &Result<jsonrpc::Response>) {
 
 #[cfg(test)]
 mod tests {
+    use serde::de::DeserializeOwned;
     use serde_json::json;
     use test_case::test_case;
 
@@ -1848,78 +1850,60 @@ mod tests {
         test_handle_defaults_inner().unwrap();
     }
 
-    /// Answers `createwallet` as Core does, after checking its arguments.
-    struct CreateWalletCore {
-        expected_args: serde_json::Value,
+    struct MockCore {
+        method: &'static str,
+        expected_args: Value,
+        response: Value,
     }
 
-    impl RpcApi for CreateWalletCore {
-        fn call<T: for<'a> serde::de::Deserialize<'a>>(
-            &self,
-            cmd: &str,
-            args: &[serde_json::Value],
-        ) -> Result<T> {
-            assert_eq!(cmd, "createwallet");
-            assert_eq!(serde_json::Value::from(args), self.expected_args);
-            Ok(serde_json::from_value(json!({"name": "w"}))?)
+    impl RpcApi for MockCore {
+        fn call<T: DeserializeOwned>(&self, cmd: &str, args: &[Value]) -> Result<T> {
+            assert_eq!(cmd, self.method);
+            assert_eq!(Value::from(args), self.expected_args);
+            Ok(serde_json::from_value(self.response.clone())?)
         }
     }
 
     #[test_case(None, None, json!(["w"]); "core defaults")]
-    #[test_case(Some(false), Some(true), json!(["w", false, false, "", false, false, true]); "legacy wallet")]
-    #[test_case(None, Some(true), json!(["w", false, false, "", false, null, true]); "core wallet type")]
+    #[test_case(Some(false), Some(true), json!(["w", false, false, null, false, false, true]); "legacy wallet")]
+    #[test_case(Some(true), Some(false), json!(["w", false, false, null, false, true, false]); "descriptor wallet")]
+    #[test_case(None, Some(true), json!(["w", false, false, null, false, null, true]); "core wallet type")]
+    #[test_case(Some(false), None, json!(["w", false, false, null, false, false]); "legacy wallet on Core 23")]
     fn create_wallet_sends_the_wallet_type(
         descriptors: Option<bool>,
         load_on_startup: Option<bool>,
-        expected_args: serde_json::Value,
+        expected_args: Value,
     ) {
-        let core = CreateWalletCore {
+        let core = MockCore {
+            method: "createwallet",
             expected_args,
+            response: json!({"name": "w"}),
         };
         let created =
             core.create_wallet("w", None, None, None, None, descriptors, load_on_startup).unwrap();
         assert_eq!(created.name, "w");
     }
 
-    /// Answers `getdeploymentinfo` as Core v24 does, after checking its arguments.
-    struct DeploymentInfoCore {
-        expected_args: Vec<serde_json::Value>,
-    }
-
-    impl RpcApi for DeploymentInfoCore {
-        fn call<T: for<'a> serde::de::Deserialize<'a>>(
-            &self,
-            cmd: &str,
-            args: &[serde_json::Value],
-        ) -> Result<T> {
-            assert_eq!(cmd, "getdeploymentinfo");
-            assert_eq!(args, self.expected_args.as_slice());
-            Ok(serde_json::from_str(
-                r#"{
-                  "hash": "74b4fb2caeeebbc7cd5dcc50b58532d983f0e5c87f3ac729c6d47f0ace76b97d",
-                  "height": 440,
-                  "deployments": {"mn_rr": {"type": "buried", "active": true, "height": 432}}
-                }"#,
-            )?)
-        }
-    }
-
-    #[test]
-    fn get_deployment_info_asks_for_the_chain_tip_without_a_block_hash() {
-        let core = DeploymentInfoCore {
-            expected_args: vec![],
+    #[test_case(false; "chain tip")]
+    #[test_case(true; "given block")]
+    fn get_deployment_info_sends_the_optional_block_hash(with_hash: bool) {
+        let hash = "74b4fb2caeeebbc7cd5dcc50b58532d983f0e5c87f3ac729c6d47f0ace76b97d";
+        let core = MockCore {
+            method: "getdeploymentinfo",
+            expected_args: if with_hash {
+                json!([hash])
+            } else {
+                json!([])
+            },
+            response: json!({
+                "hash": hash,
+                "height": 440,
+                "deployments": {"mn_rr": {"type": "buried", "active": true, "height": 432}}
+            }),
         };
-        let info = core.get_deployment_info(None).unwrap();
+        let block_hash = with_hash.then(|| hash.parse().unwrap());
+        let info = core.get_deployment_info(block_hash.as_ref()).unwrap();
         assert_eq!(info.height, 440);
         assert_eq!(info.deployments["mn_rr"].height, Some(432));
-    }
-
-    #[test]
-    fn get_deployment_info_asks_for_the_given_block() {
-        let hash = "74b4fb2caeeebbc7cd5dcc50b58532d983f0e5c87f3ac729c6d47f0ace76b97d";
-        let core = DeploymentInfoCore {
-            expected_args: vec![serde_json::Value::String(hash.to_string())],
-        };
-        core.get_deployment_info(Some(&hash.parse().unwrap())).unwrap();
     }
 }
