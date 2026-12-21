@@ -189,6 +189,8 @@ impl MasternodeTestContext {
                 };
                 let mut node = DashCoreNode::with_config(mn_config);
                 let addr = node.start().await;
+                // A peer that connects before its service update cannot send MNAUTH on that connection.
+                set_mn_thread_active(&node, false);
                 info!("Masternode {} started at {}", mn_info.datadir, addr);
 
                 let label = format!("masternode-{}-{}", idx, node.rpc_port());
@@ -265,6 +267,15 @@ impl MasternodeTestContext {
         };
         ctx.wait_for_sync();
         ctx.wait_for_masternodes_ready().await;
+        for mn in &ctx.masternodes {
+            set_mn_thread_active(mn, true);
+        }
+        for mn in &ctx.masternodes {
+            wait_for_peers(mn, EXPECTED_QUORUM_CONNECTIONS, |peer| {
+                peer["verified_proregtx_hash"].is_string()
+            })
+            .await;
+        }
         // Let the masternodes see the service updates before advancing their clocks.
         for node in iter::once(&ctx.controller).chain(&ctx.masternodes) {
             node.set_mocktime(mocktime);
@@ -318,7 +329,7 @@ impl MasternodeTestContext {
         }
     }
 
-    /// Waits for every masternode to report `READY` and authenticate its quorum peers.
+    /// Waits for every masternode to report `READY`.
     ///
     /// dashd updates the state asynchronously after connecting a block, so a synced masternode
     /// can still reject its own service address.
@@ -330,22 +341,12 @@ impl MasternodeTestContext {
             let client = mn.rpc_client_for_wallet("");
             loop {
                 let status = client.get_masternode_status();
-                // The first ChainLock needs authenticated quorum peers to exchange signature shares.
-                let peers = mn.try_rpc_call("getpeerinfo", &[]).unwrap_or_default();
-                let authenticated = peers
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|peer| peer.get("verified_proregtx_hash").is_some())
-                    .count();
-                if status.as_ref().is_ok_and(|s| s.state == MasternodeState::MasternodeReady)
-                    && authenticated >= EXPECTED_QUORUM_CONNECTIONS
-                {
+                if status.as_ref().is_ok_and(|s| s.state == MasternodeState::MasternodeReady) {
                     break;
                 }
                 assert!(
                     start.elapsed() < timeout,
-                    "{} not ready after {:?}, {authenticated} authenticated peers, last status: {:?}",
+                    "{} not READY after {:?}, last status: {:?}",
                     mn_info.datadir,
                     timeout,
                     status
@@ -1146,28 +1147,37 @@ async fn connect_all_nodes(controller: &DashCoreNode, masternodes: &[DashCoreNod
         mn.try_rpc_call("addnode", &[controller_p2p.clone(), "add".into()]);
     }
 
-    let expected_peers = masternodes.len();
-    for _ in 0..15 {
-        time::sleep(Duration::from_secs(2)).await;
-        let count = controller
-            .try_rpc_call("getpeerinfo", &[])
-            .and_then(|v| v.as_array().map(|a| a.len()))
-            .unwrap_or(0);
-        if count >= expected_peers {
-            info!("Controller has {} peers connected", count);
+    // A socket can appear before verack. Advancing mocktime then expires the handshake.
+    wait_for_peers(controller, masternodes.len(), |peer| {
+        peer["bytesrecv_per_msg"]["pong"].as_u64().is_some_and(|bytes| bytes > 0)
+    })
+    .await;
+}
+
+fn set_mn_thread_active(node: &DashCoreNode, active: bool) {
+    assert_eq!(
+        node.try_rpc_call("setmnthreadactive", &[active.into()]),
+        Some(Value::Bool(active)),
+        "setmnthreadactive failed on {}",
+        node.datadir().display()
+    );
+}
+
+async fn wait_for_peers(node: &DashCoreNode, expected: usize, ready: impl Fn(&Value) -> bool) {
+    let start = Instant::now();
+    loop {
+        let peers = node.try_rpc_call("getpeerinfo", &[]).unwrap_or_default();
+        let count = peers.as_array().into_iter().flatten().filter(|peer| ready(peer)).count();
+        if count >= expected {
             return;
         }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{} has {count} ready peers, expected {expected}",
+            node.datadir().display()
+        );
+        time::sleep(Duration::from_millis(100)).await;
     }
-    let count = controller
-        .try_rpc_call("getpeerinfo", &[])
-        .and_then(|v| v.as_array().map(|a| a.len()))
-        .unwrap_or(0);
-    panic!(
-        "connect_all_nodes: controller has {} peer(s) after waiting, expected {}. \
-         Tests downstream assume the controller is connected to every masternode \
-         and would silently flake if we proceeded with a partial mesh.",
-        count, expected_peers
-    );
 }
 
 /// Update each masternode's registered service address to match its actual P2P port.
