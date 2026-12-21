@@ -1149,6 +1149,7 @@ pub(crate) mod test_support {
 
     use super::*;
     use crate::test_utils::MockHeaderStorage;
+    use crate::validation::{ChainLockValidationError, ChainLockValidator, Validator};
     use dashcore::bls_sig_utils::BLSPublicKey;
     use dashcore::consensus::deserialize;
     use dashcore::hash_types::QuorumVVecHash;
@@ -1297,8 +1298,7 @@ pub(crate) mod test_support {
         pub(crate) fn verify_chain_lock(
             &self,
             chain_lock: &dashcore::ChainLock,
-        ) -> crate::error::ValidationResult<()> {
-            use crate::validation::{ChainLockValidator, Validator};
+        ) -> Result<(), ChainLockValidationError> {
             use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 
             let (before, after) = self.masternode_lists_around_height(chain_lock.signing_height());
@@ -1462,9 +1462,11 @@ mod tests {
     };
     use super::{build_cycle_quorum_map, fills_every_slot, valid_coinbase_chain_lock};
     use super::{FeedError, MasternodeListEngine, QRInfoFeedResult};
-    use crate::error::{StorageError, ValidationError};
+    use crate::error::StorageError;
     use crate::test_utils::{FailingFrom, MockHeaderStorage};
-    use crate::validation::{InstantLockValidator, MasternodeListValidator, Validator};
+    use crate::validation::{
+        InstantLockValidationError, InstantLockValidator, MasternodeListValidator, Validator,
+    };
     use bincode::{config, decode_from_slice, Decode};
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
     use dashcore::consensus::deserialize;
@@ -1891,7 +1893,7 @@ mod tests {
         assert!(matches!(
             InstantLockValidator::new(engine.rotated_quorums_of_cycle(&lock.cyclehash).unwrap())
                 .validate(&lock),
-            Err(ValidationError::InvalidSignature(_))
+            Err(InstantLockValidationError::InvalidSignature(_))
         ));
 
         // The list at h holds the same previous-cycle quorums and must agree
@@ -2574,7 +2576,7 @@ mod tests {
         );
         assert!(matches!(
             InstantLockValidator::new(cycle).validate(&lock),
-            Err(ValidationError::MissingQuorumData)
+            Err(InstantLockValidationError::MissingQuorumData)
         ));
 
         let (mut engine, mut remaining) = load_qrinfo_2240504_fixture().await;
@@ -2609,7 +2611,7 @@ mod tests {
         lock.cyclehash = cycle_key;
         assert!(matches!(
             InstantLockValidator::new(cycle).validate(&lock),
-            Err(ValidationError::InvalidSignature(_))
+            Err(InstantLockValidationError::InvalidSignature(_))
         ));
 
         // This signed lock is captured with its cycle, without the original QRInfo.

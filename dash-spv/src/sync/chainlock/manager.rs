@@ -13,10 +13,10 @@ use dashcore::hash_types::ChainLockHash;
 use std::collections::HashSet;
 use tokio::sync::RwLock;
 
-use crate::error::{StorageError, StorageResult, SyncResult, ValidationResult};
+use crate::error::{StorageError, StorageResult, SyncResult};
 use crate::storage::{BlockHeaderStorage, MetadataStorage};
 use crate::sync::{ChainLockProgress, SyncEvent, BEST_CHAINLOCK_METADATA_STORAGE_KEY};
-use crate::validation::{ChainLockValidator, Validator};
+use crate::validation::{ChainLockValidationError, ChainLockValidator, Validator};
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 
 /// ChainLock manager for the parallel sync coordinator.
@@ -168,7 +168,10 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> ChainLockManager<H, M> {
     }
 
     /// Verifies the signature of `chainlock` against the masternode lists around its height.
-    async fn verify_signature(&self, chainlock: &ChainLock) -> ValidationResult<()> {
+    async fn verify_signature(
+        &self,
+        chainlock: &ChainLock,
+    ) -> Result<(), ChainLockValidationError> {
         let engine = self.masternode_engine.read().await;
         let (before, after) = engine.masternode_lists_around_height(chainlock.signing_height());
         ChainLockValidator::new(engine.network().chain_locks_type(), before, after)

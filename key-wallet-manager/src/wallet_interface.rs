@@ -161,7 +161,7 @@ pub trait WalletInterface: Send + Sync + 'static {
     fn wallet_synced_height(&self, wallet_id: &WalletId) -> CoreBlockHeight;
 
     /// Return the generation of one wallet's account set — a counter bumped
-    /// whenever an account is added to that wallet or its synced height moves
+    /// whenever a core account is added to that wallet or its synced height moves
     /// down (`0` if unknown). Filter sync snapshots this per wallet when
     /// scanning a range and refuses to advance `wallet_synced_height` at commit
     /// time if it changed in between: the scan did not test the added

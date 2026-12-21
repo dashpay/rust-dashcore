@@ -58,7 +58,7 @@ pub struct ManagedCoreKeysAccount {
     /// `finalized_txids` and, on funds accounts, their summaries in
     /// `finalized_summaries` — except provider-payload records on
     /// provider-key accounts, which are always retained (see
-    /// [`Self::drop_finalized_transaction`]).
+    /// `Self::drop_finalized_transaction`).
     transactions: BTreeMap<Txid, TransactionRecord>,
     /// Txids of transactions that have been finalized in a chainlocked
     /// block and whose full records have been dropped from
@@ -205,7 +205,7 @@ impl ManagedCoreKeysAccount {
     ///
     /// Under the default `keep-finalized-transactions=OFF` feature
     /// configuration the promoted records are immediately dropped via
-    /// [`Self::drop_finalized_transaction`], with their txids retained
+    /// `Self::drop_finalized_transaction`, with their txids retained
     /// only in `finalized_txids`. With the feature on the records stay
     /// in `transactions` with the updated context.
     ///
@@ -462,7 +462,7 @@ impl ManagedAccountTrait for ManagedCoreKeysAccount {
     /// With the feature OFF, chainlocked records are dropped from
     /// `transactions` and their txids are retained in `finalized_txids`.
     /// The txid set is authoritative: even the provider-payload records
-    /// that [`Self::drop_finalized_transaction`] keeps alive in
+    /// that `Self::drop_finalized_transaction` keeps alive in
     /// `transactions` have their txid added to the set at finalization.
     #[cfg(not(feature = "keep-finalized-transactions"))]
     fn transaction_is_finalized(&self, txid: &Txid) -> bool {

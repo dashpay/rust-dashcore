@@ -174,7 +174,7 @@ impl TransactionBuilder {
     /// A change address already set by [`set_change_address`](Self::set_change_address)
     /// wins: the funding account is only asked for one when the builder has none.
     pub fn add_funding(self, funds_acc: &mut ManagedCoreFundsAccount, acc: &Account) -> Self {
-        self.fund_from(funds_acc, acc, true)
+        self.fund_from(funds_acc, acc, |_| true)
     }
 
     /// Take on the account's reservation bookkeeping and change address without
@@ -198,14 +198,43 @@ impl TransactionBuilder {
         funds_acc: &mut ManagedCoreFundsAccount,
         acc: &Account,
     ) -> Self {
-        self.fund_from(funds_acc, acc, false)
+        self.fund_from(funds_acc, acc, |_| false)
+    }
+
+    /// Like [`Self::add_funding`], but offer only `outpoints` as candidates, read from the
+    /// account at call time. Call it once per funding account. An outpoint the account does
+    /// not hold, or holds locked, is an error; one another build has reserved is skipped.
+    pub fn add_funding_outpoints(
+        self,
+        funds_acc: &mut ManagedCoreFundsAccount,
+        acc: &Account,
+        outpoints: impl IntoIterator<Item = OutPoint>,
+    ) -> Result<Self, BuilderError> {
+        let mut wanted = HashSet::new();
+        for outpoint in outpoints {
+            match funds_acc.utxos.get(&outpoint) {
+                None => {
+                    return Err(BuilderError::InvalidData(format!(
+                        "outpoint {outpoint} is not in the funding account"
+                    )))
+                }
+                Some(utxo) if utxo.is_locked => {
+                    return Err(BuilderError::InvalidData(format!(
+                        "outpoint {outpoint} is locked in the funding account"
+                    )))
+                }
+                Some(_) => {}
+            }
+            wanted.insert(outpoint);
+        }
+        Ok(self.fund_from(funds_acc, acc, |outpoint| wanted.contains(outpoint)))
     }
 
     fn fund_from(
         mut self,
         funds_acc: &mut ManagedCoreFundsAccount,
         acc: &Account,
-        contribute_candidates: bool,
+        offers: impl Fn(&OutPoint) -> bool,
     ) -> Self {
         let reserved = funds_acc.reservations().reserved(self.current_height);
         // An outpoint the builder already holds — seeded by `add_inputs`, or
@@ -238,7 +267,7 @@ impl TransactionBuilder {
             if present.contains(&utxo.outpoint) {
                 continue;
             }
-            if contribute_candidates {
+            if offers(&utxo.outpoint) {
                 candidates.push(utxo.clone());
             }
         }
@@ -489,6 +518,9 @@ impl TransactionBuilder {
                 }
                 | BuilderError::CoinSelection(_)
                 | BuilderError::TooManyInputs {
+                    ..
+                }
+                | BuilderError::TransactionTooLarge {
                     ..
                 }),
             ) => {
@@ -2144,6 +2176,128 @@ mod tests {
         // Reservation bookkeeping is unchanged: the account that owns the
         // seeded input still reserves it.
         assert!(funds.reservations().reserved(200).contains(&seeded.outpoint));
+    }
+
+    #[test]
+    fn funding_outpoints_offers_only_those_coins_as_the_account_holds_them() {
+        let ctx = TestWalletContext::new_random();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
+
+        let mut funds = ManagedCoreFundsAccount::dummy_bip44();
+        let chosen = Utxo::dummy(0x01, 500_000, 100, false, false);
+        let other = Utxo::dummy(0x02, 500_000, 100, false, true);
+        funds.utxos.insert(chosen.outpoint, chosen.clone());
+        funds.utxos.insert(other.outpoint, other.clone());
+
+        // The caller picks the coin before its InstantSend lock arrives.
+        let build = |funds: &mut ManagedCoreFundsAccount, outpoints: &[OutPoint]| {
+            TransactionBuilder::new()
+                .set_current_height(200)
+                .set_selection_strategy(SelectionStrategy::All)
+                .require_final_inputs()
+                .add_funding_outpoints(funds, &account, outpoints.iter().copied())
+                .expect("the account holds the outpoint")
+                .add_output(&ctx.receive_address, 100_000)
+                .build_unsigned_reserved()
+        };
+        let waiting = build(&mut funds, &[chosen.outpoint]);
+        assert!(
+            matches!(
+                waiting,
+                Err(BuilderError::FundsAwaitingFinality {
+                    waiting: 500_000
+                })
+            ),
+            "expected the chosen coin to await finality, got {waiting:?}"
+        );
+
+        assert!(funds.mark_utxos_instant_send(&chosen.outpoint.txid));
+        let (tx, _fee, _token) = build(&mut funds, &[chosen.outpoint]).expect("build");
+        let prevouts: Vec<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
+        assert_eq!(prevouts, vec![chosen.outpoint]);
+        assert!(funds.reservations().reserved(200).contains(&chosen.outpoint));
+
+        // Now reserved by that build, the chosen coin is skipped rather than refused.
+        let (tx, _fee, _token) =
+            build(&mut funds, &[chosen.outpoint, other.outpoint]).expect("build");
+        let prevouts: Vec<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
+        assert_eq!(prevouts, vec![other.outpoint]);
+    }
+
+    #[test]
+    fn funding_outpoints_refuses_an_outpoint_the_account_does_not_hold() {
+        let ctx = TestWalletContext::new_random();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
+
+        let mut funds = ManagedCoreFundsAccount::dummy_bip44();
+        let owned = Utxo::dummy(0x01, 500_000, 100, false, true);
+        funds.utxos.insert(owned.outpoint, owned.clone());
+        let missing = Utxo::dummy(0x02, 500_000, 100, false, true).outpoint;
+
+        let result = TransactionBuilder::new().add_funding_outpoints(
+            &mut funds,
+            &account,
+            [owned.outpoint, missing],
+        );
+        assert!(matches!(result, Err(BuilderError::InvalidData(msg)) if msg.contains("not in")));
+    }
+
+    #[test]
+    fn funding_outpoints_takes_each_accounts_own_choice() {
+        let ctx = TestWalletContext::new_random();
+        let account = ctx
+            .wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("BIP44 account")
+            .clone();
+
+        let mut first = ManagedCoreFundsAccount::dummy_bip44();
+        let mut second = ManagedCoreFundsAccount::dummy_bip44();
+        let [first_chosen, first_other, second_chosen, second_other] =
+            [0x01, 0x02, 0x03, 0x04].map(|id| Utxo::dummy(id, 500_000, 100, false, true));
+        for utxo in [&first_chosen, &first_other] {
+            first.utxos.insert(utxo.outpoint, utxo.clone());
+        }
+        for utxo in [&second_chosen, &second_other] {
+            second.utxos.insert(utxo.outpoint, utxo.clone());
+        }
+
+        let (tx, _fee, _token) = TransactionBuilder::new()
+            .set_current_height(200)
+            .set_selection_strategy(SelectionStrategy::All)
+            .add_funding_outpoints(&mut first, &account, [first_chosen.outpoint])
+            .expect("first account")
+            .add_funding_outpoints(&mut second, &account, [second_chosen.outpoint])
+            .expect("second account")
+            .add_output(&ctx.receive_address, 100_000)
+            .build_unsigned_reserved()
+            .expect("build");
+
+        let mut prevouts: Vec<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
+        prevouts.sort();
+        let mut expected = vec![first_chosen.outpoint, second_chosen.outpoint];
+        expected.sort();
+        assert_eq!(prevouts, expected);
+        assert_eq!(
+            first.reservations().reserved(200),
+            HashSet::from([first_chosen.outpoint]),
+            "each account reserves only the coin it contributed"
+        );
+        assert_eq!(second.reservations().reserved(200), HashSet::from([second_chosen.outpoint]));
     }
 
     #[test]

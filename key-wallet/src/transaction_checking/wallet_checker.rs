@@ -17,6 +17,7 @@ use crate::wallet::managed_wallet_info::ManagedWalletInfo;
 use crate::{KeySource, Wallet};
 use async_trait::async_trait;
 use dashcore::blockdata::transaction::Transaction;
+use dashcore::constants::MAX_MONEY;
 use dashcore::{Address, Amount, OutPoint, SignedAmount, Txid};
 use std::collections::HashMap;
 
@@ -107,6 +108,10 @@ impl ManagedWalletInfo {
                     let Some(record) = funds.transactions_mut().get_mut(&spender_txid) else {
                         continue;
                     };
+                    let spent = record.input_details.iter().map(|d| d.value);
+                    if !within_money_range(spender_txid, spent.chain([output.value])) {
+                        continue;
+                    }
                     record.input_details.push(InputDetail {
                         index,
                         value: output.value,
@@ -347,16 +352,20 @@ impl WalletTransactionChecker for ManagedWalletInfo {
         if !update_state {
             return self
                 .check_core_transaction_inner(tx, context, wallet, update_state, update_balance)
-                .await;
+                .await
+                .unwrap_or_default();
         }
 
         let collateral = masternode_collateral(tx);
         let held_before = collateral.is_some_and(|collateral| self.holds_coin(&collateral));
         let confirmed = context.confirmed();
 
-        let mut result = self
+        let Some(mut result) = self
             .check_core_transaction_inner(tx, context, wallet, update_state, update_balance)
-            .await;
+            .await
+        else {
+            return TransactionCheckResult::default();
+        };
 
         // After the accounts recorded `tx`: whether its collateral is this
         // wallet's depends on what the check found.
@@ -391,7 +400,8 @@ impl WalletTransactionChecker for ManagedWalletInfo {
 impl ManagedWalletInfo {
     /// Everything [`WalletTransactionChecker::check_core_transaction`] does
     /// except keeping coin locks: the caller locks a ProRegTx's collateral and
-    /// refreshes the lock flags around it.
+    /// refreshes the lock flags around it. Returns `None` for a transaction whose
+    /// outputs, or whose coins spent from one account, add up past `MAX_MONEY`.
     async fn check_core_transaction_inner(
         &mut self,
         tx: &Transaction,
@@ -399,7 +409,12 @@ impl ManagedWalletInfo {
         wallet: &mut Wallet,
         update_state: bool,
         update_balance: bool,
-    ) -> TransactionCheckResult {
+    ) -> Option<TransactionCheckResult> {
+        let txid = tx.txid();
+        if !within_money_range(txid, tx.output.iter().map(|output| output.value)) {
+            return None;
+        }
+
         // Classify the transaction
         let tx_type = TransactionRouter::classify_transaction(tx);
 
@@ -408,6 +423,9 @@ impl ManagedWalletInfo {
 
         // Check only relevant account types
         let mut result = self.accounts.check_transaction(tx, &relevant_types);
+        if !result.affected_accounts.iter().all(|m| within_money_range(txid, [m.sent])) {
+            return None;
+        }
 
         // #649: remember every spend seen in a block, independent of the
         // spending tx's classification or whether the wallet can attribute it.
@@ -439,7 +457,7 @@ impl ManagedWalletInfo {
         }
 
         if !update_state {
-            return result;
+            return Some(result);
         }
         if !result.is_relevant {
             if context.confirmed() {
@@ -450,7 +468,7 @@ impl ManagedWalletInfo {
                     &mut result,
                 );
             }
-            return result;
+            return Some(result);
         }
 
         // Wallet-wide view of this transaction's input parents, taken while
@@ -462,7 +480,6 @@ impl ManagedWalletInfo {
         // `unconfirmed` bucket.
         let external_final_parents = self.accounts.final_parents_of(tx);
 
-        let txid = tx.txid();
         let is_new = !self.accounts.all_accounts().into_iter().any(|a| a.has_transaction(&txid));
         result.is_new_transaction = is_new;
 
@@ -470,7 +487,7 @@ impl ManagedWalletInfo {
             // IS lock on a transaction that is already confirmed is stale — ignore
             if context.is_instant_send() {
                 if self.instant_send_locks.contains(&txid) {
-                    return result;
+                    return Some(result);
                 }
                 // Only accept IS transitions for unconfirmed transactions.
                 // A chainlocked tx may have had its full record dropped
@@ -483,7 +500,7 @@ impl ManagedWalletInfo {
                         || account.transactions().get(&txid).is_some_and(|r| r.is_confirmed())
                 });
                 if already_confirmed {
-                    return result;
+                    return Some(result);
                 }
                 // A stale full delivery must leave the lock-only UTXO notification available.
                 self.instant_send_locks.insert(txid);
@@ -527,11 +544,11 @@ impl ManagedWalletInfo {
                 if update_balance {
                     self.update_balance();
                 }
-                return result;
+                return Some(result);
             }
             // Only proceed if the new context is a block confirmation
             if !context.confirmed() {
-                return result;
+                return Some(result);
             }
         }
 
@@ -604,8 +621,20 @@ impl ManagedWalletInfo {
             self.update_balance();
         }
 
-        result
+        Some(result)
     }
+}
+
+/// Whether `amounts` add up to at most `MAX_MONEY`, warning for `txid` when not.
+/// Core's `CheckTransaction` and `CheckTxInputs` apply the same bound, so the
+/// amounts of a valid transaction fit an `i64`.
+fn within_money_range(txid: Txid, amounts: impl IntoIterator<Item = u64>) -> bool {
+    let sum = amounts.into_iter().try_fold(0, u64::checked_add);
+    let within = sum.is_some_and(|sum| sum <= MAX_MONEY);
+    if !within {
+        tracing::warn!(%txid, "Ignoring transaction amounts beyond MAX_MONEY");
+    }
+    within
 }
 
 #[cfg(test)]
@@ -627,6 +656,7 @@ mod tests {
     use crate::transaction_checking::TransactionType;
     use crate::utxo::Utxo;
     use crate::wallet::initialization::WalletAccountCreationOptions;
+    use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
     use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use crate::wallet::{ManagedWalletInfo, Wallet};
     use crate::ChildIndex;
@@ -3120,14 +3150,13 @@ mod tests {
     }
 
     /// A loser can spend inputs the winner does not. Sweeping it frees those
-    /// coins from the spent set, but their `Utxo` values were discarded when
-    /// the loser was recorded — so the sweep alone cannot put them back, and
-    /// the coins must be recoverable by the rescan the release enables.
+    /// coins and credits them again, as they were when the loser took them;
+    /// a rescan re-delivering their funding does not count them twice.
     ///
     /// The loser is an asset lock, so the identity account it pays records it
     /// too: a record left there would keep claiming B and withhold its release.
     #[tokio::test]
-    async fn test_a_swept_losers_extra_input_is_recoverable_by_rescan() {
+    async fn test_a_swept_losers_extra_input_is_credited_again() {
         use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
         use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 
@@ -3238,9 +3267,8 @@ mod tests {
             )
             .await;
 
-        // The loser is gone from every account that recorded it, and B is not
-        // credited — its `Utxo` was discarded when the loser was recorded and
-        // cannot be invented.
+        // The loser is gone from every account that recorded it, and B, which
+        // only the loser spent, is credited again as it was.
         assert!(
             !ctx.managed_wallet
                 .accounts
@@ -3249,7 +3277,10 @@ mod tests {
                 .any(|account| account.has_transaction(&loser.txid())),
             "a swept loser must not stay recorded in any account"
         );
-        assert!(!ctx.bip44_account().utxos.contains_key(&coin_b));
+        let restored = ctx.bip44_account().utxos.get(&coin_b).expect("B is unspent");
+        assert!(restored.is_confirmed);
+        assert_eq!(restored.txout.value, 400_000);
+        assert_eq!(ctx.managed_wallet.balance.confirmed(), 499_000, "B plus the winner's change");
 
         // The event carries exactly what was released: B, and not A — A is
         // the winner's own input, still spent on chain by `winner` itself.
@@ -3259,14 +3290,9 @@ mod tests {
             "the sweep must name B as released and must not name A"
         );
 
-        // But B was freed from the spent set, so re-delivering the funding
-        // block restores it. That is what makes the loss recoverable rather
-        // than permanent.
+        // Re-delivering the funding block keeps B once.
         ctx.check_transaction(&funding_tx, funding_context).await;
-        assert!(
-            ctx.bip44_account().utxos.contains_key(&coin_b),
-            "a rescan must be able to rediscover the loser's extra input"
-        );
+        assert!(ctx.bip44_account().utxos.contains_key(&coin_b));
         assert_eq!(ctx.managed_wallet.balance.confirmed(), 499_000, "B plus the winner's change");
     }
 
@@ -4890,5 +4916,105 @@ mod tests {
         let roles =
             |r: &TransactionRecord| r.output_details.iter().map(|d| d.role).collect::<Vec<_>>();
         assert_eq!(roles(&coinjoin(&ctx).transactions()[&spend.txid()]), roles(&corrected));
+    }
+
+    /// Outputs adding up past `MAX_MONEY` make a transaction invalid, so the
+    /// wallet records nothing for it.
+    #[tokio::test]
+    async fn test_outputs_beyond_max_money_are_refused() {
+        for (values, accepted) in [
+            (&[MAX_MONEY][..], true),
+            (&[MAX_MONEY + 1][..], false),
+            (&[MAX_MONEY, MAX_MONEY][..], false),
+            (&[u64::MAX, 1][..], false),
+        ] {
+            for context in [TransactionContext::Mempool, in_block(100, 1)] {
+                let mut ctx = TestWalletContext::new_random();
+                let mut tx = paying(1, &[&ctx.receive_address], 0);
+                tx.output = values
+                    .iter()
+                    .map(|&value| TxOut {
+                        value,
+                        script_pubkey: ctx.receive_address.script_pubkey(),
+                    })
+                    .collect();
+                let result = ctx.check_transaction(&tx, context).await;
+                assert_eq!(result.is_relevant, accepted, "{values:?}");
+                assert_eq!(ctx.bip44_account().transactions().contains_key(&tx.txid()), accepted);
+                assert_eq!(ctx.bip44_account().utxos.is_empty(), !accepted);
+            }
+        }
+    }
+
+    /// Spending coins worth more than `MAX_MONEY` makes a transaction
+    /// invalid, so the wallet keeps the coins and records nothing for it.
+    #[tokio::test]
+    async fn test_spending_coins_beyond_max_money_is_refused() {
+        let mut ctx = TestWalletContext::new_random();
+        let addresses = bip44_receive_addresses(&ctx, 2);
+        let first = paying(1, &[&addresses[0]], MAX_MONEY);
+        let second = paying(2, &[&addresses[1]], MAX_MONEY);
+        ctx.check_transaction(&first, in_block(100, 1)).await;
+        ctx.check_transaction(&second, in_block(100, 1)).await;
+
+        let foreign = TestWalletContext::new_random().receive_address;
+        let mut spend = paying(3, &[&foreign], 1_000);
+        spend.input[0].previous_output = OutPoint::new(first.txid(), 0);
+        let mut input = spend.input[0].clone();
+        input.previous_output = OutPoint::new(second.txid(), 0);
+        spend.input.push(input);
+        let result = ctx.check_transaction(&spend, in_block(101, 2)).await;
+
+        assert!(!result.is_relevant);
+        assert!(!ctx.bip44_account().transactions().contains_key(&spend.txid()));
+        assert_eq!(ctx.bip44_account().utxos.len(), 2);
+        assert_eq!(ctx.managed_wallet.balance.total(), 2 * MAX_MONEY);
+    }
+
+    /// A coin that two accounts track counts once per account toward
+    /// `MAX_MONEY`, so spending it is accepted.
+    #[tokio::test]
+    async fn test_spending_a_coin_two_accounts_track_is_accepted() {
+        let mut ctx = TestWalletContext::new_random();
+        let second = AccountType::Standard {
+            index: ChildIndex::new_const(1),
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        ctx.managed_wallet.add_managed_account_from_xpub(second, ctx.xpub).unwrap();
+        let funding = paying(1, &[&ctx.receive_address], MAX_MONEY / 2 + 1);
+        let funded = ctx.check_transaction(&funding, in_block(100, 1)).await;
+        assert_eq!(funded.affected_accounts.len(), 2);
+
+        let foreign = TestWalletContext::new_random().receive_address;
+        let mut spend = paying(2, &[&foreign], 1_000);
+        spend.input[0].previous_output = OutPoint::new(funding.txid(), 0);
+        let result = ctx.check_transaction(&spend, in_block(101, 2)).await;
+
+        assert_eq!(result.affected_accounts.len(), 2);
+        assert!(ctx.bip44_account().utxos.is_empty());
+    }
+
+    /// A funding transaction arriving after its spender adds no input that
+    /// would take the spender's inputs past `MAX_MONEY`.
+    #[tokio::test]
+    async fn test_late_input_beyond_max_money_is_not_attributed() {
+        let mut ctx = TestWalletContext::new_random();
+        let addresses = bip44_receive_addresses(&ctx, 2);
+        let early = paying(1, &[&addresses[0]], MAX_MONEY);
+        let late = paying(2, &[&addresses[1]], MAX_MONEY);
+        ctx.check_transaction(&early, in_block(100, 1)).await;
+
+        let foreign = TestWalletContext::new_random().receive_address;
+        let mut spend = paying(3, &[&foreign], 1_000);
+        spend.input[0].previous_output = OutPoint::new(early.txid(), 0);
+        let mut input = spend.input[0].clone();
+        input.previous_output = OutPoint::new(late.txid(), 0);
+        spend.input.push(input);
+        ctx.check_transaction(&spend, in_block(101, 2)).await;
+        ctx.check_transaction(&late, in_block(102, 3)).await;
+
+        let record = ctx.transaction(&spend.txid());
+        assert_eq!(record.input_details.len(), 1);
+        assert_eq!(record.net_amount, -(MAX_MONEY as i64));
     }
 }
