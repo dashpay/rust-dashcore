@@ -1197,6 +1197,11 @@ fn update_mn_service_addresses(
     // Wallet-aware client needed because protx update_service sends a transaction
     let client = controller.rpc_client_for_wallet(&metadata.controller.wallet);
 
+    // Backdate the updates so they can be mined at wall time. Advancing the clock
+    // for both mining and signing would exhaust the peers' 20-minute idle timeout.
+    let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+    controller.set_mocktime(now.saturating_sub(WAIT_FOR_ISLOCK_SECONDS + 1));
+
     let mut failures = Vec::new();
     for (mn, mn_info) in masternodes.iter().zip(metadata.masternodes.iter()) {
         let new_addr = format!("127.0.0.1:{}", mn.p2p_port());
@@ -1222,9 +1227,7 @@ fn update_mn_service_addresses(
         failures
     );
 
-    // The controller waits for unlocked service updates to age before including them.
-    let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
-    controller.set_mocktime(now + WAIT_FOR_ISLOCK_SECONDS + 1);
+    controller.set_mocktime(0);
     let addr = controller.get_new_address();
     controller.generate_blocks(1, &addr);
     info!("Service addresses updated and confirmed");

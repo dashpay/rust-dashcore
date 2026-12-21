@@ -13,6 +13,7 @@ use std::iter;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::LazyLock;
+use std::time::UNIX_EPOCH;
 
 use dashcore_rpc::json;
 use dashcore_rpc::jsonrpc::error::Error as JsonRpcError;
@@ -138,6 +139,10 @@ async fn evo_node_endpoints() {
     let tip = ctx.controller.get_best_block_hash();
     let service_time = wallet_client.get_block_header(&service_block).unwrap().time;
     let tip_time = wallet_client.get_block_header(&tip).unwrap().time;
+    assert!(
+        u64::from(service_time) <= UNIX_EPOCH.elapsed().unwrap().as_secs(),
+        "mining service updates must not advance the peer clocks by another InstantSend wait"
+    );
     assert!(
         tip_time >= service_time + 600,
         "service updates must be old enough to sign even when read from disk"
