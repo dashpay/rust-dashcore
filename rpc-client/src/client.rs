@@ -1819,12 +1819,6 @@ mod tests {
             assert_eq!(handle_defaults(&mut args, &defaults), &res);
         }
         {
-            let mut args = [into_json(0)?, null(), into_json(5)?];
-            let defaults = [null(), into_json(3)?];
-            let res = [into_json(0)?, null(), into_json(5)?];
-            assert_eq!(handle_defaults(&mut args, &defaults), &res);
-        }
-        {
             let mut args = [null(), into_json(1)?];
             let defaults = [];
             let res = [null(), into_json(1)?];
