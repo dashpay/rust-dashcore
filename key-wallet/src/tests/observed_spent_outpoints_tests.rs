@@ -32,7 +32,7 @@ use crate::transaction_checking::{BlockInfo, TransactionContext};
 use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::wallet::ManagedWalletInfo;
-use crate::AccountType;
+use crate::{AccountType, Error};
 use test_case::test_case;
 
 /// A transaction whose inputs spend exactly `spent`, with no outputs. Enough to
@@ -161,6 +161,20 @@ fn adding_account_from_xpub_rewinds_sync_checkpoint() {
     ctx.managed_wallet.metadata.birth_height = 1_000;
     ctx.managed_wallet.metadata.synced_height = 5_000;
     let generation_before = ctx.managed_wallet.account_generation();
+
+    // Platform payment addresses are not scanned in core blocks, so adding one rewinds nothing.
+    let platform = AccountType::PlatformPayment {
+        account: ChildIndex::new_const(2),
+        key_class: ChildIndex::ZERO,
+    };
+    ctx.managed_wallet.add_managed_account_from_xpub(platform, ctx.xpub).unwrap();
+    assert!(ctx
+        .managed_wallet
+        .has_platform_payment_account(ChildIndex::new_const(2), ChildIndex::ZERO));
+    assert_eq!(ctx.managed_wallet.metadata.synced_height, 5_000);
+    assert_eq!(ctx.managed_wallet.account_generation(), generation_before);
+    let duplicate = ctx.managed_wallet.add_managed_account_from_xpub(platform, ctx.xpub);
+    assert!(matches!(duplicate, Err(Error::InvalidParameter(_))), "got {duplicate:?}");
 
     ctx.managed_wallet
         .add_managed_account_from_xpub(

@@ -353,6 +353,20 @@ impl Mnemonic {
         )))
     }
 
+    /// Create a mnemonic from a phrase in `language`'s wordlist only.
+    ///
+    /// Unlike [`Self::from_phrase`], a phrase that several wordlists accept parses in
+    /// `language`. The phrase is normalized the same wipe-aware way.
+    pub fn from_phrase_in(phrase: &str, language: Language) -> Result<Self> {
+        let normalized = nfkd_zeroizing(phrase);
+        let phrase = normalized.as_deref().map_or(phrase, String::as_str);
+        let inner = bip39_crate::Mnemonic::parse_in_normalized(language.into(), phrase)
+            .map_err(|e| Error::InvalidMnemonic(e.to_string()))?;
+        Ok(Self {
+            inner,
+        })
+    }
+
     /// The wordlist language this mnemonic was parsed or generated in.
     pub fn language(&self) -> Language {
         self.inner.language().into()
@@ -1417,6 +1431,16 @@ mod tests {
             mnemonic.to_seed("").to_vec(),
             hex_conservative::decode_to_vec(DUAL_LIST_SEED_HEX).unwrap()
         );
+
+        for language in [Language::ChineseSimplified, Language::ChineseTraditional] {
+            let mnemonic = Mnemonic::from_phrase_in(DUAL_LIST_PHRASE, language).unwrap();
+            assert_eq!(mnemonic.language(), language);
+            assert_eq!(
+                mnemonic.to_seed("").to_vec(),
+                hex_conservative::decode_to_vec(DUAL_LIST_SEED_HEX).unwrap()
+            );
+        }
+        assert!(Mnemonic::from_phrase_in(DUAL_LIST_PHRASE, Language::English).is_err());
     }
 
     #[test]
@@ -1477,6 +1501,8 @@ mod tests {
         );
         let parsed = Mnemonic::from_phrase(&nfc_phrase).unwrap();
         assert_eq!(parsed.language(), Language::French);
+        assert_eq!(parsed.to_seed(""), mnemonic.to_seed(""));
+        let parsed = Mnemonic::from_phrase_in(&nfc_phrase, Language::French).unwrap();
         assert_eq!(parsed.to_seed(""), mnemonic.to_seed(""));
     }
 

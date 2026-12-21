@@ -25,11 +25,11 @@ jobs:
     timeout-minutes: 30
     runs-on: ${{ vars.MANKI_RUNNER || 'ms-a2' }}
     steps:
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
       - name: Manki Review
-        uses: manki-review/manki@v7.9.0
+        uses: manki-review/manki@v7.10.1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # The repository variable MANKI_OPENAI_LOGIN picks the OpenAI login: `subscription` uses the

@@ -3,14 +3,15 @@
 //! These tests verify that the high-level wallet management functionality
 //! works correctly with the low-level key-wallet primitives.
 
+use key_wallet::account::StandardAccountType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::ChildIndex;
+use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedWalletInfo};
 use key_wallet::{mnemonic::Language, Mnemonic, Network};
+use key_wallet::{AccountType, ChildIndex};
 use key_wallet_manager::WalletInterface;
-use key_wallet_manager::WalletManager;
+use key_wallet_manager::{WalletError, WalletManager};
 
 #[test]
 fn test_wallet_manager_creation() {
@@ -72,6 +73,7 @@ fn test_account_management() {
 
     // Add accounts to the wallet
     // Note: Index 0 already exists from wallet creation, so use index 1
+    let generation_before = manager.wallet_account_generation(&wallet_id);
     let result = manager.create_account(
         &wallet_id,
         key_wallet::AccountType::Standard {
@@ -86,6 +88,46 @@ fn test_account_management() {
     let accounts = manager.get_accounts(&wallet_id);
     assert!(accounts.is_ok());
     assert_eq!(accounts.unwrap().len(), 12); // 11 from Default + 1 we added
+
+    let info = manager.get_wallet_info(&wallet_id).unwrap();
+    assert!(info.accounts().standard_bip44_accounts.contains_key(&ChildIndex::new_const(1)));
+    assert!(manager.wallet_account_generation(&wallet_id) > generation_before);
+
+    // A Platform payment account registers without a rescan.
+    let generation_before = manager.wallet_account_generation(&wallet_id);
+    let platform_account = ChildIndex::new_const(1);
+    manager
+        .create_account(
+            &wallet_id,
+            AccountType::PlatformPayment {
+                account: platform_account,
+                key_class: ChildIndex::ZERO,
+            },
+            None,
+        )
+        .unwrap();
+    let info = manager.get_wallet_info(&wallet_id).unwrap();
+    assert!(info.has_platform_payment_account(platform_account, ChildIndex::ZERO));
+    assert_eq!(manager.wallet_account_generation(&wallet_id), generation_before);
+
+    // An account the info already manages cannot be registered, so the wallet must stay as it was.
+    let taken = AccountType::Standard {
+        index: ChildIndex::new_const(2),
+        standard_account_type: StandardAccountType::BIP44Account,
+    };
+    let wallet = manager.get_wallet(&wallet_id).unwrap();
+    let xpub = wallet.accounts.all_accounts()[0].account_xpub;
+    let account_count = wallet.accounts.all_accounts().len();
+    manager
+        .get_wallet_info_mut(&wallet_id)
+        .unwrap()
+        .add_managed_account_from_xpub(taken, xpub)
+        .unwrap();
+    let result = manager.create_account(&wallet_id, taken, None);
+    assert!(matches!(result, Err(WalletError::AccountCreation(_))), "got {result:?}");
+    let wallet = manager.get_wallet(&wallet_id).unwrap();
+    assert!(wallet.accounts.account_of_type(taken).is_none());
+    assert_eq!(wallet.accounts.all_accounts().len(), account_count);
 }
 
 #[test]
