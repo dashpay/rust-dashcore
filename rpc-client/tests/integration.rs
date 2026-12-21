@@ -1035,7 +1035,7 @@ fn test_rescan_blockchain(cl: &Client) {
 }
 
 fn test_create_wallet(cl: &Client, node: &DashCoreNode) {
-    let wallet_names = vec!["alice", "bob", "carol", "denise", "emily"];
+    let wallet_names = vec!["alice", "bob", "carol", "denise", "emily", "frank"];
 
     struct WalletParams<'a> {
         name: &'a str,
@@ -1084,6 +1084,13 @@ fn test_create_wallet(cl: &Client, node: &DashCoreNode) {
             passphrase: None,
             avoid_reuse: Some(true),
         });
+        wallet_params.push(WalletParams {
+            name: wallet_names[5],
+            disable_private_keys: None,
+            blank: None,
+            passphrase: Some(""),
+            avoid_reuse: Some(true),
+        });
     }
 
     let existing_wallets = cl.list_wallets().unwrap().into_iter().collect::<HashSet<String>>();
@@ -1097,17 +1104,18 @@ fn test_create_wallet(cl: &Client, node: &DashCoreNode) {
                     wallet_param.blank,
                     wallet_param.passphrase,
                     wallet_param.avoid_reuse,
+                    None,
+                    None,
                 )
                 .unwrap();
 
             assert_eq!(result.name, wallet_param.name);
-            let expected_warning = match (wallet_param.passphrase, wallet_param.avoid_reuse) {
-                (None, Some(true)) => Some(
-                    "Empty string given as passphrase, wallet will not be encrypted.".to_string(),
-                ),
-                _ => Some("".to_string()),
+            let expected_warning = if wallet_param.passphrase == Some("") {
+                "Empty string given as passphrase, wallet will not be encrypted."
+            } else {
+                ""
             };
-            assert_eq!(result.warning, expected_warning);
+            assert_eq!(result.warning.as_deref(), Some(expected_warning));
         }
 
         let wallet_client = node.rpc_client_for_wallet(wallet_param.name);
