@@ -13,6 +13,7 @@ use std::iter;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::LazyLock;
+use std::time::UNIX_EPOCH;
 
 use dashcore_rpc::json;
 use dashcore_rpc::jsonrpc::error::Error as JsonRpcError;
@@ -125,10 +126,29 @@ async fn wallet_node_endpoints() {
 
 #[tokio::test]
 async fn evo_node_endpoints() {
-    let Some(ctx) = MasternodeTestContext::new(false).await else {
+    let Some(mut ctx) = MasternodeTestContext::new(false).await else {
         return;
     };
     let wallet_client = ctx.controller.rpc_client_for_wallet(&ctx.metadata.controller.wallet);
+    let pending = wallet_client.get_raw_mempool().unwrap();
+    assert!(pending.is_empty(), "setup left transactions for the first block: {pending:?}");
+    assert_eq!(
+        ctx.mine_blocks_and_wait_for_chainlock(1, 15),
+        Some(ctx.expected_height + 1),
+        "masternodes must sign the first block after setup"
+    );
+    let service_block = ctx.controller.get_block_hash(ctx.metadata.chain_height + 1);
+    let tip = ctx.controller.get_best_block_hash();
+    let service_time = wallet_client.get_block_header(&service_block).unwrap().time;
+    let tip_time = wallet_client.get_block_header(&tip).unwrap().time;
+    assert!(
+        u64::from(service_time) <= UNIX_EPOCH.elapsed().unwrap().as_secs(),
+        "mining service updates must not advance the peer clocks by another InstantSend wait"
+    );
+    assert!(
+        tip_time >= service_time + 600,
+        "service updates must be old enough to sign even when read from disk"
+    );
     let evo_client = ctx.masternodes[0].rpc_client_for_wallet("");
     test_get_network_info(&evo_client);
 
