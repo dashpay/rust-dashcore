@@ -125,9 +125,14 @@ async fn wallet_node_endpoints() {
 
 #[tokio::test]
 async fn evo_node_endpoints() {
-    let Some(ctx) = MasternodeTestContext::new(false).await else {
+    let Some(mut ctx) = MasternodeTestContext::new(false).await else {
         return;
     };
+    assert_eq!(
+        ctx.mine_blocks_and_wait_for_chainlock(1, 15),
+        Some(ctx.expected_height + 1),
+        "masternodes must sign the first block after setup"
+    );
     let wallet_client = ctx.controller.rpc_client_for_wallet(&ctx.metadata.controller.wallet);
     let evo_client = ctx.masternodes[0].rpc_client_for_wallet("");
     test_get_network_info(&evo_client);

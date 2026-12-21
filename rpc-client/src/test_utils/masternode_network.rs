@@ -9,7 +9,7 @@ use std::iter;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::RpcApi;
 use crate::json::MasternodeState;
@@ -24,6 +24,10 @@ use tracing::{debug, info, warn};
 use super::fs_helpers::{RetainedTempDir, copy_dir};
 use super::node::{DashCoreConfig, find_available_port};
 use super::{DashCoreNode, WalletFile};
+
+// With SPORK_21 off, each regtest quorum member connects to two peers.
+const EXPECTED_QUORUM_CONNECTIONS: usize = 2;
+const WAIT_FOR_ISLOCK_SECONDS: u64 = 600;
 
 /// Metadata for a pre-generated masternode network, deserialized from network.json.
 #[derive(Debug, Deserialize)]
@@ -193,7 +197,11 @@ impl MasternodeTestContext {
             }
 
             connect_all_nodes(&controller, &masternodes).await;
+        }
 
+        // Only synced masternodes record when they first see transactions in a block.
+        Self::force_finish_mnsync(&controller, &masternodes);
+        if !controller_only {
             // Update each masternode's service address to match its actual P2P port.
             // The proTx entries from generation reference the original ports, but the
             // nodes now run on different ports. Without this update, quorum connections
@@ -245,14 +253,6 @@ impl MasternodeTestContext {
             block_info["time"].as_u64().expect("block time") + 1
         };
 
-        // Set mocktime on all nodes so DKG timing is consistent with the
-        // pre-generated data. Without this, nodes use real system time which
-        // is far ahead of the block timestamps from generation.
-        controller.set_mocktime(mocktime);
-        for mn in &masternodes {
-            mn.set_mocktime(mocktime);
-        }
-
         let ctx = MasternodeTestContext {
             controller,
             masternodes,
@@ -265,7 +265,10 @@ impl MasternodeTestContext {
         };
         ctx.wait_for_sync();
         ctx.wait_for_masternodes_ready().await;
-        ctx.force_finish_mnsync();
+        // Let the masternodes see the service updates before advancing their clocks.
+        for node in iter::once(&ctx.controller).chain(&ctx.masternodes) {
+            node.set_mocktime(mocktime);
+        }
 
         info!("Network ready: controller at height {}, mocktime={}", expected_height, mocktime);
 
@@ -315,7 +318,7 @@ impl MasternodeTestContext {
         }
     }
 
-    /// Wait for every masternode to report the `READY` state.
+    /// Waits for every masternode to report `READY` and authenticate its quorum peers.
     ///
     /// dashd updates the state asynchronously after connecting a block, so a synced masternode
     /// can still reject its own service address.
@@ -327,12 +330,22 @@ impl MasternodeTestContext {
             let client = mn.rpc_client_for_wallet("");
             loop {
                 let status = client.get_masternode_status();
-                if status.as_ref().is_ok_and(|s| s.state == MasternodeState::MasternodeReady) {
+                // The first ChainLock needs authenticated quorum peers to exchange signature shares.
+                let peers = mn.try_rpc_call("getpeerinfo", &[]).unwrap_or_default();
+                let authenticated = peers
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|peer| peer.get("verified_proregtx_hash").is_some())
+                    .count();
+                if status.as_ref().is_ok_and(|s| s.state == MasternodeState::MasternodeReady)
+                    && authenticated >= EXPECTED_QUORUM_CONNECTIONS
+                {
                     break;
                 }
                 assert!(
                     start.elapsed() < timeout,
-                    "{} not READY after {:?}, last status: {:?}",
+                    "{} not ready after {:?}, {authenticated} authenticated peers, last status: {:?}",
                     mn_info.datadir,
                     timeout,
                     status
@@ -346,10 +359,10 @@ impl MasternodeTestContext {
     ///
     /// Masternodes sign ChainLocks only after the blockchain sync step. dashd ends that step
     /// only after a quiet period without new blocks, and the tests mine too often for one.
-    fn force_finish_mnsync(&self) {
+    fn force_finish_mnsync(controller: &DashCoreNode, masternodes: &[DashCoreNode]) {
         // `BLOCKCHAIN` and `GOVERNANCE` are the only steps before `FINISHED`.
         const MAX_SWITCHES: usize = 2;
-        for node in iter::once(&self.controller).chain(&self.masternodes) {
+        for node in iter::once(controller).chain(masternodes) {
             let client = node.rpc_client_for_wallet("");
             let read_status = || {
                 client.mnsync_status().unwrap_or_else(|e| {
@@ -808,16 +821,13 @@ impl MasternodeTestContext {
         //   - `LLMQ_TEST` is non-rotating, size 3 on regtest, so 3 members.
         //   - `LLMQ_TEST_DIP0024` is rotating, size 4 on regtest, so 4 members
         //     for each of the 2 rotating quorum indices (q_0 and q_1).
-        // With SPORK_21 OFF, each member establishes the power-of-2-gap count
-        // of outbound quorum connections (2 per member).
-        let expected_connections = 2;
         let expected_members_test = 3;
         let expected_members_dip24 = 4;
 
         if !self.wait_for_quorum_connections(
             "llmq_test",
             &quorum_hash_str,
-            expected_connections,
+            EXPECTED_QUORUM_CONNECTIONS,
             expected_members_test,
             60,
         ) {
@@ -827,7 +837,7 @@ impl MasternodeTestContext {
         if !self.wait_for_quorum_connections(
             "llmq_test_dip0024",
             &quorum_hash_str,
-            expected_connections,
+            EXPECTED_QUORUM_CONNECTIONS,
             expected_members_dip24,
             60,
         ) {
@@ -890,7 +900,7 @@ impl MasternodeTestContext {
         if !self.wait_for_quorum_connections(
             "llmq_test_dip0024",
             &q1_hash_str,
-            expected_connections,
+            EXPECTED_QUORUM_CONNECTIONS,
             expected_members_dip24,
             30,
         ) {
@@ -1198,7 +1208,10 @@ fn update_mn_service_addresses(
         failures
     );
 
-    // Mine a block to confirm the update transactions
+    // Only the controller advances here. The masternodes need to see the service
+    // updates on their original clocks so they count as old enough to ChainLock.
+    let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+    controller.set_mocktime(now + WAIT_FOR_ISLOCK_SECONDS + 1);
     let addr = controller.get_new_address();
     controller.generate_blocks(1, &addr);
     info!("Service addresses updated and confirmed");
