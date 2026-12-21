@@ -246,14 +246,18 @@ impl MasternodeTestContext {
             .and_then(|v| v.as_u64())
             .expect("getblockcount on controller") as u32;
 
-        // DKG orchestration requires initializing mocktime to the latest block timestamp.
-        let mocktime = {
+        let mut mocktime = {
             let hash = controller.get_best_block_hash().to_string();
             let block_info = controller
                 .try_rpc_call("getblock", &[hash.into()])
                 .expect("getblock on controller");
             block_info["time"].as_u64().expect("block time") + 1
         };
+        if !controller_only {
+            // A signer reading service updates from disk uses the block timestamp
+            // as their first-seen time, even if its clock was behind when they arrived.
+            mocktime += WAIT_FOR_ISLOCK_SECONDS;
+        }
 
         let ctx = MasternodeTestContext {
             controller,
@@ -1218,8 +1222,7 @@ fn update_mn_service_addresses(
         failures
     );
 
-    // Only the controller advances here. The masternodes need to see the service
-    // updates on their original clocks so they count as old enough to ChainLock.
+    // The controller waits for unlocked service updates to age before including them.
     let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
     controller.set_mocktime(now + WAIT_FOR_ISLOCK_SECONDS + 1);
     let addr = controller.get_new_address();

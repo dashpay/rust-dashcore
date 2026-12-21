@@ -134,6 +134,14 @@ async fn evo_node_endpoints() {
         "masternodes must sign the first block after setup"
     );
     let wallet_client = ctx.controller.rpc_client_for_wallet(&ctx.metadata.controller.wallet);
+    let service_block = ctx.controller.get_block_hash(ctx.metadata.chain_height + 1);
+    let tip = ctx.controller.get_best_block_hash();
+    let service_time = wallet_client.get_block_header(&service_block).unwrap().time;
+    let tip_time = wallet_client.get_block_header(&tip).unwrap().time;
+    assert!(
+        tip_time >= service_time + 600,
+        "service updates must be old enough to sign even when read from disk"
+    );
     let evo_client = ctx.masternodes[0].rpc_client_for_wallet("");
     test_get_network_info(&evo_client);
 
