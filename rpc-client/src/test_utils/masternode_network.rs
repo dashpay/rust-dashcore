@@ -1159,19 +1159,26 @@ async fn connect_all_nodes(controller: &DashCoreNode, masternodes: &[DashCoreNod
 }
 
 fn set_mn_thread_active(node: &DashCoreNode, active: bool) {
+    let client = node.rpc_client_for_wallet("");
+    let actual: bool = client.call("setmnthreadactive", &[active.into()]).unwrap_or_else(|e| {
+        panic!("setmnthreadactive failed on {}: {e}", node.datadir().display())
+    });
     assert_eq!(
-        node.try_rpc_call("setmnthreadactive", &[active.into()]),
-        Some(Value::Bool(active)),
-        "setmnthreadactive failed on {}",
+        actual,
+        active,
+        "setmnthreadactive returned the wrong state on {}",
         node.datadir().display()
     );
 }
 
 async fn wait_for_peers(node: &DashCoreNode, expected: usize, ready: impl Fn(&Value) -> bool) {
+    let client = node.rpc_client_for_wallet("");
     let start = Instant::now();
     loop {
-        let peers = node.try_rpc_call("getpeerinfo", &[]).unwrap_or_default();
-        let count = peers.as_array().into_iter().flatten().filter(|peer| ready(peer)).count();
+        let peers: Vec<Value> = client
+            .call("getpeerinfo", &[])
+            .unwrap_or_else(|e| panic!("getpeerinfo failed on {}: {e}", node.datadir().display()));
+        let count = peers.iter().filter(|peer| ready(peer)).count();
         if count >= expected {
             return;
         }
