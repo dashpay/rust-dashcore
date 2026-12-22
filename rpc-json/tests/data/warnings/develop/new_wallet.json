@@ -1,0 +1,104 @@
+{
+  "getblockchaininfo": {
+    "chain": "regtest",
+    "blocks": 10,
+    "headers": 10,
+    "bestblockhash": "180ea4807fdf17a3d79791ae9c766e4c3b3413c06ac470d1bd5011609cd64377",
+    "difficulty": 4.656542373906925e-10,
+    "time": 1797901969,
+    "mediantime": 1797901968,
+    "verificationprogress": 1,
+    "initialblockdownload": false,
+    "chainwork": "0000000000000000000000000000000000000000000000000000000000000016",
+    "blocksizelimit": 2000000,
+    "size_on_disk": 2484,
+    "pruned": false,
+    "warnings": [
+      "This is a pre-release test build - use at your own risk - do not use for mining or merchant applications",
+      "Make sure to encrypt your wallet and delete all non-encrypted backups after you have verified that the wallet works!"
+    ]
+  },
+  "getnetworkinfo": {
+    "version": 250000,
+    "buildversion": "v24.1.0-rc.1-314-g5c0c1da25150",
+    "subversion": "/Dash Core:25.0.0/",
+    "protocolversion": 70243,
+    "localservices": "0000000000001c05",
+    "localservicesnames": [
+      "NETWORK",
+      "BLOOM",
+      "NETWORK_LIMITED",
+      "HEADERS_COMPRESSED",
+      "P2P_V2"
+    ],
+    "localrelay": true,
+    "timeoffset": 0,
+    "networkactive": true,
+    "connections": 0,
+    "connections_in": 0,
+    "connections_out": 0,
+    "connections_mn": 0,
+    "connections_mn_in": 0,
+    "connections_mn_out": 0,
+    "socketevents": "epoll",
+    "networks": [
+      {
+        "name": "ipv4",
+        "limited": false,
+        "reachable": true,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      },
+      {
+        "name": "ipv6",
+        "limited": false,
+        "reachable": true,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      },
+      {
+        "name": "onion",
+        "limited": true,
+        "reachable": false,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      },
+      {
+        "name": "i2p",
+        "limited": true,
+        "reachable": false,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      },
+      {
+        "name": "cjdns",
+        "limited": true,
+        "reachable": false,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      }
+    ],
+    "relayfee": 0.00001000,
+    "agedcoinrelayfee": 0.00001000,
+    "incrementalfee": 0.00001000,
+    "localaddresses": [
+    ],
+    "warnings": [
+      "This is a pre-release test build - use at your own risk - do not use for mining or merchant applications",
+      "Make sure to encrypt your wallet and delete all non-encrypted backups after you have verified that the wallet works!"
+    ]
+  },
+  "getmininginfo": {
+    "blocks": 10,
+    "currentblocksize": 1000,
+    "currentblocktx": 0,
+    "difficulty": 4.656542373906925e-10,
+    "networkhashps": 5.260546559424744e-08,
+    "pooledtx": 0,
+    "chain": "regtest",
+    "warnings": [
+      "This is a pre-release test build - use at your own risk - do not use for mining or merchant applications",
+      "Make sure to encrypt your wallet and delete all non-encrypted backups after you have verified that the wallet works!"
+    ]
+  }
+}

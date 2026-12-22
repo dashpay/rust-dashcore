@@ -98,7 +98,9 @@ pub struct GetNetworkInfoResult {
     pub incremental_fee: Amount,
     #[serde(rename = "localaddresses")]
     pub local_addresses: Vec<GetNetworkInfoResultAddress>,
-    pub warnings: String,
+    /// Active node warnings, one per entry. Empty when there are none.
+    #[serde(deserialize_with = "deserialize_warnings")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
@@ -501,7 +503,9 @@ pub struct GetMiningInfoResult {
     #[serde(rename = "pooledtx")]
     pub pooled_tx: usize,
     pub chain: String,
-    pub warnings: String,
+    /// Active node warnings, one per entry. Empty when there are none.
+    #[serde(deserialize_with = "deserialize_warnings")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
@@ -974,8 +978,9 @@ pub struct GetBlockchainInfoResult {
     /// `-deprecatedrpc=softforks`; read them with `getdeploymentinfo` instead.
     #[serde(default)]
     pub softforks: HashMap<String, SoftforkInfo>,
-    /// Any network and blockchain warnings.
-    pub warnings: String,
+    /// Active node warnings, one per entry. Empty when there are none.
+    #[serde(deserialize_with = "deserialize_warnings")]
+    pub warnings: Vec<String>,
 }
 
 /// Models the result of "getdeploymentinfo", added in Core v24
@@ -3447,6 +3452,26 @@ where
         },
         Err(e) => Err(e),
     }
+}
+
+/// Reads the node `warnings`, which Core prints as an array from 24.1 on. Older versions and
+/// `-deprecatedrpc=warnings` print one string, which is empty when there are no warnings.
+fn deserialize_warnings<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Warnings {
+        Single(String),
+        All(Vec<String>),
+    }
+
+    Ok(match Warnings::deserialize(deserializer)? {
+        Warnings::Single(warning) if warning.is_empty() => Vec::new(),
+        Warnings::Single(warning) => vec![warning],
+        Warnings::All(warnings) => warnings,
+    })
 }
 
 #[derive(Debug)]
