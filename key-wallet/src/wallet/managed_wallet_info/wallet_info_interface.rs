@@ -680,7 +680,9 @@ impl WalletInfoInterface for ManagedWalletInfo {
                 any_changed = true;
             }
             if let Some(record) = account.transactions_mut().get_mut(txid) {
-                if !record.is_confirmed() {
+                if record.is_confirmed() {
+                    record.instant_lock = Some(lock.clone());
+                } else {
                     record.update_context(TransactionContext::InstantSend(lock.clone()));
                     any_changed = true;
                 }
@@ -756,6 +758,7 @@ mod tests {
             record.context
         );
         assert_eq!(record.height(), Some(2_000), "the record must keep its height");
+        assert_eq!(record.instant_lock.as_ref(), Some(&lock), "the record must keep the lock");
         assert!(
             ctx.first_utxo().is_instantlocked,
             "the lock must still flag the transaction's UTXOs"
@@ -787,6 +790,16 @@ mod tests {
             "an unconfirmed record must take the lock, got {}",
             record.context
         );
+
+        let mined = TransactionContext::InBlock(BlockInfo::new(
+            2_000,
+            BlockHash::from_byte_array([0x20; 32]),
+            1_700_000_000,
+        ));
+        ctx.check_transaction(&tx, mined).await;
+        let record = ctx.transaction(&txid);
+        assert_eq!(record.height(), Some(2_000));
+        assert_eq!(record.instant_lock.as_ref(), Some(&lock), "mining must keep the lock");
     }
 
     /// A wallet that owns a UTXO must surface that UTXO's outpoint as a bare
