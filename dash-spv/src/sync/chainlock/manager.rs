@@ -261,10 +261,10 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> ChainLockManager<H, M> {
             self.progress.add_invalid(1);
         }
 
-        Ok(vec![SyncEvent::ChainLockReceived {
-            chain_lock: chainlock.clone(),
-            validated: accepted,
-        }])
+        if !accepted {
+            return Ok(vec![]);
+        }
+        Ok(vec![SyncEvent::ChainLockReceived(chainlock.clone())])
     }
 
     /// Persist the best chainlock to metadata storage.
@@ -423,7 +423,7 @@ mod tests {
         let chainlock = create_test_chainlock(100);
         let events = manager.process_chainlock(&chainlock).await.unwrap();
 
-        assert_eq!(events.len(), 1);
+        assert!(events.is_empty());
         assert_eq!(manager.progress.valid(), 0);
         assert_eq!(manager.progress.invalid(), 0);
         assert!(manager.best_chainlock.as_ref().is_none());
@@ -505,8 +505,9 @@ mod tests {
 
         // After masternode sync, ChainLocks should be validated (will fail with empty engine)
         let chainlock = create_test_chainlock(100);
-        let _ = manager.process_chainlock(&chainlock).await.unwrap();
+        let events = manager.process_chainlock(&chainlock).await.unwrap();
 
+        assert!(events.is_empty());
         assert_eq!(manager.progress.invalid(), 1);
         assert_eq!(manager.progress.valid(), 0);
     }
@@ -524,13 +525,7 @@ mod tests {
 
         let events = manager.process_chainlock(&create_test_chainlock(1_000)).await.unwrap();
 
-        assert!(matches!(
-            events.as_slice(),
-            [SyncEvent::ChainLockReceived {
-                validated: false,
-                ..
-            }]
-        ));
+        assert!(events.is_empty());
         assert!(manager.best_chainlock.as_ref().is_none());
         assert_eq!(manager.progress.invalid(), 0);
         assert_eq!(manager.pending_validation.as_ref().map(|cl| cl.block_height), Some(1_000));
@@ -607,13 +602,7 @@ mod tests {
 
         let [chain_lock, _] = ChainLock::mainnet_fixture_pair();
         let events = manager.process_chainlock(&chain_lock).await.unwrap();
-        assert!(matches!(
-            events.as_slice(),
-            [SyncEvent::ChainLockReceived {
-                validated: false,
-                ..
-            }]
-        ));
+        assert!(events.is_empty());
         assert!(manager.best_chainlock.as_ref().is_none());
         assert!(manager.pending_validation.is_some());
 
@@ -638,13 +627,7 @@ mod tests {
 
         assert!(manager.pending_validation.is_none());
         if header_matches {
-            assert!(matches!(
-                events.as_slice(),
-                [SyncEvent::ChainLockReceived {
-                    validated: true,
-                    ..
-                }]
-            ));
+            assert!(matches!(events.as_slice(), [SyncEvent::ChainLockReceived(_)]));
             assert_eq!(manager.best_chainlock.as_ref(), Some(&chain_lock));
         } else {
             assert!(events.is_empty());
@@ -662,18 +645,18 @@ mod tests {
 
         // Lower height should be ignored
         let chainlock_lower = create_test_chainlock(150);
-        let events = manager.process_chainlock(&chainlock_lower).await.unwrap();
-        assert_eq!(events.len(), 0);
+        manager.process_chainlock(&chainlock_lower).await.unwrap();
+        assert!(manager.pending_validation.is_none());
 
         // Equal height should also be ignored
         let chainlock_equal = create_test_chainlock(200);
-        let events = manager.process_chainlock(&chainlock_equal).await.unwrap();
-        assert_eq!(events.len(), 0);
+        manager.process_chainlock(&chainlock_equal).await.unwrap();
+        assert!(manager.pending_validation.is_none());
 
         // Higher height should be processed
         let chainlock_higher = create_test_chainlock(300);
-        let events = manager.process_chainlock(&chainlock_higher).await.unwrap();
-        assert_eq!(events.len(), 1);
+        manager.process_chainlock(&chainlock_higher).await.unwrap();
+        assert_eq!(manager.pending_validation, Some(chainlock_higher));
     }
 
     #[tokio::test]
