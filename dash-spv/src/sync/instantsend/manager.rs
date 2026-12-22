@@ -157,34 +157,43 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         }
     }
 
-    /// Process an incoming InstantLock message.
+    /// Process an incoming InstantLock message, and record its hash as received unless its
+    /// cycle block is not in our header chain yet. Such a lock can become valid once the
+    /// headers catch up, so the other peers' copies stay wanted.
     pub(super) async fn process_instantlock(
         &mut self,
         instantlock: &InstantLock,
     ) -> SyncResult<Vec<SyncEvent>> {
         let txid = instantlock.txid;
+        let hash = instantlock.hash();
 
         tracing::info!("Processing InstantLock for txid {}", txid);
 
         // Check for duplicates
         if self.instantlocks.contains_key(&txid) {
             tracing::debug!("Already have InstantLock for txid {}", txid);
+            self.record_received(hash, Instant::now());
             return Ok(vec![]);
         }
 
-        let cycle = {
+        let (cycle, cycle_unknown) = {
             let engine = self.engine.read().await;
             // `height_of` reads the all-zero hash as genesis, which no lock names.
-            let height = if instantlock.cyclehash == CycleHash::all_zeros() {
+            let zero = instantlock.cyclehash == CycleHash::all_zeros();
+            let height = if zero {
                 None
             } else {
                 engine.height_of(&instantlock.cyclehash).await?
             };
-            InstantLockCycleValidator::new(height, engine.network())
+            (InstantLockCycleValidator::new(height, engine.network()), !zero && height.is_none())
         };
+        let structure = InstantLockStructureValidator.validate(instantlock);
+        if structure.is_err() || !cycle_unknown {
+            self.record_received(hash, Instant::now());
+        }
         // A malformed lock is dropped before it is queued or cached, so it can
         // neither stay pending nor shadow the genuine lock for its txid.
-        let malformed = match InstantLockStructureValidator.validate(instantlock) {
+        let malformed = match structure {
             Err(e) => Some(e.to_string()),
             Ok(()) => cycle.validate(instantlock).err().map(|e| e.to_string()),
         };
@@ -201,7 +210,6 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
                 true
             }
             Err(InstantLockValidationError::MissingQuorumData) => {
-                let hash = instantlock.hash();
                 if self.pending_instantlocks.iter().any(|pending| pending.hash == hash) {
                     return Ok(vec![]);
                 }
@@ -397,7 +405,7 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
     /// Records the hash of a received InstantLock, so that its later announcements are not
     /// requested. At [`MAX_CACHE_SIZE`] the oldest hash makes room, since the newest locks are
     /// the ones other peers are still announcing.
-    pub(super) fn record_received(&mut self, hash: InstantSendLockHash, now: Instant) {
+    fn record_received(&mut self, hash: InstantSendLockHash, now: Instant) {
         if self.received.len() >= MAX_CACHE_SIZE && !self.received.contains_key(&hash) {
             let oldest = self.received.iter().min_by_key(|(_, at)| **at).map(|(h, _)| *h);
             if let Some(oldest) = oldest {
@@ -747,9 +755,12 @@ mod tests {
         assert_eq!(mock.instant_lock_requests().await, [(peer, lock.hash())]);
     }
 
-    /// A lock whose processing fails is requested again when another peer announces it.
+    /// A lock whose processing fails, or whose cycle block the headers do not hold yet, is
+    /// requested again when another peer announces it.
+    #[test_case(false; "on a storage failure")]
+    #[test_case(true; "while its cycle block is unknown")]
     #[tokio::test]
-    async fn test_islock_failing_to_process_is_requested_again() {
+    async fn test_islock_failing_to_process_is_requested_again(unknown_cycle: bool) {
         let cycle = BlockHash::dummy(CYCLE_START);
         let headers = FailingFrom {
             inner: MockHeaderStorage::new([(cycle, CYCLE_START)].into()),
@@ -765,10 +776,14 @@ mod tests {
         let mut manager = InstantSendManager::new(Arc::new(RwLock::new(engine)));
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
-        let lock = create_test_instantlock(Txid::from_byte_array([1; 32]));
+        let mut lock = create_test_instantlock(Txid::from_byte_array([1; 32]));
+        if unknown_cycle {
+            lock.cyclehash = CycleHash::from_byte_array([9; 32]);
+        }
 
         let reply = NetworkMessage::ISLock(lock.clone()).into();
-        assert!(manager.handle_message(test_socket_address(1), reply, &network).await.is_err());
+        let result = manager.handle_message(test_socket_address(1), reply, &network).await;
+        assert_eq!(result.is_ok(), unknown_cycle, "{result:?}");
 
         let peer = test_socket_address(2);
         let announce = NetworkMessage::Inv(vec![Inventory::InstantSendLock(lock.hash())]).into();
