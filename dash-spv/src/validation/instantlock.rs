@@ -145,6 +145,11 @@ impl InstantLockCycleValidator {
             network: engine.network(),
         })
     }
+
+    /// Whether the header chain holds the lock's cycle block.
+    pub(crate) fn holds_cycle_block(&self) -> bool {
+        self.cycle_height.is_some()
+    }
 }
 
 impl Validator<&InstantLock> for InstantLockCycleValidator {
