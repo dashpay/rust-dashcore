@@ -245,7 +245,7 @@ mod tests {
 
         for checkpoint in manager.checkpoints() {
             let before = checkpoint.height() - CHECKPOINT_HEADERS as u32;
-            BlockHeaderValidator::new(network, vec![], before)
+            BlockHeaderValidator::new(network, vec![], before, u32::MAX)
                 .validate(checkpoint.headers())
                 .unwrap_or_else(|e| {
                     panic!("checkpoint {} of {network} is invalid: {e}", checkpoint.height())

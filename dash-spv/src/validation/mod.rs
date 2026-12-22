@@ -13,7 +13,8 @@ pub use block::BlockValidator;
 pub(crate) use block_filter::BlockElements;
 pub use chainlock::{ChainLockValidationError, ChainLockValidator};
 pub use filter::{FilterValidationInput, FilterValidator};
-pub use header::BlockHeaderValidator;
+pub(crate) use header::MAX_FUTURE_BLOCK_TIME;
+pub use header::{BlockHeaderValidationError, BlockHeaderValidator};
 pub use instantlock::{
     InstantLockCycleValidator, InstantLockStructureValidator, InstantLockValidationError,
     InstantLockValidator,

@@ -45,6 +45,8 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
         // network manager re-queues the in-flight requests itself.
         self.pending_announcements.clear();
         self.announced_peers.clear();
+        self.ahead.set_connected(&[]);
+        self.pipeline.pause_tip(false);
     }
 
     async fn start_sync(
@@ -149,6 +151,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
         }
         self.store_completed_below().await?;
         self.pipeline.send_below(network).await;
+        let mut events = self.check_clock(network).await?;
 
         if self.state() == SyncState::Syncing {
             // Take, refill, then store — the same order `handle_headers_pipeline`
@@ -169,7 +172,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
             // tip stuck at 1,474,000, peers connected and chain locks still
             // arriving, until the app was restarted. Retrying on the 100ms tick
             // makes a missed promotion self-heal whatever caused it to be missed.
-            let mut events = self.store_ready_batches(ready_batches).await?;
+            events.extend(self.store_ready_batches(ready_batches).await?);
             events.extend(self.finalize_sync_if_complete(network).await?);
             return Ok(events);
         }
@@ -202,7 +205,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
             }
         }
 
-        Ok(vec![])
+        Ok(events)
     }
 
     async fn handle_network_event(
@@ -247,6 +250,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
                 best_height,
             } => {
                 self.progress.update_target_height(*best_height);
+                self.ahead.set_connected(addresses);
                 // The height is only a restart hint, so a failed write must not skip the peer change.
                 if let Err(e) = self
                     .metadata_storage

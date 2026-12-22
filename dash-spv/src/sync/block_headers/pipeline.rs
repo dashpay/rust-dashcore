@@ -7,6 +7,7 @@
 use dashcore::block::Header;
 use dashcore::pow::DGW_PAST_BLOCKS;
 use dashcore::BlockHash;
+use std::mem;
 use std::sync::Arc;
 
 use crate::chain::CheckpointManager;
@@ -35,6 +36,8 @@ pub struct HeadersPipeline {
     /// Segments syncing below the stored headers, highest first, each stored whole
     /// once it and the ones above it are.
     below: Vec<SegmentState>,
+    /// Whether [`Self::send_pending`] leaves out the tip segment.
+    tip_paused: bool,
 }
 
 impl std::fmt::Debug for HeadersPipeline {
@@ -56,6 +59,7 @@ impl HeadersPipeline {
             checkpoint_manager,
             initialized: false,
             below: Vec::new(),
+            tip_paused: false,
         }
     }
 
@@ -184,7 +188,7 @@ impl HeadersPipeline {
         let window_end = (self.next_to_store + ACTIVE_SEGMENT_WINDOW).min(self.segments.len());
         for segment in &mut self.segments[self.next_to_store..window_end] {
             // Skip completed segments
-            if !segment.can_send() {
+            if !segment.can_send() || (self.tip_paused && segment.target_height.is_none()) {
                 continue;
             }
             if segment.send_request(network).await {
@@ -360,6 +364,16 @@ impl HeadersPipeline {
         }
     }
 
+    /// Last header the tip segment received.
+    pub(super) fn tip_hash(&self) -> Option<BlockHash> {
+        self.segments.iter().find(|s| s.target_height.is_none()).map(|s| s.current_tip_hash)
+    }
+
+    /// Stops or resumes declaring the tip segment's `getheaders`. Returns whether it was stopped.
+    pub(super) fn pause_tip(&mut self, paused: bool) -> bool {
+        mem::replace(&mut self.tip_paused, paused)
+    }
+
     /// Check if pipeline is initialized.
     pub fn is_initialized(&self) -> bool {
         self.initialized
@@ -529,6 +543,28 @@ mod tests {
                 .await
                 .contains(&pipeline.segments[ACTIVE_SEGMENT_WINDOW].current_tip_hash));
         }
+    }
+
+    /// While the headers after the tip wait, the segments up to the last checkpoint go on.
+    #[tokio::test]
+    async fn a_paused_tip_does_not_hold_up_the_other_segments() {
+        let mut pipeline = HeadersPipeline::new(create_test_checkpoint_manager(true));
+        pipeline.init(0, testnet_genesis_hash(), vec![]);
+        pipeline.next_to_store = pipeline.segment_count() - 2;
+        let last_two =
+            [&pipeline.segments[pipeline.next_to_store], pipeline.segments.last().unwrap()]
+                .map(|segment| segment.current_tip_hash);
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+
+        pipeline.pause_tip(true);
+        pipeline.send_pending(&network).await.unwrap();
+        assert_eq!(declared_locators(&mock).await, last_two[..1]);
+        mock.clear_sent().await;
+
+        pipeline.pause_tip(false);
+        pipeline.send_pending(&network).await.unwrap();
+        assert_eq!(declared_locators(&mock).await, last_two[1..], "the other one is in play");
     }
 
     #[test]

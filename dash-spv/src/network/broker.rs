@@ -225,6 +225,8 @@ impl Broker {
         match self.requests.lock().await.get(&key) {
             None => {}
             Some(ReqState::Arrived(from)) if *from == addr => {}
+            // The arrival of a reply without its key, such as `headers`, is not tracked.
+            Some(ReqState::OnWire(o)) if o.peer.addr() == addr => {}
             Some(_) => return false,
         }
         self.release(&key).await;
@@ -1770,9 +1772,11 @@ mod tests {
     }
 
     /// A reply that was no use releases the key, so the request can be declared again, and it
-    /// goes to another peer than the one that sent it.
+    /// goes to another peer than the one that sent it, also if its arrival was not tracked.
+    #[test_case(true; "tracked")]
+    #[test_case(false; "not tracked")]
     #[tokio::test(start_paused = true)]
-    async fn the_request_of_a_rejected_reply_goes_to_another_peer() {
+    async fn the_request_of_a_rejected_reply_goes_to_another_peer(is_tracked: bool) {
         let broker = Broker::new();
         let costs = ResponseCosts::new();
         let first = ConnectedPeer::for_test(conn(1, 0)).await;
@@ -1784,7 +1788,9 @@ mod tests {
 
         for (rejected_at, carrier) in [(None, &first), (Some(&first), &second)] {
             if let Some(peer) = rejected_at {
-                broker.arrived(peer.id(), key.clone()).await;
+                if is_tracked {
+                    broker.arrived(peer.id(), key.clone()).await;
+                }
                 assert!(broker.reject(key.clone(), peer.addr()).await);
                 assert_eq!(broker.state_of(&key).await, None);
             }

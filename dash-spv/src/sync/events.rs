@@ -192,6 +192,20 @@ pub enum SyncEvent {
         fork_height: u32,
     },
 
+    /// Most connected peers send only headers whose times are too far ahead of our clock, which is
+    /// probably slow. They are not stored, and the sync goes on once the clock is right.
+    ///
+    /// Emitted by: `BlockHeadersManager`
+    /// Consumed by: External listeners, which can ask the user to check the device's clock
+    HeadersAheadOfClock {
+        /// Height of the first such header
+        height: u32,
+        /// Time of that header, in seconds since the epoch
+        time: u32,
+        /// Time now on our clock, or of the newest checkpoint if that is later
+        now: u32,
+    },
+
     /// Storage read back data that fails its checksum or does not decode.
     /// Reading a single header or filter header from a segment not in memory skips the
     /// checksum, so corruption there is not detected.
@@ -316,6 +330,11 @@ impl fmt::Display for SyncEvent {
             SyncEvent::ForkDetected {
                 fork_height,
             } => write!(f, "ForkDetected(height={})", fork_height),
+            SyncEvent::HeadersAheadOfClock {
+                height,
+                time,
+                now,
+            } => write!(f, "HeadersAheadOfClock(height={}, time={}, now={})", height, time, now),
             SyncEvent::StorageCorrupted {
                 error,
             } => write!(f, "StorageCorrupted({})", error),
