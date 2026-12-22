@@ -35,6 +35,10 @@ impl BatchTracker {
         self.filters.insert(key, filter);
     }
 
+    pub(super) fn has_filter(&self, height: u32) -> bool {
+        self.received.contains(&height)
+    }
+
     /// Take the buffered filters.
     pub(super) fn take_filters(&mut self) -> HashMap<FilterMatchKey, BlockFilter> {
         std::mem::take(&mut self.filters)

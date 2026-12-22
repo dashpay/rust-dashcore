@@ -5,7 +5,9 @@
 //! Emits FiltersStored, FiltersSyncComplete and BlocksNeeded events.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dashcore::bip158::{BlockFilter, FilterQuery};
 use dashcore::ScriptBuf;
@@ -13,7 +15,7 @@ use dashcore::ScriptBuf;
 use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::FiltersPipeline;
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
 use crate::sync::filters::util::get_prev_filter_header;
@@ -26,6 +28,9 @@ use hex_conservative::DisplayHex;
 use key_wallet_manager::WalletInterface;
 use key_wallet_manager::{check_compact_filters_shard, FilterMatchKey, WalletId};
 use tokio::sync::RwLock;
+
+/// Shortest time between two reports of a peer whose filters do not match.
+const MISMATCH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Fewest filters worth a task of their own.
 const MATCH_CHUNK: usize = 256;
@@ -161,7 +166,7 @@ pub struct FiltersManager<
     /// Block header storage (for block hash lookups).
     pub(super) header_storage: Arc<RwLock<H>>,
     /// Filter header storage (for verification).
-    filter_header_storage: Arc<RwLock<FH>>,
+    pub(super) filter_header_storage: Arc<RwLock<FH>>,
     /// Filter storage (for storing filters).
     pub(super) filter_storage: Arc<RwLock<F>>,
     /// Wallet for matching filters.
@@ -185,6 +190,8 @@ pub struct FiltersManager<
     /// Lowest height to sync down to, whatever a wallet's birth height: the
     /// explicit start height, or else the network's HD sync floor.
     sync_floor: u32,
+    /// Peers whose filter did not match and when that was last reported.
+    reported: HashMap<SocketAddr, Instant>,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -226,6 +233,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
+            reported: HashMap::new(),
         })
     }
 
@@ -491,6 +499,21 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         }
     }
 
+    /// Returns the event that has the filter header at `height` checked too, unless `peer` was
+    /// reported within the last second.
+    pub(super) fn report_mismatch(&mut self, height: u32, peer: SocketAddr) -> Option<SyncEvent> {
+        self.reported.retain(|_, at| at.elapsed() < MISMATCH_INTERVAL);
+        if self.reported.contains_key(&peer) {
+            return None;
+        }
+        tracing::warn!("A filter from {} for height {} does not match its header", peer, height);
+        self.reported.insert(peer, Instant::now());
+        Some(SyncEvent::FilterMismatch {
+            height,
+            peer,
+        })
+    }
+
     /// Store completed filter batches to disk and do speculative matching.
     /// This is decoupled from block processing - we store and match as fast as possible.
     pub(super) async fn store_and_match_batches(&mut self) -> SyncResult<Vec<SyncEvent>> {
@@ -560,9 +583,12 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                     expected_headers: &filter_headers_map,
                     prev_filter_header,
                 };
-                validator
-                    .validate(validation_input)
-                    .map_err(|e| SyncError::Validation(e.to_string()))?;
+                // They arrived before their filter headers, or would not be here.
+                if let Err(e) = validator.validate(validation_input) {
+                    tracing::warn!("Requesting filter batch {} again: {}", batch.start_height(), e);
+                    self.filter_pipeline.retry(&batch);
+                    break;
+                }
 
                 // Store verified filters to disk
                 let mut filter_storage = self.filter_storage.write().await;
@@ -1362,6 +1388,7 @@ mod tests {
     use key_wallet_manager::WalletManager;
     use std::net::SocketAddr;
     use std::sync::atomic::AtomicUsize;
+    use test_case::test_case;
 
     type TestFiltersManager = FiltersManager<
         PersistentBlockHeaderStorage,
@@ -1610,6 +1637,142 @@ mod tests {
         manager.progress.update_target_height(100);
 
         (manager, headers, boundary_filter)
+    }
+
+    /// A filter that does not match its stored filter header is no error. The batch is asked
+    /// for again at once, elsewhere, whether the filter or the header is the wrong one.
+    #[test_case(false; "in the same run")]
+    #[test_case(true; "after a restart")]
+    #[tokio::test]
+    async fn a_filter_that_does_not_match_is_asked_for_again(restart: bool) {
+        let (mut manager, headers, right) = setup_synced_manager_at_tip().await;
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let hash = headers[101].block_hash();
+        let cfilter = |filter: &BlockFilter| {
+            let filter = CFilter {
+                filter_type: 0,
+                block_hash: hash,
+                filter: filter.content.clone(),
+            };
+            NetworkMessage::CFilter(filter).into()
+        };
+        let stored = SyncEvent::FilterHeadersStored {
+            start_height: 101,
+            end_height: 101,
+            tip_height: 101,
+        };
+        let complete = SyncEvent::FilterHeadersSyncComplete {
+            tip_height: 100,
+        };
+        manager.handle_sync_event(&complete, &network).await.unwrap();
+        manager.handle_sync_event(&stored, &network).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+
+        for id in [1, 2] {
+            let peer = test_socket_address(id);
+            let wrong = cfilter(&BlockFilter::new(&[7; 40]));
+            let events = manager.handle_message(peer, wrong, &network).await.unwrap();
+            assert!(
+                matches!(events[..], [SyncEvent::FilterMismatch { height: 101, peer: from }]
+                    if from == peer),
+                "{events:?}"
+            );
+            assert_eq!(
+                mock.rejected_replies().await.last(),
+                Some(&(RequestKey::CFilters(hash), peer))
+            );
+            manager.tick(&network).await.unwrap();
+            assert_eq!(drain_getcfilters(&mock).await, 1);
+        }
+        assert_eq!(manager.progress.committed_height(), 100);
+
+        if restart {
+            manager = FiltersManager::new(
+                manager.wallet,
+                manager.header_storage,
+                manager.filter_header_storage,
+                manager.filter_storage,
+                0,
+            )
+            .await
+            .unwrap();
+            mock.release_requests_in_play().await;
+            let complete = SyncEvent::FilterHeadersSyncComplete {
+                tip_height: 101,
+            };
+            manager.handle_sync_event(&complete, &network).await.unwrap();
+        }
+        manager.handle_message(test_socket_address(3), cfilter(&right), &network).await.unwrap();
+        assert_eq!(manager.progress.committed_height(), 101);
+    }
+
+    /// A peer that owes some filters can send any. One that does not match is dropped: it does
+    /// not replace a filter already here, nor complete the batch another peer is asked for.
+    #[tokio::test]
+    async fn a_wrong_filter_does_not_spoil_the_batch_of_another_peer() {
+        let mut manager = create_test_manager().await;
+        let headers = Header::dummy_chain(4, BlockHash::all_zeros());
+        let filters: Vec<_> = (0..4).map(|i| BlockFilter::new(&[i + 1; 30])).collect();
+        let mut filter_headers = Vec::new();
+        let mut previous = FilterHeader::all_zeros();
+        for filter in &filters {
+            previous = filter.filter_header(&previous);
+            filter_headers.push(previous);
+        }
+        let stored: Vec<_> = headers.iter().map(HashedBlockHeader::from).collect();
+        manager.header_storage.write().await.store_headers(&stored).await.unwrap();
+        let storage = Arc::clone(&manager.filter_header_storage);
+        storage.write().await.store_filter_headers_at_height(&filter_headers, 0).await.unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        manager.progress.update_target_height(3);
+        manager.handle_new_filter_headers(3, &network).await.unwrap();
+        let cfilter = |i: usize, filter: &BlockFilter| {
+            NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: headers[i].block_hash(),
+                filter: filter.content.clone(),
+            })
+        };
+        let (honest, liar) = (test_socket_address(1), test_socket_address(2));
+
+        // The last filter alone ends the reply of its sender, who left out the others.
+        manager.handle_message(liar, cfilter(3, &filters[3]).into(), &network).await.unwrap();
+        let key = RequestKey::CFilters(headers[3].block_hash());
+        assert_eq!(mock.rejected_replies().await, [(key, liar)]);
+
+        for (i, filter) in filters.iter().enumerate() {
+            manager.handle_message(honest, cfilter(i, filter).into(), &network).await.unwrap();
+            if i == 0 {
+                // A height that has its filter does not hide the next one that has not.
+                for (height, reported) in [(0, vec![]), (1, vec![1])] {
+                    let wrong = cfilter(height, &BlockFilter::new(&[9; 30]));
+                    let events =
+                        manager.handle_message(liar, wrong.into(), &network).await.unwrap();
+                    let heights: Vec<u32> = events
+                        .iter()
+                        .map(|event| match event {
+                            SyncEvent::FilterMismatch {
+                                height,
+                                ..
+                            } => *height,
+                            other => panic!("{other:?}"),
+                        })
+                        .collect();
+                    assert_eq!(heights, reported);
+                }
+            }
+            if i < 3 {
+                for spoiled in 0..4 {
+                    let wrong = cfilter(spoiled, &BlockFilter::new(&[9; 30]));
+                    manager.handle_message(liar, wrong.into(), &network).await.unwrap();
+                }
+            }
+        }
+
+        assert_eq!(manager.progress.stored_height(), 3);
+        assert!(mock.rejected_replies().await.iter().all(|(_, peer)| *peer == liar));
     }
 
     /// Build a real `BlockFilter` for a single-output block paying `address`.
@@ -4331,6 +4494,11 @@ mod tests {
 
         manager.handle_message(peer, last_filter(stop_hash), &requests).await.unwrap();
         assert_eq!(mock.released_keys().await, vec![RequestKey::CFilters(stop_hash)]);
+        assert_eq!(
+            mock.rejected_replies().await,
+            [(RequestKey::CFilters(stop_hash), peer)],
+            "another peer is asked"
+        );
 
         manager.tick(&requests).await.unwrap();
         assert_eq!(drain_getcfilters(&mock).await, 1, "the incomplete batch must return");

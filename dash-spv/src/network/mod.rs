@@ -110,10 +110,15 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// Returns `false` if the peer is not connected or the write failed.
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool;
 
-    /// Sends `msg`, a request that one `cfheaders`, `cfilter` or `block` answers, to one peer
-    /// and returns the reply, which no subscriber sees. `None` if the peer is not connected or
-    /// does not answer in time.
-    async fn ask(&self, _addr: SocketAddr, _msg: NetworkMessage) -> Option<NetworkMessage> {
+    /// Sends `msg` to one peer and returns the `cfheaders` of `count` filter hashes, the
+    /// `cfilter` or the `block` that answers it. Subscribers see only a `cfilter`, and only while
+    /// the peer owes a batch. `None` if it is not connected or does not answer in time.
+    async fn ask(
+        &self,
+        _addr: SocketAddr,
+        _msg: NetworkMessage,
+        _count: usize,
+    ) -> Option<NetworkMessage> {
         None
     }
 

@@ -1,8 +1,9 @@
 use crate::error::SyncResult;
-use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
+use crate::network::{InboundMessage, MessageType, NetworkEvent, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filter_headers::pipeline::FilterHeadersPipeline;
 use crate::sync::progress::ProgressPercentage;
+use crate::sync::sync_manager::default_handle_network_event;
 use crate::sync::{
     FilterHeadersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
@@ -42,7 +43,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
 
     async fn handle_message(
         &mut self,
-        _peer: SocketAddr,
+        peer: SocketAddr,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
@@ -50,8 +51,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
         // its key settled, and a batch still wanted is declared again.
         if let NetworkMessage::CFHeaders(cfheaders) = &*msg {
             network.release_request(RequestKey::CfHeaders(cfheaders.stop_hash)).await;
-            if self.pipeline.receive_below(cfheaders) {
-                return self.store_lower_batches().await;
+            if self.pipeline.receive_below(peer, cfheaders) {
+                return self.store_lower_batches(network).await;
             }
         }
 
@@ -65,26 +66,29 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             return Ok(vec![]);
         };
 
+        if self.is_distrusted(peer).await {
+            network.reject_reply(RequestKey::CfHeaders(cfheaders.stop_hash), peer).await;
+            self.pipeline.send_pending(network).await?;
+            return Ok(vec![]);
+        }
+
+        // Not buffered, since it would cost all batches above it when its turn comes.
+        if !self.is_usable(&cfheaders, start_height).await? {
+            tracing::warn!("Useless CFHeaders batch at {} from {}", start_height, peer);
+            network.reject_reply(RequestKey::CfHeaders(cfheaders.stop_hash), peer).await;
+            self.strike(peer, network).await;
+            self.pipeline.send_pending(network).await?;
+            return Ok(vec![]);
+        }
+
         let mut events = Vec::new();
 
         // Try to receive (may buffer if out of order)
-        if let Some(data) = self.pipeline.receive(start_height, cfheaders) {
+        if let Some(data) = self.pipeline.receive(start_height, peer, cfheaders) {
             // In order - process it, then any buffered batches that become ready
-            let mut ready_batches = vec![(start_height, data)];
-            while let Some((height, data)) = ready_batches.pop() {
-                let count = match self.process_cfheaders(&data, height).await {
-                    Ok(count) => count,
-                    Err(SyncError::Validation(reason)) => {
-                        tracing::warn!(
-                            "Rejected CFHeaders batch at {}, requesting it again: {}",
-                            height,
-                            reason
-                        );
-                        self.pipeline.requeue_rejected(height, data.stop_hash);
-                        break;
-                    }
-                    Err(e) => return Err(e),
-                };
+            let mut ready_batches = vec![(start_height, peer, data)];
+            while let Some((height, sender, data)) = ready_batches.pop() {
+                let count = self.process_cfheaders(sender, &data, height).await?;
                 if count == 0 {
                     return Err(SyncError::Network(
                         "CFHeaders batch contained no headers".to_string(),
@@ -144,11 +148,37 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             SyncEvent::BlockHeadersStored {
                 tip_height,
             } => self.handle_new_headers(*tip_height, network).await,
+            SyncEvent::FilterMismatch {
+                height,
+                peer,
+            } => {
+                self.checks.suspect(*peer, *height);
+                Ok(vec![])
+            }
             _ => Ok(vec![]),
         }
     }
 
+    async fn handle_network_event(
+        &mut self,
+        event: &NetworkEvent,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        if let NetworkEvent::PeersUpdated {
+            addresses,
+            ..
+        } = event
+        {
+            self.checks.set_peers(addresses);
+        }
+        default_handle_network_event(self, event, network).await
+    }
+
     async fn tick(&mut self, network: &Arc<dyn NetworkManager>) -> SyncResult<Vec<SyncEvent>> {
+        let rejected = self.check(network).await?;
+        if !rejected.is_empty() {
+            return Ok(rejected);
+        }
         self.extend_down().await?;
         self.pipeline.send_pending(network).await?;
 

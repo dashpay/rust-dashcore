@@ -210,7 +210,12 @@ impl NetworkManager for MockNetworkManager {
         true
     }
 
-    async fn ask(&self, addr: SocketAddr, msg: NetworkMessage) -> Option<NetworkMessage> {
+    async fn ask(
+        &self,
+        addr: SocketAddr,
+        msg: NetworkMessage,
+        _count: usize,
+    ) -> Option<NetworkMessage> {
         if self.banned.lock().await.contains(&addr) {
             return None;
         }

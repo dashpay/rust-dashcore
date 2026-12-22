@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::mem;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use dashcore::network::message::NetworkMessage;
@@ -22,17 +23,17 @@ pub(super) struct FilterHeadersPipeline {
     batch_starts: HashMap<BlockHash, u32>,
     /// Whether a batch was added since `send_pending` last declared them all.
     undeclared: bool,
-    /// Out-of-order response buffer (start_height -> data).
-    buffered: HashMap<u32, CFHeaders>,
+    /// Out-of-order response buffer (start_height -> sender and data).
+    buffered: HashMap<u32, (SocketAddr, CFHeaders)>,
     /// Next height to process sequentially.
     next_expected: u32,
     /// Target height for sync.
     target_height: u32,
     /// Wanted batches below the stored filter headers (stop_hash -> (start_height, end_height)).
     below_batches: HashMap<BlockHash, (u32, u32)>,
-    /// Received batches below (end_height -> (start_height, data)), kept until the stored
+    /// Received batches below (end_height -> (start_height, sender, data)), kept until the stored
     /// filter headers reach down to their end.
-    below_buffered: HashMap<u32, (u32, CFHeaders)>,
+    below_buffered: HashMap<u32, (u32, SocketAddr, CFHeaders)>,
     /// End height of the next batch to queue below.
     below_end: Option<u32>,
 }
@@ -81,16 +82,16 @@ impl FilterHeadersPipeline {
     }
 
     /// Buffer `data` if it answers a wanted batch below. Returns whether it does.
-    pub(super) fn receive_below(&mut self, data: &CFHeaders) -> bool {
+    pub(super) fn receive_below(&mut self, peer: SocketAddr, data: &CFHeaders) -> bool {
         let Some((start, end)) = self.below_batches.remove(&data.stop_hash) else {
             return false;
         };
-        self.below_buffered.insert(end, (start, data.clone()));
+        self.below_buffered.insert(end, (start, peer, data.clone()));
         true
     }
 
-    /// Start height and data of the received batch below that ends at `end`.
-    pub(super) fn take_below(&mut self, end: u32) -> Option<(u32, CFHeaders)> {
+    /// Start height, sender and data of the received batch below that ends at `end`.
+    pub(super) fn take_below(&mut self, end: u32) -> Option<(u32, SocketAddr, CFHeaders)> {
         self.below_buffered.remove(&end)
     }
 
@@ -237,10 +238,6 @@ impl FilterHeadersPipeline {
             return None;
         };
 
-        if cfheaders.filter_hashes.is_empty() {
-            return None;
-        }
-
         // Match by stop_hash - the response includes it
         let start_height = *self.batch_starts.get(&cfheaders.stop_hash)?;
         Some((start_height, cfheaders.clone()))
@@ -250,14 +247,19 @@ impl FilterHeadersPipeline {
     ///
     /// Returns `Some(data)` if this response is the next expected and should
     /// be processed immediately. Returns `None` if buffered for later.
-    pub(super) fn receive(&mut self, start_height: u32, data: CFHeaders) -> Option<CFHeaders> {
+    pub(super) fn receive(
+        &mut self,
+        start_height: u32,
+        peer: SocketAddr,
+        data: CFHeaders,
+    ) -> Option<CFHeaders> {
         self.batch_starts.remove(&data.stop_hash);
 
         if start_height == self.next_expected {
             Some(data)
         } else if start_height > self.next_expected {
             // Out-of-order - buffer for later
-            self.buffered.insert(start_height, data);
+            self.buffered.insert(start_height, (peer, data));
             None
         } else {
             // Already processed (duplicate)
@@ -268,30 +270,15 @@ impl FilterHeadersPipeline {
     /// Advance to the next expected height after processing.
     ///
     /// Returns any buffered responses that are now ready.
-    pub(super) fn advance(&mut self, processed_count: u32) -> Vec<(u32, CFHeaders)> {
+    pub(super) fn advance(&mut self, processed_count: u32) -> Vec<(u32, SocketAddr, CFHeaders)> {
         self.next_expected += processed_count;
 
         // Check if next_expected is now in the buffer
         let mut ready = Vec::new();
-        if let Some(data) = self.buffered.remove(&self.next_expected) {
-            ready.push((self.next_expected, data));
+        if let Some((peer, data)) = self.buffered.remove(&self.next_expected) {
+            ready.push((self.next_expected, peer, data));
         }
         ready
-    }
-
-    /// Re-request a received batch that was rejected instead of stored.
-    ///
-    /// Buffered batches above it chain from it, so they are dropped and re-requested
-    /// too. `next_expected` is unchanged.
-    pub(super) fn requeue_rejected(&mut self, start_height: u32, stop_hash: BlockHash) {
-        let dropped: Vec<(u32, BlockHash)> = self
-            .buffered
-            .extract_if(|&height, _| height > start_height)
-            .map(|(height, data)| (height, data.stop_hash))
-            .collect();
-        for (height, hash) in dropped.into_iter().chain([(start_height, stop_hash)]) {
-            self.want(hash, height);
-        }
     }
 
     fn want(&mut self, stop_hash: BlockHash, start_height: u32) {
@@ -302,10 +289,10 @@ impl FilterHeadersPipeline {
 
 #[cfg(test)]
 mod tests {
-    use dashcore::hash_types::{FilterHash, FilterHeader};
+    use dashcore::hash_types::FilterHash;
 
     use super::*;
-    use crate::test_utils::MockNetworkManager;
+    use crate::test_utils::test_socket_address;
 
     #[test]
     fn test_cfheaders_pipeline_new() {
@@ -355,7 +342,7 @@ mod tests {
         };
 
         // Should return data immediately
-        let result = pipeline.receive(1, cfheaders.clone());
+        let result = pipeline.receive(1, test_socket_address(1), cfheaders.clone());
         assert!(result.is_some());
     }
 
@@ -378,7 +365,7 @@ mod tests {
         };
 
         // Should buffer (out of order)
-        let result = pipeline.receive(2000, cfheaders);
+        let result = pipeline.receive(2000, test_socket_address(1), cfheaders);
         assert!(result.is_none());
         assert_eq!(pipeline.buffered.len(), 1);
     }
@@ -396,60 +383,12 @@ mod tests {
             previous_filter_header: dashcore::hash_types::FilterHeader::all_zeros(),
             filter_hashes: vec![FilterHash::all_zeros()],
         };
-        pipeline.buffered.insert(2000, cfheaders);
+        pipeline.buffered.insert(2000, (test_socket_address(1), cfheaders));
 
         // Advance to 2000
         let ready = pipeline.advance(1999);
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].0, 2000);
         assert_eq!(pipeline.buffered.len(), 0);
-    }
-
-    /// A rejected batch is requested again with its start height, along with every
-    /// buffered batch above it; batches below it are not touched.
-    #[tokio::test]
-    async fn test_requeue_rejected_reissues_batch_and_drops_buffered_above() {
-        let mut pipeline = FilterHeadersPipeline::new();
-        pipeline.next_expected = 2001;
-        pipeline.target_height = 8000;
-
-        let rejected = BlockHash::from_byte_array([0x02; 32]);
-        for (height, byte) in [(6001, 0x04), (4001, 0x03)] {
-            pipeline.buffered.insert(
-                height,
-                CFHeaders {
-                    filter_type: 0,
-                    stop_hash: BlockHash::from_byte_array([byte; 32]),
-                    previous_filter_header: FilterHeader::all_zeros(),
-                    filter_hashes: vec![FilterHash::all_zeros()],
-                },
-            );
-        }
-
-        pipeline.requeue_rejected(2001, rejected);
-        assert!(pipeline.buffered.is_empty());
-        assert_eq!(pipeline.next_expected(), 2001);
-
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        assert_eq!(pipeline.send_pending(&network).await.unwrap(), 3);
-        let mut reissued: Vec<(u32, BlockHash)> = mock
-            .sent_messages()
-            .await
-            .into_iter()
-            .filter_map(|msg| match msg {
-                NetworkMessage::GetCFHeaders(get) => Some((get.start_height, get.stop_hash)),
-                _ => None,
-            })
-            .collect();
-        reissued.sort();
-        assert_eq!(
-            reissued,
-            vec![
-                (2001, rejected),
-                (4001, BlockHash::from_byte_array([0x03; 32])),
-                (6001, BlockHash::from_byte_array([0x04; 32])),
-            ]
-        );
     }
 }

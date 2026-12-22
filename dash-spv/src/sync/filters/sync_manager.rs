@@ -6,10 +6,16 @@ use crate::sync::{
     FiltersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
 use async_trait::async_trait;
+use dashcore::hash_types::FilterHash;
 use dashcore::network::message::NetworkMessage;
+use dashcore_hashes::sha256d;
 use key_wallet_manager::WalletInterface;
 use std::net::SocketAddr;
 use std::sync::Arc;
+
+fn cfilter_hash(filter: &[u8]) -> FilterHash {
+    FilterHash::from_raw_hash(sha256d::Hash::hash(filter))
+}
 
 #[async_trait]
 impl<
@@ -145,6 +151,21 @@ impl<
             )));
         };
 
+        // Checked before it is buffered, since any peer that owes some filters can send this one.
+        let hash = cfilter_hash(&cfilter.filter);
+        let matches = self.filter_pipeline.matches_header(h, hash, &self.filter_header_storage);
+        if !matches.await? {
+            if let Some(stop_hash) = self.filter_pipeline.batch_ending_at(h) {
+                network.reject_reply(RequestKey::CFilters(stop_hash), peer).await;
+                self.filter_pipeline.forget_stop(&stop_hash);
+            }
+            // One that is settled must not hide the next one of its batch.
+            if self.filter_pipeline.has_filter(h) {
+                return Ok(vec![]);
+            }
+            return Ok(self.report_mismatch(h, peer).into_iter().collect());
+        }
+
         // Buffer filter in pipeline
         let request_over =
             self.filter_pipeline.receive_with_data(h, cfilter.block_hash, &cfilter.filter);
@@ -152,7 +173,13 @@ impl<
         // One `getcfilters` is answered only once its whole batch has arrived, so
         // individual `cfilter`s are never answered on their own.
         if let Some(stop_hash) = request_over {
-            network.release_request(RequestKey::CFilters(stop_hash)).await;
+            let key = RequestKey::CFilters(stop_hash);
+            if self.filter_pipeline.is_wanted(h) {
+                // The last filter came but not all, and maybe not from the peer that was asked.
+                network.reject_reply(key, peer).await;
+            } else {
+                network.release_request(key).await;
+            }
         }
 
         // No `send_pending` here: re-declaring per `cfilter` would re-scan every

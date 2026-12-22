@@ -4,9 +4,9 @@ The SPV client: peer networking, on-disk storage and event-driven sync. The root
 
 ## Module map
 
-- `client/`: `DashSpvClient`, its `ClientConfig` and the `EventHandler` callbacks. It wires storage, network, wallet and sync together.
+- `client/`: `DashSpvClient`, its `ClientConfig` and the `EventHandler` callbacks. It wires storage, network, wallet and sync together. `rescan.rs` records which blocks the wallets must scan again after a wrong filter.
 - `network/`: `PeerNetworkManager` and the `NetworkManager` trait the sync layer depends on. `broker.rs` queues, de-duplicates, times out and retries requests. `transport/` adds the BIP324 v2 encrypted transport next to v1. `bans.rs` handles dial backoff and bans, `costs.rs` estimates response sizes, `discovery.rs` finds peers.
-- `sync/`: one directory per sync manager (`block_headers`, `filter_headers`, `filters`, `blocks`, `masternodes`, `chainlock`, `instantsend`, `mempool`). In each, `manager.rs` holds the state and logic, `sync_manager.rs` implements the `SyncManager` trait, `pipeline.rs` batches requests where there is one, and `progress.rs` reports progress. `sync_coordinator.rs` spawns the managers.
+- `sync/`: one directory per sync manager (`block_headers`, `filter_headers`, `filters`, `blocks`, `masternodes`, `chainlock`, `instantsend`, `mempool`). In each, `manager.rs` holds the state and logic, `sync_manager.rs` implements the `SyncManager` trait, `pipeline.rs` batches requests where there is one, and `progress.rs` reports progress. `filter_headers` also checks the stored filters against the peers (`checks.rs` decides when, `audit.rs` how). `sync_coordinator.rs` spawns the managers.
 - `storage/`: private. `DiskStorageManager` keeps headers, filter headers, filters, blocks, masternode state and metadata in fixed-size segments (`segments.rs`). `migrator/` upgrades older on-disk versions.
 - `sml_engine/`: `MasternodeListEngine`, which builds and validates masternode lists and quorums from `mnlistdiff` and `qrinfo` messages.
 - `validation/`: header, block, filter, ChainLock and InstantLock validation.

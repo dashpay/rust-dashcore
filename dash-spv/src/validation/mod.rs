@@ -1,6 +1,7 @@
 //! Validation functionality for the Dash SPV client.
 
 mod block;
+mod block_filter;
 mod chainlock;
 mod filter;
 mod header;
@@ -8,6 +9,7 @@ mod instantlock;
 mod masternode_list;
 
 pub use block::BlockValidator;
+pub(crate) use block_filter::BlockFilterCheck;
 pub use chainlock::{ChainLockValidationError, ChainLockValidator};
 pub use filter::{FilterValidationInput, FilterValidator};
 pub use header::BlockHeaderValidator;

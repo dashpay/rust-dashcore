@@ -26,5 +26,6 @@ extend-exclude = [
     "*.lock",
     "fuzz/hfuzz_input/**",
     "dash/tests/data/**",
+    "dash-spv/tests/data/**",
     "key-wallet/tests/data/**",
 ]

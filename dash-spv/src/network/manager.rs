@@ -362,12 +362,17 @@ impl NetworkManager for PeerNetworkManager {
         }
     }
 
-    async fn ask(&self, addr: SocketAddr, msg: NetworkMessage) -> Option<NetworkMessage> {
+    async fn ask(
+        &self,
+        addr: SocketAddr,
+        msg: NetworkMessage,
+        count: usize,
+    ) -> Option<NetworkMessage> {
         let peer = {
             let peers = self.state.connected.read().await;
             peers.iter().find(|p| p.addr() == addr).map(|p| p.handle())
         };
-        peer?.ask(&msg).await
+        peer?.ask(&msg, count).await
     }
 
     async fn release_request(&self, key: RequestKey) {
@@ -2971,7 +2976,7 @@ mod tests {
             })
         };
 
-        let answer = net.ask(id.addr(), get_cfheaders(3));
+        let answer = net.ask(id.addr(), get_cfheaders(3), 1);
         let deliver_twice = async {
             yield_until(|| handle.in_flight_bytes() > 0).await;
             for message in [&reply, &reply, &NetworkMessage::Inv(vec![])] {
@@ -2983,7 +2988,65 @@ mod tests {
         assert_eq!(answer, Some(reply));
         let (_, first) = subscriber.recv().await.expect("the pump runs");
         assert_eq!(first.cmd(), "inv");
-        assert_eq!(net.ask(test_socket_address(9), get_cfheaders(3)).await, None, "not connected");
+        assert_eq!(
+            net.ask(test_socket_address(9), get_cfheaders(3), 1).await,
+            None,
+            "not connected"
+        );
+    }
+
+    /// A peer on a slow link still sends what it was asked for before a question. It has more time
+    /// as long as it sends anything, and none is lost on one that does not.
+    #[test_case(true, false; "sending")]
+    #[test_case(false, false; "silent")]
+    #[test_case(true, true; "answering a later request")]
+    #[tokio::test(start_paused = true)]
+    async fn a_question_waits_for_a_peer_that_sends(is_sending: bool, is_skipped: bool) {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let id = conn(1, 0);
+        let (peer, mut far) = ConnectedPeer::for_test_reading(id, net.state.clone()).await;
+        let handle = peer.handle();
+        let max_peers = net.state.max_peers;
+        net.state.connected.admit(peer, &session, &net.state.bans, max_peers, None).await;
+        let reply = NetworkMessage::CFHeaders(CFHeaders {
+            filter_type: 0,
+            stop_hash: BlockHash::dummy(3),
+            previous_filter_header: FilterHeader::all_zeros(),
+            filter_hashes: vec![FilterHash::all_zeros()],
+        });
+        let frame = |payload: &NetworkMessage| {
+            serialize(&RawNetworkMessage {
+                magic: Network::Regtest.magic(),
+                payload: payload.clone(),
+            })
+        };
+
+        let asked = Instant::now();
+        let answer = async { (net.ask(id.addr(), get_cfheaders(3), 1).await, asked.elapsed()) };
+        let deliver_late = async {
+            yield_until(|| handle.in_flight_bytes() > 0).await;
+            if is_skipped {
+                handle.send(&get_cfheaders(4)).await.unwrap();
+                let NetworkMessage::CFHeaders(mut later) = reply.clone() else {
+                    unreachable!();
+                };
+                later.stop_hash = BlockHash::dummy(4);
+                let later = NetworkMessage::CFHeaders(later);
+                deliver(&net, id, &mut far, &frame(&later)).await;
+            }
+            for _ in 0..5 {
+                time::advance(Duration::from_secs(6)).await;
+                if is_sending {
+                    deliver(&net, id, &mut far, &frame(&NetworkMessage::Inv(vec![]))).await;
+                }
+            }
+            deliver(&net, id, &mut far, &frame(&reply)).await;
+        };
+        let ((answer, waited), ()) = tokio::join!(answer, deliver_late);
+
+        assert_eq!(answer.is_some(), is_sending && !is_skipped);
+        assert_eq!(waited < Duration::from_secs(10), is_skipped);
     }
 
     /// A write that times out closes the connection. The block it carried is not put back by

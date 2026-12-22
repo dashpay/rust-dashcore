@@ -22,6 +22,7 @@ mod core;
 mod events;
 mod lifecycle;
 mod queries;
+mod rescan;
 mod sync_coordinator;
 mod transactions;
 

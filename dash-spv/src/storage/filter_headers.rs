@@ -46,6 +46,12 @@ pub trait FilterHeaderStorage: Send + Sync + 'static {
 
     async fn get_filter_start_height(&self) -> Option<u32>;
 
+    /// Drop every stored filter header.
+    ///
+    /// Like `truncate_above`, the deletion is not durable until the next
+    /// successful `persist` call.
+    async fn clear_filter_headers(&mut self) -> StorageResult<()>;
+
     /// Drop all filter headers with `height > target_height`.
     ///
     /// Truncating above the current tip is a no-op, truncating below
@@ -109,6 +115,10 @@ impl FilterHeaderStorage for PersistentFilterHeaderStorage {
 
     async fn get_filter_start_height(&self) -> Option<u32> {
         self.filter_headers.read().await.start_height()
+    }
+
+    async fn clear_filter_headers(&mut self) -> StorageResult<()> {
+        self.filter_headers.write().await.clear().await
     }
 
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()> {

@@ -5,20 +5,23 @@
 //! Filters are buffered in a HashMap<FilterMatchKey, BlockFilter> until the entire batch
 //! is complete, enabling batch verification and direct wallet matching.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+use dashcore::hash_types::{FilterHash, FilterHeader};
 use dashcore::network::message_filter::GetCFilters;
 use dashcore::BlockHash;
 use tokio::sync::RwLock;
 
 use crate::error::SyncResult;
 use crate::network::{NetworkManager, SendRequest};
-use crate::storage::BlockHeaderStorage;
+use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filters::batch::FiltersBatch;
 use crate::sync::filters::batch_tracker::BatchTracker;
+use crate::sync::filters::util::get_prev_filter_header;
 
 /// Batch size for filter requests.
 const FILTER_BATCH_SIZE: u32 = 1000;
@@ -31,6 +34,9 @@ pub(super) struct FiltersPipeline {
     /// Stop hash per wanted batch whose request is registered, so re-declaring each tick doesn't
     /// re-read storage.
     batch_stops: HashMap<u32, BlockHash>,
+    /// The filter header below each wanted batch that has received a filter, and those of its
+    /// filters.
+    expected: HashMap<u32, Vec<FilterHeader>>,
     /// Stored header heights by hash for every wanted batch that has received a filter.
     block_heights: HashMap<BlockHash, u32>,
     /// Completed filter batches.
@@ -58,6 +64,7 @@ impl FiltersPipeline {
         Self {
             batch_trackers: BTreeMap::new(),
             batch_stops: HashMap::new(),
+            expected: HashMap::new(),
             block_heights: HashMap::new(),
             completed_batches: BTreeSet::new(),
             target_height: 0,
@@ -81,6 +88,7 @@ impl FiltersPipeline {
     pub(super) fn init(&mut self, start_height: u32, target_height: u32) {
         self.batch_trackers.clear();
         self.batch_stops.clear();
+        self.expected.clear();
         self.block_heights.clear();
         self.completed_batches.clear();
         self.target_height = target_height;
@@ -93,6 +101,11 @@ impl FiltersPipeline {
             self.batch_trackers.insert(current, BatchTracker::new(batch_end));
             current = batch_end + 1;
         }
+    }
+
+    /// Wants `batch` again, whose filters were no use.
+    pub(super) fn retry(&mut self, batch: &FiltersBatch) {
+        self.batch_trackers.insert(batch.start_height(), BatchTracker::new(batch.end_height()));
     }
 
     /// Drops every wanted batch, so a rescan can start a new range. Requested batches drain:
@@ -240,6 +253,42 @@ impl FiltersPipeline {
         Ok(Some(height))
     }
 
+    /// Whether `filter` matches the stored filter header at `height`. True for
+    /// one no batch wants, and while its filter headers are not stored.
+    pub(super) async fn matches_header(
+        &mut self,
+        height: u32,
+        filter: FilterHash,
+        storage: &RwLock<impl FilterHeaderStorage>,
+    ) -> SyncResult<bool> {
+        let Some(start) = self.find_batch_for_height(height) else {
+            return Ok(true);
+        };
+        let Some(tracker) = self.batch_trackers.get(&start) else {
+            return Ok(true);
+        };
+        if let Entry::Vacant(expected) = self.expected.entry(start) {
+            let storage = storage.read().await;
+            let tip = storage.get_filter_tip_height().await?;
+            if tip.is_none_or(|tip| tip < tracker.end_height()) {
+                return Ok(true);
+            }
+            let mut headers = vec![get_prev_filter_header(&*storage, start).await?];
+            headers.extend(storage.load_filter_headers(start..tracker.end_height() + 1).await?);
+            expected.insert(headers);
+        }
+        let i = (height - start) as usize;
+        let headers = self.expected[&start].get(i..i + 2);
+        Ok(headers.is_none_or(|headers| filter.filter_header(&headers[0]) == headers[1]))
+    }
+
+    /// The stop hash of the wanted batch whose last block is at `height`.
+    pub(super) fn batch_ending_at(&self, height: u32) -> Option<BlockHash> {
+        let start = self.find_batch_for_height(height)?;
+        let ends = self.batch_trackers.get(&start)?.end_height() == height;
+        self.batch_stops.get(&start).copied().filter(|_| ends)
+    }
+
     /// Handle a received CFilter message with filter data.
     ///
     /// Buffers the filter data for batch verification and wallet matching.
@@ -295,6 +344,7 @@ impl FiltersPipeline {
 
         self.batch_trackers.remove(&batch_start);
         let stop_hash = self.batch_stops.remove(&batch_start);
+        self.expected.remove(&batch_start);
         for key in filters.keys() {
             self.block_heights.remove(key.hash());
         }
@@ -309,6 +359,18 @@ impl FiltersPipeline {
         self.completed_batches.insert(batch);
 
         stop_hash
+    }
+
+    /// Whether a wanted batch already has its filter at `height`.
+    pub(super) fn has_filter(&self, height: u32) -> bool {
+        self.find_batch_for_height(height)
+            .and_then(|start| self.batch_trackers.get(&start))
+            .is_some_and(|tracker| tracker.has_filter(height))
+    }
+
+    /// Whether a batch that contains `height` is still wanted.
+    pub(super) fn is_wanted(&self, height: u32) -> bool {
+        self.find_batch_for_height(height).is_some()
     }
 
     /// Returns the start height of the wanted batch that contains `height`.

@@ -179,8 +179,9 @@ struct Awaited {
 pub struct Ledger {
     costs: Arc<ResponseCosts>,
     awaited: Mutex<Vec<Awaited>>,
-    /// Who gets the reply to a request made with [`Self::await_reply`].
-    waiters: Mutex<Vec<(Reply, oneshot::Sender<NetworkMessage>)>>,
+    /// Who gets the reply to a request made with [`Self::await_reply`], and how many filter
+    /// hashes it holds if it is a `cfheaders`.
+    waiters: Mutex<Vec<(Reply, usize, oneshot::Sender<NetworkMessage>)>>,
     last_answer: Mutex<Instant>,
     in_flight_bytes: AtomicU64,
     latency_ns: AtomicU64,
@@ -239,19 +240,20 @@ impl Ledger {
         }
     }
 
-    /// Returns where the reply to `msg` will arrive, if one message answers it: the header or the
-    /// filter of one block, or a block.
+    /// Returns where the reply to `msg` will arrive, if one message answers it: `count` filter
+    /// hashes, the filter of one block, or a block.
     pub(super) async fn await_reply(
         &self,
         msg: &NetworkMessage,
+        count: usize,
     ) -> Option<oneshot::Receiver<NetworkMessage>> {
         let [reply] = Reply::awaited(msg)[..] else {
             return None;
         };
         let (sender, receiver) = oneshot::channel();
         let mut waiters = self.waiters.lock().await;
-        waiters.retain(|(_, waiter)| !waiter.is_closed());
-        waiters.push((reply, sender));
+        waiters.retain(|(_, _, waiter)| !waiter.is_closed());
+        waiters.push((reply, count, sender));
         Some(receiver)
     }
 
@@ -260,18 +262,20 @@ impl Ledger {
         &self,
         msg: &NetworkMessage,
     ) -> Option<oneshot::Sender<NetworkMessage>> {
-        let reply = Self::single(msg)?;
+        let answer = Self::answer(msg)?;
         let mut waiters = self.waiters.lock().await;
-        let i = waiters.iter().position(|(waited, w)| *waited == reply && !w.is_closed())?;
-        Some(waiters.remove(i).1)
+        let i =
+            waiters.iter().position(|(r, count, w)| (*r, *count) == answer && !w.is_closed())?;
+        Some(waiters.remove(i).2)
     }
 
-    /// The request that `msg` alone answers. A `cfheaders` of more than one block answers a batch.
-    fn single(msg: &NetworkMessage) -> Option<Reply> {
+    /// The request that `msg` alone answers, and the number of filter hashes it holds. A sync
+    /// batch with the same last block is told apart by that.
+    fn answer(msg: &NetworkMessage) -> Option<(Reply, usize)> {
         match msg {
-            NetworkMessage::CFilter(filter) => Some(Reply::CFilters(filter.block_hash)),
-            NetworkMessage::CFHeaders(m) if m.filter_hashes.len() == 1 => Reply::of(msg),
-            NetworkMessage::Block(_) => Reply::of(msg),
+            NetworkMessage::CFilter(filter) => Some((Reply::CFilters(filter.block_hash), 1)),
+            NetworkMessage::CFHeaders(m) => Some((Reply::of(msg)?, m.filter_hashes.len())),
+            NetworkMessage::Block(_) => Some((Reply::of(msg)?, 1)),
             _ => None,
         }
     }
@@ -301,11 +305,11 @@ impl Ledger {
     /// request the peer still owes a later copy of is not reported, since it may answer that.
     pub async fn settle(&self, msg: &NetworkMessage, size: u64) -> Vec<RequestKey> {
         let mut awaited = self.awaited.lock().await;
-        if let Some(single) = Self::single(msg) {
+        if let Some(answer) = Self::answer(msg) {
             let waiters = self.waiters.lock().await;
-            if waiters.iter().any(|(waited, w)| *waited == single && !w.is_closed()) {
+            if waiters.iter().any(|(r, count, w)| (*r, *count) == answer && !w.is_closed()) {
                 // It can be part of a batch still arriving, so it proves nothing skipped.
-                if let Some(i) = awaited.iter().rposition(|a| a.reply == single) {
+                if let Some(i) = awaited.iter().rposition(|a| a.reply == answer.0) {
                     *self.last_answer.lock().await = Instant::now();
                     self.release(awaited.remove(i).cost);
                 }
@@ -367,6 +371,8 @@ impl Ledger {
                     a.bytes += earlier.bytes;
                 }
                 if !owed.contains(&earlier.reply) {
+                    // Whoever waits for it need not wait longer.
+                    self.waiters.lock().await.retain(|(r, ..)| *r != earlier.reply);
                     keys.extend(earlier.reply.request_key());
                 }
             }
@@ -502,9 +508,9 @@ mod tests {
         let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
         ledger.charge(&get_cfilter_range(1, 5)).await;
         ledger.charge(&get_cfheaders(5)).await;
-        let filter = ledger.await_reply(&get_cfilters(3)).await.unwrap();
+        let filter = ledger.await_reply(&get_cfilters(3), 1).await.unwrap();
         ledger.charge(&get_cfilters(3)).await;
-        let header = ledger.await_reply(&get_cfheaders(5)).await.unwrap();
+        let header = ledger.await_reply(&get_cfheaders(5), 1).await.unwrap();
         ledger.charge(&get_cfheaders(5)).await;
 
         assert_eq!(ledger.settle(&cfilter(3), 100).await, []);
