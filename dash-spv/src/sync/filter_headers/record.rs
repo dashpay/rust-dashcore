@@ -48,6 +48,8 @@ pub(crate) struct FilterRecord {
     /// Blocks not scanned yet for which a peer had another filter than their filter header
     /// stands for.
     disputes: Mutex<BTreeMap<u32, BlockHash>>,
+    /// Blocks that prove their stored filter header wrong, which is not dropped yet.
+    rejected: Mutex<BTreeMap<u32, BlockHash>>,
 }
 
 impl FilterRecord {
@@ -135,6 +137,21 @@ impl FilterRecord {
     pub(crate) async fn forget_storage(&self) {
         self.senders.lock().await.clear();
         self.disputes.lock().await.clear();
+        self.rejected.lock().await.clear();
+    }
+
+    /// Notes that the filter header for a block is proven wrong. It is dropped when the client
+    /// starts next, also after a stop that came first.
+    pub(crate) async fn note_rejected(&self, height: u32, block_hash: BlockHash) {
+        self.rejected.lock().await.insert(height, block_hash);
+    }
+
+    pub(crate) async fn rejected(&self) -> BTreeMap<u32, BlockHash> {
+        self.rejected.lock().await.clone()
+    }
+
+    pub(crate) async fn forget_rejected(&self) {
+        self.rejected.lock().await.clear();
     }
 
     pub(crate) async fn note_dispute(&self, height: u32, block_hash: BlockHash) {

@@ -2,6 +2,7 @@ use dashcore::bip158::BlockFilter;
 use dashcore::BlockHash;
 use key_wallet_manager::FilterMatchKey;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem;
 use std::net::SocketAddr;
 
 use crate::validation::BlockElements;
@@ -124,12 +125,12 @@ impl BatchTracker {
 
     /// Take the heights whose filter the client built from the block.
     pub(super) fn take_own(&mut self) -> BTreeSet<u32> {
-        std::mem::take(&mut self.own).into_keys().collect()
+        mem::take(&mut self.own).into_keys().collect()
     }
 
     /// Take the buffered filters.
     pub(super) fn take_filters(&mut self) -> HashMap<FilterMatchKey, BlockFilter> {
-        std::mem::take(&mut self.filters)
+        mem::take(&mut self.filters)
     }
 
     /// Check if all filters in this batch have been received and none is disputed.

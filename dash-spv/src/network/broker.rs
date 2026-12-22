@@ -73,9 +73,9 @@ pub fn request_keys(msg: &NetworkMessage) -> Vec<RequestKey> {
 enum ReqState {
     Queued(Retry),
     OnWire(Box<OnWire>),
-    /// The whole reply was received from this address and waits for its manager to release the
-    /// key.
-    Arrived(SocketAddr),
+    /// The whole reply was received from this address, one of those asked, and waits for its
+    /// manager to release the key.
+    Arrived(SocketAddr, HashSet<SocketAddr>),
 }
 
 struct OnWire {
@@ -111,6 +111,8 @@ enum Requeue {
 #[derive(Clone, Default)]
 struct Retry {
     attempts: u32,
+    /// Peers the request was sent to.
+    asked: HashSet<SocketAddr>,
     /// Peers that let the request expire, skipped it or sent `notfound`, and when.
     refused: HashMap<SocketAddr, Instant>,
 }
@@ -153,6 +155,7 @@ impl OnWire {
             peer.addr(),
         );
         self.hedges.push(peer.id());
+        self.retry.asked.insert(peer.addr());
         (self.msg.clone(), self.height, peer.clone())
     }
 }
@@ -214,7 +217,7 @@ impl Broker {
                 self.wake();
             }
             Some(ReqState::Queued(_)) => self.drop_queued(key, &reqs).await,
-            Some(ReqState::Arrived(_)) | None => {}
+            Some(ReqState::Arrived(..)) | None => {}
         }
     }
 
@@ -222,16 +225,30 @@ impl Broker {
     /// request goes to another peer. While another peer is asked for it, that request stays.
     /// Returns whether it was released.
     pub async fn reject(&self, key: RequestKey, addr: SocketAddr) -> bool {
-        match self.requests.lock().await.get(&key) {
-            None => {}
-            Some(ReqState::Arrived(from)) if *from == addr => {}
+        let asked = match self.requests.lock().await.get(&key) {
+            None => HashSet::new(),
+            Some(ReqState::Arrived(from, asked)) if *from == addr => asked.clone(),
             Some(_) => return false,
-        }
+        };
         self.release(&key).await;
         let mut rejected = self.rejected.lock().await;
         rejected.retain(|_, retry| retry.is_refused());
-        rejected.entry(key).or_default().refuse(addr);
+        let retry = rejected.entry(key).or_default();
+        retry.refuse(addr);
+        retry.asked.extend(asked);
         true
+    }
+
+    /// Whether the peer at `addr` was sent the request `key` since that was declared first.
+    pub async fn was_asked(&self, key: &RequestKey, addr: SocketAddr) -> bool {
+        match self.requests.lock().await.get(key) {
+            Some(ReqState::Queued(retry)) => retry.asked.contains(&addr),
+            Some(ReqState::OnWire(o)) => o.retry.asked.contains(&addr),
+            Some(ReqState::Arrived(_, asked)) => asked.contains(&addr),
+            None => {
+                self.rejected.lock().await.get(key).is_some_and(|retry| retry.asked.contains(&addr))
+            }
+        }
     }
 
     /// Drops the queued messages carrying `key` that no other registered key still needs.
@@ -312,15 +329,19 @@ impl Broker {
     /// nothing, and a manager that cannot use the reply must release the key.
     pub async fn arrived(&self, peer: PeerId, key: RequestKey) {
         let mut reqs = self.requests.lock().await;
-        match reqs.get(&key) {
-            Some(ReqState::OnWire(o)) if o.peer == peer || o.hedges.contains(&peer) => {}
-            Some(ReqState::Queued(_)) => {
+        let asked = match reqs.get_mut(&key) {
+            Some(ReqState::OnWire(o)) if o.peer == peer || o.hedges.contains(&peer) => {
+                mem::take(&mut o.retry.asked)
+            }
+            Some(ReqState::Queued(retry)) => {
+                let asked = mem::take(&mut retry.asked);
                 reqs.remove(&key);
                 self.drop_queued(&key, &reqs).await;
+                asked
             }
             _ => return,
-        }
-        reqs.insert(key, ReqState::Arrived(peer.addr()));
+        };
+        reqs.insert(key, ReqState::Arrived(peer.addr(), asked));
         drop(reqs);
         self.wake();
     }
@@ -512,9 +533,10 @@ impl Broker {
                     ReqState::Queued(retry) => mem::take(retry),
                     ReqState::OnWire(o) => mem::take(&mut o.retry),
                     // The reply to a requeued request can arrive before it is resent.
-                    ReqState::Arrived(_) => continue,
+                    ReqState::Arrived(..) => continue,
                 };
                 retry.attempts += 1;
+                retry.asked.insert(peer.addr());
                 *slot = ReqState::OnWire(Box::new(OnWire {
                     peer,
                     msg: msg.clone(),
@@ -665,7 +687,7 @@ impl Broker {
         self.requests.lock().await.get(key).map(|s| match s {
             ReqState::Queued(_) => "queued",
             ReqState::OnWire(_) => "on_wire",
-            ReqState::Arrived(_) => "arrived",
+            ReqState::Arrived(..) => "arrived",
         })
     }
 
@@ -1767,6 +1789,46 @@ mod tests {
         time::advance(REFUSAL_HELD).await;
         assert_eq!(broker.route(&both[..1], &costs).await, 1, "a lone peer is asked again");
         assert_eq!(broker.carrier_of(&key).await, Some(first.id()));
+    }
+
+    /// Every peer the request was sent to counts as asked, until its key is released.
+    #[tokio::test(start_paused = true)]
+    async fn the_peers_asked_for_a_request_are_known_until_it_is_over() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let peers = [1, 2, 3].map(|n| conn(n, 0));
+        let [first, second, _] = peers.map(|id| id.addr());
+        let [holder, other] =
+            [ConnectedPeer::for_test(peers[0]).await, ConnectedPeer::for_test(peers[1]).await];
+        let both = [holder.handle(), other.handle()];
+        let key = RequestKey::CFilters(BlockHash::dummy(0));
+        let asked = async || {
+            let mut asked = Vec::new();
+            for id in &peers {
+                if broker.was_asked(&key, id.addr()).await {
+                    asked.push(id.addr());
+                }
+            }
+            asked
+        };
+        broker.enqueue(0, get_cfilters(0)).await;
+        assert_eq!(asked().await, []);
+        assert_eq!(broker.route(&both[..1], &costs).await, 1);
+        assert_eq!(asked().await, [first]);
+        time::advance(HEDGE_OVERDUE).await;
+        assert_eq!(broker.hedge_filters(&both).await, Some(0));
+        assert_eq!(asked().await, [first, second]);
+
+        broker.arrived(peers[1], key.clone()).await;
+        assert_eq!(asked().await, [first, second], "the reply is not used yet");
+        assert!(broker.reject(key.clone(), second).await);
+        assert_eq!(asked().await, [first, second], "it is asked for again");
+        broker.enqueue(0, get_cfilters(0)).await;
+        assert_eq!(asked().await, [first, second]);
+        broker.release(&key).await;
+        time::advance(REFUSAL_HELD).await;
+        assert!(broker.reject(RequestKey::CFilters(BlockHash::dummy(1)), first).await);
+        assert_eq!(asked().await, []);
     }
 
     /// A reply that was no use releases the key, so the request can be declared again, and it

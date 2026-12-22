@@ -122,8 +122,11 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// Releases `key` like [`Self::release_request`] after the reply of the peer at `addr` was
     /// no use. The peer is not asked for it again for a while, so another one is. Returns `false`
     /// and does nothing while the reply of another peer is awaited.
-    async fn reject_reply(&self, key: RequestKey, _addr: SocketAddr) -> bool {
-        self.release_request(key).await;
+    async fn reject_reply(&self, key: RequestKey, addr: SocketAddr) -> bool;
+
+    /// Whether the peer at `addr` was asked for `key` since that was first requested. An
+    /// implementation that does not know answers `true`.
+    async fn was_asked(&self, _key: &RequestKey, _addr: SocketAddr) -> bool {
         true
     }
 

@@ -238,12 +238,17 @@ async fn a_client_alone_with_a_proven_liar_waits_for_another_peer(are_stored: bo
     let (honest, _) = node.serve(join.clone(), at_once).await;
 
     let (client, mut events) = start(storage.path(), vec![liar, honest], &wallet).await;
+    let is_rejection = |event| matches!(event, SyncEvent::FilterHeadersRejected { .. });
+    timeout(Duration::from_secs(60), async {
+        while !is_rejection(events.recv().await.expect("the client runs")) {}
+    })
+    .await
+    .expect("the filter header is proven wrong");
+    // Longer than a struck out peer is kept out while the peers can still change.
     sleep(Duration::from_secs(25)).await;
-    let mut rejected = 0;
     while let Ok(event) = events.try_recv() {
-        rejected += usize::from(matches!(event, SyncEvent::FilterHeadersRejected { .. }));
+        assert!(!is_rejection(event), "it was asked again");
     }
-    assert_eq!(rejected, 1);
     assert!(sent.load(Ordering::SeqCst) < 10);
 
     join.notify_one();

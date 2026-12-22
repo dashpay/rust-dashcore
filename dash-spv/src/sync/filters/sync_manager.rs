@@ -1,7 +1,7 @@
 use crate::error::{SyncError, SyncResult};
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
-use crate::sync::filters::cfilter_hash;
+use crate::sync::filters::util::cfilter_hash;
 use crate::sync::sync_manager::ensure_not_started;
 use crate::sync::{
     FiltersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
@@ -167,7 +167,7 @@ impl<
         }
         let filter = BlockFilter::new(&cfilter.filter);
         if !matches? {
-            self.dispute(h, cfilter.block_hash, peer, filter, network).await;
+            self.dispute(h, cfilter.block_hash, peer, filter, network).await?;
             if let Some(stop_hash) = self.filter_pipeline.batch_ending_at(h) {
                 self.reject_reply(stop_hash, peer, network).await;
             }
@@ -178,7 +178,7 @@ impl<
             // Held again, so that the batch is not completed.
             self.filter_pipeline.dispute(h, cfilter.block_hash, None);
             self.convict(peer, network).await;
-            return Ok(vec![Self::reject_filter_header(h)]);
+            return Ok(vec![self.reject_filter_header(h, cfilter.block_hash).await]);
         }
 
         self.filter_pipeline.note_sender(h, peer);

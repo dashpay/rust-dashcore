@@ -231,6 +231,10 @@ impl NetworkManager for MockNetworkManager {
         true
     }
 
+    async fn was_asked(&self, key: &RequestKey, addr: SocketAddr) -> bool {
+        self.asked.lock().await.get(key).is_none_or(|asked| *asked == addr)
+    }
+
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound> {
         let (tx, rx) = unbounded_channel();
         self.subscribers.lock().await.push(Subscriber {

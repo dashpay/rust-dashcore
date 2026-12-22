@@ -24,7 +24,9 @@ use crate::sync::{
     SyncCoordinator,
 };
 use dashcore::network::constants::NetworkExt;
+use dashcore::BlockHash;
 use key_wallet_manager::WalletInterface;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -204,6 +206,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 
     /// Build the sync managers, resuming from wherever storage left off.
     async fn build_sync_managers(&self) -> Result<SyncManagers<W>> {
+        self.drop_rejected_filter_headers().await?;
         let config = self.config.read().await.clone();
         let mut storage = self.storage.lock().await;
         let start_from_height = Self::resolve_start_height(&config, &self.wallet).await;
@@ -296,15 +299,12 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         })
     }
 
-    /// Stops the client if its sync loop is `loop_id`, drops the wrong filter header at `height`
-    /// with those from the first one of its sender on that is not scanned yet, and runs again, so
-    /// it asks another peer for them. If they cannot be dropped, it wipes the storage like
-    /// [`Self::handle_corruption`].
+    /// Stops the client if its sync loop is `loop_id` and runs again, which drops the filter
+    /// headers proven wrong, so that it asks another peer for them.
     ///
     /// Boxed because the client it runs again can find another one.
     pub(super) fn handle_wrong_filter_header(
         &self,
-        height: u32,
         loop_id: u64,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
         Box::pin(async move {
@@ -313,14 +313,23 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                 return Ok(());
             };
             self.stop_locked(wrong).await;
-
-            if let Err(e) = self.drop_filter_headers(height).await {
-                tracing::warn!("Wiping the storage, filter headers not dropped: {}", e);
-                self.wipe_storage().await?;
-            }
-
             self.run_locked(&mut sync_loop).await
         })
+    }
+
+    /// Drops the filter headers a block proved wrong since the last start. If they cannot be
+    /// dropped, it wipes the storage like [`Self::handle_corruption`].
+    async fn drop_rejected_filter_headers(&self) -> Result<()> {
+        let rejected = self.record.rejected().await;
+        if rejected.is_empty() {
+            return Ok(());
+        }
+        if let Err(e) = self.drop_filter_headers(rejected).await {
+            tracing::warn!("Wiping the storage, filter headers not dropped: {}", e);
+            self.wipe_storage().await?;
+        }
+        self.record.forget_rejected().await;
+        Ok(())
     }
 
     /// Clears the storage of a stopped client and what is kept in memory about it.
@@ -331,18 +340,31 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         Ok(())
     }
 
-    async fn drop_filter_headers(&self, height: u32) -> Result<()> {
+    /// Drops the filter header of each `rejected` block that is still in the chain, with those from
+    /// the first one of its sender on that is not scanned yet.
+    async fn drop_filter_headers(&self, rejected: BTreeMap<u32, BlockHash>) -> Result<()> {
         let synced = self.wallet.read().await.synced_height();
         let unscanned = if synced == 0 {
             0
         } else {
             synced + 1
         };
-        let (sender, from) = self.record.convict_sender(height, unscanned).await;
-        if let Some(sender) = sender {
-            self.network.ban_peer(sender).await;
-        }
         let mut storage = self.storage.lock().await;
+        let mut from = None;
+        for (height, block_hash) in rejected {
+            let header = storage.get_header(height).await?;
+            if header.is_none_or(|header| *header.hash() != block_hash) {
+                continue;
+            }
+            let (sender, start) = self.record.convict_sender(height, unscanned).await;
+            if let Some(sender) = sender {
+                self.network.ban_peer(sender).await;
+            }
+            from = Some(from.map_or(start, |from: u32| from.min(start)));
+        }
+        let Some(from) = from else {
+            return Ok(());
+        };
         if let Some(below) = from.checked_sub(1) {
             FilterStorage::truncate_above(&mut *storage, below).await?;
             FilterHeaderStorage::truncate_above(&mut *storage, below).await?;

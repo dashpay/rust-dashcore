@@ -40,10 +40,12 @@ mod config_test;
 mod tests {
     use super::{ClientConfig, DashSpvClient};
     use crate::client::config::MempoolStrategy;
-    use crate::storage::{FilterHeaderStorage, FilterStorage};
+    use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
     use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use crate::types::HashedBlockHeader;
     use crate::Network;
     use dashcore::hash_types::FilterHeader;
+    use dashcore::{BlockHash, Header};
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
@@ -147,11 +149,16 @@ mod tests {
 
     /// The filters and filter headers go from the first ones on that the liar sent for blocks not
     /// scanned yet, or all of them if that is the genesis block.
-    #[test_case(0, None; "nothing is scanned")]
-    #[test_case(3, Some(3); "the wallet is within what the liar sent")]
-    #[test_case(6, Some(6); "the wallet is just below")]
+    #[test_case(0, None, false; "nothing is scanned")]
+    #[test_case(3, Some(3), false; "the wallet is within what the liar sent")]
+    #[test_case(6, Some(6), false; "the wallet is just below")]
+    #[test_case(3, Some(3), true; "the client was stopped first")]
     #[tokio::test]
-    async fn a_wrong_filter_header_is_dropped_with_the_filters(synced: u32, tip: Option<u32>) {
+    async fn a_wrong_filter_header_is_dropped_with_the_filters(
+        synced: u32,
+        tip: Option<u32>,
+        is_stopped_first: bool,
+    ) {
         let temp_dir = TempDir::new().unwrap();
         let config =
             ClientConfig::regtest().without_masternodes().with_storage_path(temp_dir.path());
@@ -161,8 +168,11 @@ mod tests {
         let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
             .await
             .expect("client construction must succeed");
+        let blocks = Header::dummy_batch(1..10);
         {
             let mut storage = client.storage.lock().await;
+            let headers: Vec<_> = blocks.iter().map(HashedBlockHeader::from).collect();
+            storage.store_headers_at_height(&headers, 1).await.unwrap();
             let headers = FilterHeader::dummy_batch(1..11);
             storage.store_filter_headers_at_height(&headers, 0).await.unwrap();
             for height in 0..10 {
@@ -173,7 +183,14 @@ mod tests {
 
         client.run().await.unwrap();
         let loop_id = client.sync_loop.lock().await.as_ref().unwrap().id;
-        client.handle_wrong_filter_header(7, loop_id).await.unwrap();
+        // One of a block that a fork replaced since says nothing about the chain.
+        client.record.note_rejected(2, BlockHash::dummy(99)).await;
+        client.record.note_rejected(7, blocks[6].block_hash()).await;
+        if is_stopped_first {
+            client.stop().await;
+        }
+        client.handle_wrong_filter_header(loop_id).await.unwrap();
+        client.run().await.unwrap();
         client.stop().await;
 
         let storage = client.storage.lock().await;
@@ -182,6 +199,7 @@ mod tests {
         assert_eq!(storage.filter_tip_height().await.unwrap(), tip.unwrap_or(0));
         assert!(client.record.is_distrusted(test_socket_address(1)).await);
         assert_eq!(client.network.banned_peers().await, [test_socket_address(1)]);
+        assert!(client.record.rejected().await.is_empty());
     }
 
     #[tokio::test]

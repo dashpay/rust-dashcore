@@ -172,7 +172,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                         break None
                     }
                     result @ (Ok(_) | Err(RecvError::Lagged(_))) = filter_headers_rx.recv() => {
-                        let Ok(SyncEvent::FilterHeadersRejected { height }) = result else {
+                        let Ok(SyncEvent::FilterHeadersRejected { .. }) = result else {
                             continue;
                         };
                         loop_shutdown.cancel();
@@ -180,9 +180,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                         let handlers = handlers.clone();
 
                         client.detached_tasks.lock().await.spawn(async move {
-                            if let Err(e) =
-                                recovering.handle_wrong_filter_header(height, loop_id).await
-                            {
+                            if let Err(e) = recovering.handle_wrong_filter_header(loop_id).await {
                                 tracing::warn!("Error dropping filter headers: {}", e);
                                 for handler in handlers.iter() {
                                     handler.on_error(&e.to_string());

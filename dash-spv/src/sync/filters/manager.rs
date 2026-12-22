@@ -528,7 +528,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     }
 
     /// Handles the `filter` of `peer` for the block at `height`, which does not match the stored
-    /// filter header. The batch waits for the block then, as either can be wrong.
+    /// filter header. The batch waits for the block then, as either can be wrong, unless `peer` was
+    /// not asked for that batch.
     pub(super) async fn dispute(
         &mut self,
         height: u32,
@@ -536,15 +537,28 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         peer: SocketAddr,
         filter: BlockFilter,
         network: &Arc<dyn NetworkManager>,
-    ) {
+    ) -> SyncResult<()> {
         if let Some(elements) = self.filter_pipeline.elements(height) {
             if elements.refute(&filter) {
                 self.convict(peer, network).await;
             }
-        } else if self.filter_pipeline.dispute(height, block_hash, Some((peer, filter))) {
+            return Ok(());
+        }
+        let Some(end) = self.filter_pipeline.batch_end(height) else {
+            return Ok(());
+        };
+        let Some(stop) = self.header_storage.read().await.get_header(end).await? else {
+            return Ok(());
+        };
+        if !network.was_asked(&RequestKey::CFilters(*stop.hash()), peer).await {
+            tracing::debug!("{} was not asked for the filter at {}", peer, height);
+            return Ok(());
+        }
+        if self.filter_pipeline.dispute(height, block_hash, Some((peer, filter))) {
             tracing::debug!("{} has another filter at {} than its header", peer, height);
             self.record.note_dispute(height, block_hash).await;
         }
+        Ok(())
     }
 
     /// Settles which filter `block` has, if that is disputed. A filter it proves wrong costs its
@@ -576,7 +590,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             self.convict(peer, network).await;
         }
         if is_header_wrong {
-            return Ok(vec![Self::reject_filter_header(height)]);
+            return Ok(vec![self.reject_filter_header(height, block_hash).await]);
         }
         for stop_hash in self.filter_pipeline.complete_settled() {
             network.release_request(RequestKey::CFilters(stop_hash)).await;
@@ -585,7 +599,12 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         self.store_and_match_batches().await
     }
 
-    pub(super) fn reject_filter_header(height: u32) -> SyncEvent {
+    pub(super) async fn reject_filter_header(
+        &self,
+        height: u32,
+        block_hash: BlockHash,
+    ) -> SyncEvent {
+        self.record.note_rejected(height, block_hash).await;
         tracing::warn!("The stored filter header at {} is proven wrong", height);
         SyncEvent::FilterHeadersRejected {
             height,
@@ -1941,6 +1960,8 @@ mod tests {
         );
 
         assert_eq!(mock.banned_peers().await, [test_socket_address(1)]);
+        let block_hash = honest.blocks[2].block_hash();
+        assert_eq!(manager.record.rejected().await, BTreeMap::from([(2, block_hash)]));
         deliver(&mut manager, &network, 1, &liar, 3..=4).await;
         manager.tick(&network).await.unwrap();
         assert_eq!(stored_filters(&manager).await, None);
@@ -1975,6 +1996,22 @@ mod tests {
         assert_stored(&manager, &honest, &[2]).await;
         assert_eq!(mock.banned_peers().await, []);
         assert!(!manager.record.is_distrusted(test_socket_address(1)).await);
+    }
+
+    /// A filter that does not match says nothing from a peer that was not asked for the batch, or
+    /// one could hold up what another peer sends. It counts from the one that was.
+    #[tokio::test]
+    async fn only_a_peer_asked_for_the_batch_raises_a_dispute() {
+        let honest = MockNode::honest(4, a_script);
+        let other = honest.clone().with_another_spend(2);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        let key = RequestKey::CFilters(honest.blocks[4].block_hash());
+        mock.route_to(key, test_socket_address(1)).await;
+
+        deliver(&mut manager, &network, 2, &other, [2]).await;
+        assert!(blocks_asked(&mock, &honest).await.is_empty());
+        deliver(&mut manager, &network, 1, &other, [2]).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, [2]);
     }
 
     /// Where the input shows nothing of what it spends, a filter without an output is wrong all

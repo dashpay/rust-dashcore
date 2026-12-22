@@ -301,6 +301,12 @@ impl FiltersPipeline {
         Ok(headers.is_none_or(|headers| filter.filter_header(&headers[0]) == headers[1]))
     }
 
+    /// The height of the last block of the wanted batch that contains `height`.
+    pub(super) fn batch_end(&self, height: u32) -> Option<u32> {
+        let start = self.find_batch_for_height(height)?;
+        self.batch_trackers.get(&start).map(BatchTracker::end_height)
+    }
+
     /// The stop hash of the wanted batch whose last block is at `height`.
     pub(super) fn batch_ending_at(&self, height: u32) -> Option<BlockHash> {
         let start = self.find_batch_for_height(height)?;
