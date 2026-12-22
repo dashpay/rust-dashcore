@@ -109,6 +109,8 @@ pub struct MockNode {
     pub filters: Vec<Option<BlockFilter>>,
     /// Messages it sends after every pong and before its filters.
     pub extra: Vec<NetworkMessage>,
+    /// How long it pauses before the message with this index when it sends filters.
+    pub pause: Option<(usize, Duration)>,
     hashes: Vec<FilterHash>,
 }
 
@@ -134,6 +136,7 @@ impl MockNode {
         Self {
             blocks,
             extra: Vec::new(),
+            pause: None,
             hashes: filters.iter().map(hash_of).collect(),
             filters: filters.into_iter().map(Some).collect(),
         }
@@ -307,11 +310,16 @@ impl MockNode {
                     None => continue,
                 },
             };
+            let pause =
+                self.pause.filter(|_| matches!(raw.payload, NetworkMessage::GetCFilters(_)));
             let (writer, sent) = (Arc::clone(&writer), Arc::clone(&sent));
             let answer = async move {
                 sleep(waited).await;
                 let mut writer = writer.lock().await;
-                for payload in replies {
+                for (i, payload) in replies.into_iter().enumerate() {
+                    if let Some((_, wait)) = pause.filter(|(at, _)| *at == i) {
+                        sleep(wait).await;
+                    }
                     if matches!(payload, NetworkMessage::CFHeaders(_)) {
                         sent.fetch_add(1, Ordering::SeqCst);
                     }
@@ -325,7 +333,7 @@ impl MockNode {
                     }
                 }
             };
-            if waited.is_zero() {
+            if waited.is_zero() && pause.is_none() {
                 answer.await;
             } else {
                 tokio::spawn(answer);

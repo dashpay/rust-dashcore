@@ -243,6 +243,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
             };
             let Some(stored) = self.store_lower_batch(start, end, &cfheaders).await? else {
                 self.pipeline.want_below(cfheaders.stop_hash, start, end);
+                // Without a strike. The stored header it does not end at can be the wrong one, and it
+                // can answer an earlier request that started elsewhere.
                 network.reject_reply(RequestKey::CfHeaders(cfheaders.stop_hash), sender).await;
                 break;
             };
@@ -770,10 +772,10 @@ mod tests {
     }
 
     /// A batch below the stored filter headers that doesn't end at them stores nothing, and is
-    /// asked of another peer.
-    #[test_case(0, b"prev" ; "empty")]
-    #[test_case(1999, b"prev" ; "wrong end")]
-    #[test_case(2000, b"other" ; "last header mismatch")]
+    /// asked of another peer. Nobody is blamed, as it can be the answer to an earlier request.
+    #[test_case(0, b"prev"; "empty")]
+    #[test_case(1999, b"prev"; "wrong end")]
+    #[test_case(2000, b"other"; "last header mismatch")]
     #[tokio::test]
     async fn test_lower_batch_not_ending_at_stored_filter_headers_is_rejected(
         count: u32,
@@ -803,13 +805,13 @@ mod tests {
         let batch =
             cfheaders(FilterHeader::from_raw_hash(sha256d::Hash::hash(previous)), stop_hash, count);
         manager.pipeline.want_below(stop_hash, 1, 2000);
-        let (stored, _) = deliver(&mut manager, &mock, batch).await;
-
-        assert_eq!(stored, []);
-        assert_eq!(
-            mock.rejected_replies().await,
-            [(RequestKey::CfHeaders(stop_hash), "127.0.0.1:19999".parse().unwrap())]
-        );
+        let sender = "127.0.0.1:19999".parse().unwrap();
+        for round in 1..=3 {
+            assert_eq!(deliver(&mut manager, &mock, batch.clone()).await.0, []);
+            let rejected = (RequestKey::CfHeaders(stop_hash), sender);
+            assert_eq!(mock.rejected_replies().await, vec![rejected; round]);
+        }
+        assert_eq!(mock.banned_peers().await, []);
         assert_eq!(filter_headers.read().await.get_filter_start_height().await, Some(2000));
     }
 

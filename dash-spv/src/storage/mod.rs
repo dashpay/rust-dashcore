@@ -293,6 +293,10 @@ impl StorageManager for DiskStorageManager {
 
         // Remove all files and directories under storage_path
         if self.storage_path.exists() {
+            // These from the highest down. The rest goes in any order, and if that stops half way, a
+            // missing file between others would read as blocks without anything for a wallet.
+            self.clear_filters().await?;
+            self.clear_filter_headers().await?;
             // Best-effort removal; if concurrent files appear, retry once
             match tokio::fs::remove_dir_all(&self.storage_path).await {
                 Ok(_) => {}

@@ -10,6 +10,7 @@ use dash_spv::client::{ClientConfig, DashSpvClient};
 use dash_spv::network::{MessageType, NetworkManager, PeerNetworkManager, TransportPreference};
 use dash_spv::test_utils::{create_test_wallet, next_unused_receive_address, MockNode, Wait};
 use dash_spv::{EventHandler, Network, SyncEvent};
+use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
 use dashcore::{PubkeyHash, ScriptBuf};
@@ -142,6 +143,45 @@ async fn one_lying_peer_of_two_does_not_stop_the_sync(lie: fn(MockNode) -> MockN
     let (liar, sent) = lie(node.clone()).serve(opened(), wait).await;
     let join = Arc::new(Notify::new());
     let (honest, _) = node.serve(join.clone(), at_once).await;
+    let storage = TempDir::new().unwrap();
+
+    let (client, _events) = start(storage.path(), vec![liar, honest], &wallet).await;
+    let asked = timeout(Duration::from_secs(30), async {
+        while sent.load(Ordering::SeqCst) == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+    asked.await.expect("the lying peer is asked");
+    join.notify_one();
+
+    wait_for_balance(&wallet, &wallet_id, 2 * PAYMENT).await;
+    client.stop().await;
+}
+
+fn late_blocks(request: &NetworkMessage) -> Option<Duration> {
+    Some(match request {
+        NetworkMessage::GetData(_) => Duration::from_secs(8),
+        _ => Duration::ZERO,
+    })
+}
+
+fn late_filters_and_blocks(request: &NetworkMessage) -> Option<Duration> {
+    late_filters(request).max(late_blocks(request))
+}
+
+/// An objection counts also after the request for the filters is over. The lying peer leaves out a
+/// payment and has another spent script at a lower height. The honest one is asked second. It has
+/// objected to the script and pauses when the reply of the other one ends the request. While the
+/// batch waits for the block of that script, it objects to the filter without the payment too.
+#[tokio::test]
+async fn an_objection_counts_after_the_request_is_over() {
+    let (mut node, wallet, wallet_id) = paying_node().await;
+    let liar = node.clone().with_another_spend(LIE);
+    let liar = liar.with_filter(PAID[0] as usize, BlockFilter::new(&[0]));
+    let (liar, sent) = liar.serve(opened(), late_filters_and_blocks).await;
+    let join = Arc::new(Notify::new());
+    node.pause = Some((LIE + 1, Duration::from_secs(4)));
+    let (honest, _) = node.serve(join.clone(), late_blocks).await;
     let storage = TempDir::new().unwrap();
 
     let (client, _events) = start(storage.path(), vec![liar, honest], &wallet).await;

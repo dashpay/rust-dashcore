@@ -33,6 +33,11 @@ pub(super) struct BatchTracker {
     useless: u32,
 }
 
+/// What it costs to keep `filter` until its block comes.
+pub(super) fn claim_size(filter: &BlockFilter) -> usize {
+    size_of::<(SocketAddr, BlockFilter)>() + filter.content.len()
+}
+
 impl BatchTracker {
     /// Create a new batch tracker.
     pub(super) fn new(end_height: u32) -> Self {
@@ -87,12 +92,22 @@ impl BatchTracker {
         self.disputed.entry(height).or_default();
     }
 
-    /// Notes the other filter `peer` has at the disputed `height`.
-    pub(super) fn claim(&mut self, height: u32, peer: SocketAddr, filter: BlockFilter) {
+    /// Notes the other filter `peer` has at the disputed `height`, unless it has one there already
+    /// or is larger than `room`. Returns the bytes that are kept now.
+    pub(super) fn claim(
+        &mut self,
+        height: u32,
+        peer: SocketAddr,
+        filter: BlockFilter,
+        room: usize,
+    ) -> usize {
         let claims = self.disputed.entry(height).or_default();
-        if claims.iter().all(|(other, _)| *other != peer) {
-            claims.push((peer, filter));
+        let size = claim_size(&filter);
+        if size > room || claims.iter().any(|(other, _)| *other == peer) {
+            return 0;
         }
+        claims.push((peer, filter));
+        size
     }
 
     /// The other filters peers have at `height`.

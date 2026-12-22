@@ -167,7 +167,7 @@ impl<
         }
         let filter = BlockFilter::new(&cfilter.filter);
         if !matches? {
-            self.dispute(h, cfilter.block_hash, peer, filter, network).await?;
+            self.dispute(h, cfilter.block_hash, peer, filter, network).await;
             if let Some(stop_hash) = self.filter_pipeline.batch_ending_at(h) {
                 self.reject_reply(stop_hash, peer, network).await;
             }

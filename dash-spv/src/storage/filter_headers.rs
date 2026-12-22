@@ -18,8 +18,8 @@ pub trait FilterHeaderStorage: Send + Sync + 'static {
     /// Load a contiguous range of filter headers by height.
     ///
     /// Returns `StorageError::ReadFailed` when the range extends into a
-    /// segment queued for deletion by a prior `truncate_above` (before the next
-    /// `persist`). Callers must clamp the range to at most `get_filter_tip_height`.
+    /// segment that is not there. Callers must clamp the range to at most
+    /// `get_filter_tip_height`.
     async fn load_filter_headers(&self, range: Range<u32>) -> StorageResult<Vec<FilterHeader>>;
 
     async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>> {
@@ -48,19 +48,19 @@ pub trait FilterHeaderStorage: Send + Sync + 'static {
 
     /// Drop every stored filter header.
     ///
-    /// Like `truncate_above`, the deletion is not durable until the next
-    /// successful `persist` call.
+    /// The files are deleted at once, the highest first. An error or a crash in between leaves
+    /// the lower ones.
     async fn clear_filter_headers(&mut self) -> StorageResult<()>;
 
     /// Drop all filter headers with `height > target_height`.
     ///
     /// Truncating above the current tip is a no-op, truncating below
-    /// `start_height` drops everything. Changes are applied in-memory and
-    /// flushed on the next `persist`.
+    /// `start_height` drops everything. The files above are deleted at once,
+    /// the highest first. An error or a crash in between leaves the lower ones.
     ///
-    /// The truncation is not durable until the next successful `persist` call.
-    /// A crash between `truncate_above` and `persist` may leave orphaned segment
-    /// files on disk and cause the storage to reopen at the pre-truncation tip.
+    /// The end of the file `target_height` is in goes on the next successful
+    /// `persist` call. A crash before it reopens the storage with that file as
+    /// it was.
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()>;
 }
 

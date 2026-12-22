@@ -124,12 +124,6 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// and does nothing while the reply of another peer is awaited.
     async fn reject_reply(&self, key: RequestKey, addr: SocketAddr) -> bool;
 
-    /// Whether the peer at `addr` was asked for `key` since that was first requested. An
-    /// implementation that does not know answers `true`.
-    async fn was_asked(&self, _key: &RequestKey, _addr: SocketAddr) -> bool {
-        true
-    }
-
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound>;
 
     fn events(&self) -> broadcast::Receiver<NetworkEvent>;

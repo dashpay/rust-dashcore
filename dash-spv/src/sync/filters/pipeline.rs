@@ -24,7 +24,7 @@ use crate::error::SyncResult;
 use crate::network::{BlockRequest, NetworkManager, SendRequest};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filters::batch::FiltersBatch;
-use crate::sync::filters::batch_tracker::BatchTracker;
+use crate::sync::filters::batch_tracker::{claim_size, BatchTracker};
 use crate::sync::filters::util::get_prev_filter_header;
 use crate::validation::BlockElements;
 
@@ -32,6 +32,9 @@ use crate::validation::BlockElements;
 const FILTER_BATCH_SIZE: u32 = 1000;
 /// How many disputed blocks are requested at once.
 const MAX_BLOCKS_AT_ONCE: usize = 32;
+/// How many bytes of filters are kept to find the peers to blame once their blocks come. A dispute
+/// beyond that is settled all the same, only without blame.
+const MAX_CLAIM_BYTES: usize = 8 << 20;
 /// How long to wait for a disputed block that is requested, before it counts as lost.
 const BLOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -50,6 +53,8 @@ pub(super) struct FiltersPipeline {
     block_heights: HashMap<BlockHash, u32>,
     /// Blocks with a disputed filter. The batches they are in wait for them.
     disputes: BTreeMap<u32, BlockHash>,
+    /// Bytes of the filters kept to blame peers, up to [`MAX_CLAIM_BYTES`].
+    claim_bytes: usize,
     /// When the disputed blocks were requested.
     asked: HashMap<BlockHash, Instant>,
     /// Completed filter batches.
@@ -80,6 +85,7 @@ impl FiltersPipeline {
             expected: HashMap::new(),
             block_heights: HashMap::new(),
             disputes: BTreeMap::new(),
+            claim_bytes: 0,
             asked: HashMap::new(),
             completed_batches: BTreeSet::new(),
             target_height: 0,
@@ -102,6 +108,7 @@ impl FiltersPipeline {
     /// Initialize the pipeline for a sync range.
     pub(super) fn init(&mut self, start_height: u32, target_height: u32) {
         self.batch_trackers.clear();
+        self.claim_bytes = 0;
         self.batch_stops.clear();
         self.expected.clear();
         self.block_heights.clear();
@@ -301,12 +308,6 @@ impl FiltersPipeline {
         Ok(headers.is_none_or(|headers| filter.filter_header(&headers[0]) == headers[1]))
     }
 
-    /// The height of the last block of the wanted batch that contains `height`.
-    pub(super) fn batch_end(&self, height: u32) -> Option<u32> {
-        let start = self.find_batch_for_height(height)?;
-        self.batch_trackers.get(&start).map(BatchTracker::end_height)
-    }
-
     /// The stop hash of the wanted batch whose last block is at `height`.
     pub(super) fn batch_ending_at(&self, height: u32) -> Option<BlockHash> {
         let start = self.find_batch_for_height(height)?;
@@ -427,12 +428,13 @@ impl FiltersPipeline {
         block_hash: BlockHash,
         claim: Option<(SocketAddr, BlockFilter)>,
     ) -> bool {
+        let room = MAX_CLAIM_BYTES - self.claim_bytes;
         let Some(tracker) = self.tracker_at(height) else {
             return false;
         };
         tracker.dispute(height);
         if let Some((peer, filter)) = claim {
-            tracker.claim(height, peer, filter);
+            self.claim_bytes += tracker.claim(height, peer, filter, room);
         }
         self.disputes.insert(height, block_hash);
         true
@@ -508,7 +510,10 @@ impl FiltersPipeline {
             wrong.extend(tracker.sender(height));
             return (wrong, true);
         }
+        let freed: usize =
+            tracker.claims(height).iter().map(|(_, filter)| claim_size(filter)).sum();
         tracker.insert_own(height, block_hash, filter, elements);
+        self.claim_bytes -= freed;
         self.asked.remove(&block_hash);
         (wrong, false)
     }

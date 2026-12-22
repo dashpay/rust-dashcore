@@ -26,6 +26,12 @@ pub(crate) struct BlockElements {
     is_partial: bool,
 }
 
+/// The most bytes `count` elements take. Each has 19 bits and a quotient in unary with one more. As
+/// the elements rise to 784931 times their count at most, the quotients add up to 1.5 bits each.
+fn max_len(count: u64) -> u64 {
+    count.saturating_mul(22).div_ceil(8)
+}
+
 impl BlockElements {
     /// Returns the elements of `block` and a filter of them and of every script the inputs can
     /// spend. A wallet finds with it what it finds with the right filter, except the spend of a
@@ -62,16 +68,19 @@ impl BlockElements {
         Some((elements, BlockFilter::new(&content)))
     }
 
-    /// Whether the block proves `filter` wrong: it lacks an element of the block, or holds more
-    /// than there can be.
+    /// Whether the block proves `filter` wrong: it lacks an element of the block, holds more than
+    /// there can be, or is larger than those take.
     pub(crate) fn refute(&self, filter: &BlockFilter) -> bool {
         // Each element takes 20 bits or more.
         let most = match self.is_partial {
             true => filter.content.len(),
             false => filter.content.len().min(self.known.len() + self.inputs),
         };
-        let count = VarInt::consensus_decode(&mut filter.content.as_slice()).ok();
-        if count.is_none_or(|count| count.0 > most as u64) {
+        let mut content = filter.content.as_slice();
+        let count = VarInt::consensus_decode(&mut content).ok();
+        if count
+            .is_none_or(|count| count.0 > most as u64 || content.len() as u64 > max_len(count.0))
+        {
             return true;
         }
         let known: FilterQuery = self.known.iter().collect();
@@ -269,6 +278,25 @@ mod tests {
         }
         for malformed in [&[][..], &[0], &[200, 1], &[0xfe, 0xff, 0xff, 0xff, 0xff], &[0xff; 9]] {
             assert!(elements.refute(&BlockFilter::new(malformed)));
+        }
+    }
+
+    /// The elements of a filter are only read up to their count, so more behind them shows nowhere
+    /// else.
+    #[test]
+    fn a_filter_larger_than_its_elements_take_is_refuted() {
+        for (block, mut filter) in real_blocks() {
+            let (elements, _) = BlockElements::new(&block).unwrap();
+            filter.content.resize(filter.content.len() * 3 / 2 + 1, 0);
+            assert!(elements.refute(&filter));
+        }
+
+        let (block, _) = real_blocks().remove(0);
+        for count in 1..200u32 {
+            let held: Vec<Vec<u8>> = (0..count).map(|i| serialize(&(count, i))).collect();
+            let held: Vec<&[u8]> = held.iter().map(Vec::as_slice).collect();
+            let len = filter_of(&block, &held).content.len() - 1;
+            assert!(len as u64 <= max_len(count.into()), "{len} bytes for {count} elements");
         }
     }
 

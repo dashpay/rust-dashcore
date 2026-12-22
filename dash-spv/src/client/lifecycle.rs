@@ -206,7 +206,10 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 
     /// Build the sync managers, resuming from wherever storage left off.
     async fn build_sync_managers(&self) -> Result<SyncManagers<W>> {
-        self.drop_rejected_filter_headers().await?;
+        if let Err(e) = self.drop_rejected_filter_headers().await {
+            tracing::warn!("Wiping the storage, filter headers not dropped: {}", e);
+            self.wipe_storage().await?;
+        }
         let config = self.config.read().await.clone();
         let mut storage = self.storage.lock().await;
         let start_from_height = Self::resolve_start_height(&config, &self.wallet).await;
@@ -243,7 +246,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     }
 
     /// Stop the SPV client. Returns once nothing the client started holds its
-    /// storage any more.
+    /// storage any more. The caller must not hold the lock of the wallet, which
+    /// this can wait for.
     pub async fn stop(&self) {
         let mut sync_loop = self.sync_loop.lock().await;
         if let Some(running) = sync_loop.take() {
@@ -299,8 +303,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         })
     }
 
-    /// Stops the client if its sync loop is `loop_id` and runs again, which drops the filter
-    /// headers proven wrong, so that it asks another peer for them.
+    /// Stops the client if its sync loop is `loop_id`, which drops the filter headers proven wrong,
+    /// and runs again, so that it asks another peer for them.
     ///
     /// Boxed because the client it runs again can find another one.
     pub(super) fn handle_wrong_filter_header(
@@ -317,17 +321,13 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         })
     }
 
-    /// Drops the filter headers a block proved wrong since the last start. If they cannot be
-    /// dropped, it wipes the storage like [`Self::handle_corruption`].
+    /// Drops the filter headers a block proved wrong since the last start.
     async fn drop_rejected_filter_headers(&self) -> Result<()> {
         let rejected = self.record.rejected().await;
         if rejected.is_empty() {
             return Ok(());
         }
-        if let Err(e) = self.drop_filter_headers(rejected).await {
-            tracing::warn!("Wiping the storage, filter headers not dropped: {}", e);
-            self.wipe_storage().await?;
-        }
+        self.drop_filter_headers(rejected).await?;
         self.record.forget_rejected().await;
         Ok(())
     }
@@ -451,6 +451,11 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             if let Err(e) = monitor.await {
                 tracing::warn!("Event monitor task failed: {}", e);
             }
+        }
+
+        // Before the storage is saved for the last time, as the app can end while stopped.
+        if let Err(e) = self.drop_rejected_filter_headers().await {
+            tracing::warn!("Wrong filter headers not dropped, trying at the next start: {}", e);
         }
 
         // Stop storage to ensure all data is persisted

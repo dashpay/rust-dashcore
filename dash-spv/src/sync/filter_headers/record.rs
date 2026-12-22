@@ -141,7 +141,7 @@ impl FilterRecord {
     }
 
     /// Notes that the filter header for a block is proven wrong. It is dropped when the client
-    /// starts next, also after a stop that came first.
+    /// stops, or if that fails, when it starts next.
     pub(crate) async fn note_rejected(&self, height: u32, block_hash: BlockHash) {
         self.rejected.lock().await.insert(height, block_hash);
     }
