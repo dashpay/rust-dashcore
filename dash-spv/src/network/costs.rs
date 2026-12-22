@@ -236,6 +236,22 @@ impl Ledger {
         }
     }
 
+    /// Whether the peer owes `msg`, if it holds filter data. Any connected peer could otherwise
+    /// answer for the one asked. Ask before [`Self::settle`].
+    pub(super) async fn is_asked_for(&self, msg: &NetworkMessage) -> bool {
+        let awaited = self.awaited.lock().await;
+        match msg {
+            NetworkMessage::CFHeaders(m) => {
+                awaited.iter().any(|a| a.reply == Reply::CfHeaders(m.stop_hash))
+            }
+            // Which batch a filter belongs to is known only from the chain.
+            NetworkMessage::CFilter(_) => {
+                awaited.iter().any(|a| matches!(a.reply, Reply::CFilters(_)))
+            }
+            _ => true,
+        }
+    }
+
     /// Settles what `msg` answers and returns the requests it proves the peer skipped. A
     /// request the peer still owes a later copy of is not reported, since it may answer that.
     pub async fn settle(&self, msg: &NetworkMessage, size: u64) -> Vec<RequestKey> {
@@ -393,6 +409,34 @@ mod tests {
 
         ledger.settle(&reply, charged).await;
         assert_eq!(ledger.in_flight_bytes(), in_flight);
+    }
+
+    /// Filter data counts only from the peer it was asked of, and `cfheaders` only for the
+    /// batch asked for. A peer announces headers and transactions unasked.
+    #[test_case(None, cfheaders(3), false; "cfheaders without a request")]
+    #[test_case(Some(get_cfheaders(3)), cfheaders(3), true; "cfheaders asked for")]
+    #[test_case(Some(get_cfheaders(3)), cfheaders(4), false; "cfheaders of another batch")]
+    #[test_case(Some(get_cfheaders(3)), cfilter(3), false; "a cfilter without a request")]
+    #[test_case(Some(get_cfilter_range(1, 3)), cfilter(2), true; "a cfilter within a batch")]
+    #[test_case(None, NetworkMessage::Headers(Vec::new()), true; "a headers announcement")]
+    #[tokio::test]
+    async fn filter_data_must_be_asked_for(
+        request: Option<NetworkMessage>,
+        reply: NetworkMessage,
+        asked: bool,
+    ) {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        if let Some(request) = request {
+            ledger.charge(&request).await;
+        }
+
+        assert_eq!(ledger.is_asked_for(&reply).await, asked);
+
+        // Answered once, it is not asked for any more.
+        ledger.settle(&reply, 100).await;
+        if matches!(reply, NetworkMessage::CFHeaders(_)) {
+            assert!(!ledger.is_asked_for(&reply).await);
+        }
     }
 
     #[tokio::test(start_paused = true)]

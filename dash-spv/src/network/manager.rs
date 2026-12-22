@@ -1555,12 +1555,13 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
+    use dashcore::hash_types::FilterHeader;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
-    use dashcore::network::message_filter::CFilter;
+    use dashcore::network::message_filter::{CFHeaders, CFilter};
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
     use std::slice;
@@ -1629,6 +1630,43 @@ mod tests {
             }
         }
         panic!("the reader of {id:?} never counted {} bytes", bytes.len());
+    }
+
+    /// Filter data reaches its manager only from a peer that was asked for it.
+    #[tokio::test]
+    async fn unasked_filter_data_is_dropped() {
+        let net = broker().await;
+        let mut inbound = net.subscribe(&[MessageType::CfHeaders, MessageType::Headers]).await;
+        let session = net.session.lock().await.clone();
+        let id = conn(1, 0);
+        let (peer, mut far) = ConnectedPeer::for_test_reading(id, net.state.clone()).await;
+        let handle = peer.handle();
+        let state = &net.state;
+        let admission =
+            state.connected.admit(peer, &session, &state.bans, state.max_peers, None).await;
+        assert!(matches!(admission, Admission::Joined));
+        let frame = |payload| {
+            serialize(&RawNetworkMessage {
+                magic: Network::Regtest.magic(),
+                payload,
+            })
+        };
+        let cfheaders = NetworkMessage::CFHeaders(CFHeaders {
+            filter_type: 0,
+            stop_hash: BlockHash::dummy(3),
+            previous_filter_header: FilterHeader::all_zeros(),
+            filter_hashes: vec![],
+        });
+
+        deliver(&net, id, &mut far, &frame(cfheaders.clone())).await;
+        deliver(&net, id, &mut far, &frame(NetworkMessage::Headers(vec![]))).await;
+        let (_, first) = inbound.recv().await.unwrap();
+        assert!(matches!(**first, NetworkMessage::Headers(_)), "nobody asked for the cfheaders");
+
+        handle.send(&get_cfheaders(3)).await.unwrap();
+        deliver(&net, id, &mut far, &frame(cfheaders)).await;
+        let (_, asked) = inbound.recv().await.unwrap();
+        assert!(matches!(**asked, NetworkMessage::CFHeaders(_)));
     }
 
     /// Advances the clock `secs` seconds in flow controller ticks, nobody receiving.
