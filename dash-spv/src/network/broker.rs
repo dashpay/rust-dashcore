@@ -10,7 +10,7 @@ use dashcore::BlockHash;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::Instant;
 
-use crate::network::costs::ResponseCosts;
+use crate::network::costs::{base_of, Answer, ResponseCosts};
 use crate::network::peer::{PeerHandle, PeerId};
 
 const KICKING_ATTEMPTS: u32 = 2;
@@ -18,6 +18,9 @@ const KICKING_ATTEMPTS: u32 = 2;
 /// answer. A big answer on a slow link must fit, but a message that never finishes must
 /// not keep its request alive forever.
 pub(super) const ANSWER_TIMEOUTS: u32 = 6;
+/// The longest a request waits for the queue of its peer. An honest one on a slow link needs minutes
+/// for a full queue, but one that hardly sends would set its own deadline.
+const MAX_QUEUE_WAIT: Duration = Duration::from_secs(4 * 60);
 const HEDGE_AFTER: Duration = Duration::from_secs(2);
 /// A request on the wire this long gets a second copy even while its peer delivers other
 /// replies, unless [`HEDGE_QUEUE_FACTOR`] gives it longer.
@@ -81,15 +84,18 @@ struct OnWire {
     /// The connection, not the address: a late close of an old connection must not
     /// pull back the work of a new one to the same address.
     peer: PeerId,
-    /// Refreshed by every answer and by bytes of a message still arriving, since a big
-    /// answer can take longer than a timeout to arrive.
+    /// Refreshed by answers to this request or an earlier one and by bytes of a message still
+    /// arriving, since a big answer can take longer than a timeout to arrive.
     last_progress: Instant,
     /// Refreshed only by answers, so a block still arriving slowly can be hedged and a
     /// message that never finishes cannot keep the request alive forever.
     last_answer: Instant,
     sent: Instant,
-    /// How long after `sent` the request is overdue although its peer keeps delivering.
-    overdue_after: Duration,
+    /// When a whole reply came that its manager can use, and still has to.
+    answered: Option<Instant>,
+    /// How long after `sent` the request is overdue although its peer keeps delivering, `None` if
+    /// the rate of that peer was not measured yet.
+    overdue_after: Option<Duration>,
     msg: NetworkMessage,
     height: u32,
     /// The peers sent a further copy, any of which can settle the request.
@@ -128,9 +134,14 @@ impl Retry {
 
 impl OnWire {
     /// Whether the request waited long enough for a second copy: its peer answered nothing
-    /// for [`HEDGE_AFTER`], or the request has been on the wire for `overdue_after`.
+    /// for [`HEDGE_AFTER`], or the request has been on the wire for [`Self::hedge_after`].
     fn overdue(&self) -> bool {
-        self.last_answer.elapsed() >= HEDGE_AFTER || self.sent.elapsed() >= self.overdue_after
+        self.last_answer.elapsed() >= HEDGE_AFTER || self.sent.elapsed() >= self.hedge_after()
+    }
+
+    /// How long the request waits for a second copy while its peer keeps delivering.
+    fn hedge_after(&self) -> Duration {
+        self.overdue_after.unwrap_or(HEDGE_OVERDUE)
     }
 
     /// Records `peer` as the holder of a further copy and returns what to send it. Recorded
@@ -142,7 +153,7 @@ impl OnWire {
             self.height,
             self.sent.elapsed().as_secs_f64(),
             self.peer.addr(),
-            self.overdue_after.as_secs_f64(),
+            self.hedge_after().as_secs_f64(),
             self.last_answer.elapsed().as_secs_f64(),
             peer.addr(),
         );
@@ -297,25 +308,35 @@ impl Broker {
         self.wake();
     }
 
-    /// Peers answer in order, so any answer is progress on all of its requests.
-    pub async fn progress(&self, peer: PeerId) {
-        self.refresh(&[peer], true).await;
+    /// Peers answer in order, so an `answer` of `peer` is progress on the requests sent after the
+    /// answered one. An earlier one was passed over.
+    pub async fn progress(&self, peer: PeerId, answer: &Answer) {
+        self.refresh(&[peer], Some(answer.sent)).await;
+        let Some(key) = &answer.key else {
+            return;
+        };
+        if let Some(ReqState::OnWire(o)) = self.requests.lock().await.get_mut(key) {
+            // The key of a masternode list request does not tell its base.
+            if o.peer == peer && base_of(&o.msg) == answer.base {
+                o.answered.get_or_insert_with(Instant::now);
+            }
+        }
     }
 
     /// Bytes of a message still arriving from any of `peers` are progress on their requests.
     pub async fn receiving(&self, peers: &[PeerId]) {
         if !peers.is_empty() {
-            self.refresh(peers, false).await;
+            self.refresh(peers, None).await;
         }
     }
 
-    async fn refresh(&self, peers: &[PeerId], answered: bool) {
+    async fn refresh(&self, peers: &[PeerId], answered: Option<Instant>) {
         let now = Instant::now();
         for state in self.requests.lock().await.values_mut() {
             if let ReqState::OnWire(o) = state {
-                if peers.contains(&o.peer) {
+                if peers.contains(&o.peer) && answered.is_none_or(|sent| o.sent >= sent) {
                     o.last_progress = now;
-                    if answered {
+                    if answered.is_some() {
                         o.last_answer = now;
                     }
                 }
@@ -335,13 +356,29 @@ impl Broker {
                 continue;
             };
             let timeout = timeout(&o.peer);
-            let silent_since = if now.duration_since(o.last_answer) > timeout * ANSWER_TIMEOUTS {
+            let long = timeout * ANSWER_TIMEOUTS;
+            if let Some(answered) = o.answered {
+                // Its manager is slow, or will never release it.
+                if now.duration_since(answered) > long {
+                    unanswerable.insert(key.clone());
+                }
+                continue;
+            }
+            let silent_since = if now.duration_since(o.last_answer) > long {
                 // Blamed from the answer, not the later bytes, so those bytes show our
                 // link works and the peer is not held as a link stall.
                 o.last_answer
             } else if now.duration_since(o.last_progress) > timeout {
                 o.last_progress
             } else {
+                // Its peer answers others meanwhile. No second peer is asked, so it moves on.
+                let is_hedged =
+                    matches!(o.msg, NetworkMessage::GetCFilters(_) | NetworkMessage::GetData(_));
+                // Moving it is no use if the link is slow, so it waits longer than a hedge does.
+                let deadline = o.overdue_after.unwrap_or(MAX_QUEUE_WAIT) + long;
+                if !is_hedged && now.duration_since(o.sent) > deadline {
+                    unanswerable.insert(key.clone());
+                }
                 continue;
             };
             if o.retry.attempts < KICKING_ATTEMPTS {
@@ -410,7 +447,7 @@ impl Broker {
         // Popped but unsent goes back: its key is registered, so a dropped message
         // would stall its pipeline.
         let mut unsent: Vec<(u32, NetworkMessage)> = Vec::new();
-        let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Duration)> = Vec::new();
+        let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Option<Duration>)> = Vec::new();
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
             // `peers` can be a snapshot taken before the timeout monitor closed one of them.
@@ -494,7 +531,8 @@ impl Broker {
                     last_progress: Instant::now(),
                     last_answer: Instant::now(),
                     sent: Instant::now(),
-                    overdue_after: HEDGE_OVERDUE,
+                    answered: None,
+                    overdue_after: None,
                     hedges: Vec::new(),
                     retry,
                 }));
@@ -611,7 +649,8 @@ impl Broker {
                 last_progress: Instant::now(),
                 last_answer: Instant::now(),
                 sent: Instant::now(),
-                overdue_after: HEDGE_OVERDUE,
+                answered: None,
+                overdue_after: None,
                 msg: msg.clone(),
                 height: 0,
                 hedges: Vec::new(),
@@ -778,16 +817,16 @@ fn rate(peer: &PeerHandle) -> u64 {
 }
 
 /// Returns how long a request just sent to `peer` may stay on the wire while `peer` keeps
-/// delivering: [`HEDGE_QUEUE_FACTOR`] times the queue it ends, its own reply included, at least
-/// [`HEDGE_OVERDUE`]. Taken at send, as a later rate gives a peer that slows down more time.
-fn overdue_after(peer: &PeerHandle) -> Duration {
-    // A rate not measured yet starts near zero.
+/// delivering: [`HEDGE_QUEUE_FACTOR`] times the queue it ends, its own reply included, from
+/// [`HEDGE_OVERDUE`] to [`MAX_QUEUE_WAIT`]. Taken at send, as a later rate gives a peer that slows
+/// down more time. `None` if its rate is not measured yet, as that starts near zero.
+fn overdue_after(peer: &PeerHandle) -> Option<Duration> {
     if peer.serving_rate() == 0 {
-        return HEDGE_OVERDUE;
+        return None;
     }
-    queued_secs(peer)
-        .and_then(|secs| Duration::try_from_secs_f64(secs * HEDGE_QUEUE_FACTOR).ok())
-        .map_or(HEDGE_OVERDUE, |queued| queued.max(HEDGE_OVERDUE))
+    let secs = queued_secs(peer)? * HEDGE_QUEUE_FACTOR;
+    let queued = Duration::try_from_secs_f64(secs).unwrap_or(MAX_QUEUE_WAIT);
+    Some(queued.clamp(HEDGE_OVERDUE, MAX_QUEUE_WAIT))
 }
 
 /// Seconds the peer needs to serve what it already holds, `None` while it holds work
@@ -965,6 +1004,16 @@ mod tests {
         Inventory::Block(BlockHash::dummy(n))
     }
 
+    /// Part of an answer to a request sent at `sent`.
+    fn answer_to(sent: Instant) -> Answer {
+        Answer {
+            sent,
+            key: None,
+            base: None,
+            skipped: Vec::new(),
+        }
+    }
+
     async fn hedge_for(
         broker: &Broker,
         request: &NetworkMessage,
@@ -1089,6 +1138,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn hedge_asks_another_peer_only_for_the_lowest_stalled_block() {
         let broker = Broker::new();
+        let start = Instant::now();
         let costs = ResponseCosts::new();
         let kicked = ConnectedPeer::for_test(conn(3, 0)).await;
         kicked.set_cap(u64::MAX);
@@ -1124,7 +1174,7 @@ mod tests {
         assert_eq!(broker.hedge(&peers).await, None, "the lowest block has not waited long enough");
 
         tokio::time::advance(HEDGE_AFTER / 2).await;
-        broker.progress(slow[0].id()).await;
+        broker.progress(slow[0].id(), &answer_to(start)).await;
         tokio::time::advance(HEDGE_AFTER / 2).await;
         assert_eq!(broker.hedge(&peers).await, None, "the slow peer is still delivering");
 
@@ -1358,6 +1408,7 @@ mod tests {
         request: NetworkMessage,
     ) {
         let broker = Broker::new();
+        let start = Instant::now();
         let costs = ResponseCosts::new();
         let holder = ConnectedPeer::for_test(conn(1, 0)).await;
         let other = ConnectedPeer::for_test(conn(2, 0)).await;
@@ -1380,7 +1431,7 @@ mod tests {
             let deadline = Duration::from_secs(deadline);
             while waited < deadline {
                 time::advance(step).await;
-                broker.progress(holder.id()).await;
+                broker.progress(holder.id(), &answer_to(start)).await;
                 waited += step;
             }
             assert_eq!(hedge_for(&broker, &request, &peers).await, hedged, "after {deadline:?}");
@@ -1471,6 +1522,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_request_is_overdue_from_its_own_send_not_the_end_of_the_routing_pass() {
         let broker = Broker::new();
+        let start = Instant::now();
         let costs = ResponseCosts::new();
         let fast = ConnectedPeer::for_test(conn(1, 0)).await;
         // Its queue takes no time, so only the floor keeps the copy back.
@@ -1497,11 +1549,157 @@ mod tests {
             time::advance(HEDGE_AFTER / 2).await;
             // Both keep delivering, so only the deadline of the lowest batch can hedge.
             for peer in &peers[..2] {
-                broker.progress(peer.id()).await;
+                broker.progress(peer.id(), &answer_to(start)).await;
             }
             waited += HEDGE_AFTER / 2;
         }
         assert_eq!(broker.hedge_filters(&peers).await, Some(0));
+    }
+
+    /// Peers answer in order, so an answer keeps the requests behind the answered one alive but
+    /// not one before it.
+    #[test_case(0, vec![]; "to the first request")]
+    #[test_case(1, vec![0]; "to a later one")]
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_is_no_progress_on_an_earlier_request(answered: usize, stalled: Vec<usize>) {
+        let broker = Broker::new();
+        let requests = [get_cfheaders(1), get_block(BlockHash::dummy(2))];
+        let mut sent = Vec::new();
+        for request in &requests {
+            sent.push(Instant::now());
+            broker.mark_on_wire(request, conn(1, 0)).await;
+            time::advance(Duration::from_secs(1)).await;
+        }
+        let timeout = Duration::from_secs(10);
+        for _ in 0..timeout.as_secs() {
+            broker.progress(conn(1, 0), &answer_to(sent[answered])).await;
+            time::advance(Duration::from_secs(1)).await;
+        }
+
+        let culprits = broker.expire(|_| timeout).await;
+        let expected: HashMap<PeerId, Instant> =
+            stalled.iter().map(|&i| (conn(1, 0), sent[i])).collect();
+        assert_eq!(culprits, expected);
+    }
+
+    /// A request no second peer is asked for has a deadline of its own, and moves on without
+    /// blame, as its peer keeps answering earlier ones. Filters and blocks are hedged instead.
+    #[test_case(get_cfheaders(1), Some("queued"); "filter headers")]
+    #[test_case(get_cfilters(1), Some("on_wire"); "a filter batch")]
+    #[test_case(get_block(BlockHash::dummy(1)), Some("on_wire"); "a block")]
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waits_for_a_peer_that_keeps_answering_up_to_its_own_deadline(
+        request: NetworkMessage,
+        state: Option<&'static str>,
+    ) {
+        let broker = Broker::new();
+        let start = Instant::now();
+        broker.mark_on_wire(&request, conn(1, 0)).await;
+        let key = &request_keys(&request)[0];
+        let timeout = Duration::from_secs(10);
+        let deadline = MAX_QUEUE_WAIT + timeout * ANSWER_TIMEOUTS;
+        for _ in 0..deadline.as_secs() {
+            time::advance(Duration::from_secs(1)).await;
+            broker.progress(conn(1, 0), &answer_to(start)).await;
+            assert!(broker.expire(|_| timeout).await.is_empty());
+            assert_eq!(broker.state_of(key).await, Some("on_wire"));
+        }
+
+        time::advance(Duration::from_secs(1)).await;
+        assert!(broker.expire(|_| timeout).await.is_empty(), "nobody is blamed");
+        assert_eq!(broker.state_of(key).await, state);
+    }
+
+    /// A peer that hardly sends has a rate that would put its deadline hours away. One whose rate is
+    /// not measured can be slow, so its requests are not moved early.
+    #[test_case(1, MAX_QUEUE_WAIT, MAX_QUEUE_WAIT; "slow")]
+    #[test_case(1 << 40, HEDGE_OVERDUE, HEDGE_OVERDUE; "fast")]
+    #[test_case(0, HEDGE_OVERDUE, MAX_QUEUE_WAIT; "not measured")]
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_peer_does_not_set_its_own_deadline(
+        rate: u64,
+        hedge_after: Duration,
+        queue_wait: Duration,
+    ) {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let peer = ConnectedPeer::for_test(conn(1, 0)).await;
+        let request = get_cfheaders(1);
+        peer.handle().send(&get_cfilters(0)).await.expect("loopback send");
+        peer.set_cap(1 << 30);
+        peer.set_serving_rate(rate);
+        let start = Instant::now();
+        broker.enqueue(0, request.clone()).await;
+        broker.enqueue(0, get_cfilters(5)).await;
+        assert_eq!(broker.route(&[peer.handle()], &costs).await, 2);
+        let timeout = Duration::from_secs(10);
+        let step = Duration::from_secs(1);
+        while start.elapsed() < queue_wait + timeout * ANSWER_TIMEOUTS {
+            let is_overdue = start.elapsed() >= hedge_after;
+            for state in broker.requests.lock().await.values() {
+                let ReqState::OnWire(request) = state else {
+                    panic!("both requests stay on the wire");
+                };
+                assert_eq!(request.overdue(), is_overdue, "after {:?}", start.elapsed());
+            }
+            time::advance(step).await;
+            broker.progress(peer.id(), &answer_to(start)).await;
+            assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some("on_wire"));
+            assert!(broker.expire(|_| timeout).await.is_empty());
+        }
+
+        time::advance(step).await;
+        assert!(broker.expire(|_| timeout).await.is_empty(), "nobody is blamed");
+        assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some("queued"));
+    }
+
+    /// A manager can take longer than a timeout to use a reply that is no longer tracked as
+    /// arriving, such as a masternode list. That is not the peer's fault. A manager that never
+    /// releases the key does not hold it for ever.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_answered_is_not_blamed_for_a_slow_manager() {
+        let broker = Broker::new();
+        let start = Instant::now();
+        let request = get_mnlistdiff(1);
+        let key = request_keys(&request).remove(0);
+        broker.mark_on_wire(&request, conn(1, 0)).await;
+        let answer = Answer {
+            key: Some(key.clone()),
+            base: base_of(&request),
+            ..answer_to(start)
+        };
+        let timeout = Duration::from_secs(10);
+
+        broker.progress(conn(1, 0), &answer).await;
+        time::advance(timeout * ANSWER_TIMEOUTS).await;
+        // Further answers do not prolong it.
+        broker.progress(conn(1, 0), &answer_to(start)).await;
+        broker.progress(conn(1, 0), &answer).await;
+        assert!(broker.expire(|_| timeout).await.is_empty());
+        assert_eq!(broker.state_of(&key).await, Some("on_wire"));
+        time::advance(Duration::from_secs(1)).await;
+        assert!(broker.expire(|_| timeout).await.is_empty());
+        assert_eq!(broker.state_of(&key).await, Some("queued"));
+    }
+
+    /// A request can move on before its first peer answers. That says nothing about the next one.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_answer_of_another_peer_does_not_cover_a_silent_one() {
+        let broker = Broker::new();
+        let start = Instant::now();
+        let request = get_mnlistdiff(1);
+        broker.mark_on_wire(&request, conn(1, 0)).await;
+        let late = Answer {
+            key: request_keys(&request).pop(),
+            base: base_of(&request),
+            ..answer_to(start)
+        };
+        let timeout = Duration::from_secs(10);
+
+        broker.progress(conn(2, 0), &late).await;
+        time::advance(timeout + Duration::from_secs(1)).await;
+
+        assert_eq!(broker.expire(|_| timeout).await, HashMap::from([(conn(1, 0), start)]));
     }
 
     #[test_case(get_cfilters(0), false, HEDGE_AFTER => Some(0); "a batch at a silent peer")]
@@ -1517,6 +1715,7 @@ mod tests {
         waited: Duration,
     ) -> Option<u32> {
         let broker = Broker::new();
+        let start = Instant::now();
         let slow = ConnectedPeer::for_test(conn(1, 0)).await;
         let idle = ConnectedPeer::for_test(conn(2, 0)).await;
         // A first sample, not a measured rate, so it must not move the deadline.
@@ -1528,7 +1727,7 @@ mod tests {
         for _ in 0..waited.as_millis() / step.as_millis() {
             time::advance(step).await;
             if delivering {
-                broker.progress(conn(1, 0)).await;
+                broker.progress(conn(1, 0), &answer_to(start)).await;
             }
         }
 
