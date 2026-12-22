@@ -842,27 +842,7 @@ impl Decodable for RawNetworkMessage {
     ) -> Result<Self, encode::Error> {
         let magic = Decodable::consensus_decode_from_finite_reader(r)?;
         let cmd = CommandString::consensus_decode_from_finite_reader(r)?;
-        let raw_payload = match CheckedData::decode_limited(r, MAX_MSG_SIZE) {
-            Ok(cd) => cd.0,
-            Err(encode::Error::InvalidChecksum {
-                expected,
-                actual,
-            }) => {
-                // Include message command and magic in logging to aid diagnostics
-                tracing::debug!(
-                    "Invalid payload checksum for network message {:?} (magic {:#x}): expected {:02x?}, actual {:02x?}",
-                    cmd.0,
-                    magic,
-                    expected,
-                    actual
-                );
-                return Err(encode::Error::InvalidChecksum {
-                    expected,
-                    actual,
-                });
-            }
-            Err(e) => return Err(e),
-        };
+        let raw_payload = CheckedData::decode_limited(r, MAX_MSG_SIZE)?.0;
 
         let payload = NetworkMessage::consensus_decode_payload(&cmd.0, &raw_payload)?;
         Ok(RawNetworkMessage {
