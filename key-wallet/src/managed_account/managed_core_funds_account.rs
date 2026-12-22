@@ -769,6 +769,12 @@ impl ManagedCoreFundsAccount {
         if !(context.confirmed() || matches!(context, TransactionContext::InstantSend(_))) {
             return ConflictSweep::default();
         }
+        let mut unconfirmed =
+            self.keys.transactions().iter().filter(|(_, record)| !record.is_confirmed()).peekable();
+        // Each account is asked, so the hash of a large transaction is worth avoiding.
+        if unconfirmed.peek().is_none() {
+            return ConflictSweep::default();
+        }
 
         let winner = tx.txid();
         let spent: BTreeSet<OutPoint> =
@@ -776,10 +782,7 @@ impl ManagedCoreFundsAccount {
 
         // A finalized transaction keeps only its txid, so a chainlocked record
         // can never be a loser here — and must not be, since it is settled.
-        let mut losers: BTreeSet<Txid> = self
-            .keys
-            .transactions()
-            .iter()
+        let mut losers: BTreeSet<Txid> = unconfirmed
             .filter(|(txid, record)| {
                 // Precedence, per DIP-10: a chainlock is final over
                 // everything, an InstantSend lock is final against a double
@@ -790,7 +793,6 @@ impl ManagedCoreFundsAccount {
                 // it arrived in can still reorg away.
                 let loser_is_locked = record.context.is_instant_send();
                 **txid != winner
-                    && !record.is_confirmed()
                     && (!loser_is_locked || context.is_chain_locked())
                     && record
                         .transaction
