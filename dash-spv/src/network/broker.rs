@@ -30,6 +30,9 @@ const HEDGE_QUEUE_FACTOR: f64 = 2.0;
 /// A peer that refused a request is not asked for it again for this long. A refusal can come
 /// from a gap the peer closes later, such as a filter index still being built, so it lapses.
 const REFUSAL_HELD: Duration = Duration::from_secs(10);
+/// How long one routing pass may spend writing bound requests. A peer that stops reading holds
+/// each write for up to `WRITE_TIMEOUT`, and the sync requests to every peer wait behind it.
+const BOUND_WRITE_TIME: Duration = Duration::from_millis(100);
 const MIN_IN_FLIGHT_PER_CLASS: usize = 4;
 const MSG_CLASSES: usize = 5;
 const DRAIN_PRIORITY: [MsgClass; MSG_CLASSES] =
@@ -413,9 +416,9 @@ impl Broker {
         culprits
     }
 
-    /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`]
-    /// picks. A request bound to its holders goes to one of them whatever their caps, and is
-    /// forgotten while none is connected.
+    /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`] picks. A
+    /// request bound to its holders goes to one of them whatever their caps, up to
+    /// [`BOUND_WRITE_TIME`] of such writes per pass, and is forgotten while none is connected.
     pub async fn route(&self, peers: &[PeerHandle], costs: &ResponseCosts) -> usize {
         if peers.is_empty() {
             return 0;
@@ -473,14 +476,21 @@ impl Broker {
         let mut unsent: Vec<(u32, NetworkMessage)> = Vec::new();
         let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Duration)> = Vec::new();
         let mut unheld: Vec<(u32, NetworkMessage)> = Vec::new();
+        let mut bound_writes = Duration::ZERO;
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
             if let Some(bound) = bound_to(&holders, &msg) {
+                if bound_writes >= BOUND_WRITE_TIME {
+                    unsent.push((height, msg));
+                    continue;
+                }
                 // Its reply is small and no other peer can be asked, so it waits for no room.
                 let holding = peers.iter().filter(|p| !p.is_closed() && bound.contains(&p.id()));
                 match choose_peer(holding, classify(&msg)) {
                     Some(peer) => {
-                        sent += self.write(peer, height, msg, &mut on_wire, &mut unsent).await
+                        let start = Instant::now();
+                        sent += self.write(peer, height, msg, &mut on_wire, &mut unsent).await;
+                        bound_writes += start.elapsed();
                     }
                     None => unheld.push((height, msg)),
                 }
@@ -1398,6 +1408,44 @@ mod tests {
 
         broker.enqueue_from(second.id(), request()).await;
         assert_eq!(broker.len(), 1, "a later announcement asks again");
+    }
+
+    /// A peer slow to take its InstantLock requests holds up a pass only for `BOUND_WRITE_TIME`.
+    /// The locks left go out in the next pass, and sync work to another peer in this one.
+    #[tokio::test(start_paused = true)]
+    async fn instant_lock_writes_hold_up_a_pass_only_for_a_while() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let announcer = ConnectedPeer::for_test(conn(1, 0)).await;
+        let other = ConnectedPeer::for_test(conn(2, 0)).await;
+        announcer.set_cap(0);
+        let peers = [announcer.handle(), other.handle()];
+        for n in [1, 2] {
+            broker.enqueue_from(announcer.id(), NetworkMessage::GetData(vec![lock(n)])).await;
+        }
+        broker.enqueue(0, get_headers(1)).await;
+
+        let writes = peers[0].hold_writes().await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the first lock write is held");
+        time::advance(BOUND_WRITE_TIME).await;
+        drop(writes);
+        assert_eq!(route.await, 2);
+        assert_eq!(
+            broker.carrier_of(&RequestKey::InstantLock(lock_hash(1))).await,
+            Some(announcer.id())
+        );
+        assert_eq!(broker.state_of(&RequestKey::InstantLock(lock_hash(2))).await, Some("queued"));
+        assert_eq!(
+            broker.carrier_of(&RequestKey::Headers(BlockHash::dummy(1))).await,
+            Some(other.id())
+        );
+
+        assert_eq!(broker.route(&peers, &costs).await, 1);
+        assert_eq!(
+            broker.carrier_of(&RequestKey::InstantLock(lock_hash(2))).await,
+            Some(announcer.id())
+        );
     }
 
     /// A `notfound` or an announcement can arrive while the router is still sending. A lock
