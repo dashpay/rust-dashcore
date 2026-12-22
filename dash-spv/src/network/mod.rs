@@ -110,6 +110,13 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// Returns `false` if the peer is not connected or the write failed.
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool;
 
+    /// Sends `msg`, a request that one `cfheaders`, `cfilter` or `block` answers, to one peer
+    /// and returns the reply, which no subscriber sees. `None` if the peer is not connected or
+    /// does not answer in time.
+    async fn ask(&self, _addr: SocketAddr, _msg: NetworkMessage) -> Option<NetworkMessage> {
+        None
+    }
+
     async fn broadcast(&self, msg: NetworkMessage) -> NetworkResult<()>;
 
     /// Inject a message into the local pump as if received from a peer.
@@ -118,6 +125,12 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// Stops tracking `key` once it is answered or no longer wanted. A request not yet
     /// sent is dropped.
     async fn release_request(&self, key: RequestKey);
+
+    /// Releases `key` like [`Self::release_request`] after the reply of the peer at `addr` was
+    /// no use. The peer is not asked for it again for a while, so another one is.
+    async fn reject_reply(&self, key: RequestKey, _addr: SocketAddr) {
+        self.release_request(key).await;
+    }
 
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound>;
 

@@ -85,6 +85,9 @@ impl std::fmt::Display for PeerId {
     }
 }
 
+/// How long a peer has to answer [`PeerHandle::ask`].
+const ASK_TIMEOUT: Duration = Duration::from_secs(10);
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the whole BIP324 handshake, from sending our key to the peer's version packet.
@@ -336,6 +339,14 @@ impl PeerHandle {
     #[cfg(test)]
     pub(super) async fn hold_writes(&self) -> impl Sized + '_ {
         self.writer.lock().await
+    }
+
+    /// Sends `msg` and returns the one message that answers it, or `None` without an answer
+    /// in time.
+    pub(super) async fn ask(&self, msg: &NetworkMessage) -> Option<NetworkMessage> {
+        let reply = self.ledger.await_reply(msg).await?;
+        self.send(msg).await.ok()?;
+        tokio::time::timeout(ASK_TIMEOUT, reply).await.ok()?.ok()
     }
 
     pub async fn send(&self, msg: &NetworkMessage) -> NetworkResult<()> {
@@ -816,6 +827,16 @@ fn spawn_reader(
                         && inbound.send(PeerEvent::Skipped(addr, skipped)).is_err()
                     {
                         break;
+                    }
+                    if let Some(waiter) = ledger.take_waiter(&raw.payload).await {
+                        // A filter can belong to a batch too.
+                        if !matches!(raw.payload, NetworkMessage::CFilter(_))
+                            || !ledger.owes_filters().await
+                        {
+                            let _ = waiter.send(raw.payload);
+                            continue;
+                        }
+                        let _ = waiter.send(raw.payload.clone());
                     }
                     match raw.payload {
                         NetworkMessage::Ping(nonce) => {

@@ -55,7 +55,12 @@ struct Subscriber {
     tx: UnboundedSender<Inbound>,
 }
 
+/// How the peers of a [`MockNetworkManager`] answer [`NetworkManager::ask`].
+type Answers = Box<dyn Fn(SocketAddr, &NetworkMessage) -> Option<NetworkMessage> + Send + Sync>;
+
 pub struct MockNetworkManager {
+    answers: Mutex<Option<Answers>>,
+    rejected: Mutex<Vec<(RequestKey, SocketAddr)>>,
     sent: Mutex<Vec<NetworkMessage>>,
     sent_to: Mutex<Vec<(SocketAddr, NetworkMessage)>>,
     broadcasts: Mutex<Vec<NetworkMessage>>,
@@ -80,6 +85,8 @@ impl MockNetworkManager {
     pub fn new() -> Self {
         let (events_tx, _) = broadcast::channel(1024);
         Self {
+            answers: Mutex::new(None),
+            rejected: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
             sent_to: Mutex::new(Vec::new()),
             broadcasts: Mutex::new(Vec::new()),
@@ -113,6 +120,18 @@ impl MockNetworkManager {
 
     pub async fn released_keys(&self) -> Vec<RequestKey> {
         self.released.lock().await.clone()
+    }
+
+    /// Answers every [`NetworkManager::ask`] with `answers`. Without it no peer answers.
+    pub async fn answer_with(
+        &self,
+        answers: impl Fn(SocketAddr, &NetworkMessage) -> Option<NetworkMessage> + Send + Sync + 'static,
+    ) {
+        *self.answers.lock().await = Some(Box::new(answers));
+    }
+
+    pub async fn rejected_replies(&self) -> Vec<(RequestKey, SocketAddr)> {
+        self.rejected.lock().await.clone()
     }
 
     pub async fn banned_peers(&self) -> Vec<SocketAddr> {
@@ -191,6 +210,13 @@ impl NetworkManager for MockNetworkManager {
         true
     }
 
+    async fn ask(&self, addr: SocketAddr, msg: NetworkMessage) -> Option<NetworkMessage> {
+        if self.banned.lock().await.contains(&addr) {
+            return None;
+        }
+        self.answers.lock().await.as_ref().and_then(|answers| answers(addr, &msg))
+    }
+
     async fn broadcast(&self, msg: NetworkMessage) -> crate::error::NetworkResult<()> {
         self.broadcasts.lock().await.push(msg);
         if self.connected.load(Ordering::SeqCst) == 0 {
@@ -206,6 +232,11 @@ impl NetworkManager for MockNetworkManager {
     async fn release_request(&self, key: RequestKey) {
         self.in_play.lock().await.remove(&key);
         self.released.lock().await.push(key);
+    }
+
+    async fn reject_reply(&self, key: RequestKey, addr: SocketAddr) {
+        self.release_request(key.clone()).await;
+        self.rejected.lock().await.push((key, addr));
     }
 
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound> {
