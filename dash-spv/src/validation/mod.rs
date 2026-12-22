@@ -8,8 +8,9 @@ mod header;
 mod instantlock;
 mod masternode_list;
 
+pub(crate) use block::has_its_transactions;
 pub use block::BlockValidator;
-pub(crate) use block_filter::BlockFilterCheck;
+pub(crate) use block_filter::BlockElements;
 pub use chainlock::{ChainLockValidationError, ChainLockValidator};
 pub use filter::{FilterValidationInput, FilterValidator};
 pub use header::BlockHeaderValidator;

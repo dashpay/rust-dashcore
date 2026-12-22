@@ -20,8 +20,6 @@ use crate::SpvError;
 use key_wallet_manager::WalletInterface;
 
 const SYNC_COORDINATOR_TICK_MS: Duration = Duration::from_millis(100);
-/// How often wallets are checked for blocks to scan again and their progress is recorded.
-const RESCAN_RECORD_INTERVAL: Duration = Duration::from_secs(10);
 
 impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// Start the client and run the sync loop in the background until `stop()` is called.
@@ -63,7 +61,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         // connection events.
         let sync_event_rx = self.subscribe_sync_events().await;
         let mut fork_rx = self.subscribe_sync_events().await;
-        let mut filters_rx = self.subscribe_sync_events().await;
+        let mut filter_headers_rx = self.subscribe_sync_events().await;
         let mut corruption_rx = self.subscribe_sync_events().await;
         let chainlock_dispatch_rx = self.subscribe_sync_events().await;
         let network_event_rx = self.subscribe_network_events().await;
@@ -145,7 +143,6 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             // Run the sync loop
             let mut sync_coordinator_tick_interval =
                 tokio::time::interval(SYNC_COORDINATOR_TICK_MS);
-            let mut rescan_interval = tokio::time::interval(RESCAN_RECORD_INTERVAL);
 
             let error: Option<SpvError> = loop {
                 let error: Option<SpvError> = tokio::select! {
@@ -174,26 +171,19 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 
                         break None
                     }
-                    _ = rescan_interval.tick() => {
-                        if let Err(e) = client.update_rescans().await {
-                            tracing::warn!("Failed to update the filter rescans: {}", e);
-                        }
-                        None
-                    }
-                    result @ (Ok(_) | Err(RecvError::Lagged(_))) = filters_rx.recv() => {
-                        let Ok(SyncEvent::FilterHeadersRejected { height, header }) = result else {
+                    result @ (Ok(_) | Err(RecvError::Lagged(_))) = filter_headers_rx.recv() => {
+                        let Ok(SyncEvent::FilterHeadersRejected { height }) = result else {
                             continue;
                         };
                         loop_shutdown.cancel();
                         let recovering = client.clone();
-
                         let handlers = handlers.clone();
 
                         client.detached_tasks.lock().await.spawn(async move {
                             if let Err(e) =
-                                recovering.handle_wrong_filters(height, header, loop_id).await
+                                recovering.handle_wrong_filter_header(height, loop_id).await
                             {
-                                tracing::warn!("Error replacing the filter headers: {}", e);
+                                tracing::warn!("Error dropping filter headers: {}", e);
                                 for handler in handlers.iter() {
                                     handler.on_error(&e.to_string());
                                 }

@@ -110,18 +110,6 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// Returns `false` if the peer is not connected or the write failed.
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool;
 
-    /// Sends `msg` to one peer and returns the `cfheaders` of `count` filter hashes, the
-    /// `cfilter` or the `block` that answers it. Subscribers see only a `cfilter`, and only while
-    /// the peer owes a batch. `None` if it is not connected or does not answer in time.
-    async fn ask(
-        &self,
-        _addr: SocketAddr,
-        _msg: NetworkMessage,
-        _count: usize,
-    ) -> Option<NetworkMessage> {
-        None
-    }
-
     async fn broadcast(&self, msg: NetworkMessage) -> NetworkResult<()>;
 
     /// Inject a message into the local pump as if received from a peer.
@@ -132,9 +120,11 @@ pub trait NetworkManager: Send + Sync + 'static {
     async fn release_request(&self, key: RequestKey);
 
     /// Releases `key` like [`Self::release_request`] after the reply of the peer at `addr` was
-    /// no use. The peer is not asked for it again for a while, so another one is.
-    async fn reject_reply(&self, key: RequestKey, _addr: SocketAddr) {
+    /// no use. The peer is not asked for it again for a while, so another one is. Returns `false`
+    /// and does nothing while the reply of another peer is awaited.
+    async fn reject_reply(&self, key: RequestKey, _addr: SocketAddr) -> bool {
         self.release_request(key).await;
+        true
     }
 
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound>;

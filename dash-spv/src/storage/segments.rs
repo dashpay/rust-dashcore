@@ -1,6 +1,5 @@
 //! Segment management and persistence for items implementing the Persistable trait.
 
-use std::cmp::Reverse;
 use std::{
     any,
     collections::{HashMap, HashSet},
@@ -438,25 +437,13 @@ impl<I: Persistable> SegmentCache<I> {
             segment.reset_above(boundary_offset);
         }
 
-        // From the highest down, so that an interruption leaves no gap.
-        for id in ((boundary_segment_id + 1)..=max_segment_id).rev() {
+        for id in (boundary_segment_id + 1)..=max_segment_id {
             self.remove_segment(id).await?;
         }
 
         self.tip_height = Some(target_height);
 
         Ok(())
-    }
-
-    /// Drop the segment that holds `height` and every one above it. Unlike after
-    /// [`Self::truncate_above`], nothing is left to persist.
-    pub async fn drop_segments_from(&mut self, height: u32) -> StorageResult<()> {
-        match (height / Segment::<I>::ITEMS_PER_SEGMENT * Segment::<I>::ITEMS_PER_SEGMENT)
-            .checked_sub(1)
-        {
-            Some(below) => self.truncate_above(below).await,
-            None => self.clear().await,
-        }
     }
 
     /// Drop every stored item, leaving the cache empty.
@@ -494,8 +481,6 @@ impl<I: Persistable> SegmentCache<I> {
         // cannot see them; `remove_segment` ignores their missing files.
         to_delete.extend(self.segments.keys().copied());
 
-        let mut to_delete: Vec<u32> = to_delete.into_iter().collect();
-        to_delete.sort_unstable_by_key(|id| Reverse(*id));
         for id in to_delete {
             self.remove_segment(id).await?;
         }

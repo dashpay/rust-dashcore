@@ -10,7 +10,7 @@ use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::{BlockHash, Txid};
 use dashcore_hashes::sha256d;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::network::broker::RequestKey;
@@ -179,9 +179,6 @@ struct Awaited {
 pub struct Ledger {
     costs: Arc<ResponseCosts>,
     awaited: Mutex<Vec<Awaited>>,
-    /// Who gets the reply to a request made with [`Self::await_reply`], and how many filter
-    /// hashes it holds if it is a `cfheaders`.
-    waiters: Mutex<Vec<(Reply, usize, oneshot::Sender<NetworkMessage>)>>,
     last_answer: Mutex<Instant>,
     in_flight_bytes: AtomicU64,
     latency_ns: AtomicU64,
@@ -194,7 +191,6 @@ impl Ledger {
         Self {
             costs,
             awaited: Mutex::new(Vec::new()),
-            waiters: Mutex::new(Vec::new()),
             last_answer: Mutex::new(Instant::now()),
             in_flight_bytes: AtomicU64::new(0),
             latency_ns: AtomicU64::new(0),
@@ -240,51 +236,6 @@ impl Ledger {
         }
     }
 
-    /// Returns where the reply to `msg` will arrive, if one message answers it: `count` filter
-    /// hashes, the filter of one block, or a block.
-    pub(super) async fn await_reply(
-        &self,
-        msg: &NetworkMessage,
-        count: usize,
-    ) -> Option<oneshot::Receiver<NetworkMessage>> {
-        let [reply] = Reply::awaited(msg)[..] else {
-            return None;
-        };
-        let (sender, receiver) = oneshot::channel();
-        let mut waiters = self.waiters.lock().await;
-        waiters.retain(|(_, _, waiter)| !waiter.is_closed());
-        waiters.push((reply, count, sender));
-        Some(receiver)
-    }
-
-    /// Removes and returns who waits for `msg`, if anyone does.
-    pub(super) async fn take_waiter(
-        &self,
-        msg: &NetworkMessage,
-    ) -> Option<oneshot::Sender<NetworkMessage>> {
-        let answer = Self::answer(msg)?;
-        let mut waiters = self.waiters.lock().await;
-        let i =
-            waiters.iter().position(|(r, count, w)| (*r, *count) == answer && !w.is_closed())?;
-        Some(waiters.remove(i).2)
-    }
-
-    /// The request that `msg` alone answers, and the number of filter hashes it holds. A sync
-    /// batch with the same last block is told apart by that.
-    fn answer(msg: &NetworkMessage) -> Option<(Reply, usize)> {
-        match msg {
-            NetworkMessage::CFilter(filter) => Some((Reply::CFilters(filter.block_hash), 1)),
-            NetworkMessage::CFHeaders(m) => Some((Reply::of(msg)?, m.filter_hashes.len())),
-            NetworkMessage::Block(_) => Some((Reply::of(msg)?, 1)),
-            _ => None,
-        }
-    }
-
-    /// Whether filters of a batch are still owed.
-    pub(super) async fn owes_filters(&self) -> bool {
-        self.awaited.lock().await.iter().any(|a| matches!(a.reply, Reply::CFilters(_)))
-    }
-
     /// Whether the peer owes `msg`, if it holds filter data. Any connected peer could otherwise
     /// answer for the one asked. Ask before [`Self::settle`].
     pub(super) async fn is_asked_for(&self, msg: &NetworkMessage) -> bool {
@@ -305,17 +256,6 @@ impl Ledger {
     /// request the peer still owes a later copy of is not reported, since it may answer that.
     pub async fn settle(&self, msg: &NetworkMessage, size: u64) -> Vec<RequestKey> {
         let mut awaited = self.awaited.lock().await;
-        if let Some(answer) = Self::answer(msg) {
-            let waiters = self.waiters.lock().await;
-            if waiters.iter().any(|(r, count, w)| (*r, *count) == answer && !w.is_closed()) {
-                // It can be part of a batch still arriving, so it proves nothing skipped.
-                if let Some(i) = awaited.iter().rposition(|a| a.reply == answer.0) {
-                    *self.last_answer.lock().await = Instant::now();
-                    self.release(awaited.remove(i).cost);
-                }
-                return Vec::new();
-            }
-        }
         let i = match msg {
             NetworkMessage::NotFound(inv) => {
                 for reply in inv.iter().filter_map(Reply::of_item) {
@@ -371,8 +311,6 @@ impl Ledger {
                     a.bytes += earlier.bytes;
                 }
                 if !owed.contains(&earlier.reply) {
-                    // Whoever waits for it need not wait longer.
-                    self.waiters.lock().await.retain(|(r, ..)| *r != earlier.reply);
                     keys.extend(earlier.reply.request_key());
                 }
             }
@@ -398,7 +336,7 @@ mod tests {
     use super::*;
     use crate::network::broker::request_keys;
     use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
-    use dashcore::hash_types::{FilterHash, FilterHeader};
+    use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
@@ -499,37 +437,6 @@ mod tests {
         if matches!(reply, NetworkMessage::CFHeaders(_)) {
             assert!(!ledger.is_asked_for(&reply).await);
         }
-    }
-
-    /// The filter an audit asks for can be one of a batch the peer still sends. The batch is
-    /// not taken for skipped then, and nor is one whose `cfheaders` arrives first.
-    #[tokio::test]
-    async fn the_reply_to_a_question_settles_nothing_else() {
-        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
-        ledger.charge(&get_cfilter_range(1, 5)).await;
-        ledger.charge(&get_cfheaders(5)).await;
-        let filter = ledger.await_reply(&get_cfilters(3), 1).await.unwrap();
-        ledger.charge(&get_cfilters(3)).await;
-        let header = ledger.await_reply(&get_cfheaders(5), 1).await.unwrap();
-        ledger.charge(&get_cfheaders(5)).await;
-
-        assert_eq!(ledger.settle(&cfilter(3), 100).await, []);
-        assert!(ledger.take_waiter(&cfilter(3)).await.is_some());
-        assert!(ledger.owes_filters().await);
-        assert_eq!(ledger.settle(&cfilter(5), 100).await, []);
-        assert!(!ledger.owes_filters().await);
-        drop(filter);
-
-        let batch = NetworkMessage::CFHeaders(CFHeaders {
-            filter_type: 0,
-            stop_hash: BlockHash::dummy(5),
-            previous_filter_header: FilterHeader::all_zeros(),
-            filter_hashes: vec![FilterHash::all_zeros(); 5],
-        });
-        ledger.settle(&batch, 100).await;
-        assert!(ledger.take_waiter(&batch).await.is_none(), "a batch is no answer to it");
-        assert!(ledger.is_asked_for(&batch).await);
-        drop(header);
     }
 
     #[tokio::test(start_paused = true)]

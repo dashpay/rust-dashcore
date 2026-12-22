@@ -3,21 +3,18 @@
 //! Downloads compact block filter headers (BIP 157/158). Reacts to BlockHeadersStored
 //! events to know when new headers are available. Emits FilterHeadersStored events.
 
-use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use dashcore::hash_types::FilterHeader;
-use dashcore::network::message::NetworkMessage;
-use dashcore::network::message_filter::{CFHeaders, CFilter};
+use dashcore::network::message_filter::CFHeaders;
 use tokio::sync::RwLock;
 
-use super::audit::{AuditOutcome, FilterAudit};
-use super::checks::{is_distrusted, strike, strike_out, Check, Checks, Strikes};
 use super::pipeline::FilterHeadersPipeline;
+use super::record::FilterRecord;
 use crate::error::{SyncError, SyncResult};
 use crate::network::{NetworkManager, RequestKey};
-use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
+use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filter_headers::util::compute_filter_headers;
 use crate::sync::progress::ProgressPercentage;
 use crate::sync::{FilterHeadersProgress, SyncEvent, SyncManager, SyncState};
@@ -46,15 +43,7 @@ pub struct FilterHeadersManager<H: BlockHeaderStorage, FH: FilterHeaderStorage> 
     /// Whether block header sync has completed. Gates FilterHeadersSyncComplete emission
     /// to ensure it never fires before BlockHeaderSyncComplete.
     pub(super) block_headers_synced: bool,
-    pub(super) checks: Checks,
-    /// What the peers have in place of the lowest stored filter header, which is at the height
-    /// that comes with it.
-    lowest: HashMap<SocketAddr, (u32, FilterHeader)>,
-    /// Who sent the batch that starts at each height, of those stored in this run.
-    senders: BTreeMap<u32, SocketAddr>,
-    /// The stored filters, which are compared with those of the peers.
-    filter_storage: Option<Arc<RwLock<dyn FilterStorage>>>,
-    strikes: Strikes,
+    pub(super) record: Arc<FilterRecord>,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH> {
@@ -117,11 +106,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
             pipeline: FilterHeadersPipeline::default(),
             checkpoint_start_height: None,
             block_headers_synced: false,
-            checks: Checks::default(),
-            lowest: HashMap::new(),
-            senders: BTreeMap::new(),
-            filter_storage: None,
-            strikes: Strikes::default(),
+            record: Arc::default(),
         })
     }
 
@@ -139,15 +124,22 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         let mut storage = self.filter_header_storage.write().await;
 
         // The filter hashes tell which filters the peer has. Its filter header below them says
-        // only that it and the peers before it differ somewhere, which the checks find.
+        // only that it and the peers before it differ somewhere.
         let mut cfheaders = cfheaders.clone();
         if start_height == 0 {
             cfheaders.previous_filter_header = FilterHeader::all_zeros();
         } else if !is_first_checkpoint_batch {
-            cfheaders.previous_filter_header =
-                storage.get_filter_header(start_height - 1).await?.ok_or_else(|| {
-                    SyncError::MissingDependency(format!("filter header {}", start_height - 1))
-                })?;
+            let stored = storage.get_filter_header(start_height - 1).await?.ok_or_else(|| {
+                SyncError::MissingDependency(format!("filter header {}", start_height - 1))
+            })?;
+            if stored != cfheaders.previous_filter_header {
+                tracing::warn!(
+                    "{} has other filter headers below {} than those stored",
+                    sender,
+                    start_height
+                );
+            }
+            cfheaders.previous_filter_header = stored;
         }
 
         let filter_headers = compute_filter_headers(&cfheaders);
@@ -173,139 +165,23 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         storage.store_filter_headers_at_height(&filter_headers, start_height).await?;
 
         drop(storage);
-        self.senders.insert(start_height, sender);
+        self.record.note_sender(start_height, sender).await;
 
         self.progress.add_processed(count);
 
         Ok(count)
     }
 
-    /// Lets the audits compare the stored filters with those of the peers.
-    pub(crate) fn with_filters(mut self, filter_storage: Arc<RwLock<dyn FilterStorage>>) -> Self {
-        self.filter_storage = Some(filter_storage);
+    /// Keeps what this learns in `record`, over a restart too.
+    pub(crate) fn with_record(mut self, record: Arc<FilterRecord>) -> Self {
+        self.record = record;
         self
-    }
-
-    /// Counts the strikes in `strikes`, to keep them over a restart.
-    pub(crate) fn with_strikes(mut self, strikes: Strikes) -> Self {
-        self.strikes = strikes;
-        self
-    }
-
-    /// Starts the checks that are due and acts on the outcome of those that ended.
-    pub(super) async fn check(
-        &mut self,
-        network: &Arc<dyn NetworkManager>,
-    ) -> SyncResult<Vec<SyncEvent>> {
-        while let Some(finished) = self.checks.running.try_join_next() {
-            let (check, outcome) = finished.map_err(|e| {
-                self.checks.forget_running();
-                SyncError::InvalidState(format!("filter check: {e}"))
-            })?;
-            self.checks.finish(check, outcome.as_ref().ok());
-            let outcome = outcome?;
-            self.penalize(&outcome, network).await;
-            if let Some((block_hash, filter)) = outcome.filter {
-                let filter = CFilter {
-                    filter_type: 0,
-                    block_hash,
-                    filter,
-                };
-                network.dispatch_local(NetworkMessage::CFilter(filter)).await;
-            }
-            if let Some((height, header)) = outcome.correction {
-                // It can deny it when asked, so it is not banned.
-                if let Some((_, sender)) = self.senders.range(..=height).next_back() {
-                    strike_out(&mut *self.strikes.lock().await, *sender);
-                }
-                tracing::warn!("The stored filter header at {} is wrong", height);
-                return Ok(vec![SyncEvent::FilterHeadersRejected {
-                    height,
-                    header,
-                }]);
-            }
-        }
-
-        if let Some(event) = self.replace_lowest().await {
-            return Ok(vec![event]);
-        }
-
-        let mut stored = None;
-        if let Some(filters) = &self.filter_storage {
-            let filters = filters.read().await;
-            if let Some(start) = filters.filter_start_height().await {
-                stored = Some((start, filters.filter_tip_height().await?));
-            }
-        }
-        for check in self.checks.due(stored) {
-            let audit = FilterAudit {
-                header_storage: Arc::clone(&self.header_storage),
-                filter_header_storage: Arc::clone(&self.filter_header_storage),
-                network: Arc::clone(network),
-            };
-            let mut peers = self.checks.peers();
-            match (check, &self.filter_storage) {
-                (
-                    Check::Peer {
-                        peer,
-                        from,
-                        to,
-                        ..
-                    },
-                    Some(filters),
-                ) => {
-                    peers.remove(&peer);
-                    let (others, filters) = (peers.into_iter().collect(), Arc::clone(filters));
-                    self.checks.running.spawn(async move {
-                        (check, audit.check_peer(peer, others, filters, from, to).await)
-                    });
-                }
-                (
-                    Check::Height {
-                        height,
-                        sender,
-                    },
-                    _,
-                ) => {
-                    let peers = peers.into_iter().collect();
-                    self.checks.running.spawn(async move {
-                        (check, audit.check_height(height, sender, peers).await)
-                    });
-                }
-                _ => {}
-            }
-        }
-        Ok(vec![])
-    }
-
-    async fn penalize(&self, outcome: &AuditOutcome, network: &Arc<dyn NetworkManager>) {
-        for &peer in &outcome.wrong {
-            tracing::warn!("Banning {} for a wrong filter", peer);
-            strike_out(&mut *self.strikes.lock().await, peer);
-            network.ban_peer(peer).await;
-        }
-        // One that left meanwhile could not show it.
-        let peers = self.checks.peers();
-        for &peer in outcome.withheld.iter().filter(|peer| peers.contains(peer)) {
-            self.strike(peer, network).await;
-        }
-        for &peer in &outcome.outdone {
-            strike_out(&mut *self.strikes.lock().await, peer);
-        }
-    }
-
-    /// Whether filter headers of `peer` are better asked of another one. A configured peer stays
-    /// connected after a ban.
-    pub(super) async fn is_distrusted(&self, peer: SocketAddr) -> bool {
-        // After a start others can still connect.
-        let others = self.checks.settled_peers().unwrap_or_default();
-        is_distrusted(&*self.strikes.lock().await, peer, &others)
     }
 
     /// Counts a strike against `peer`, and bans it after the last one it had.
     pub(super) async fn strike(&self, peer: SocketAddr, network: &Arc<dyn NetworkManager>) {
-        if strike(&mut *self.strikes.lock().await, peer) {
-            tracing::warn!("Banning {} for filter headers without filters", peer);
+        if self.record.add(peer).await {
+            tracing::warn!("Banning {} for useless filter headers", peer);
             network.ban_peer(peer).await;
         }
     }
@@ -368,19 +244,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
             let Some(stored) = self.store_lower_batch(start, end, &cfheaders).await? else {
                 self.pipeline.want_below(cfheaders.stop_hash, start, end);
                 network.reject_reply(RequestKey::CfHeaders(cfheaders.stop_hash), sender).await;
-                let headers = compute_filter_headers(&cfheaders);
-                let is_whole = headers.len() == (end - start + 1) as usize
-                    && (start == 0
-                        || cfheaders.previous_filter_header != FilterHeader::all_zeros());
-                match headers.last() {
-                    Some(header) if is_whole => {
-                        self.lowest.insert(sender, (end, *header));
-                    }
-                    _ => self.strike(sender, network).await,
-                }
                 break;
             };
-            self.lowest.clear();
             events.push(stored);
         }
         if events.is_empty() {
@@ -393,27 +258,6 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
             .update_missing_below(filter_start.saturating_sub(header_start.saturating_sub(1)));
         events.extend(self.try_complete_sync());
         Ok(events)
-    }
-
-    /// Returns the event that replaces the lowest stored filter header if no peer has it. Nothing
-    /// can be stored below it then.
-    async fn replace_lowest(&self) -> Option<SyncEvent> {
-        let peers = self.checks.settled_peers()?;
-        let start = self.filter_header_storage.read().await.get_filter_start_height().await?;
-        let headers: Option<Vec<FilterHeader>> = peers
-            .iter()
-            .map(|peer| {
-                self.lowest.get(peer).filter(|(height, _)| *height == start).map(|(_, h)| *h)
-            })
-            .collect();
-        let headers = headers?;
-        let backers = |header: &FilterHeader| headers.iter().filter(|h| *h == header).count();
-        let header = *headers.iter().max_by_key(|header| (backers(header), **header))?;
-        tracing::warn!("No peer has the lowest stored filter header, at {}", start);
-        Some(SyncEvent::FilterHeadersRejected {
-            height: start,
-            header,
-        })
     }
 
     /// Store the batch `start..=end` below, if it ends at the stored filter header at `end`.
@@ -576,18 +420,16 @@ mod tests {
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentFilterHeaderStorage,
         StorageManager,
     };
-    use crate::sync::filter_headers::checks::CHECK_DELAY;
     use crate::sync::{ManagerIdentifier, SyncManagerProgress};
-    use crate::test_utils::{filter_of, test_socket_address, MockNetworkManager, MockNode};
+    use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::types::HashedBlockHeader;
     use dashcore::hash_types::FilterHash;
-    use dashcore::{
-        block::Version, BlockHash, CompactTarget, Header as BlockHeader, PubkeyHash, ScriptBuf,
-    };
+    use dashcore::network::message::NetworkMessage;
+    use dashcore::{block::Version, BlockHash, CompactTarget, Header as BlockHeader};
     use dashcore_hashes::sha256d;
     use std::time::Duration;
     use test_case::test_case;
-    use tokio::time::{self, sleep};
+    use tokio::time;
 
     type TestFilterHeadersManager =
         FilterHeadersManager<PersistentBlockHeaderStorage, PersistentFilterHeaderStorage>;
@@ -990,6 +832,29 @@ mod tests {
         let stored = storage.filter_headers();
         let stored = stored.read().await.get_filter_header(3999).await.unwrap();
         assert_eq!(stored, expected.last().copied());
+
+        // It knows who to blame for them.
+        let sender = "127.0.0.1:19999".parse().unwrap();
+        assert_eq!(manager.record.convict_sender(3000, 0).await, (Some(sender), 0));
+    }
+
+    /// A batch that waited for the one below it is blamed on the peer that sent it.
+    #[tokio::test]
+    async fn a_buffered_batch_keeps_its_sender() {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let hashes = store_block_headers(&storage, 0, 4000).await;
+        let (mut manager, mock) = start_sync(&storage, 3999).await;
+        let network: Arc<dyn NetworkManager> = mock;
+        let peers = [1, 2].map(test_socket_address);
+        for (peer, stop) in [(peers[1], 3999), (peers[0], 1999)] {
+            let batch = cfheaders(FilterHeader::all_zeros(), hashes[stop], 2000);
+            let batch = NetworkMessage::CFHeaders(batch);
+            manager.handle_message(peer, batch.into(), &network).await.unwrap();
+        }
+
+        assert_eq!(filter_tip(&storage).await, Some(3999));
+        assert_eq!(manager.record.convict_sender(3000, 0).await, (Some(peers[1]), 2000));
+        assert_eq!(manager.record.convict_sender(1000, 0).await, (Some(peers[0]), 0));
     }
 
     /// The broker settles a request when its reply arrives, so a reply the pipeline does
@@ -1080,206 +945,6 @@ mod tests {
         assert_eq!(deliver(&mut manager, &network, next).await.0, vec![(stored, end)]);
     }
 
-    /// Runs ticks until the manager returns an event, or `None` after a while.
-    async fn next_event(
-        manager: &mut TestFilterHeadersManager,
-        network: &Arc<dyn NetworkManager>,
-    ) -> Option<SyncEvent> {
-        for _ in 0..200 {
-            if let Some(event) = manager.tick(network).await.unwrap().pop() {
-                return Some(event);
-            }
-            sleep(Duration::from_millis(5)).await;
-        }
-        None
-    }
-
-    fn a_script(height: u32) -> ScriptBuf {
-        ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([height as u8; 20]))
-    }
-
-    /// A manager over the chain of `node`, with its filter headers, and a network of `peers`.
-    async fn manager_among(
-        node: &MockNode,
-        peers: Vec<MockNode>,
-    ) -> (TestFilterHeadersManager, Arc<MockNetworkManager>) {
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let headers: Vec<_> = node.headers().iter().map(HashedBlockHeader::from).collect();
-        storage.block_headers().write().await.store_headers_at_height(&headers, 0).await.unwrap();
-        storage
-            .filter_headers()
-            .write()
-            .await
-            .store_filter_headers_at_height(&node.filter_headers(), 0)
-            .await
-            .unwrap();
-        let mut manager =
-            FilterHeadersManager::new(storage.block_headers(), storage.filter_headers())
-                .await
-                .unwrap();
-        let mock = Arc::new(MockNetworkManager::new());
-        let addresses: Vec<_> = (0..peers.len() as u8).map(test_socket_address).collect();
-        let by_address = addresses.clone();
-        mock.answer_with(move |address, request| {
-            let peer = by_address.iter().position(|a| *a == address)?;
-            peers[peer].answer(request).pop()
-        })
-        .await;
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        let event = NetworkEvent::PeersUpdated {
-            addresses,
-            best_height: headers.len() as u32 - 1,
-        };
-        manager.handle_network_event(&event, &network).await.unwrap();
-        (manager, mock)
-    }
-
-    fn mismatch_at_20(peer: SocketAddr) -> SyncEvent {
-        SyncEvent::FilterMismatch {
-            height: 20,
-            peer,
-        }
-    }
-
-    /// No filter matches a made-up filter header, so the first that is reported gets it replaced.
-    #[tokio::test]
-    async fn a_mismatch_has_the_stored_filter_header_checked() {
-        let honest = MockNode::honest(30, a_script);
-        let liar = honest.clone().with_made_up_hash(20);
-        let (mut manager, mock) = manager_among(&liar, vec![liar.clone(), honest.clone()]).await;
-        let network: Arc<dyn NetworkManager> = mock.clone();
-
-        let mismatch = mismatch_at_20(test_socket_address(1));
-        manager.handle_sync_event(&mismatch, &network).await.unwrap();
-        let event = next_event(&mut manager, &network).await;
-
-        let right = honest.filter_headers()[20];
-        assert!(
-            matches!(event, Some(SyncEvent::FilterHeadersRejected { height: 20, header })
-                if header == right),
-            "{event:?}"
-        );
-        assert_eq!(manager.strikes.lock().await[&test_socket_address(0)].0, 1);
-        assert_eq!(mock.banned_peers().await, []);
-    }
-
-    /// Who sent the batch with a wrong filter hash is not asked for filter headers again, even if
-    /// it denies that hash later.
-    #[tokio::test]
-    async fn the_sender_of_a_wrong_filter_hash_is_struck_out() {
-        let honest = MockNode::honest(30, a_script);
-        let peers = vec![honest.clone(), honest.clone()];
-        let (mut manager, mock) = manager_among(&honest, peers).await;
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        manager.filter_header_storage.write().await.clear_filter_headers().await.unwrap();
-        let synced = SyncEvent::BlockHeaderSyncComplete {
-            tip_height: 30,
-        };
-        manager.handle_sync_event(&synced, &network).await.unwrap();
-        let requests = mock.sent_messages().await;
-        let reply = honest.with_made_up_hash(20).answer(&requests[0]).remove(0);
-        let [sender, other] = [0, 1].map(test_socket_address);
-        manager.handle_message(sender, reply.into(), &network).await.unwrap();
-
-        manager.handle_sync_event(&mismatch_at_20(other), &network).await.unwrap();
-        let event = next_event(&mut manager, &network).await;
-
-        assert!(
-            matches!(
-                event,
-                Some(SyncEvent::FilterHeadersRejected {
-                    height: 20,
-                    ..
-                })
-            ),
-            "{event:?}"
-        );
-        assert!(manager.is_distrusted(sender).await);
-        assert!(!manager.is_distrusted(other).await);
-        assert_eq!(mock.banned_peers().await, []);
-    }
-
-    /// A peer that has the stored filter header of a block and still sent another filter for it
-    /// is banned.
-    #[tokio::test]
-    async fn a_filter_against_its_own_header_bans_its_peer() {
-        let honest = MockNode::honest(30, a_script);
-        let (mut manager, mock) =
-            manager_among(&honest, vec![honest.clone(), honest.clone()]).await;
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        let peer = test_socket_address(1);
-
-        manager.handle_sync_event(&mismatch_at_20(peer), &network).await.unwrap();
-
-        assert!(next_event(&mut manager, &network).await.is_none());
-        assert_eq!(mock.banned_peers().await, [peer]);
-    }
-
-    /// Once no connected peer has the lowest stored filter header, it gives way to the one most
-    /// have.
-    #[tokio::test(start_paused = true)]
-    async fn a_lowest_filter_header_no_peer_has_is_replaced() {
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let hashes = store_block_headers(&storage, 0, 2001).await;
-        let made_up = [FilterHeader::from_raw_hash(sha256d::Hash::hash(b"made up"))];
-        let filter_headers = storage.filter_headers();
-        filter_headers.write().await.store_filter_headers_at_height(&made_up, 2000).await.unwrap();
-        let mut manager =
-            FilterHeadersManager::new(storage.block_headers(), filter_headers).await.unwrap();
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        let peers = [1, 2, 3].map(test_socket_address);
-        manager.checks.set_peers(&peers);
-        let below = FilterHeader::from_raw_hash(sha256d::Hash::hash(b"below"));
-        let batch = cfheaders(below, hashes[2000], 2000);
-        let right = compute_filter_headers(&batch).pop().unwrap();
-
-        let other = cfheaders(right, hashes[2000], 2000);
-        for (peer, batch) in [(peers[0], &batch), (peers[1], &other), (peers[2], &batch)] {
-            assert!(manager.replace_lowest().await.is_none());
-            manager.pipeline.want_below(hashes[2000], 1, 2000);
-            let message = NetworkMessage::CFHeaders(batch.clone()).into();
-            let events = manager.handle_message(peer, message, &network).await.unwrap();
-            assert!(events.is_empty(), "{events:?}");
-        }
-        assert!(manager.replace_lowest().await.is_none(), "another peer can still connect");
-        time::advance(CHECK_DELAY).await;
-
-        let event = manager.replace_lowest().await;
-        assert!(
-            matches!(event, Some(SyncEvent::FilterHeadersRejected { height: 2000, header })
-                if header == right),
-            "{event:?}"
-        );
-    }
-
-    /// A filter that a peer shows for the stored filter header completes the batch, even if the
-    /// peer leaves it out there.
-    #[tokio::test]
-    async fn a_filter_that_was_shown_is_passed_on() {
-        let honest = MockNode::honest_hiding(30, a_script, Some(20));
-        let block = &honest.blocks[20];
-        let outputs = block.txdata.iter().map(|tx| tx.output[0].script_pubkey.as_bytes());
-        let surplus = filter_of(block, &outputs.chain([&[7; 30][..]]).collect::<Vec<_>>());
-        let stored = honest.clone().with_filter(20, surplus.clone());
-        let (mut manager, mock) =
-            manager_among(&stored, vec![stored.clone(), honest.clone()]).await;
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        let mut filters = network.subscribe(&[MessageType::CFilter]).await;
-
-        let mismatch = mismatch_at_20(test_socket_address(1));
-        manager.handle_sync_event(&mismatch, &network).await.unwrap();
-        assert!(next_event(&mut manager, &network).await.is_none());
-
-        let (_, message) = filters.try_recv().unwrap();
-        assert!(
-            matches!(&**message, NetworkMessage::CFilter(filter)
-                if filter.block_hash == block.block_hash() && filter.filter == surplus.content),
-            "{message:?}"
-        );
-        assert_eq!(mock.banned_peers().await, []);
-    }
-
     /// A batch with the wrong number of filters is asked for again on its own and its peer is
     /// not suspected of a wrong filter, but one that keeps sending them is banned.
     #[tokio::test]
@@ -1301,24 +966,37 @@ mod tests {
         assert_eq!(mock.rejected_replies().await.len(), 3);
     }
 
-    /// A peer that had a wrong filter and stays connected is not asked for filter headers while
+    /// A peer that sent useless replies and stays connected is not asked for filter headers while
     /// there is another.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn filter_headers_of_a_struck_out_peer_are_not_taken() {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         let hashes = store_block_headers(&storage, 0, 2000).await;
         let (mut manager, mock) = start_sync(&storage, 1999).await;
+        let network: Arc<dyn NetworkManager> = mock.clone();
         let sender = "127.0.0.1:19999".parse().unwrap();
-        strike_out(&mut *manager.strikes.lock().await, sender);
+        for _ in 0..3 {
+            let short = cfheaders(FilterHeader::all_zeros(), hashes[1999], 1);
+            assert_eq!(deliver(&mut manager, &mock, short).await.0, vec![]);
+        }
+        assert_eq!(mock.banned_peers().await, [sender]);
         let batch = cfheaders(FilterHeader::all_zeros(), hashes[1999], 2000);
 
-        manager.checks.set_peers(&[sender, test_socket_address(1)]);
-        assert_eq!(deliver(&mut manager, &mock, batch.clone()).await.0, vec![]);
-        assert_eq!(mock.rejected_replies().await.len(), 1);
-        manager.checks.set_peers(&[sender]);
-        assert_eq!(deliver(&mut manager, &mock, batch.clone()).await.0, vec![], "alone so far");
-        time::advance(CHECK_DELAY).await;
-        assert_eq!(deliver(&mut manager, &mock, batch).await.0, vec![(0, 1999)]);
+        for (peers, waited, stored) in [
+            (vec![sender, test_socket_address(1)], 20, vec![]),
+            (vec![sender], 0, vec![]),
+            (vec![sender], 20, vec![(0, 1999)]),
+        ] {
+            let event = NetworkEvent::PeersUpdated {
+                addresses: peers,
+                best_height: 1999,
+            };
+            manager.handle_network_event(&event, &network).await.unwrap();
+            time::pause();
+            time::advance(Duration::from_secs(waited)).await;
+            time::resume();
+            assert_eq!(deliver(&mut manager, &mock, batch.clone()).await.0, stored);
+        }
     }
 
     /// No filter header but the one below genesis is all zeros.

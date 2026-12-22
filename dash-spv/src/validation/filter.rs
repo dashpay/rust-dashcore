@@ -3,7 +3,7 @@
 //! Provides verification of compact block filters against their
 //! corresponding filter headers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use dashcore::bip158::BlockFilter;
 use dashcore::hash_types::FilterHeader;
@@ -26,6 +26,8 @@ pub struct FilterValidationInput<'a> {
     pub filters: &'a HashMap<FilterMatchKey, BlockFilter>,
     /// Expected filter headers indexed by height.
     pub expected_headers: &'a HashMap<u32, FilterHeader>,
+    /// Heights whose filter the client built from the block, which are not checked.
+    pub own: &'a BTreeSet<u32>,
     /// Filter header at (batch_start - 1) for chaining verification.
     pub prev_filter_header: FilterHeader,
 }
@@ -80,6 +82,7 @@ impl Validator<FilterValidationInput<'_>> for FilterValidator {
         let failures: Vec<(u32, String)> = input
             .filters
             .iter()
+            .filter(|(key, _)| !input.own.contains(&key.height()))
             .filter_map(|(key, filter)| {
                 let height = key.height();
 
@@ -160,6 +163,7 @@ mod tests {
         let input = FilterValidationInput {
             filters: &filters,
             expected_headers: &headers,
+            own: &BTreeSet::new(),
             prev_filter_header: prev,
         };
 
@@ -190,6 +194,7 @@ mod tests {
         let input = FilterValidationInput {
             filters: &filters,
             expected_headers: &expected_headers,
+            own: &BTreeSet::new(),
             prev_filter_header: prev_header,
         };
 
@@ -221,6 +226,7 @@ mod tests {
         let input = FilterValidationInput {
             filters: &filters,
             expected_headers: &expected_headers,
+            own: &BTreeSet::new(),
             prev_filter_header: prev_header,
         };
 
@@ -262,6 +268,7 @@ mod tests {
         let input = FilterValidationInput {
             filters: &filters,
             expected_headers: &expected_headers,
+            own: &BTreeSet::new(),
             prev_filter_header: prev_header,
         };
 
@@ -288,6 +295,7 @@ mod tests {
         let input = FilterValidationInput {
             filters: &filters,
             expected_headers: &expected_headers,
+            own: &BTreeSet::new(),
             prev_filter_header: prev_header,
         };
 
@@ -318,6 +326,7 @@ mod tests {
         let input = FilterValidationInput {
             filters: &filters,
             expected_headers: &expected_headers,
+            own: &BTreeSet::new(),
             prev_filter_header: prev_header,
         };
 
@@ -354,6 +363,7 @@ mod tests {
         let input = FilterValidationInput {
             filters: &filters,
             expected_headers: &expected_headers,
+            own: &BTreeSet::new(),
             prev_filter_header: prev_header,
         };
 
@@ -386,6 +396,7 @@ mod tests {
         let input = FilterValidationInput {
             filters: &filters,
             expected_headers: &expected_headers,
+            own: &BTreeSet::new(),
             prev_filter_header: prev_header,
         };
 

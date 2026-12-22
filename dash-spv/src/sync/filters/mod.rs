@@ -9,3 +9,4 @@ mod util;
 
 pub use manager::FiltersManager;
 pub use progress::FiltersProgress;
+pub(crate) use util::cfilter_hash;

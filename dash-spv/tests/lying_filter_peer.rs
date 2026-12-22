@@ -1,6 +1,5 @@
 //! A client with two peers over sockets, one of which lies about its compact filters.
 
-use std::iter;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -8,9 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dash_spv::client::{ClientConfig, DashSpvClient};
-use dash_spv::network::{PeerNetworkManager, TransportPreference};
-use dash_spv::test_utils::{create_test_wallet, next_unused_receive_address, MockNode};
+use dash_spv::network::{MessageType, NetworkManager, PeerNetworkManager, TransportPreference};
+use dash_spv::test_utils::{create_test_wallet, next_unused_receive_address, MockNode, Wait};
 use dash_spv::{EventHandler, Network, SyncEvent};
+use dashcore::network::message::NetworkMessage;
+use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
 use dashcore::{PubkeyHash, ScriptBuf};
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -80,10 +81,6 @@ async fn wait_for_balance(wallet: &Wallet, id: &WalletId, expected: u64) {
     );
 }
 
-fn drain(events: &mut mpsc::UnboundedReceiver<SyncEvent>) -> Vec<SyncEvent> {
-    iter::from_fn(|| events.try_recv().ok()).collect()
-}
-
 /// An honest node on a chain that pays the wallet at [`PAID`], and the wallet.
 async fn paying_node() -> (MockNode, Wallet, WalletId) {
     let (wallet, wallet_id) = create_test_wallet(MNEMONIC, Network::Regtest);
@@ -104,17 +101,47 @@ fn opened() -> Arc<Notify> {
     open
 }
 
-/// Whatever one of two peers says about the filters, the wallet finds its payments. The honest
-/// peer joins once the client has asked the other one.
-#[test_case(|node| node.with_empty_filters_from(LIE); "empty filters with headers to match")]
-#[test_case(|node| node.with_made_up_hash(LIE); "a filter hash without a filter")]
-#[test_case(|node| node.with_made_up_hash(TIP as usize); "a filter hash without a filter at the tip")]
-#[tokio::test(flavor = "multi_thread")]
-async fn one_lying_peer_of_two_changes_nothing(lie: fn(MockNode) -> MockNode) {
+fn at_once(_: &NetworkMessage) -> Option<Duration> {
+    Some(Duration::ZERO)
+}
+
+/// Sends its filters late, after another peer was asked for them too.
+fn late_filters(request: &NetworkMessage) -> Option<Duration> {
+    Some(match request {
+        NetworkMessage::GetCFilters(_) => Duration::from_secs(4),
+        _ => Duration::ZERO,
+    })
+}
+
+fn no_filters(request: &NetworkMessage) -> Option<Duration> {
+    (!matches!(request, NetworkMessage::GetCFilters(_))).then_some(Duration::ZERO)
+}
+
+fn no_blocks(request: &NetworkMessage) -> Option<Duration> {
+    (!matches!(request, NetworkMessage::GetData(_))).then_some(Duration::ZERO)
+}
+
+fn all_from(lie: fn(MockNode, usize) -> MockNode, node: MockNode) -> MockNode {
+    (LIE..=TIP as usize).fold(node, lie)
+}
+
+/// Whatever one of two peers sends or leaves out, filter sync goes on and the wallet finds its
+/// payments. The honest peer joins once the client has the filter headers of the other one.
+#[test_case(|node| node.with_corrupt_filter(LIE), at_once; "a filter against its own header")]
+#[test_case(|node| node.with_made_up_hash(LIE), at_once; "a filter hash without a filter")]
+#[test_case(|node| node.with_made_up_hash(TIP as usize), at_once; "a filter hash without a filter at the tip")]
+#[test_case(|node| all_from(MockNode::with_made_up_hash, node), at_once; "many filter hashes without filters")]
+#[test_case(|node| all_from(MockNode::with_made_up_hash, node), no_blocks; "many filter hashes without filters or blocks")]
+#[test_case(|node| all_from(MockNode::with_surplus_filter, node), no_filters; "many surplus elements without filters")]
+#[test_case(|node| all_from(MockNode::with_another_spend, node), late_filters; "many filters with another spent script that come late")]
+#[test_case(|node| node.with_empty_filters_from(LIE), late_filters; "filters without the outputs that come late")]
+#[test_case(|node| node.with_empty_filters_from(0), late_filters; "filters without the outputs from genesis on that come late")]
+#[tokio::test]
+async fn one_lying_peer_of_two_does_not_stop_the_sync(lie: fn(MockNode) -> MockNode, wait: Wait) {
     let (node, wallet, wallet_id) = paying_node().await;
-    let (liar, sent) = lie(node.clone()).serve(opened()).await;
+    let (liar, sent) = lie(node.clone()).serve(opened(), wait).await;
     let join = Arc::new(Notify::new());
-    let (honest, _) = node.serve(join.clone()).await;
+    let (honest, _) = node.serve(join.clone(), at_once).await;
     let storage = TempDir::new().unwrap();
 
     let (client, _events) = start(storage.path(), vec![liar, honest], &wallet).await;
@@ -130,50 +157,10 @@ async fn one_lying_peer_of_two_changes_nothing(lie: fn(MockNode) -> MockNode) {
     client.stop().await;
 }
 
-/// A client whose only peer hides its payments finds them once an honest one joins.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_honest_peer_that_joins_later_uncovers_the_lie() {
-    let (node, wallet, wallet_id) = paying_node().await;
-    let (liar, sent) = node.clone().with_empty_filters_from(LIE).serve(opened()).await;
-    let join = Arc::new(Notify::new());
-    let (honest, _) = node.serve(join.clone()).await;
-    let storage = TempDir::new().unwrap();
-
-    let (client, mut events) = start(storage.path(), vec![liar, honest], &wallet).await;
-    wait_for_balance(&wallet, &wallet_id, 0).await;
-    assert!(sent.load(Ordering::SeqCst) > 0);
-    drain(&mut events);
-
-    join.notify_one();
-    wait_for_balance(&wallet, &wallet_id, 2 * PAYMENT).await;
-    let rejected: Vec<u32> = drain(&mut events)
-        .iter()
-        .filter_map(|event| match event {
-            SyncEvent::FilterHeadersRejected {
-                height,
-                ..
-            } => Some(*height),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(rejected, [LIE as u32]);
-    client.stop().await;
-}
-
-/// What a client stored from a lying peer is repaired after a restart, also when the wallet
-/// was persisted as synced past it.
-#[test_case(|node| node.with_empty_filters_from(LIE), TIP; "empty filters with headers to match")]
-#[test_case(|node| node.with_made_up_hash(LIE), 0; "a filter hash without a filter")]
-#[tokio::test(flavor = "multi_thread")]
-async fn wrong_stored_filter_headers_are_repaired_after_a_restart(
-    lie: fn(MockNode) -> MockNode,
-    synced_to: u32,
-) {
-    let (node, wallet, wallet_id) = paying_node().await;
-    let (liar, _) = lie(node.clone()).serve(opened()).await;
-    let (honest, _) = node.serve(opened()).await;
-    let storage = TempDir::new().unwrap();
-    let (client, mut events) = start(storage.path(), vec![liar], &wallet).await;
+/// Runs a client with one peer until it has all filter headers of `node`, and no filters.
+async fn store_filter_headers(node: MockNode, storage: &Path, wallet: &Wallet, id: &WalletId) {
+    let (peer, _) = node.serve(opened(), no_filters).await;
+    let (client, mut events) = start(storage, vec![peer], wallet).await;
     timeout(Duration::from_secs(60), async {
         while !matches!(
             events.recv().await,
@@ -184,20 +171,118 @@ async fn wrong_stored_filter_headers_are_repaired_after_a_restart(
         ) {}
     })
     .await
-    .expect("the filter headers of the lying peer are stored");
-    sleep(Duration::from_secs(1)).await;
+    .expect("the filter headers are stored");
     client.stop().await;
-    drop(client);
-    assert_eq!(balance(&wallet, &wallet_id).await, 0);
-    assert_eq!(wallet.read().await.wallet_synced_height(&wallet_id), synced_to);
+    assert_eq!(balance(wallet, id).await, 0);
+}
 
+/// A client that stopped at a wrong filter header goes on after a restart with an honest peer.
+#[tokio::test]
+async fn a_client_stuck_at_a_wrong_filter_header_goes_on_after_a_restart() {
+    let (node, wallet, wallet_id) = paying_node().await;
+    let storage = TempDir::new().unwrap();
+    let liar = node.clone().with_made_up_hash(LIE);
+    store_filter_headers(liar, storage.path(), &wallet, &wallet_id).await;
+
+    let (honest, _) = node.serve(opened(), at_once).await;
     let (client, _events) = start(storage.path(), vec![honest], &wallet).await;
     wait_for_balance(&wallet, &wallet_id, 2 * PAYMENT).await;
     client.stop().await;
-    drop(client);
+}
 
-    // Another start may scan some blocks again and still ends up the same.
-    let (client, _events) = start(storage.path(), vec![honest], &wallet).await;
+/// Right filter headers stay while a lying peer is the only one for some time, so the wallet
+/// finds its payments once an honest one joins.
+#[test_case(|node| node.with_empty_filters_from(LIE); "filters without the outputs")]
+#[test_case(|node| all_from(MockNode::with_surplus_filter, node); "filters with a surplus element")]
+#[test_case(|node| all_from(MockNode::with_another_spend, node); "filters with another spent script")]
+#[tokio::test]
+async fn right_filter_headers_stay_with_a_lying_peer(lie: fn(MockNode) -> MockNode) {
+    let (node, wallet, wallet_id) = paying_node().await;
+    let storage = TempDir::new().unwrap();
+    store_filter_headers(node.clone(), storage.path(), &wallet, &wallet_id).await;
+
+    let (liar, _) = lie(node.clone()).serve(opened(), at_once).await;
+    let join = Arc::new(Notify::new());
+    let (honest, _) = node.serve(join.clone(), at_once).await;
+    let (client, mut events) = start(storage.path(), vec![liar, honest], &wallet).await;
+    sleep(Duration::from_secs(20)).await;
+    join.notify_one();
     wait_for_balance(&wallet, &wallet_id, 2 * PAYMENT).await;
     client.stop().await;
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, SyncEvent::FilterHeadersRejected { .. }), "{event}");
+    }
+}
+
+/// A peer proven wrong is not listened to again when it is the only one, or the client would start
+/// over again and again, which cuts the handshake of any other peer. That holds also for filter
+/// headers of a client before this one, which nobody knows the sender of.
+#[test_case(false; "that sent the filter headers")]
+#[test_case(true; "that sent only the filters")]
+#[tokio::test]
+async fn a_client_alone_with_a_proven_liar_waits_for_another_peer(are_stored: bool) {
+    let (node, wallet, wallet_id) = paying_node().await;
+    let mut liar = node.clone().with_empty_filters_from(LIE);
+    // It shows the right filter too, so there is a dispute without another peer.
+    liar.extra = node.answer(&NetworkMessage::GetCFilters(GetCFilters {
+        filter_type: 0,
+        start_height: LIE as u32,
+        stop_hash: node.blocks[LIE].block_hash(),
+    }));
+    let storage = TempDir::new().unwrap();
+    if are_stored {
+        store_filter_headers(liar.clone(), storage.path(), &wallet, &wallet_id).await;
+    }
+    let (liar, sent) = liar.serve(opened(), at_once).await;
+    let join = Arc::new(Notify::new());
+    let (honest, _) = node.serve(join.clone(), at_once).await;
+
+    let (client, mut events) = start(storage.path(), vec![liar, honest], &wallet).await;
+    sleep(Duration::from_secs(25)).await;
+    let mut rejected = 0;
+    while let Ok(event) = events.try_recv() {
+        rejected += usize::from(matches!(event, SyncEvent::FilterHeadersRejected { .. }));
+    }
+    assert_eq!(rejected, 1);
+    assert!(sent.load(Ordering::SeqCst) < 10);
+
+    join.notify_one();
+    wait_for_balance(&wallet, &wallet_id, 2 * PAYMENT).await;
+    client.stop().await;
+}
+
+/// Filters and filter headers count only from a peer that was asked for them.
+#[tokio::test]
+async fn filter_data_nobody_asked_for_is_dropped() {
+    let mut node = MockNode::honest(2, |_| ScriptBuf::new());
+    let stop_hash = node.blocks[2].block_hash();
+    let requests = [
+        NetworkMessage::GetCFHeaders(GetCFHeaders {
+            filter_type: 0,
+            start_height: 0,
+            stop_hash,
+        }),
+        NetworkMessage::GetCFilters(GetCFilters {
+            filter_type: 0,
+            start_height: 0,
+            stop_hash,
+        }),
+    ];
+    node.extra = requests.iter().flat_map(|request| node.answer(request)).collect();
+    assert_eq!(node.extra.len(), 4);
+    node.extra.push(NetworkMessage::Headers(node.headers()));
+    let (peer, _) = node.serve(opened(), at_once).await;
+
+    let storage = TempDir::new().unwrap();
+    let mut config = ClientConfig::regtest().with_restrict_to_configured_peers(true);
+    config.storage_path = storage.path().to_path_buf();
+    config.peers = vec![peer];
+    config.transport_preference = TransportPreference::V1Only;
+    let network = PeerNetworkManager::new(&config).await;
+    let types = [MessageType::CfHeaders, MessageType::CFilter, MessageType::Headers];
+    let mut messages = network.subscribe(&types).await;
+    network.start().await;
+    let first = timeout(Duration::from_secs(30), messages.recv()).await.unwrap().unwrap();
+    assert_eq!(first.1.cmd(), "headers");
+    network.stop().await;
 }

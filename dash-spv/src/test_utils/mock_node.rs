@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dashcore::bip158::{BlockFilter, BlockFilterWriter};
 use dashcore::blockdata::constants::genesis_block;
@@ -24,32 +24,35 @@ use dashcore_hashes::{hash160, sha256d};
 use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
+use tokio::sync::{Mutex, Notify};
+use tokio::time::sleep;
 use tokio_util::codec::FramedRead;
 
-/// A block paying `script`, that spends an output of a key of its own. The input shows that key
-/// unless `hides_key`.
+/// The public key that signs the input of the block at `height`, and the script that spends.
+fn spent_script(height: u32) -> ([u8; 33], ScriptBuf) {
+    let mut key = [2; 33];
+    key[1..].copy_from_slice(&sha256d::Hash::hash(&height.to_le_bytes()).to_byte_array());
+    let hash = PubkeyHash::from_raw_hash(hash160::Hash::hash(&key));
+    (key, ScriptBuf::new_p2pkh(&hash))
+}
+
+/// A block paying `script`, whose input shows the key of the script it spends unless it `hides`
+/// that, and its filter.
 fn block_paying(
     parent: &Block,
     height: u32,
     script: ScriptBuf,
-    hides_key: bool,
+    hides: bool,
 ) -> (Block, BlockFilter) {
-    let mut key = [height as u8; 33];
-    key[0] = 2;
-    key[1..5].copy_from_slice(&height.to_le_bytes());
-    let mut signature = [height as u8; 71];
-    signature[0] = 0x30;
-    let spent = ScriptBuf::new_p2pkh(&PubkeyHash::from_raw_hash(hash160::Hash::hash(&key)));
-    let input = |txid, script_sig| TxIn {
-        previous_output: OutPoint::new(txid, u32::MAX),
-        script_sig,
-        ..TxIn::default()
-    };
-    let transaction = |input, value, script_pubkey| Transaction {
+    let (key, spent) = spent_script(height);
+    let transaction = |txid, script_sig, value, script_pubkey| Transaction {
         version: 1,
         lock_time: 0,
-        input: vec![input],
+        input: vec![TxIn {
+            previous_output: OutPoint::new(txid, u32::MAX),
+            script_sig,
+            ..TxIn::default()
+        }],
         output: vec![TxOut {
             value,
             script_pubkey,
@@ -58,14 +61,13 @@ fn block_paying(
     };
     let miner = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([1; 20]));
     let coinbase_script = Builder::new().push_int(i64::from(height)).into_script();
-    let mut payment_script = Builder::new().push_slice(signature);
-    if !hides_key {
-        payment_script = payment_script.push_slice(key);
-    }
-    let payment_script = payment_script.into_script();
-    let coinbase = transaction(input(Txid::all_zeros(), coinbase_script), 1, miner.clone());
+    let coinbase = transaction(Txid::all_zeros(), coinbase_script, 1, miner.clone());
     let source = Txid::from_raw_hash(sha256d::Hash::hash(&height.to_le_bytes()));
-    let payment = transaction(input(source, payment_script), 100_000, script.clone());
+    let mut script_sig = Builder::new().push_slice([0x30; 71]);
+    if !hides {
+        script_sig = script_sig.push_slice(key);
+    }
+    let payment = transaction(source, script_sig.into_script(), 100_000, script.clone());
 
     let mut block = Block {
         header: Header {
@@ -96,15 +98,18 @@ pub fn filter_of(block: &Block, elements: &[&[u8]]) -> BlockFilter {
     BlockFilter::new(&content)
 }
 
+/// How long a [`MockNode`] waits with the answer to a request, `None` if it ignores it.
+pub type Wait = fn(&NetworkMessage) -> Option<Duration>;
+
 /// What a [`MockNode`] says about its chain. The filter headers follow from the filter hashes.
 #[derive(Clone)]
 pub struct MockNode {
     pub blocks: Vec<Block>,
     /// Filters it serves. It does not answer for those it has not.
     pub filters: Vec<Option<BlockFilter>>,
+    /// Messages it sends after every pong and before its filters.
+    pub extra: Vec<NetworkMessage>,
     hashes: Vec<FilterHash>,
-    /// Filter header below the genesis block, all zeros on an honest node.
-    base: FilterHeader,
 }
 
 impl MockNode {
@@ -128,10 +133,15 @@ impl MockNode {
         let (blocks, filters): (Vec<_>, Vec<_>) = chain.into_iter().unzip();
         Self {
             blocks,
+            extra: Vec::new(),
             hashes: filters.iter().map(hash_of).collect(),
             filters: filters.into_iter().map(Some).collect(),
-            base: FilterHeader::all_zeros(),
         }
+    }
+
+    /// The script the block at `height` spends.
+    pub fn spent_script(&self, height: u32) -> ScriptBuf {
+        spent_script(height).1
     }
 
     /// The same node with `filter` for the block at `height`.
@@ -141,10 +151,38 @@ impl MockNode {
         self
     }
 
+    /// The same node with one element too many in its filter for the block at `height`.
+    pub fn with_surplus_filter(self, height: usize) -> Self {
+        let spent = self.spent_script(height as u32);
+        self.with_filter_of(height, &[spent.as_bytes(), &[7; 30]])
+    }
+
+    /// The same node, whose filter for the block at `height` has another script in place of the
+    /// spent one.
+    pub fn with_another_spend(self, height: usize) -> Self {
+        self.with_filter_of(height, &[&[7; 25]])
+    }
+
+    /// The same node, whose filter for the block at `height` holds its outputs and `others`.
+    fn with_filter_of(self, height: usize, others: &[&[u8]]) -> Self {
+        let block = &self.blocks[height];
+        let outputs = block.txdata.iter().map(|tx| tx.output[0].script_pubkey.as_bytes());
+        let held: Vec<&[u8]> = outputs.chain(others.iter().copied()).collect();
+        let filter = filter_of(block, &held);
+        self.with_filter(height, filter)
+    }
+
     /// The same node with a made-up filter hash at `height`, for which it serves no filter.
     pub fn with_made_up_hash(mut self, height: usize) -> Self {
         self.hashes[height] = FilterHash::from_raw_hash(sha256d::Hash::hash(b"made up"));
         self.filters[height] = None;
+        self
+    }
+
+    /// The same node, which sends another filter for the block at `height` than it has the filter
+    /// hash of.
+    pub fn with_corrupt_filter(mut self, height: usize) -> Self {
+        self.filters[height] = Some(BlockFilter::new(&[7; 40]));
         self
     }
 
@@ -156,12 +194,6 @@ impl MockNode {
         self
     }
 
-    /// The same node with a made-up filter header below its first one.
-    pub fn with_made_up_base(mut self) -> Self {
-        self.base = FilterHeader::from_raw_hash(sha256d::Hash::hash(b"made up"));
-        self
-    }
-
     pub fn headers(&self) -> Vec<Header> {
         self.blocks.iter().map(|block| block.header).collect()
     }
@@ -169,7 +201,7 @@ impl MockNode {
     pub fn filter_headers(&self) -> Vec<FilterHeader> {
         self.hashes
             .iter()
-            .scan(self.base, |previous, hash| {
+            .scan(FilterHeader::all_zeros(), |previous, hash| {
                 *previous = hash.filter_header(previous);
                 Some(*previous)
             })
@@ -200,7 +232,7 @@ impl MockNode {
                     stop_hash: get.stop_hash,
                     previous_filter_header: match start.checked_sub(1) {
                         Some(below) => self.filter_headers()[below],
-                        None => self.base,
+                        None => FilterHeader::all_zeros(),
                     },
                     filter_hashes: self.hashes[start..=stop].to_vec(),
                 })]
@@ -210,15 +242,14 @@ impl MockNode {
                 let Some(stop) = self.position(&get.stop_hash).filter(|stop| start <= *stop) else {
                     return vec![];
                 };
-                (start..=stop)
-                    .filter_map(|height| {
-                        Some(NetworkMessage::CFilter(CFilter {
-                            filter_type: 0,
-                            block_hash: self.blocks[height].block_hash(),
-                            filter: self.filters[height].as_ref()?.content.clone(),
-                        }))
-                    })
-                    .collect()
+                let filters = (start..=stop).filter_map(|height| {
+                    Some(NetworkMessage::CFilter(CFilter {
+                        filter_type: 0,
+                        block_hash: self.blocks[height].block_hash(),
+                        filter: self.filters[height].as_ref()?.content.clone(),
+                    }))
+                });
+                self.extra.iter().cloned().chain(filters).collect()
             }
             NetworkMessage::GetData(items) => items
                 .iter()
@@ -229,14 +260,17 @@ impl MockNode {
                     _ => None,
                 })
                 .collect(),
-            NetworkMessage::Ping(nonce) => vec![NetworkMessage::Pong(*nonce)],
+            NetworkMessage::Ping(nonce) => {
+                [&[NetworkMessage::Pong(*nonce)], self.extra.as_slice()].concat()
+            }
             _ => vec![],
         }
     }
 
-    /// Serves the node on loopback, answering handshakes once `open` is notified. Returns its
-    /// address and how many `cfheaders` it sent.
-    pub async fn serve(self, open: Arc<Notify>) -> (SocketAddr, Arc<AtomicUsize>) {
+    /// Serves the node on loopback, answering handshakes once `open` is notified. It answers each
+    /// request after the time `wait` returns, or not at all. Returns its address and how many
+    /// `cfheaders` it sent.
+    pub async fn serve(self, open: Arc<Notify>, wait: Wait) -> (SocketAddr, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
         let addr = listener.local_addr().expect("bound address");
         let sent = Arc::new(AtomicUsize::new(0));
@@ -246,34 +280,55 @@ impl MockNode {
             open.notified().await;
             while let Ok((stream, client)) = listener.accept().await {
                 let (node, sent) = (Arc::clone(&node), Arc::clone(&counter));
-                tokio::spawn(async move { node.converse(stream, client, &sent).await });
+                tokio::spawn(node.converse(stream, client, sent, wait));
             }
         });
         (addr, sent)
     }
 
-    async fn converse(&self, stream: TcpStream, client: SocketAddr, sent: &AtomicUsize) {
-        let (reader, mut writer) = stream.into_split();
+    async fn converse(
+        self: Arc<Self>,
+        stream: TcpStream,
+        client: SocketAddr,
+        sent: Arc<AtomicUsize>,
+        wait: Wait,
+    ) {
+        let (reader, writer) = stream.into_split();
+        let writer = Arc::new(Mutex::new(writer));
         let mut reader = FramedRead::new(reader, RawNetworkMessageCodec);
         while let Some(Ok(raw)) = reader.next().await {
-            let replies = match &raw.payload {
-                NetworkMessage::Version(_) => {
-                    vec![NetworkMessage::Version(self.version(client)), NetworkMessage::Verack]
-                }
-                request => self.answer(request),
+            let (replies, waited) = match &raw.payload {
+                NetworkMessage::Version(_) => (
+                    vec![NetworkMessage::Version(self.version(client)), NetworkMessage::Verack],
+                    Duration::ZERO,
+                ),
+                request => match wait(request) {
+                    Some(waited) => (self.answer(request), waited),
+                    None => continue,
+                },
             };
-            for payload in replies {
-                if matches!(payload, NetworkMessage::CFHeaders(_)) {
-                    sent.fetch_add(1, Ordering::SeqCst);
+            let (writer, sent) = (Arc::clone(&writer), Arc::clone(&sent));
+            let answer = async move {
+                sleep(waited).await;
+                let mut writer = writer.lock().await;
+                for payload in replies {
+                    if matches!(payload, NetworkMessage::CFHeaders(_)) {
+                        sent.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let magic = Network::Regtest.magic();
+                    let frame = serialize(&RawNetworkMessage {
+                        magic,
+                        payload,
+                    });
+                    if writer.write_all(&frame).await.is_err() {
+                        return;
+                    }
                 }
-                let magic = Network::Regtest.magic();
-                let frame = serialize(&RawNetworkMessage {
-                    magic,
-                    payload,
-                });
-                if writer.write_all(&frame).await.is_err() {
-                    return;
-                }
+            };
+            if waited.is_zero() {
+                answer.await;
+            } else {
+                tokio::spawn(answer);
             }
         }
     }

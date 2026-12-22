@@ -462,14 +462,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
         }
     }
 
-    fn rewind_wallet_synced_height(&mut self, wallet_id: &WalletId, height: CoreBlockHeight) {
-        if let Some(info) = self.wallet_infos.get_mut(wallet_id) {
-            if info.synced_height() > height {
-                info.update_synced_height(height);
-            }
-        }
-    }
-
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError> {
         // Every wallet is checked first, so a refused truncation changes none.
         for (wallet_id, info) in &self.wallet_infos {
@@ -1333,28 +1325,6 @@ mod tests {
             }
         }
         assert!(found, "should emit SyncHeightAdvanced on update_wallet_synced_height");
-    }
-
-    /// A rewind only moves a wallet that is above the height, and keeps what it recorded.
-    #[tokio::test]
-    async fn rewinding_the_synced_height_keeps_the_transactions() {
-        let (mut manager, wallet_id, address) = setup_manager_with_wallet();
-        let block = make_block(vec![create_tx_paying_to(&address, 1)]);
-        let wallets = BTreeSet::from([wallet_id]);
-        manager.process_block_for_wallets(&block, block.block_hash(), 400, &wallets).await;
-        manager.update_wallet_synced_height(&wallet_id, 500);
-        let generation = manager.wallet_account_generation(&wallet_id);
-
-        manager.rewind_wallet_synced_height(&wallet_id, 600);
-        assert_eq!(manager.wallet_synced_height(&wallet_id), 500);
-        assert_eq!(manager.wallet_account_generation(&wallet_id), generation);
-
-        manager.rewind_wallet_synced_height(&[9; 32], 300);
-        assert_eq!(manager.wallet_synced_height(&wallet_id), 500);
-        manager.rewind_wallet_synced_height(&wallet_id, 300);
-        assert_eq!(manager.wallet_synced_height(&wallet_id), 300);
-        assert_ne!(manager.wallet_account_generation(&wallet_id), generation);
-        assert_balance(&manager, &wallet_id, TX_AMOUNT);
     }
 
     #[tokio::test]

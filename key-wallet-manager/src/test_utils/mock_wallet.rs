@@ -253,10 +253,6 @@ impl WalletInterface for MockWallet {
         }
     }
 
-    fn rewind_wallet_synced_height(&mut self, _: &WalletId, height: CoreBlockHeight) {
-        self.synced_height = self.synced_height.min(height);
-    }
-
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError> {
         self.synced_height = self.synced_height.min(height);
         Ok(())
@@ -384,10 +380,6 @@ impl WalletInterface for NonMatchingMockWallet {
         if wallet_id == &self.wallet_id && height > self.synced_height {
             self.synced_height = height;
         }
-    }
-
-    fn rewind_wallet_synced_height(&mut self, _: &WalletId, height: CoreBlockHeight) {
-        self.synced_height = self.synced_height.min(height);
     }
 
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError> {
@@ -570,18 +562,12 @@ impl WalletInterface for MultiMockWallet {
         }
     }
 
-    fn rewind_wallet_synced_height(&mut self, wallet_id: &WalletId, height: CoreBlockHeight) {
-        if let Some(state) = self.wallets.get_mut(wallet_id) {
+    fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError> {
+        for state in self.wallets.values_mut() {
             if height < state.synced_height {
                 state.synced_height = height;
                 state.account_generation += 1;
             }
-        }
-    }
-
-    fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError> {
-        for wallet_id in self.wallets.keys().copied().collect::<Vec<_>>() {
-            self.rewind_wallet_synced_height(&wallet_id, height);
         }
         Ok(())
     }

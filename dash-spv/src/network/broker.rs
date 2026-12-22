@@ -220,16 +220,18 @@ impl Broker {
 
     /// Releases `key` after a reply of the peer at `addr` that was no use, so that its next
     /// request goes to another peer. While another peer is asked for it, that request stays.
-    pub async fn reject(&self, key: RequestKey, addr: SocketAddr) {
+    /// Returns whether it was released.
+    pub async fn reject(&self, key: RequestKey, addr: SocketAddr) -> bool {
         match self.requests.lock().await.get(&key) {
             None => {}
             Some(ReqState::Arrived(from)) if *from == addr => {}
-            Some(_) => return,
+            Some(_) => return false,
         }
         self.release(&key).await;
         let mut rejected = self.rejected.lock().await;
         rejected.retain(|_, retry| retry.is_refused());
         rejected.entry(key).or_default().refuse(addr);
+        true
     }
 
     /// Drops the queued messages carrying `key` that no other registered key still needs.
@@ -1783,7 +1785,7 @@ mod tests {
         for (rejected_at, carrier) in [(None, &first), (Some(&first), &second)] {
             if let Some(peer) = rejected_at {
                 broker.arrived(peer.id(), key.clone()).await;
-                broker.reject(key.clone(), peer.addr()).await;
+                assert!(broker.reject(key.clone(), peer.addr()).await);
                 assert_eq!(broker.state_of(&key).await, None);
             }
             broker.enqueue(0, get_cfheaders(1)).await;
@@ -1791,7 +1793,7 @@ mod tests {
             assert_eq!(broker.carrier_of(&key).await, Some(carrier.id()));
         }
 
-        broker.reject(key.clone(), first.addr()).await;
+        assert!(!broker.reject(key.clone(), first.addr()).await);
         assert_eq!(broker.carrier_of(&key).await, Some(second.id()), "it did not answer this");
 
         broker.arrived(second.id(), key.clone()).await;

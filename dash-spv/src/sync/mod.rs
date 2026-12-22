@@ -17,7 +17,7 @@ mod sync_manager;
 pub use block_headers::{BlockHeadersManager, BlockHeadersProgress};
 pub use blocks::{BlocksManager, BlocksProgress};
 pub use chainlock::{ChainLockManager, ChainLockProgress};
-pub(crate) use filter_headers::Strikes;
+pub(crate) use filter_headers::FilterRecord;
 pub use filter_headers::{FilterHeadersManager, FilterHeadersProgress};
 pub use filters::{FiltersManager, FiltersProgress};
 pub use instantsend::{InstantSendManager, InstantSendProgress};

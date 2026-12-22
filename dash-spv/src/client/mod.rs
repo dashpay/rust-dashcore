@@ -22,7 +22,6 @@ mod core;
 mod events;
 mod lifecycle;
 mod queries;
-mod rescan;
 mod sync_coordinator;
 mod transactions;
 
@@ -41,14 +40,18 @@ mod config_test;
 mod tests {
     use super::{ClientConfig, DashSpvClient};
     use crate::client::config::MempoolStrategy;
-    use crate::test_utils::MockNetworkManager;
+    use crate::storage::{FilterHeaderStorage, FilterStorage};
+    use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::Network;
+    use dashcore::hash_types::FilterHeader;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-    use key_wallet_manager::WalletManager;
+    use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
+    use key_wallet_manager::{WalletInterface, WalletManager};
     use std::sync::Arc;
     use std::time::Duration;
     use tempfile::TempDir;
+    use test_case::test_case;
     use tokio::sync::RwLock;
     use tokio::time::{sleep, timeout};
 
@@ -140,6 +143,45 @@ mod tests {
 
         client.stop().await;
         assert_eq!(Arc::strong_count(&client.storage), 1);
+    }
+
+    /// The filters and filter headers go from the first ones on that the liar sent for blocks not
+    /// scanned yet, or all of them if that is the genesis block.
+    #[test_case(0, None; "nothing is scanned")]
+    #[test_case(3, Some(3); "the wallet is within what the liar sent")]
+    #[test_case(6, Some(6); "the wallet is just below")]
+    #[tokio::test]
+    async fn a_wrong_filter_header_is_dropped_with_the_filters(synced: u32, tip: Option<u32>) {
+        let temp_dir = TempDir::new().unwrap();
+        let config =
+            ClientConfig::regtest().without_masternodes().with_storage_path(temp_dir.path());
+        let mut wallet = MockWallet::new();
+        wallet.update_wallet_synced_height(&MOCK_WALLET_ID, synced);
+        let wallet = Arc::new(RwLock::new(wallet));
+        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
+            .await
+            .expect("client construction must succeed");
+        {
+            let mut storage = client.storage.lock().await;
+            let headers = FilterHeader::dummy_batch(1..11);
+            storage.store_filter_headers_at_height(&headers, 0).await.unwrap();
+            for height in 0..10 {
+                storage.store_filter(height, &[1]).await.unwrap();
+            }
+        }
+        client.record.note_sender(0, test_socket_address(1)).await;
+
+        client.run().await.unwrap();
+        let loop_id = client.sync_loop.lock().await.as_ref().unwrap().id;
+        client.handle_wrong_filter_header(7, loop_id).await.unwrap();
+        client.stop().await;
+
+        let storage = client.storage.lock().await;
+        assert_eq!(storage.get_filter_tip_height().await.unwrap(), tip);
+        assert_eq!(storage.filter_start_height().await, tip.map(|_| 0));
+        assert_eq!(storage.filter_tip_height().await.unwrap(), tip.unwrap_or(0));
+        assert!(client.record.is_distrusted(test_socket_address(1)).await);
+        assert_eq!(client.network.banned_peers().await, [test_socket_address(1)]);
     }
 
     #[tokio::test]

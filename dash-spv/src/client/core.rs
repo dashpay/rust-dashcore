@@ -14,7 +14,6 @@ use tokio::sync::{Mutex, RwLock};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use super::rescan::Seen;
 use super::ClientConfig;
 use crate::error::{Result, SpvError, StorageResult};
 use crate::network::NetworkManager;
@@ -23,7 +22,7 @@ use crate::storage::{
     PersistentBlockStorage, PersistentFilterHeaderStorage, PersistentFilterStorage,
     PersistentMetadataStorage,
 };
-use crate::sync::{Managers, Strikes, SyncCoordinator};
+use crate::sync::{FilterRecord, Managers, SyncCoordinator};
 use crate::types::HashedBlockHeader;
 use key_wallet_manager::WalletInterface;
 
@@ -117,10 +116,8 @@ pub struct DashSpvClient<W: WalletInterface, N: NetworkManager> {
     /// Tasks the sync loop detached, each holding a client clone. `stop` joins them.
     pub(super) detached_tasks: Arc<Mutex<JoinSet<()>>>,
     pub(super) event_handlers: Arc<Vec<Arc<dyn super::EventHandler>>>,
-    /// The wallets at the last update of the filter rescans in this run.
-    pub(super) rescanned: Arc<Mutex<Seen>>,
-    /// Kept over the restarts a wrong filter header causes.
-    pub(super) strikes: Strikes,
+    /// Kept over the restarts wrong filter headers cause.
+    pub(super) record: Arc<FilterRecord>,
 }
 
 /// The background task of a running client.
@@ -150,8 +147,7 @@ impl<W: WalletInterface, N: NetworkManager> Clone for DashSpvClient<W, N> {
             running: Arc::clone(&self.running),
             detached_tasks: Arc::clone(&self.detached_tasks),
             event_handlers: Arc::clone(&self.event_handlers),
-            rescanned: Arc::clone(&self.rescanned),
-            strikes: Arc::clone(&self.strikes),
+            record: Arc::clone(&self.record),
         }
     }
 }
@@ -194,12 +190,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// and the in-memory state derived from it.
     pub async fn clear_storage(&self) -> Result<()> {
         self.stop().await;
-
-        self.clear_chain_data().await?;
-
-        self.sync_coordinator.lock().await.reset_progress();
-
-        Ok(())
+        self.wipe_storage().await
     }
 
     // ============ Configuration ============

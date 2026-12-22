@@ -3,12 +3,10 @@ use crate::sync::mempool::BroadcastResult;
 use crate::sync::ManagerIdentifier;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::hash_types::FilterHeader;
 use dashcore::{BlockHash, ScriptBuf, Txid};
 use key_wallet_manager::{FilterMatchKey, WalletId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::net::SocketAddr;
 
 /// Events that managers can emit and subscribe to.
 ///
@@ -63,29 +61,13 @@ pub enum SyncEvent {
         tip_height: u32,
     },
 
-    /// A filter does not match the filter header stored for its block. It is dropped and asked
-    /// for again. Each peer is reported at most once a second.
+    /// A block proves a stored filter header wrong.
     ///
     /// Emitted by: `FiltersManager`
-    /// Consumed by: `FilterHeadersManager`, which finds out whether the peer or the stored
-    /// filter header is wrong
-    FilterMismatch {
+    /// Consumed by: The client, which drops it with those above it and asks another peer for them
+    FilterHeadersRejected {
         /// Height of the block
         height: u32,
-        /// The peer that sent the filter
-        peer: SocketAddr,
-    },
-
-    /// The stored filter headers are wrong from a height on.
-    ///
-    /// Emitted by: `FilterHeadersManager`
-    /// Consumed by: The client, which drops them and the filters from there, and scans those
-    /// blocks again
-    FilterHeadersRejected {
-        /// Height of the first wrong filter header
-        height: u32,
-        /// The right one
-        header: FilterHeader,
     },
 
     /// Filters have been stored and are ready for matching.
@@ -271,14 +253,9 @@ impl fmt::Display for SyncEvent {
             SyncEvent::FilterHeadersSyncComplete {
                 tip_height,
             } => write!(f, "FilterHeadersSyncComplete(tip={})", tip_height),
-            SyncEvent::FilterMismatch {
-                height,
-                peer,
-            } => write!(f, "FilterMismatch(height={}, peer={})", height, peer),
             SyncEvent::FilterHeadersRejected {
                 height,
-                ..
-            } => write!(f, "FilterHeadersRejected(from={})", height),
+            } => write!(f, "FilterHeadersRejected(height={})", height),
             SyncEvent::FiltersStored {
                 start_height,
                 end_height,

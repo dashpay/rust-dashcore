@@ -9,21 +9,20 @@
 
 use super::core::SyncLoop;
 use super::core::SyncManagers;
-use super::rescan::Rescans;
 use super::{ClientConfig, DashSpvClient, EventHandler};
 use crate::chain::checkpoints::CheckpointManager;
-use crate::error::{Result, SpvError, StorageError};
+use crate::error::{Result, SpvError};
 use crate::network::NetworkManager;
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::{
-    BlockHeaderStorage, DiskStorageManager, FilterHeaderStorage, FilterStorage, MetadataStorage,
+    BlockHeaderStorage, DiskStorageManager, FilterHeaderStorage, FilterStorage,
     PersistentBlockHeaderStorage, StorageManager,
 };
 use crate::sync::{
-    BlockHeadersManager, BlocksManager, ChainLockManager, FilterHeadersManager, FiltersManager,
-    InstantSendManager, Managers, MasternodesManager, MempoolManager, Strikes, SyncCoordinator,
+    BlockHeadersManager, BlocksManager, ChainLockManager, FilterHeadersManager, FilterRecord,
+    FiltersManager, InstantSendManager, Managers, MasternodesManager, MempoolManager,
+    SyncCoordinator,
 };
-use dashcore::hash_types::FilterHeader;
 use dashcore::network::constants::NetworkExt;
 use key_wallet_manager::WalletInterface;
 use std::future::Future;
@@ -32,9 +31,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinSet;
-
-/// Metadata key of the [`Rescans`].
-const RESCANS_KEY: &str = "filter_rescans";
 
 impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// Create a new SPV client with the given configuration, network and wallet.
@@ -66,10 +62,10 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             }
         };
 
-        let strikes = Strikes::default();
         // Report the progress of the data already in storage before the first run.
+        let record = Arc::<FilterRecord>::default();
         let initial_progress =
-            Self::build_managers(&config, &storage, &wallet, masternode_engine.as_ref(), &strikes)
+            Self::build_managers(&config, &storage, &wallet, masternode_engine.as_ref(), &record)
                 .await?
                 .progress();
 
@@ -87,8 +83,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             running: Arc::new(AtomicBool::new(false)),
             detached_tasks: Arc::new(Mutex::new(JoinSet::new())),
             event_handlers: Arc::new(event_handlers),
-            rescanned: Arc::default(),
-            strikes,
+            record,
         };
 
         // Load wallet data from storage
@@ -126,7 +121,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         storage: &DiskStorageManager,
         wallet: &Arc<RwLock<W>>,
         masternode_engine: Option<&Arc<RwLock<MasternodeListEngine<PersistentBlockHeaderStorage>>>>,
-        strikes: &Strikes,
+        record: &Arc<FilterRecord>,
     ) -> Result<SyncManagers<W>> {
         let mut managers: SyncManagers<W> = Managers::default();
 
@@ -145,8 +140,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             managers.filter_headers = Some(
                 FilterHeadersManager::new(storage.block_headers(), storage.filter_headers())
                     .await?
-                    .with_filters(storage.filters())
-                    .with_strikes(Arc::clone(strikes)),
+                    .with_record(Arc::clone(record)),
             );
             managers.filters = Some(
                 FiltersManager::new(
@@ -158,7 +152,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                         .start_from_height
                         .unwrap_or_else(|| config.network.hd_wallet_sync_floor()),
                 )
-                .await?,
+                .await?
+                .with_record(Arc::clone(record)),
             );
             managers.blocks = Some(
                 BlocksManager::new(wallet.clone(), storage.block_headers(), storage.blocks()).await,
@@ -219,62 +214,13 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             &storage,
             &self.wallet,
             self.masternode_engine.as_ref(),
-            &self.strikes,
+            &self.record,
         )
         .await
     }
 
-    async fn rescans(&self) -> Result<Option<Rescans>> {
-        let metadata = self.storage.lock().await.metadata();
-        let stored = metadata.read().await.load_metadata(RESCANS_KEY).await;
-        match stored {
-            Err(StorageError::Corruption(e)) => {
-                tracing::warn!("The record of filter rescans is lost: {}", e);
-                Ok(Some(Rescans::of_everything()))
-            }
-            stored => Ok(stored?),
-        }
-    }
-
-    async fn store_rescans(&self, rescans: &Rescans) -> Result<()> {
-        let value = serde_json::to_vec(rescans)
-            .map_err(|e| StorageError::WriteFailed(format!("rescan metadata: {e}")))?;
-        let metadata = self.storage.lock().await.metadata();
-        metadata.write().await.store_metadata(RESCANS_KEY, &value).await?;
-        Ok(())
-    }
-
-    /// Has the wallets that count blocks with wrong filters as scanned scan them again, and
-    /// records how far they are.
-    pub(super) async fn update_rescans(&self) -> Result<()> {
-        let Some(stored) = self.rescans().await? else {
-            return Ok(());
-        };
-        let mut rescans = stored.clone();
-        rescans.update(&mut *self.wallet.write().await, &mut *self.rescanned.lock().await);
-        if rescans != stored {
-            self.store_rescans(&rescans).await?;
-        }
-        Ok(())
-    }
-
-    /// Wipes the storage but for the [`Rescans`], which the wallets still need.
-    pub(super) async fn clear_chain_data(&self) -> Result<()> {
-        let rescans = self.rescans().await.unwrap_or_else(|e| {
-            tracing::warn!("Failed to keep the filter rescans: {}", e);
-            None
-        });
-        self.storage.lock().await.clear().await?;
-        if let Some(rescans) = rescans {
-            self.store_rescans(&rescans).await?;
-        }
-        Ok(())
-    }
-
     /// Start the sync managers, the network and the storage worker.
     pub(super) async fn start_sync(&self) -> Result<()> {
-        self.rescanned.lock().await.clear();
-        self.update_rescans().await?;
         let managers = self.build_sync_managers().await?;
 
         // Start all sync tasks before connecting to the network to make sure initial connection
@@ -350,15 +296,15 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         })
     }
 
-    /// Replaces the filter header at `height` with `header`, drops what was stored above it, and
-    /// runs again, so those blocks are scanned again. A failure leaves the client stopped. A sync
-    /// loop other than `loop_id` is left alone.
+    /// Stops the client if its sync loop is `loop_id`, drops the wrong filter header at `height`
+    /// with those from the first one of its sender on that is not scanned yet, and runs again, so
+    /// it asks another peer for them. If they cannot be dropped, it wipes the storage like
+    /// [`Self::handle_corruption`].
     ///
-    /// Boxed because the client it runs again can find wrong filter headers too.
-    pub(super) fn handle_wrong_filters(
+    /// Boxed because the client it runs again can find another one.
+    pub(super) fn handle_wrong_filter_header(
         &self,
         height: u32,
-        header: FilterHeader,
         loop_id: u64,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
         Box::pin(async move {
@@ -368,29 +314,42 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             };
             self.stop_locked(wrong).await;
 
-            tracing::warn!("Replacing the filter headers and filters from height {}", height);
-            self.correct_filter_header(height, header).await?;
+            if let Err(e) = self.drop_filter_headers(height).await {
+                tracing::warn!("Wiping the storage, filter headers not dropped: {}", e);
+                self.wipe_storage().await?;
+            }
 
             self.run_locked(&mut sync_loop).await
         })
     }
 
-    /// `header` is stored rather than asked for again, since a peer could serve the wrong one.
-    async fn correct_filter_header(&self, height: u32, header: FilterHeader) -> Result<()> {
-        // Each step leaves a state that is found wrong again if the next one does not happen:
-        // the rescans are known first, and the filters go before the headers that prove them.
-        let tip = self.storage.lock().await.get_filter_tip_height().await?.unwrap_or(height);
-        let rescans = Rescans::with_wrong_filters(self.rescans().await?, height, tip.max(height));
-        self.store_rescans(&rescans).await?;
+    /// Clears the storage of a stopped client and what is kept in memory about it.
+    pub(super) async fn wipe_storage(&self) -> Result<()> {
+        self.storage.lock().await.clear().await?;
+        self.record.forget_storage().await;
+        self.sync_coordinator.lock().await.reset_progress();
+        Ok(())
+    }
 
-        let mut storage = self.storage.lock().await;
-        storage.drop_filter_segments_from(height).await?;
-        if let Some(last_right) = height.checked_sub(1) {
-            FilterHeaderStorage::truncate_above(&mut *storage, last_right).await?;
+    async fn drop_filter_headers(&self, height: u32) -> Result<()> {
+        let synced = self.wallet.read().await.synced_height();
+        let unscanned = if synced == 0 {
+            0
         } else {
+            synced + 1
+        };
+        let (sender, from) = self.record.convict_sender(height, unscanned).await;
+        if let Some(sender) = sender {
+            self.network.ban_peer(sender).await;
+        }
+        let mut storage = self.storage.lock().await;
+        if let Some(below) = from.checked_sub(1) {
+            FilterStorage::truncate_above(&mut *storage, below).await?;
+            FilterHeaderStorage::truncate_above(&mut *storage, below).await?;
+        } else {
+            storage.clear_filters().await?;
             storage.clear_filter_headers().await?;
         }
-        storage.store_filter_headers_at_height(&[header], height).await?;
         Ok(())
     }
 
@@ -413,8 +372,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             self.stop_locked(corrupted).await;
 
             tracing::warn!("Storage corrupted, wiping it and syncing again: {}", error);
-            self.clear_chain_data().await?;
-            self.sync_coordinator.lock().await.reset_progress();
+            self.wipe_storage().await?;
 
             self.run_locked(&mut sync_loop).await
         })
@@ -580,20 +538,12 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::rescan::Seen;
-    use crate::test_utils::{create_test_wallet, MockNetworkManager};
+    use crate::test_utils::MockNetworkManager;
     use dashcore::sml::masternode_list::MasternodeList;
     use dashcore::BlockHash;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-    use key_wallet_manager::test_utils::{MockWalletState, MultiMockWallet};
-    use key_wallet_manager::{WalletId, WalletManager};
-    use std::collections::HashSet;
+    use key_wallet_manager::WalletManager;
     use tempfile::TempDir;
-    use test_case::test_case;
-
-    type TestClient = DashSpvClient<WalletManager<ManagedWalletInfo>, MockNetworkManager>;
-
-    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     /// Following a fork drops the masternode lists built above it, so they stop
     /// answering for blocks that left the chain.
@@ -619,150 +569,5 @@ mod tests {
 
         let heights: Vec<_> = engine.read().await.masternode_lists.keys().copied().collect();
         assert_eq!(heights, vec![fork - 1, fork]);
-    }
-
-    const TO: u32 = 40;
-
-    /// A client on `config` and its wallet, which was persisted as synced to [`TO`].
-    async fn client_with_synced_wallet(
-        config: &ClientConfig,
-    ) -> (TestClient, Arc<RwLock<WalletManager<ManagedWalletInfo>>>, WalletId) {
-        let (wallet, wallet_id) = create_test_wallet(MNEMONIC, config.network);
-        wallet.write().await.update_wallet_synced_height(&wallet_id, TO);
-        let network = MockNetworkManager::new();
-        let client =
-            DashSpvClient::new(config.clone(), network, wallet.clone(), vec![]).await.unwrap();
-        (client, wallet, wallet_id)
-    }
-
-    /// Correcting a filter header, also the first one, replaces it and drops what is above.
-    /// The wallet is rewound at every start until the blocks were scanned again, whatever sync
-    /// height it was persisted with, but not over what a run has finished.
-    #[test_case(30; "above genesis")]
-    #[test_case(0; "at genesis")]
-    #[tokio::test]
-    async fn a_corrected_filter_header_rewinds_the_wallet_until_the_rescan_is_done(height: u32) {
-        let temp_dir = TempDir::new().unwrap();
-        let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
-        let filter_headers: Vec<_> = (1..=TO + 1).map(FilterHeader::dummy).collect();
-        let right = FilterHeader::dummy(1_000);
-        let rewound = height.saturating_sub(1);
-
-        let (client, wallet, wallet_id) = client_with_synced_wallet(&config).await;
-        let mut storage = client.storage.lock().await;
-        storage.store_filter_headers_at_height(&filter_headers, 0).await.unwrap();
-        for height in 0..=TO {
-            storage.store_filter(height, &[1]).await.unwrap();
-        }
-        drop(storage);
-        client.correct_filter_header(height, right).await.unwrap();
-
-        let storage = client.storage.lock().await;
-        assert_eq!(storage.get_filter_tip_height().await.unwrap(), Some(height));
-        assert_eq!(storage.get_filter_header(height).await.unwrap(), Some(right));
-        assert_eq!(storage.filter_start_height().await, None);
-        drop(storage);
-        client.run().await.unwrap();
-        assert_eq!(wallet.read().await.wallet_synced_height(&wallet_id), rewound);
-
-        // Scanned up to 35 in this run, which only the next update records.
-        wallet.write().await.update_wallet_synced_height(&wallet_id, 35);
-        client.update_rescans().await.unwrap();
-        client.update_rescans().await.unwrap();
-        client.stop().await;
-        // A wipe of the chain data does not forget what is left to scan.
-        client.clear_storage().await.unwrap();
-        drop(client);
-
-        for expected in [35, TO] {
-            let (client, wallet, wallet_id) = client_with_synced_wallet(&config).await;
-            client.run().await.unwrap();
-            assert_eq!(wallet.read().await.wallet_synced_height(&wallet_id), expected);
-            wallet.write().await.update_wallet_synced_height(&wallet_id, TO);
-            client.update_rescans().await.unwrap();
-            client.update_rescans().await.unwrap();
-            client.stop().await;
-        }
-    }
-
-    /// A wallet that was not loaded when the filters were corrected is rewound when it is, also
-    /// if another one has finished by then, and once more when it is loaded again unfinished.
-    #[tokio::test]
-    async fn a_wallet_loaded_after_the_correction_scans_again_too() {
-        let mut wallets = MultiMockWallet::new();
-        let (early, late) = ([1; 32], [2; 32]);
-        let mut seen = Seen::new();
-        // As the host persisted it.
-        let loaded = || MockWalletState {
-            addresses: vec![],
-            synced_height: 900,
-            last_processed_height: 900,
-            account_generation: 0,
-        };
-        wallets.insert_wallet(early, loaded());
-        let mut rescans = Rescans::with_wrong_filters(None, 500, 900);
-        rescans.update(&mut wallets, &mut seen);
-        assert_eq!(wallets.wallet_synced_height(&early), 499);
-        wallets.update_wallet_synced_height(&early, 1_000);
-        rescans.update(&mut wallets, &mut seen);
-        rescans.update(&mut wallets, &mut seen);
-        assert!(rescans.unfinished().is_empty());
-
-        wallets.insert_wallet(late, loaded());
-        for _ in 0..2 {
-            rescans.update(&mut wallets, &mut seen);
-            assert_eq!(wallets.wallet_synced_height(&late), 499);
-            assert_eq!(rescans.unfinished(), HashSet::from([late]));
-            // Loaded again within an update, with what the host persisted. The platform wallet
-            // goes on from the generation of the one before.
-            wallets.insert_wallet(
-                late,
-                MockWalletState {
-                    account_generation: wallets.wallet_account_generation(&late) + 1,
-                    ..loaded()
-                },
-            );
-        }
-        rescans.update(&mut wallets, &mut seen);
-        wallets.update_wallet_synced_height(&late, 900);
-        rescans.update(&mut wallets, &mut seen);
-        rescans.update(&mut wallets, &mut seen);
-        assert!(rescans.unfinished().is_empty());
-        assert_eq!(wallets.wallet_synced_height(&early), 1_000);
-
-        // A later correction concerns both again, from its own height. Another start before any
-        // block was scanned again does not end that, as the host still has the old height.
-        let mut rescans = Rescans::with_wrong_filters(Some(rescans), 700, 1_000);
-        for _ in 0..2 {
-            rescans.update(&mut wallets, &mut Seen::new());
-            assert_eq!(rescans.unfinished(), HashSet::from([early, late]));
-            for wallet in [early, late] {
-                assert_eq!(wallets.wallet_synced_height(&wallet), 699);
-            }
-        }
-        wallets.insert_wallet(late, loaded());
-        rescans.update(&mut wallets, &mut Seen::new());
-        assert_eq!(wallets.wallet_synced_height(&late), 699);
-
-        // One that was low at the correction can have scanned those blocks before too. That ends
-        // only once it has scanned them all.
-        let new = [3; 32];
-        let low = MockWalletState {
-            synced_height: 100,
-            ..loaded()
-        };
-        wallets.insert_wallet(new, low);
-        for scanned in [600, 800] {
-            let mut seen = Seen::new();
-            rescans.update(&mut wallets, &mut seen);
-            wallets.update_wallet_synced_height(&new, scanned);
-            for _ in 0..2 {
-                rescans.update(&mut wallets, &mut seen);
-            }
-            assert!(rescans.unfinished().contains(&new));
-        }
-        wallets.insert_wallet(new, loaded());
-        rescans.update(&mut wallets, &mut Seen::new());
-        assert_eq!(wallets.wallet_synced_height(&new), 800);
     }
 }

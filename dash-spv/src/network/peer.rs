@@ -85,11 +85,6 @@ impl std::fmt::Display for PeerId {
     }
 }
 
-/// How long a peer may send nothing at all before it answers [`PeerHandle::ask`], and how long
-/// it has if it does. It first sends what it was asked for before.
-const ASK_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_ASK_TIMEOUT: Duration = Duration::from_secs(60);
-
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the whole BIP324 handshake, from sending our key to the peer's version packet.
@@ -295,8 +290,6 @@ pub struct PeerHandle {
     /// Bytes/s this peer served over its last two seconds of serving all it could, 0 before.
     /// A rough stand-in for `serving_rate` while that is still being measured.
     served: Arc<AtomicU64>,
-    /// Bytes read from this peer.
-    received: Arc<AtomicU64>,
     headers2: bool,
     /// Child of the global shutdown; cancelling it stops the reader and closes the socket.
     token: CancellationToken,
@@ -345,26 +338,6 @@ impl PeerHandle {
         self.writer.lock().await
     }
 
-    /// Sends `msg` and returns the one message that answers it, or `None` without an answer
-    /// in time.
-    pub(super) async fn ask(&self, msg: &NetworkMessage, count: usize) -> Option<NetworkMessage> {
-        let reply = self.ledger.await_reply(msg, count).await?;
-        self.send(msg).await.ok()?;
-        let asked = tokio::time::Instant::now();
-        tokio::pin!(reply);
-        loop {
-            let received = self.received.load(Ordering::Relaxed);
-            if let Ok(reply) = tokio::time::timeout(ASK_TIMEOUT, &mut reply).await {
-                return reply.ok();
-            }
-            if self.received.load(Ordering::Relaxed) == received
-                || asked.elapsed() >= MAX_ASK_TIMEOUT
-            {
-                return None;
-            }
-        }
-    }
-
     pub async fn send(&self, msg: &NetworkMessage) -> NetworkResult<()> {
         // The sync layer sends a plain `getheaders`, since it does not know the peer.
         // The reader decompresses `Headers2` back to `Headers`.
@@ -396,6 +369,7 @@ pub struct ConnectedPeer {
     handle: PeerHandle,
     version: VersionMessage,
     lag_ms: AtomicU32,
+    bytes: Arc<AtomicU64>,
     partial: Arc<AtomicBool>,
 }
 
@@ -436,7 +410,7 @@ impl ConnectedPeer {
     }
 
     pub fn bytes_read(&self) -> u64 {
-        self.handle.received.load(Ordering::Relaxed)
+        self.bytes.load(Ordering::Relaxed)
     }
 
     /// Whether part of a message has arrived and the rest has not.
@@ -521,12 +495,12 @@ impl ConnectedPeer {
                 cap: Arc::new(AtomicU64::new(INITIAL_CAP_BYTES)),
                 serving_rate: Arc::new(AtomicU64::new(0)),
                 served: Arc::new(AtomicU64::new(0)),
-                received: bytes,
                 headers2: false,
                 token,
             },
             version: build_version(id.addr(), "test"),
             lag_ms: AtomicU32::new(1),
+            bytes,
             partial,
         }
     }
@@ -772,12 +746,12 @@ impl DisconnectedPeer {
                 cap,
                 serving_rate: Arc::new(AtomicU64::new(0)),
                 served: Arc::new(AtomicU64::new(0)),
-                received: peer_bytes,
                 headers2,
                 token,
             },
             version,
             lag_ms: AtomicU32::new(lag_ms),
+            bytes: peer_bytes,
             partial,
         })
     }
@@ -842,16 +816,6 @@ fn spawn_reader(
                         && inbound.send(PeerEvent::Skipped(addr, skipped)).is_err()
                     {
                         break;
-                    }
-                    if let Some(waiter) = ledger.take_waiter(&raw.payload).await {
-                        // A filter can belong to a batch too.
-                        if !matches!(raw.payload, NetworkMessage::CFilter(_))
-                            || !ledger.owes_filters().await
-                        {
-                            let _ = waiter.send(raw.payload);
-                            continue;
-                        }
-                        let _ = waiter.send(raw.payload.clone());
                     }
                     match raw.payload {
                         NetworkMessage::Ping(nonce) => {

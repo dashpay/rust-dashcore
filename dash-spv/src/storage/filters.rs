@@ -41,10 +41,6 @@ pub trait FilterStorage: Send + Sync + 'static {
     /// successful `persist` call.
     async fn clear_filters(&mut self) -> StorageResult<()>;
 
-    /// Drop the filter at `height`, those above it and up to a segment of those below it. The
-    /// files are gone when this returns.
-    async fn drop_filter_segments_from(&mut self, height: u32) -> StorageResult<()>;
-
     /// Drop all filters with `height > target_height`.
     ///
     /// Truncating above the current tip is a no-op, truncating below
@@ -109,10 +105,6 @@ impl FilterStorage for PersistentFilterStorage {
 
     async fn clear_filters(&mut self) -> StorageResult<()> {
         self.filters.write().await.clear().await
-    }
-
-    async fn drop_filter_segments_from(&mut self, height: u32) -> StorageResult<()> {
-        self.filters.write().await.drop_segments_from(height).await
     }
 
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()> {

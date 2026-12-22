@@ -1,7 +1,7 @@
 //! In-memory [`NetworkManager`] for unit tests: records sends, injects inbound
 //! messages and peer events.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -55,17 +55,14 @@ struct Subscriber {
     tx: UnboundedSender<Inbound>,
 }
 
-/// How the peers of a [`MockNetworkManager`] answer [`NetworkManager::ask`].
-type Answers = Box<dyn Fn(SocketAddr, &NetworkMessage) -> Option<NetworkMessage> + Send + Sync>;
-
 pub struct MockNetworkManager {
-    answers: Mutex<Option<Answers>>,
-    rejected: Mutex<Vec<(RequestKey, SocketAddr)>>,
     sent: Mutex<Vec<NetworkMessage>>,
     sent_to: Mutex<Vec<(SocketAddr, NetworkMessage)>>,
     broadcasts: Mutex<Vec<NetworkMessage>>,
     released: Mutex<Vec<RequestKey>>,
     banned: Mutex<Vec<SocketAddr>>,
+    rejected: Mutex<Vec<(RequestKey, SocketAddr)>>,
+    asked: Mutex<HashMap<RequestKey, SocketAddr>>,
     /// Mirrors the broker's de-duplication, so a manager that re-declares a request
     /// it never correlated fails here instead of hanging against a real broker.
     in_play: Mutex<HashSet<RequestKey>>,
@@ -85,13 +82,13 @@ impl MockNetworkManager {
     pub fn new() -> Self {
         let (events_tx, _) = broadcast::channel(1024);
         Self {
-            answers: Mutex::new(None),
-            rejected: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
             sent_to: Mutex::new(Vec::new()),
             broadcasts: Mutex::new(Vec::new()),
             released: Mutex::new(Vec::new()),
             banned: Mutex::new(Vec::new()),
+            rejected: Mutex::new(Vec::new()),
+            asked: Mutex::new(HashMap::new()),
             in_play: Mutex::new(HashSet::new()),
             subscribers: Mutex::new(Vec::new()),
             events_tx: RwLock::new(events_tx),
@@ -122,12 +119,9 @@ impl MockNetworkManager {
         self.released.lock().await.clone()
     }
 
-    /// Answers every [`NetworkManager::ask`] with `answers`. Without it no peer answers.
-    pub async fn answer_with(
-        &self,
-        answers: impl Fn(SocketAddr, &NetworkMessage) -> Option<NetworkMessage> + Send + Sync + 'static,
-    ) {
-        *self.answers.lock().await = Some(Box::new(answers));
+    /// Has the request `key` answered by the peer at `addr`. By default any peer answers it.
+    pub async fn route_to(&self, key: RequestKey, addr: SocketAddr) {
+        self.asked.lock().await.insert(key, addr);
     }
 
     pub async fn rejected_replies(&self) -> Vec<(RequestKey, SocketAddr)> {
@@ -210,18 +204,6 @@ impl NetworkManager for MockNetworkManager {
         true
     }
 
-    async fn ask(
-        &self,
-        addr: SocketAddr,
-        msg: NetworkMessage,
-        _count: usize,
-    ) -> Option<NetworkMessage> {
-        if self.banned.lock().await.contains(&addr) {
-            return None;
-        }
-        self.answers.lock().await.as_ref().and_then(|answers| answers(addr, &msg))
-    }
-
     async fn broadcast(&self, msg: NetworkMessage) -> crate::error::NetworkResult<()> {
         self.broadcasts.lock().await.push(msg);
         if self.connected.load(Ordering::SeqCst) == 0 {
@@ -239,9 +221,14 @@ impl NetworkManager for MockNetworkManager {
         self.released.lock().await.push(key);
     }
 
-    async fn reject_reply(&self, key: RequestKey, addr: SocketAddr) {
+    async fn reject_reply(&self, key: RequestKey, addr: SocketAddr) -> bool {
+        // As in the broker, the reply of another peer than the one asked releases nothing.
+        if self.asked.lock().await.get(&key).is_some_and(|asked| *asked != addr) {
+            return false;
+        }
         self.release_request(key.clone()).await;
         self.rejected.lock().await.push((key, addr));
+        true
     }
 
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound> {

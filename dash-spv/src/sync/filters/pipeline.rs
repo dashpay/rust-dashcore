@@ -8,23 +8,32 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem;
+use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::time::Duration;
 
+use dashcore::bip158::BlockFilter;
 use dashcore::hash_types::{FilterHash, FilterHeader};
 use dashcore::network::message_filter::GetCFilters;
 use dashcore::BlockHash;
 use tokio::sync::RwLock;
+use tokio::time::Instant;
 
 use crate::error::SyncResult;
-use crate::network::{NetworkManager, SendRequest};
+use crate::network::{BlockRequest, NetworkManager, SendRequest};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filters::batch::FiltersBatch;
 use crate::sync::filters::batch_tracker::BatchTracker;
 use crate::sync::filters::util::get_prev_filter_header;
+use crate::validation::BlockElements;
 
 /// Batch size for filter requests.
 const FILTER_BATCH_SIZE: u32 = 1000;
+/// How many disputed blocks are requested at once.
+const MAX_BLOCKS_AT_ONCE: usize = 32;
+/// How long to wait for a disputed block that is requested, before it counts as lost.
+const BLOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Pipeline for downloading compact block filters.
 #[derive(Debug)]
@@ -39,6 +48,10 @@ pub(super) struct FiltersPipeline {
     expected: HashMap<u32, Vec<FilterHeader>>,
     /// Stored header heights by hash for every wanted batch that has received a filter.
     block_heights: HashMap<BlockHash, u32>,
+    /// Blocks with a disputed filter. The batches they are in wait for them.
+    disputes: BTreeMap<u32, BlockHash>,
+    /// When the disputed blocks were requested.
+    asked: HashMap<BlockHash, Instant>,
     /// Completed filter batches.
     completed_batches: BTreeSet<FiltersBatch>,
     /// Target height for sync.
@@ -66,6 +79,8 @@ impl FiltersPipeline {
             batch_stops: HashMap::new(),
             expected: HashMap::new(),
             block_heights: HashMap::new(),
+            disputes: BTreeMap::new(),
+            asked: HashMap::new(),
             completed_batches: BTreeSet::new(),
             target_height: 0,
             filters_received: 0,
@@ -98,14 +113,15 @@ impl FiltersPipeline {
         let mut current = start_height;
         while current <= target_height {
             let batch_end = (current + FILTER_BATCH_SIZE - 1).min(target_height);
-            self.batch_trackers.insert(current, BatchTracker::new(batch_end));
+            self.batch_trackers.insert(current, self.tracker(current, batch_end));
             current = batch_end + 1;
         }
     }
 
     /// Wants `batch` again, whose filters were no use.
     pub(super) fn retry(&mut self, batch: &FiltersBatch) {
-        self.batch_trackers.insert(batch.start_height(), BatchTracker::new(batch.end_height()));
+        let tracker = self.tracker(batch.start_height(), batch.end_height());
+        self.batch_trackers.insert(batch.start_height(), tracker);
     }
 
     /// Drops every wanted batch, so a rescan can start a new range. Requested batches drain:
@@ -146,7 +162,7 @@ impl FiltersPipeline {
         let mut current = old_target + 1;
         while current <= new_target {
             let batch_end = (current + FILTER_BATCH_SIZE - 1).min(new_target);
-            self.batch_trackers.insert(current, BatchTracker::new(batch_end));
+            self.batch_trackers.insert(current, self.tracker(current, batch_end));
             current = batch_end + 1;
         }
     }
@@ -183,6 +199,7 @@ impl FiltersPipeline {
         let uncached: Vec<(u32, u32)> = self
             .batch_trackers
             .iter()
+            .filter(|(start, tracker)| !tracker.is_received(**start))
             .map(|(&start, tracker)| (start, tracker.end_height()))
             .filter(|&(start, end)| {
                 !self.batch_stops.contains_key(&start) && !overlaps_draining(start, end)
@@ -208,7 +225,9 @@ impl FiltersPipeline {
         let mut ready: Vec<(u32, BlockHash)> = self
             .batch_stops
             .iter()
-            .filter(|(start, _)| self.batch_trackers.contains_key(start))
+            .filter(|(start, _)| {
+                self.batch_trackers.get(start).is_some_and(|tracker| !tracker.is_received(**start))
+            })
             .map(|(&start, &stop)| (start, stop))
             .collect();
         ready.sort_unstable_by_key(|(start, _)| *start);
@@ -325,9 +344,12 @@ impl FiltersPipeline {
             if height != tracker.end_height() {
                 return None;
             }
-            // Without a cached stop the batch was not requested yet. Removing the stop keeps
-            // `reset` from waiting for a reply that already ended.
-            let stop_hash = self.batch_stops.remove(&batch_start)?;
+            if tracker.is_received(batch_start) {
+                // The request is over, and only a dispute holds the batch.
+                return self.batch_stops.remove(&batch_start);
+            }
+            // Without a cached stop the batch was not requested yet.
+            let stop_hash = *self.batch_stops.get(&batch_start)?;
             tracing::warn!(
                 "Filter batch {} ended incomplete with {}/{} filters, requesting it again",
                 batch_start,
@@ -337,12 +359,13 @@ impl FiltersPipeline {
             return Some(stop_hash);
         }
 
-        let end_height = tracker.end_height();
-        // Take the filters before removing the tracker
-        let filters =
-            self.batch_trackers.get_mut(&batch_start).map(|t| t.take_filters()).unwrap_or_default();
+        self.complete(batch_start)
+    }
 
-        self.batch_trackers.remove(&batch_start);
+    fn complete(&mut self, batch_start: u32) -> Option<BlockHash> {
+        let mut tracker = self.batch_trackers.remove(&batch_start)?;
+        let end_height = tracker.end_height();
+        let filters = tracker.take_filters();
         let stop_hash = self.batch_stops.remove(&batch_start);
         self.expected.remove(&batch_start);
         for key in filters.keys() {
@@ -355,22 +378,142 @@ impl FiltersPipeline {
             end_height,
             filters.len()
         );
-        let batch = FiltersBatch::new(batch_start, end_height, filters);
+        let batch =
+            FiltersBatch::new(batch_start, end_height, filters).with_own(tracker.take_own());
         self.completed_batches.insert(batch);
 
         stop_hash
     }
 
-    /// Whether a wanted batch already has its filter at `height`.
-    pub(super) fn has_filter(&self, height: u32) -> bool {
+    /// Whether filters of the wanted batch that contains `height` are still missing.
+    pub(super) fn lacks_filters(&self, height: u32) -> bool {
         self.find_batch_for_height(height)
-            .and_then(|start| self.batch_trackers.get(&start))
-            .is_some_and(|tracker| tracker.has_filter(height))
+            .and_then(|start| self.batch_trackers.get(&start).map(|t| !t.is_received(start)))
+            .unwrap_or(false)
     }
 
-    /// Whether a batch that contains `height` is still wanted.
-    pub(super) fn is_wanted(&self, height: u32) -> bool {
-        self.find_batch_for_height(height).is_some()
+    /// Takes over `disputes` from before the next [`Self::init`].
+    pub(super) fn restore_disputes(&mut self, disputes: BTreeMap<u32, BlockHash>) {
+        self.asked.clear();
+        self.disputes = disputes;
+    }
+
+    /// A tracker for the batch from `start` to `end`, which waits for the disputed blocks in it.
+    fn tracker(&self, start: u32, end: u32) -> BatchTracker {
+        let mut tracker = BatchTracker::new(end);
+        if start <= end {
+            self.disputes.range(start..=end).for_each(|(height, _)| tracker.dispute(*height));
+        }
+        tracker
+    }
+
+    fn tracker_at(&mut self, height: u32) -> Option<&mut BatchTracker> {
+        let start = self.find_batch_for_height(height)?;
+        self.batch_trackers.get_mut(&start)
+    }
+
+    /// Holds the batch with the block `block_hash` until its filter is built from it, since
+    /// `peer` has `filter` for it, which does not match the stored filter header. Returns whether
+    /// a wanted batch has that block.
+    pub(super) fn dispute(
+        &mut self,
+        height: u32,
+        block_hash: BlockHash,
+        claim: Option<(SocketAddr, BlockFilter)>,
+    ) -> bool {
+        let Some(tracker) = self.tracker_at(height) else {
+            return false;
+        };
+        tracker.dispute(height);
+        if let Some((peer, filter)) = claim {
+            tracker.claim(height, peer, filter);
+        }
+        self.disputes.insert(height, block_hash);
+        true
+    }
+
+    /// Notes that `peer` sent the filter at `height` that matches the stored filter header.
+    pub(super) fn note_sender(&mut self, height: u32, peer: SocketAddr) {
+        self.tracker_at(height).into_iter().for_each(|tracker| tracker.note_sender(height, peer));
+    }
+
+    /// What the block at `height` shows, if the client built its filter.
+    pub(super) fn elements(&mut self, height: u32) -> Option<&BlockElements> {
+        self.tracker_at(height)?.elements(height)
+    }
+
+    /// Takes the lowest disputed blocks that are not requested yet, or were a while ago.
+    pub(super) fn take_wanted_blocks(&mut self) -> Vec<BlockRequest> {
+        let heights = self.batch_trackers.values().flat_map(BatchTracker::disputed);
+        let mut blocks = Vec::new();
+        for height in heights.take(MAX_BLOCKS_AT_ONCE) {
+            let Some(&hash) = self.disputes.get(&height) else {
+                continue;
+            };
+            if self.asked.get(&hash).is_none_or(|at| at.elapsed() >= BLOCK_WAIT) {
+                self.asked.insert(hash, Instant::now());
+                blocks.push(BlockRequest {
+                    height,
+                    hash,
+                });
+            }
+        }
+        blocks
+    }
+
+    /// Counts a reply to the request that ends with `stop` that was no use.
+    pub(super) fn count_useless_reply(&mut self, stop: &BlockHash) {
+        let start = self.batch_stops.iter().find(|(_, cached)| *cached == stop).map(|(s, _)| *s);
+        if let Some(tracker) = start.and_then(|start| self.batch_trackers.get_mut(&start)) {
+            tracker.count_useless_reply();
+        }
+    }
+
+    pub(super) fn is_disputed(&self) -> bool {
+        self.batch_trackers.values().any(|tracker| tracker.disputed().next().is_some())
+    }
+
+    /// The height of the disputed block `block_hash`.
+    pub(super) fn disputed_height(&self, block_hash: &BlockHash) -> Option<u32> {
+        let height = *self.disputes.iter().find(|(_, disputed)| *disputed == block_hash)?.0;
+        let start = self.find_batch_for_height(height)?;
+        self.batch_trackers.get(&start).filter(|t| t.is_disputed(height)).map(|_| height)
+    }
+
+    /// Takes `filter`, built from the block at `height`, in place of any other. Returns the peers
+    /// with one that the block proves wrong, and whether that is the one the filter header there
+    /// stands for.
+    pub(super) fn settle(
+        &mut self,
+        height: u32,
+        block_hash: BlockHash,
+        elements: BlockElements,
+        filter: &BlockFilter,
+    ) -> (Vec<SocketAddr>, bool) {
+        let Some(tracker) = self.tracker_at(height) else {
+            return (vec![], false);
+        };
+        let claims = tracker.claims(height).iter();
+        let mut wrong: Vec<_> =
+            claims.filter(|(_, f)| elements.refute(f)).map(|(peer, _)| *peer).collect();
+        let stored = tracker.filter(height, block_hash);
+        if stored.is_some_and(|stored| elements.refute(stored)) {
+            // The dispute stays, so that the batch is not completed.
+            wrong.extend(tracker.sender(height));
+            return (wrong, true);
+        }
+        tracker.insert_own(height, block_hash, filter, elements);
+        self.asked.remove(&block_hash);
+        (wrong, false)
+    }
+
+    /// Completes the batches that only waited for a disputed block. Returns the stop hashes of
+    /// their requests.
+    pub(super) fn complete_settled(&mut self) -> Vec<BlockHash> {
+        let trackers = self.batch_trackers.iter();
+        let complete: Vec<u32> =
+            trackers.filter(|(start, t)| t.is_complete(**start)).map(|(start, _)| *start).collect();
+        complete.into_iter().filter_map(|start| self.complete(start)).collect()
     }
 
     /// Returns the start height of the wanted batch that contains `height`.

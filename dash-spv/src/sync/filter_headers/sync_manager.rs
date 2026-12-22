@@ -66,7 +66,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             return Ok(vec![]);
         };
 
-        if self.is_distrusted(peer).await {
+        if self.record.is_distrusted(peer).await {
             network.reject_reply(RequestKey::CfHeaders(cfheaders.stop_hash), peer).await;
             self.pipeline.send_pending(network).await?;
             return Ok(vec![]);
@@ -148,13 +148,6 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             SyncEvent::BlockHeadersStored {
                 tip_height,
             } => self.handle_new_headers(*tip_height, network).await,
-            SyncEvent::FilterMismatch {
-                height,
-                peer,
-            } => {
-                self.checks.suspect(*peer, *height);
-                Ok(vec![])
-            }
             _ => Ok(vec![]),
         }
     }
@@ -169,16 +162,12 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             ..
         } = event
         {
-            self.checks.set_peers(addresses);
+            self.record.set_peers(addresses).await;
         }
         default_handle_network_event(self, event, network).await
     }
 
     async fn tick(&mut self, network: &Arc<dyn NetworkManager>) -> SyncResult<Vec<SyncEvent>> {
-        let rejected = self.check(network).await?;
-        if !rejected.is_empty() {
-            return Ok(rejected);
-        }
         self.extend_down().await?;
         self.pipeline.send_pending(network).await?;
 
