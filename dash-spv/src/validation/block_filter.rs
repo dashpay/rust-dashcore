@@ -24,6 +24,8 @@ pub(crate) struct BlockElements {
     inputs: usize,
     /// Whether a payload of an unknown type or version can add elements that are not known here.
     is_partial: bool,
+    /// Bytes it takes in memory.
+    size: usize,
 }
 
 /// The most bytes `count` elements take. Each has 19 bits and a quotient in unary with one more. As
@@ -42,6 +44,7 @@ impl BlockElements {
             known: BTreeSet::new(),
             inputs: 0,
             is_partial: false,
+            size: size_of::<Self>(),
         };
         let mut spendable = BTreeSet::new();
         for (i, tx) in block.txdata.iter().enumerate() {
@@ -66,6 +69,11 @@ impl BlockElements {
         }
         writer.finish().ok()?;
         Some((elements, BlockFilter::new(&content)))
+    }
+
+    /// Bytes this takes in memory.
+    pub(crate) fn size(&self) -> usize {
+        self.size
     }
 
     /// Whether the block proves `filter` wrong: it lacks an element of the block, holds more than
@@ -94,8 +102,8 @@ impl BlockElements {
     }
 
     fn add(&mut self, element: &[u8]) {
-        if !element.is_empty() {
-            self.known.insert(element.to_vec());
+        if !element.is_empty() && self.known.insert(element.to_vec()) {
+            self.size += size_of::<Vec<u8>>() + element.len();
         }
     }
 

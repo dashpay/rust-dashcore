@@ -537,8 +537,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         filter: BlockFilter,
         network: &Arc<dyn NetworkManager>,
     ) {
-        if let Some(elements) = self.filter_pipeline.elements(height) {
-            if elements.refute(&filter) {
+        if self.filter_pipeline.is_own(height) {
+            // The block has settled it. Without room for what that shows, nobody is blamed.
+            let elements = self.filter_pipeline.elements(height);
+            if elements.is_some_and(|elements| elements.refute(&filter)) {
                 self.convict(peer, network).await;
             }
         } else if self.filter_pipeline.dispute(height, block_hash, Some((peer, filter))) {
@@ -2207,17 +2209,60 @@ mod tests {
         let blamed = [1, 10, 11].map(test_socket_address);
         assert_eq!(mock.banned_peers().await, blamed);
 
-        // Their room is free again, also after a new start.
+        // Their room is free again.
         deliver(&mut manager, &network, 12, &huge_at(2), [2]).await;
         deliver_block(&mut manager, &network, &honest, 2).await;
-        for peer in [13, 14] {
-            deliver(&mut manager, &network, peer, &huge_at(4), [4]).await;
+        assert_eq!(mock.banned_peers().await.last(), Some(&test_socket_address(12)));
+    }
+
+    /// Without room for what a block shows, it still ends its dispute, and more objections change
+    /// nothing. A filter that matches the stored header has the block fetched once more, to judge
+    /// that.
+    #[test_case(true; "the header is wrong")]
+    #[test_case(false; "the header is right")]
+    #[tokio::test]
+    async fn a_block_judges_a_header_later_if_there_was_no_room(is_wrong: bool) {
+        let honest = MockNode::honest(4, a_script);
+        let liar = honest.clone().with_filter(3, BlockFilter::new(&[0]));
+        let (stored, other) = if is_wrong {
+            (&liar, &honest)
+        } else {
+            (&honest, &liar)
+        };
+        let (mut manager, mock, network) = manager_fed_by(stored).await;
+        // They leave less than what a block shows takes.
+        for (peer, len) in [(10, 3 << 20), (11, 3 << 20), (12, (2 << 20) - 200)] {
+            let huge = honest.clone().with_filter(1, BlockFilter::new(&vec![7; len]));
+            deliver(&mut manager, &network, peer, &huge, [1]).await;
         }
-        manager.filter_pipeline.init(0, 4);
-        deliver(&mut manager, &network, 15, &huge_at(4), [4]).await;
-        deliver_block(&mut manager, &network, &honest, 4).await;
-        let banned = mock.banned_peers().await;
-        assert_eq!(banned[3..], [12, 15].map(test_socket_address));
+        deliver(&mut manager, &network, 2, other, [3]).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, [1, 3]);
+        // As the blocks manager does when it comes.
+        let arrived = RequestKey::Block(honest.blocks[3].block_hash());
+        assert!(deliver_block(&mut manager, &network, &honest, 3).await.is_empty());
+        network.release_request(arrived.clone()).await;
+        deliver(&mut manager, &network, 4, other, [3]).await;
+        assert!(blocks_asked(&mock, &honest).await.is_empty(), "the block has settled it");
+
+        deliver(&mut manager, &network, 1, stored, 0..=4).await;
+
+        assert_eq!(blocks_asked(&mock, &honest).await, [3]);
+        assert_eq!(stored_filters(&manager).await, None);
+        let events = deliver_block(&mut manager, &network, &honest, 3).await;
+        network.release_request(arrived).await;
+        let is_rejected = matches!(
+            events[..],
+            [SyncEvent::FilterHeadersRejected {
+                height: 3
+            }]
+        );
+        assert_eq!(is_rejected, is_wrong, "{events:?}");
+        if !is_wrong {
+            deliver(&mut manager, &network, 5, stored, [3]).await;
+            assert!(blocks_asked(&mock, &honest).await.is_empty(), "it is judged");
+            deliver_block(&mut manager, &network, &honest, 1).await;
+            assert!(stored_filters(&manager).await.is_some());
+        }
     }
 
     /// A batch that ends with a filter that does not match is requested again, also when the block

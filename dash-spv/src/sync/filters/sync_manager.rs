@@ -181,6 +181,10 @@ impl<
             return Ok(vec![self.reject_filter_header(h, cfilter.block_hash).await]);
         }
 
+        if self.filter_pipeline.is_header_open(h) {
+            self.filter_pipeline.dispute(h, cfilter.block_hash, None);
+            self.request_disputed(network).await;
+        }
         self.filter_pipeline.note_sender(h, peer);
 
         // Buffer filter in pipeline

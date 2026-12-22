@@ -114,11 +114,13 @@ impl FilterRecord {
     }
 
     /// Convicts the peer that sent the filter header at `height`, which is proven wrong. Returns
-    /// it, and where its filter headers begin from `lowest` on, since all of them are in doubt.
+    /// it, and where its filter headers begin from `lowest` on, since all of them are in doubt. It
+    /// is `base`, the lowest stored one, if that is above genesis and this peer sent it.
     pub(crate) async fn convict_sender(
         &self,
         height: u32,
         lowest: u32,
+        base: Option<u32>,
     ) -> (Option<SocketAddr>, u32) {
         let senders = self.senders.lock().await.clone();
         let Some((_, &sender)) = senders.range(..=height).next_back() else {
@@ -126,6 +128,9 @@ impl FilterRecord {
         };
         tracing::warn!("{} sent the wrong filter header at {}", sender, height);
         self.convict(sender).await;
+        if let Some(base) = base.filter(|&base| base > 0 && senders.get(&base) == Some(&sender)) {
+            return (Some(sender), base);
+        }
         let ends = senders.keys().skip(1).copied().chain([u32::MAX]);
         let mut batches = senders.iter().zip(ends);
         let first = batches.find(|((_, peer), end)| **peer == sender && *end > lowest);
@@ -213,10 +218,10 @@ mod tests {
         record.note_sender(4_000, b).await;
         record.note_sender(2_500, c).await;
 
-        assert_eq!(record.convict_sender(4_100, 0).await, (Some(c), 2_500));
+        assert_eq!(record.convict_sender(4_100, 0, None).await, (Some(c), 2_500));
         assert!(record.is_distrusted(c).await);
         assert!(!record.is_distrusted(b).await);
-        assert_eq!(record.convict_sender(1_999, 700).await, (Some(a), 700));
+        assert_eq!(record.convict_sender(1_999, 700, None).await, (Some(a), 700));
         assert!(record.is_distrusted(a).await);
     }
 
@@ -230,10 +235,31 @@ mod tests {
         }
 
         for (lowest, start) in [(0, 0), (1_999, 1_999), (2_000, 4_000), (5_000, 5_000)] {
-            assert_eq!(record.convict_sender(9_000, lowest).await.1, start, "from {lowest} on");
+            assert_eq!(
+                record.convict_sender(9_000, lowest, None).await.1,
+                start,
+                "from {lowest} on"
+            );
         }
-        assert_eq!(record.convict_sender(8_500, 9_000).await.1, 8_500, "all is scanned below");
+        assert_eq!(
+            record.convict_sender(8_500, 9_000, None).await.1,
+            8_500,
+            "all is scanned below"
+        );
+        // Also what is scanned, if the lowest one of all is among them and not that of genesis.
+        for (base, start) in [(0, 5_000), (1_999, 5_000), (2_000, 5_000)] {
+            assert_eq!(record.convict_sender(9_000, 5_000, Some(base)).await.1, start);
+        }
+        record.note_sender(1_999, a).await;
+        record.note_sender(4_000, b).await;
+        record.note_sender(6_000, a).await;
+        assert_eq!(record.convict_sender(7_000, 5_000, Some(1_999)).await.1, 1_999);
+        assert_eq!(record.convict_sender(4_500, 4_200, Some(1_999)).await.1, 4_200, "not its own");
         record.forget_storage().await;
-        assert_eq!(record.convict_sender(100, 0).await, (None, 100), "nobody knows the sender");
+        assert_eq!(
+            record.convict_sender(100, 0, None).await,
+            (None, 100),
+            "nobody knows the sender"
+        );
     }
 }

@@ -165,7 +165,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         storage.store_filter_headers_at_height(&filter_headers, start_height).await?;
 
         drop(storage);
-        self.record.note_sender(start_height, sender).await;
+        // The first batch of a checkpoint start brings the filter header below it, too.
+        let lowest = start_height - u32::from(is_first_checkpoint_batch);
+        self.record.note_sender(lowest, sender).await;
 
         self.progress.add_processed(count);
 
@@ -837,7 +839,7 @@ mod tests {
 
         // It knows who to blame for them.
         let sender = "127.0.0.1:19999".parse().unwrap();
-        assert_eq!(manager.record.convict_sender(3000, 0).await, (Some(sender), 0));
+        assert_eq!(manager.record.convict_sender(3000, 0, None).await, (Some(sender), 0));
     }
 
     /// A batch that waited for the one below it is blamed on the peer that sent it.
@@ -855,8 +857,8 @@ mod tests {
         }
 
         assert_eq!(filter_tip(&storage).await, Some(3999));
-        assert_eq!(manager.record.convict_sender(3000, 0).await, (Some(peers[1]), 2000));
-        assert_eq!(manager.record.convict_sender(1000, 0).await, (Some(peers[0]), 0));
+        assert_eq!(manager.record.convict_sender(3000, 0, None).await, (Some(peers[1]), 2000));
+        assert_eq!(manager.record.convict_sender(1000, 0, None).await, (Some(peers[0]), 0));
     }
 
     /// The broker settles a request when its reply arrives, so a reply the pipeline does
@@ -917,6 +919,10 @@ mod tests {
         let filter_headers = filter_headers.read().await;
         assert_eq!(filter_headers.get_filter_header(4999).await.unwrap(), Some(checkpoint_prev));
         assert_eq!(filter_headers.get_filter_tip_height().await.unwrap(), Some(5099));
+        // Its sender answers for the one below the checkpoint, too.
+        let sender = "127.0.0.1:19999".parse().unwrap();
+        let convicted = manager.record.convict_sender(5050, 5040, Some(4999)).await;
+        assert_eq!(convicted, (Some(sender), 4999));
     }
 
     #[test_case(1 ; "genesis only")]

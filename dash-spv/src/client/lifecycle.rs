@@ -341,7 +341,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     }
 
     /// Drops the filter header of each `rejected` block that is still in the chain, with those from
-    /// the first one of its sender on that is not scanned yet.
+    /// the first one of its sender on that is not scanned yet. If the lowest one of all came from
+    /// that sender, too, all are dropped, since those below a checkpoint have to end at it.
     async fn drop_filter_headers(&self, rejected: BTreeMap<u32, BlockHash>) -> Result<()> {
         let synced = self.wallet.read().await.synced_height();
         let unscanned = if synced == 0 {
@@ -356,7 +357,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             if header.is_none_or(|header| *header.hash() != block_hash) {
                 continue;
             }
-            let (sender, start) = self.record.convict_sender(height, unscanned).await;
+            let base = storage.get_filter_start_height().await;
+            let (sender, start) = self.record.convict_sender(height, unscanned, base).await;
             if let Some(sender) = sender {
                 self.network.ban_peer(sender).await;
             }

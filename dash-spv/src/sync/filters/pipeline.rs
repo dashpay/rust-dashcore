@@ -24,7 +24,7 @@ use crate::error::SyncResult;
 use crate::network::{BlockRequest, NetworkManager, SendRequest};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filters::batch::FiltersBatch;
-use crate::sync::filters::batch_tracker::{claim_size, BatchTracker};
+use crate::sync::filters::batch_tracker::BatchTracker;
 use crate::sync::filters::util::get_prev_filter_header;
 use crate::validation::BlockElements;
 
@@ -32,9 +32,10 @@ use crate::validation::BlockElements;
 const FILTER_BATCH_SIZE: u32 = 1000;
 /// How many disputed blocks are requested at once.
 const MAX_BLOCKS_AT_ONCE: usize = 32;
-/// How many bytes of filters are kept to find the peers to blame once their blocks come. A dispute
-/// beyond that is settled all the same, only without blame.
-const MAX_CLAIM_BYTES: usize = 8 << 20;
+/// How many bytes are kept to find the peers to blame, their filters until the blocks come and what
+/// the blocks show after. A dispute beyond that is settled all the same, only without blame, and its
+/// block is fetched again if a filter that matches the filter header comes later.
+const MAX_EVIDENCE_BYTES: usize = 8 << 20;
 /// How long to wait for a disputed block that is requested, before it counts as lost.
 const BLOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -53,8 +54,6 @@ pub(super) struct FiltersPipeline {
     block_heights: HashMap<BlockHash, u32>,
     /// Blocks with a disputed filter. The batches they are in wait for them.
     disputes: BTreeMap<u32, BlockHash>,
-    /// Bytes of the filters kept to blame peers, up to [`MAX_CLAIM_BYTES`].
-    claim_bytes: usize,
     /// When the disputed blocks were requested.
     asked: HashMap<BlockHash, Instant>,
     /// Completed filter batches.
@@ -85,7 +84,6 @@ impl FiltersPipeline {
             expected: HashMap::new(),
             block_heights: HashMap::new(),
             disputes: BTreeMap::new(),
-            claim_bytes: 0,
             asked: HashMap::new(),
             completed_batches: BTreeSet::new(),
             target_height: 0,
@@ -108,7 +106,6 @@ impl FiltersPipeline {
     /// Initialize the pipeline for a sync range.
     pub(super) fn init(&mut self, start_height: u32, target_height: u32) {
         self.batch_trackers.clear();
-        self.claim_bytes = 0;
         self.batch_stops.clear();
         self.expected.clear();
         self.block_heights.clear();
@@ -428,16 +425,32 @@ impl FiltersPipeline {
         block_hash: BlockHash,
         claim: Option<(SocketAddr, BlockFilter)>,
     ) -> bool {
-        let room = MAX_CLAIM_BYTES - self.claim_bytes;
+        let room = self.room();
         let Some(tracker) = self.tracker_at(height) else {
             return false;
         };
         tracker.dispute(height);
         if let Some((peer, filter)) = claim {
-            self.claim_bytes += tracker.claim(height, peer, filter, room);
+            tracker.claim(height, peer, filter, room);
         }
         self.disputes.insert(height, block_hash);
         true
+    }
+
+    /// Whether the client built the filter at `height` from the block.
+    pub(super) fn is_own(&mut self, height: u32) -> bool {
+        self.tracker_at(height).is_some_and(|tracker| tracker.is_own(height))
+    }
+
+    /// Whether the block at `height` has to judge the filter header there again.
+    pub(super) fn is_header_open(&mut self, height: u32) -> bool {
+        self.tracker_at(height).is_some_and(|tracker| tracker.is_header_open(height))
+    }
+
+    /// How many bytes of evidence can still be kept.
+    fn room(&self) -> usize {
+        let kept: usize = self.batch_trackers.values().map(BatchTracker::evidence_bytes).sum();
+        MAX_EVIDENCE_BYTES.saturating_sub(kept)
     }
 
     /// Notes that `peer` sent the filter at `height` that matches the stored filter header.
@@ -498,6 +511,7 @@ impl FiltersPipeline {
         elements: BlockElements,
         filter: &BlockFilter,
     ) -> (Vec<SocketAddr>, bool) {
+        let room = self.room();
         let Some(tracker) = self.tracker_at(height) else {
             return (vec![], false);
         };
@@ -510,10 +524,7 @@ impl FiltersPipeline {
             wrong.extend(tracker.sender(height));
             return (wrong, true);
         }
-        let freed: usize =
-            tracker.claims(height).iter().map(|(_, filter)| claim_size(filter)).sum();
-        tracker.insert_own(height, block_hash, filter, elements);
-        self.claim_bytes -= freed;
+        tracker.insert_own(height, block_hash, filter, elements, room);
         self.asked.remove(&block_hash);
         (wrong, false)
     }

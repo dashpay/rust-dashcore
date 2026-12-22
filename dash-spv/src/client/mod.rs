@@ -248,6 +248,32 @@ mod tests {
         assert!(client.record.rejected().await.is_empty());
     }
 
+    /// If the liar also sent the lowest filter header of all, above genesis, that goes too, also when
+    /// its blocks are scanned. No older batch could end at it.
+    #[test_case(1, None; "the liar sent it")]
+    #[test_case(2, Some(6); "another peer sent it")]
+    #[tokio::test]
+    async fn a_wrong_first_filter_header_goes_with_its_sender(first: u8, tip: Option<u32>) {
+        let temp_dir = TempDir::new().unwrap();
+        let (client, blocks) = client_with_filters(temp_dir.path(), 6).await;
+        {
+            let mut storage = client.storage.lock().await;
+            storage.clear_filter_headers().await.unwrap();
+            let headers = FilterHeader::dummy_batch(3..11);
+            storage.store_filter_headers_at_height(&headers, 2).await.unwrap();
+        }
+        client.record.note_sender(2, test_socket_address(first)).await;
+        client.record.note_sender(5, test_socket_address(1)).await;
+        client.run().await.unwrap();
+
+        client.record.note_rejected(8, blocks[7].block_hash()).await;
+        client.stop().await;
+
+        let storage = client.storage.lock().await;
+        assert_eq!(storage.get_filter_tip_height().await.unwrap(), tip);
+        assert_eq!(storage.get_filter_start_height().await, tip.map(|_| 2));
+    }
+
     #[tokio::test]
     async fn client_exposes_shared_wallet_manager() {
         let temp_dir = TempDir::new().unwrap();

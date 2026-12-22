@@ -24,17 +24,20 @@ pub(super) struct BatchTracker {
     filters: HashMap<FilterMatchKey, BlockFilter>,
     /// Who sent the filter at each height.
     senders: HashMap<u32, SocketAddr>,
-    /// Heights whose filter the client built from the block, and what the block shows.
-    own: BTreeMap<u32, BlockElements>,
+    /// Heights whose filter the client built from the block, and what the block shows if there was
+    /// room for it.
+    own: BTreeMap<u32, Option<BlockElements>>,
     /// Heights for which these peers sent another filter than their filter header stands for. The
     /// batch waits for the filter built from the block.
     disputed: BTreeMap<u32, Vec<(SocketAddr, BlockFilter)>>,
+    /// Bytes of the evidence kept in `own` and `disputed`.
+    evidence_bytes: usize,
     /// How many replies for this batch were no use.
     useless: u32,
 }
 
 /// What it costs to keep `filter` until its block comes.
-pub(super) fn claim_size(filter: &BlockFilter) -> usize {
+fn claim_size(filter: &BlockFilter) -> usize {
     size_of::<(SocketAddr, BlockFilter)>() + filter.content.len()
 }
 
@@ -48,6 +51,7 @@ impl BatchTracker {
             senders: HashMap::new(),
             own: BTreeMap::new(),
             disputed: BTreeMap::new(),
+            evidence_bytes: 0,
             useless: 0,
         }
     }
@@ -59,7 +63,7 @@ impl BatchTracker {
     /// Insert a filter with its data.
     pub(super) fn insert_filter(&mut self, height: u32, block_hash: BlockHash, filter_data: &[u8]) {
         // Nobody's filter replaces one built from the block.
-        if self.own.contains_key(&height) {
+        if self.is_own(height) {
             return;
         }
         self.received.insert(height);
@@ -68,46 +72,69 @@ impl BatchTracker {
         self.filters.insert(key, filter);
     }
 
-    /// Insert the filter the client built from the block at `height`, which ends its dispute.
+    /// Insert the filter the client built from the block at `height`, which ends its dispute. The
+    /// `elements` of the block are kept if `room` and what the dispute took are enough.
     pub(super) fn insert_own(
         &mut self,
         height: u32,
         block_hash: BlockHash,
         filter: &BlockFilter,
         elements: BlockElements,
+        room: usize,
     ) {
-        self.disputed.remove(&height);
+        let claims = self.disputed.remove(&height).unwrap_or_default();
+        let freed: usize = claims.iter().map(|(_, filter)| claim_size(filter)).sum();
+        self.evidence_bytes -= freed;
         self.insert_filter(height, block_hash, &filter.content);
+        let elements = Some(elements).filter(|elements| elements.size() <= room + freed);
+        self.evidence_bytes += elements.as_ref().map_or(0, BlockElements::size);
         self.own.insert(height, elements);
     }
 
-    /// What the block at `height` shows, if the client built its filter.
+    /// What the block at `height` shows, if the client built its filter and kept that.
     pub(super) fn elements(&self, height: u32) -> Option<&BlockElements> {
-        self.own.get(&height)
+        self.own.get(&height)?.as_ref()
+    }
+
+    pub(super) fn is_own(&self, height: u32) -> bool {
+        self.own.contains_key(&height)
+    }
+
+    /// Whether the client built the filter at `height` before one came that matches the filter
+    /// header, and had no room for what the block shows. So nothing tells yet if the header is wrong.
+    pub(super) fn is_header_open(&self, height: u32) -> bool {
+        self.is_own(height)
+            && self.elements(height).is_none()
+            && !self.senders.contains_key(&height)
+    }
+
+    /// Bytes of the evidence kept for disputes, open and settled.
+    pub(super) fn evidence_bytes(&self) -> usize {
+        self.evidence_bytes
     }
 
     /// Holds the batch until the filter at `height` is built from the block.
     pub(super) fn dispute(&mut self, height: u32) {
-        self.own.remove(&height);
+        let elements = self.own.remove(&height).flatten();
+        self.evidence_bytes -= elements.as_ref().map_or(0, BlockElements::size);
         self.disputed.entry(height).or_default();
     }
 
     /// Notes the other filter `peer` has at the disputed `height`, unless it has one there already
-    /// or is larger than `room`. Returns the bytes that are kept now.
+    /// or is larger than `room`.
     pub(super) fn claim(
         &mut self,
         height: u32,
         peer: SocketAddr,
         filter: BlockFilter,
         room: usize,
-    ) -> usize {
+    ) {
         let claims = self.disputed.entry(height).or_default();
         let size = claim_size(&filter);
-        if size > room || claims.iter().any(|(other, _)| *other == peer) {
-            return 0;
+        if size <= room && claims.iter().all(|(other, _)| *other != peer) {
+            claims.push((peer, filter));
+            self.evidence_bytes += size;
         }
-        claims.push((peer, filter));
-        size
     }
 
     /// The other filters peers have at `height`.
@@ -179,7 +206,8 @@ impl BatchTracker {
 #[cfg(test)]
 mod tests {
     use crate::sync::filters::batch_tracker::BatchTracker;
-    use dashcore::Header;
+    use crate::validation::BlockElements;
+    use dashcore::{Block, Header, ScriptBuf, Transaction, TxOut};
 
     /// Generate dummy filter data for testing.
     fn dummy_filter_data(height: u32) -> Vec<u8> {
@@ -192,6 +220,37 @@ mod tests {
         assert_eq!(tracker.end_height(), 999);
         assert_eq!(tracker.received(), 0);
         assert!(tracker.filters.is_empty());
+    }
+
+    /// What blocks show takes room as the filters of peers do, until the dispute opens again.
+    #[test]
+    fn what_a_block_shows_is_kept_while_there_is_room() {
+        const SIZE: usize = 1 << 20;
+        let output = TxOut {
+            value: 1,
+            script_pubkey: ScriptBuf::from(vec![1; SIZE]),
+        };
+        let tx = Transaction {
+            version: 1,
+            lock_time: 0,
+            input: vec![],
+            output: vec![output],
+            special_transaction_payload: None,
+        };
+        let block = Block::dummy(5, vec![tx]);
+        let mut tracker = BatchTracker::new(10);
+        for (height, is_kept) in [(5, true), (6, false)] {
+            let (elements, filter) = BlockElements::new(&block).unwrap();
+            let room = 2 * SIZE - tracker.evidence_bytes();
+            tracker.dispute(height);
+            tracker.insert_own(height, block.block_hash(), &filter, elements, room);
+            assert_eq!(tracker.elements(height).is_some(), is_kept);
+            assert_eq!(tracker.is_header_open(height), !is_kept);
+            assert!((SIZE..SIZE + 1_000).contains(&tracker.evidence_bytes()));
+        }
+
+        tracker.dispute(5);
+        assert_eq!(tracker.evidence_bytes(), 0);
     }
 
     #[test]
