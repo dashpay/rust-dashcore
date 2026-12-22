@@ -186,6 +186,11 @@ pub trait WalletInterface: Send + Sync + 'static {
     /// when `height` is below any wallet's applied ChainLock.
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError>;
 
+    /// Move one wallet's committed sync checkpoint down to `height`, if it is above, so the
+    /// blocks above it are scanned again. Unlike [`Self::truncate_above`], the wallet keeps what
+    /// it recorded there: the chain is the same, only its scan missed something.
+    fn rewind_wallet_synced_height(&mut self, wallet_id: &WalletId, height: CoreBlockHeight);
+
     /// Advance one wallet's last-processed height after a block has been applied
     /// to its state. Implementations must only advance forward.
     fn update_wallet_last_processed_height(
