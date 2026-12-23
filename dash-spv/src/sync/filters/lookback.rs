@@ -65,7 +65,9 @@ struct Derived {
     scripts: HashSet<Vec<u8>>,
 }
 
-/// One wallet's new items and the committed filters to match them against.
+/// One wallet's new items and the committed filters to match them against. The window
+/// reaches [`SCRIPT_LOOKBACK`] filters below the lowest block that derived an item, or
+/// below its end if that is lower.
 struct Window {
     wallet_id: WalletId,
     start: CoreBlockHeight,
@@ -136,11 +138,6 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// Matches what the wallets started watching since the last call against the committed
     /// filters, and requests the matched blocks. A block that changes a wallet lowers its
     /// `synced_height`, and the rescan from there does the rest.
-    ///
-    /// Each wallet's window ends at its `synced_height`, or at its height when the blocks
-    /// that derived the new scripts were reported, if nothing else is new. It reaches
-    /// [`SCRIPT_LOOKBACK`] filters below the lowest such block, or below its end if that
-    /// is lower.
     pub(super) async fn look_back(&mut self) -> SyncResult<Vec<SyncEvent>> {
         let mut grown = Vec::new();
         {
