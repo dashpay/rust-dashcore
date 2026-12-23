@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -309,33 +308,23 @@ impl Ledger {
         keys
     }
 
-    /// Releases the charge of the oldest owed reply that `command` names, since its frame came
-    /// but failed to decode. A `cfilter` releases nothing, as it is only part of a reply.
+    /// Releases the charge of the oldest owed reply that the undecodable `command` frame names.
+    /// Only covers requests the broker does not track, since nothing else frees their charge. A
+    /// tracked one stays charged, so the byte cap still bounds a peer that garbles its replies.
     pub(super) async fn release_undecodable(&self, command: &str) {
         let mut awaited = self.awaited.lock().await;
         let Some(i) = awaited.iter().position(|a| {
-            a.cost > 0
-                && matches!(
-                    (&a.reply, command),
-                    (Reply::Headers, "headers")
-                        | (Reply::CfHeaders(_), "cfheaders")
-                        | (Reply::Block(_), "block")
-                        | (Reply::Tx(_), "tx")
-                        | (Reply::InstantLock(_), "isdlock")
-                        | (Reply::ChainLock(_), "clsig")
-                        | (Reply::MnListDiff(_), "mnlistdiff")
-                        | (Reply::QrInfo, "qrinfo")
-                )
+            matches!(
+                (&a.reply, command),
+                (Reply::Tx(_), "tx")
+                    | (Reply::InstantLock(_), "isdlock")
+                    | (Reply::ChainLock(_), "clsig")
+                    | (Reply::QrInfo, "qrinfo")
+            )
         }) else {
             return;
         };
-        // An in-order request stays listed, so a later reply still reports it as skipped.
-        let cost = if awaited[i].reply.in_order() {
-            mem::take(&mut awaited[i].cost)
-        } else {
-            awaited.remove(i).cost
-        };
-        self.release(cost);
+        self.release(awaited.remove(i).cost);
     }
 
     fn release(&self, cost: u64) {

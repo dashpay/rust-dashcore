@@ -3113,10 +3113,10 @@ mod tests {
         })
     }
 
-    /// A reply that fails to decode releases the charge of its request, unless it is one filter
-    /// of a batch. The `notfound` after it shows that the reader handled it.
+    /// A reply that fails to decode releases the charge of its request, unless the broker tracks
+    /// the request. The `notfound` after it shows that the reader handled it.
     #[test_case(get_qrinfo(), "qrinfo", true; "qrinfo")]
-    #[test_case(get_cfheaders(1), "cfheaders", true; "filter headers")]
+    #[test_case(get_cfheaders(1), "cfheaders", false; "filter headers")]
     #[test_case(get_cfilters(1), "cfilter", false; "one filter of a batch")]
     #[tokio::test]
     async fn an_undecodable_reply_releases_its_charge(
@@ -3143,11 +3143,10 @@ mod tests {
 
     /// The only peer answers the second of two blocks first, or sends `notfound` for the first.
     /// The first goes to the peer that joins next, not back to the peer that refused it.
-    #[test_case(&[NetworkMessage::Block(Block::dummy(2, Vec::new()))]; "a later block answered")]
-    #[test_case(&[undecodable("block"), NetworkMessage::Block(Block::dummy(2, Vec::new()))]; "a later block answered after an undecodable one")]
-    #[test_case(&[NetworkMessage::NotFound(vec![Inventory::Block(Header::dummy(1).block_hash())])]; "a block not found")]
+    #[test_case(NetworkMessage::Block(Block::dummy(2, Vec::new())); "a later block answered")]
+    #[test_case(NetworkMessage::NotFound(vec![Inventory::Block(Header::dummy(1).block_hash())]); "a block not found")]
     #[tokio::test(start_paused = true)]
-    async fn a_refused_block_goes_to_another_peer(refusal: &[NetworkMessage]) {
+    async fn a_refused_block_goes_to_another_peer(refusal: NetworkMessage) {
         let net = broker().await;
         let session = net.session.lock().await.clone();
         let (refusing, mut far) =
@@ -3167,8 +3166,7 @@ mod tests {
         let owed = 2 * net.state.costs.cost(&get_block(Header::dummy(1).block_hash()));
         yield_until(|| handle.in_flight_bytes() == owed).await;
 
-        let frames: Vec<u8> = refusal.iter().cloned().flat_map(regtest_frame).collect();
-        deliver(&net, conn(1, 0), &mut far, &frames).await;
+        deliver(&net, conn(1, 0), &mut far, &regtest_frame(refusal)).await;
         let queued = || net.state.broker.state_of(&key).now_or_never() == Some(Some("queued"));
         yield_until(queued).await;
         assert!(matches!(admit(other).await, Admission::Joined));
