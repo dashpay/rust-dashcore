@@ -2506,8 +2506,8 @@ impl DMNState {
 #[serde(try_from = "DMNStateDiffIntermediate")]
 pub struct DMNStateDiff {
     /// The new primary core P2P address, `[::]:0` after a revocation or an operator key change.
-    /// Without `-deprecatedrpc=service`, Core 24 prints nothing that shows the emptied address
-    /// of a regular masternode whose operator key changed, so that reads as `None`.
+    /// Without `-deprecatedrpc=service`, Core 24 prints no address for a regular masternode's
+    /// operator key change, so that reads as `None` and [`DMNState::apply_diff`] resolves it.
     pub service: Option<SocketAddr>,
     pub registered_height: Option<u32>,
     pub last_paid_height: Option<u32>,
@@ -2791,6 +2791,10 @@ impl DMNState {
     /// can depend on how Core batched the changes before the revocation, because the diff
     /// doesn't say whether the Evo was extended-address when it was reset.
     ///
+    /// A new operator key without an address also empties the addresses if the masternode ends
+    /// up banned and the diff shows no revive. A banned legacy masternode moving to the basic
+    /// BLS scheme looks the same, so it loses its address until the next full state.
+    ///
     /// The operator payout keeps the last value a diff set: Core prints none when it empties
     /// the payout (an operator key change, a revocation, a ProUpServTx without one), so only a
     /// full state shows that.
@@ -2820,6 +2824,12 @@ impl DMNState {
         if let Some(pose_ban_height) = pose_ban_height {
             self.pose_ban_height = pose_ban_height;
         }
+        // An operator key change empties the address and bans the masternode. Only a ProUpServTx
+        // lifts the ban, and it sets an address again.
+        let operator_reset = pub_key_operator.is_some()
+            && pose_revived_height.is_none()
+            && self.pose_ban_height.is_some();
+        let service = service.or(operator_reset.then_some(UNSPECIFIED_SERVICE));
         if let Some(pub_key_operator) = pub_key_operator {
             self.pub_key_operator = pub_key_operator;
         }
@@ -5848,16 +5858,47 @@ mod tests {
 
     #[test]
     fn evo_operator_key_change_diff_without_service_empties_its_addresses() {
-        // Core 24 without `-deprecatedrpc=service` shows the emptied address of this Evo only
-        // through its null platform node ID, because the new operator key is a valid one.
+        // Without `-deprecatedrpc=service`, the null platform node ID shows the emptied address.
         let diff = core_diff(json!({
             "PoSeBanHeight": 1300,
             "pubKeyOperator": "8e".repeat(48),
             "platformNodeID": "0000000000000000000000000000000000000000"
         }));
+        assert_eq!(diff.service, Some(unspecified_service()));
         let state = applied(legacy_evo_full_state("192.0.2.40", 26656, 443), [diff]);
         assert_eq!(state.service, unspecified_service());
         assert_eq!(state.addresses, Some(MasternodeAddresses::default()));
+    }
+
+    #[test]
+    fn operator_key_diff_without_an_address_empties_it_only_after_a_reset() {
+        let key = "8e".repeat(48);
+        for (case, banned_before, diff, emptied) in [
+            ("key change", None, json!({"PoSeBanHeight": 1300}), true),
+            ("key change while banned", Some(1200), json!({}), true),
+            ("key re-encoded without a reset", None, json!({}), false),
+            ("same address set again", None, json!({"PoSeRevivedHeight": 1301}), false),
+            (
+                "same address set again after a ban",
+                Some(1200),
+                json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": -1}),
+                false,
+            ),
+        ] {
+            let mut diff = diff;
+            diff["pubKeyOperator"] = json!(key);
+            let before = applied(
+                legacy_evo_full_state("192.0.2.40", 26656, 443),
+                [core_diff(json!({"PoSeBanHeight": banned_before.unwrap_or(-1)}))],
+            );
+            let after = applied(before.clone(), [core_diff(diff)]);
+            let expected = if emptied {
+                (unspecified_service(), Some(MasternodeAddresses::default()))
+            } else {
+                (before.service, before.addresses)
+            };
+            assert_eq!((after.service, after.addresses), expected, "{case}");
+        }
     }
 
     #[test]
