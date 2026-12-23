@@ -536,14 +536,16 @@ mod tests {
     use super::{
         qrinfo_timeout_for, MAX_RETRY_ATTEMPTS, QRINFO_STALL_WATCHDOG, QRINFO_TIMEOUT_SCHEDULE_SECS,
     };
-    use crate::error::StorageError;
+    use crate::error::{MasternodeListNotCurrentError, StorageError};
     use crate::network::{InboundMessage, NetworkManager, RequestKey};
     use crate::sml_engine::test_support::quorum_entry;
     use crate::sml_engine::MasternodeListEngine;
     use crate::storage::{
         BlockHeaderStorage, DiskStorageManager, PersistentBlockHeaderStorage, StorageManager,
     };
-    use crate::sync::{MasternodesManager, SyncEvent, SyncManager, SyncState};
+    use crate::sync::{
+        BlockHeadersProgress, MasternodesManager, SyncEvent, SyncManager, SyncProgress, SyncState,
+    };
     use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::types::HashedBlockHeader;
     use crate::SyncError;
@@ -562,8 +564,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
-    use std::time::Duration;
-    use std::time::Instant;
+    use std::time::{Duration, Instant, SystemTime};
     use tokio::sync::RwLock;
 
     /// The QRInfo retry budget escalates: a tight first timeout fails over
@@ -1262,6 +1263,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(diff_requests(&mock).await, vec![(hashes[TIP as usize], target)]);
+
+        // Two more blocks arrive while no diff is answered.
+        for height in [TIP + 2, TIP + 3] {
+            announce_tip(&mut manager, &network, height).await;
+        }
+        assert_eq!(manager.state(), SyncState::Synced);
+        let mut headers = BlockHeadersProgress::default();
+        headers.set_state(SyncState::Synced);
+        headers.update_tip_height(TIP + 3);
+        headers.update_tip_time(Header::dummy(TIP + 3).time);
+        let mut progress = SyncProgress::default();
+        progress.update_headers(headers);
+        progress.update_masternodes(manager.progress.clone());
+        assert_eq!(
+            progress.check_masternode_list(Network::Regtest, SystemTime::now()),
+            Err(MasternodeListNotCurrentError::BehindTip {
+                list_height: TIP,
+                header_tip: TIP + 3,
+            })
+        );
     }
 
     /// Stores the header at `height` and tells the manager it is the new

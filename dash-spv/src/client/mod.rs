@@ -40,6 +40,7 @@ mod config_test;
 mod tests {
     use super::{ClientConfig, DashSpvClient};
     use crate::client::config::MempoolStrategy;
+    use crate::error::MasternodeListNotCurrentError::{Disabled, NotRunning, Syncing};
     use crate::test_utils::MockNetworkManager;
     use crate::Network;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -196,5 +197,36 @@ mod tests {
         // Verify the wallet is accessible
         let wallet_ref = client.wallet();
         let _wallet_guard = wallet_ref.read().await;
+    }
+
+    #[tokio::test]
+    async fn no_masternode_list_is_current_without_a_running_synced_client() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet().without_filters();
+        let on = config.clone().with_storage_path(temp_dir.path().join("on"));
+        let off = config.with_storage_path(temp_dir.path().join("off")).without_masternodes();
+
+        let client = offline_client(on.clone()).await;
+        assert_eq!(client.check_masternode_list().await, Err(NotRunning));
+        client.run().await.unwrap();
+        assert_eq!(client.check_masternode_list().await, Err(Syncing));
+        assert_eq!(client.current_masternode_list().await, Err(Syncing));
+        client.update_config(on.without_masternodes()).await.unwrap();
+        assert_eq!(client.check_masternode_list().await, Err(Syncing));
+        client.stop().await;
+        assert_eq!(client.check_masternode_list().await, Err(NotRunning));
+        client.run().await.unwrap();
+        assert_eq!(client.check_masternode_list().await, Err(Disabled));
+        client.stop().await;
+
+        let client = offline_client(off.clone()).await;
+        assert_eq!(client.check_masternode_list().await, Err(Disabled));
+        let mut on_later = off;
+        on_later.enable_masternodes = true;
+        client.update_config(on_later).await.unwrap();
+        client.run().await.unwrap();
+        assert_eq!(client.check_masternode_list().await, Err(Disabled));
+        assert_eq!(client.current_masternode_list().await, Err(Disabled));
+        client.stop().await;
     }
 }
