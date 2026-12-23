@@ -2792,9 +2792,10 @@ impl DMNState {
     /// doesn't say whether the Evo was extended-address when it was reset.
     ///
     /// A new operator key without an address also empties the addresses if the masternode ends
-    /// up banned and the diff shows no revive. A key only re-encoded for the basic BLS scheme
-    /// keeps the address. A diff that spans a revive and a later operator key change keeps the
-    /// old address, because it shows the revive.
+    /// up banned and the diff shows no revive, or shows one with a `PoSePenalty` of 0. A key only
+    /// re-encoded for the basic BLS scheme keeps the address. A diff that spans a revive and a
+    /// later operator key change but prints no zero penalty keeps the old address, because it
+    /// looks like a revive followed by a PoSe ban.
     ///
     /// The operator payout keeps the last value a diff set: Core prints none when it empties
     /// the payout (an operator key change, a revocation, a ProUpServTx without one), so only a
@@ -2802,6 +2803,7 @@ impl DMNState {
     pub fn apply_diff(&mut self, diff: DMNStateDiff) {
         let DMNStateDiff {
             service,
+            pose_penalty,
             pose_revived_height,
             pose_ban_height,
             revocation_reason,
@@ -2826,11 +2828,11 @@ impl DMNState {
             self.pose_ban_height = pose_ban_height;
         }
         // An operator key change empties the address and bans the masternode. Only a ProUpServTx
-        // lifts the ban, and it sets an address again.
+        // lifts the ban, and it sets an address again. A PoSe ban after that has a non-zero penalty.
         let operator_reset = pub_key_operator
             .as_deref()
             .is_some_and(|key| !is_same_operator_key(key, &self.pub_key_operator))
-            && pose_revived_height.is_none()
+            && (pose_revived_height.is_none() || pose_penalty == Some(0))
             && self.pose_ban_height.is_some();
         let service = service.or(operator_reset.then_some(UNSPECIFIED_SERVICE));
         if let Some(pub_key_operator) = pub_key_operator {
@@ -5898,6 +5900,27 @@ mod tests {
                 &new_key,
                 json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": -1}),
                 false,
+            ),
+            (
+                "same address set again after a PoSe ban",
+                Some(1200),
+                &new_key,
+                json!({"PoSePenalty": 0, "PoSeRevivedHeight": 1301, "PoSeBanHeight": -1}),
+                false,
+            ),
+            (
+                "PoSe ban after the same address was set again",
+                None,
+                &new_key,
+                json!({"PoSePenalty": 100, "PoSeRevivedHeight": 1301, "PoSeBanHeight": 1400}),
+                false,
+            ),
+            (
+                "key change after a revive",
+                Some(1200),
+                &new_key,
+                json!({"PoSePenalty": 0, "PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
+                true,
             ),
         ] {
             let mut diff = diff;
