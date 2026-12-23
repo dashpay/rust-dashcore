@@ -31,10 +31,10 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
-      build-runner: ${{ env.TRUSTED == 'true' && vars.RUNNER_SELFHOSTED_BUILD || 'ubuntu-latest' }}
-      light-runner: ${{ env.TRUSTED == 'true' && vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
+      # Not from `env`, which the PR's own `draft_ci.py` can change.
+      build-runner: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.RUNNER_SELFHOSTED_BUILD || 'ubuntu-latest' }}
+      light-runner: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
     env:
-      TRUSTED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       # A restarted run keeps its first event payload, so the attempt is the only sign of a request.
       ASK: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.run_attempt == '1' }}
     steps:
