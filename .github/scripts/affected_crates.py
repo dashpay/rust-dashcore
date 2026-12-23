@@ -88,7 +88,7 @@ def platform_specific(files, read):
 
 
 def run(*command, check=True):
-    return subprocess.run(command, check=check, capture_output=True, text=True).stdout
+    return os.fsdecode(subprocess.run(command, check=check, capture_output=True).stdout)
 
 
 def main():
