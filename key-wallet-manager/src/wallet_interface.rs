@@ -101,7 +101,8 @@ pub trait WalletInterface: Send + Sync + 'static {
     fn monitored_script_pubkeys_for(&self, wallet_id: &WalletId) -> Vec<ScriptBuf>;
 
     /// Returns how many scripts [`Self::monitored_script_pubkeys_for`] returns. It grows
-    /// whenever `wallet_id` starts watching an address. Polled often, so it must build no script.
+    /// with every added address, but not when an address replaces another at its index.
+    /// Polled often, so it must build no script.
     fn monitored_script_count_for(&self, wallet_id: &WalletId) -> usize;
 
     /// Get the scriptPubKeys `wallet_id` wants matched during a forward

@@ -105,7 +105,8 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     fn monitored_script_pubkeys(&self) -> Vec<ScriptBuf>;
 
     /// Returns how many scripts [`Self::monitored_script_pubkeys`] returns. It grows
-    /// whenever the wallet starts watching an address. Polled often, so it must build no script.
+    /// with every added address, but not when an address replaces another at its index.
+    /// Polled often, so it must build no script.
     fn monitored_script_count(&self) -> usize;
 
     /// Get the scriptPubKeys worth matching in a forward compact-filter scan.

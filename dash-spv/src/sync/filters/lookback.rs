@@ -31,7 +31,8 @@ fn watched<W: WalletInterface>(wallet: &W, wallet_id: &WalletId) -> HashSet<Vec<
 }
 
 /// Returns the wallet's script count and account generation. Every item [`watched`]
-/// returns comes from an address, so the pair changes whenever a new item appears.
+/// returns comes from an address, so the pair changes with every added item. An address
+/// that replaces another at its index does not change it.
 fn growth_signal<W: WalletInterface>(wallet: &W, wallet_id: &WalletId) -> (usize, u64) {
     (wallet.monitored_script_count_for(wallet_id), wallet.wallet_account_generation(wallet_id))
 }
