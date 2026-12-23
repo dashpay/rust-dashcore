@@ -939,7 +939,6 @@ impl Supervisor {
                 }
                 continue;
             };
-            self.state.bans.dialed(addr).await;
             let handle = peer.handle();
             self.state.connected.raise_best_tip(peer.version().start_height.max(0) as u32);
 
@@ -2156,7 +2155,9 @@ mod tests {
         if skipped {
             node.say.send(bad.clone()).expect("the peer listens");
         }
+        net.state.bans.ban(node.addr, Ban::DialFailed).await;
         let _peer = joined(&net, &node).await;
+        assert!(net.state.bans.banned().await.is_empty(), "the handshake clears the backoff");
 
         let ping = regtest_frame(NetworkMessage::Ping(7));
         node.say.send([bad, ping].concat()).expect("the peer listens");
