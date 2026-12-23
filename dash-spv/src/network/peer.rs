@@ -802,10 +802,10 @@ fn spawn_reader(
                     if raw.magic != magic {
                         continue;
                     }
-                    if !ledger.asked().allow(&raw.payload).await {
+                    if !ledger.is_asked_for(&raw.payload).await {
                         tracing::debug!(
                             target: "dash_spv::network",
-                            "dropping a {} from {} that nobody asked it for",
+                            "dropping a {} from {} that it was not asked for",
                             raw.payload.cmd(),
                             addr
                         );
@@ -860,8 +860,7 @@ fn spawn_reader(
                             }
                         }
                         payload => {
-                            let msg = InboundMessage::from_peer(payload, ledger.asked());
-                            if inbound.send(PeerEvent::Message(addr, msg)).is_err() {
+                            if inbound.send(PeerEvent::Message(addr, payload.into())).is_err() {
                                 break;
                             }
                         }

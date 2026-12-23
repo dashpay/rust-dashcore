@@ -25,8 +25,6 @@ pub use transport::TransportPreference;
 // Used by the mock network manager to enforce the same de-duplication contract.
 #[cfg(any(test, feature = "test-utils"))]
 pub(crate) use broker::request_keys;
-#[cfg(test)]
-pub(crate) use costs::AskedFilters;
 
 pub trait Request: Send + 'static {
     fn height(&self) -> u32;

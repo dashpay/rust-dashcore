@@ -118,18 +118,15 @@ impl<
             return Ok(vec![]);
         };
 
-        // Only whoever was asked for a batch can end the reply to it.
-        let can_end = msg.is_for_batch(&cfilter.block_hash).await;
-
         // Ends the reply to a batch requested before the last rescan.
-        if can_end && self.filter_pipeline.finish_draining(&cfilter.block_hash) {
+        if self.filter_pipeline.finish_draining(&cfilter.block_hash) {
             network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
         }
 
         // Find height for this filter
         let height =
             self.filter_pipeline.resolve_height(&cfilter.block_hash, &self.header_storage).await;
-        if can_end && !matches!(height, Ok(Some(_))) {
+        if !matches!(height, Ok(Some(_))) {
             // This may be the last filter of its batch, which the pipeline will never see.
             network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
             self.filter_pipeline.forget_stop(&cfilter.block_hash);
@@ -147,17 +144,6 @@ impl<
                 cfilter.block_hash
             )));
         };
-
-        if let Some(stop) = self.filter_pipeline.stop_of(h) {
-            if !msg.is_for_batch(&stop).await {
-                tracing::debug!(
-                    "Dropping a filter at height {} that {} was not asked for",
-                    h,
-                    peer
-                );
-                return Ok(vec![]);
-            }
-        }
 
         // Buffer filter in pipeline
         let request_over =

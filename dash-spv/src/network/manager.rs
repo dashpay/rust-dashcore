@@ -81,7 +81,7 @@ use crate::network::NetworkManager;
 use crate::network::TransportPreference;
 use crate::{
     network::{
-        costs::{AskedFilters, ResponseCosts},
+        costs::ResponseCosts,
         discovery::PeerDiscoverer,
         peer::{ConnectedPeer, DisconnectedPeer, PeerEvent, PeerHandle, PeerId, INITIAL_CAP_BYTES},
     },
@@ -94,8 +94,6 @@ use async_trait::async_trait;
 pub struct InboundMessage {
     msg: NetworkMessage,
     header_hashes: Option<Vec<BlockHash>>,
-    /// What the sender of a `cfilter` was asked for.
-    asked: Option<Arc<AskedFilters>>,
 }
 
 impl InboundMessage {
@@ -103,7 +101,6 @@ impl InboundMessage {
         Self {
             msg,
             header_hashes: None,
-            asked: None,
         }
     }
 
@@ -114,24 +111,6 @@ impl InboundMessage {
         Self {
             msg: NetworkMessage::Headers(headers),
             header_hashes: Some(hashes),
-            asked: None,
-        }
-    }
-
-    pub(crate) fn from_peer(msg: NetworkMessage, asked: &Arc<AskedFilters>) -> Self {
-        let asked = matches!(msg, NetworkMessage::CFilter(_)).then(|| asked.clone());
-        Self {
-            asked,
-            ..Self::new(msg)
-        }
-    }
-
-    /// Whether the sender of this `cfilter` was asked for the batch that ends at `stop`. True for
-    /// a message that came over no connection.
-    pub(crate) async fn is_for_batch(&self, stop: &BlockHash) -> bool {
-        match &self.asked {
-            Some(asked) => asked.covers(stop).await,
-            None => true,
         }
     }
 
@@ -1363,19 +1342,6 @@ fn spawn_timeout_monitor(state: Arc<NetworkState>, shutdown: CancellationToken) 
     })
 }
 
-/// The request whose reply ends with `msg`. The last `cfilter` of a reply is the one for the stop
-/// hash that keys the request, if its sender was asked for that batch.
-async fn ended_request(msg: &InboundMessage) -> Option<RequestKey> {
-    match &**msg {
-        NetworkMessage::Block(block) => Some(RequestKey::Block(block.block_hash())),
-        NetworkMessage::CFilter(filter) if msg.is_for_batch(&filter.block_hash).await => {
-            Some(RequestKey::CFilters(filter.block_hash))
-        }
-        NetworkMessage::CFHeaders(headers) => Some(RequestKey::CfHeaders(headers.stop_hash)),
-        _ => None,
-    }
-}
-
 fn spawn_pump(
     state: Arc<NetworkState>,
     mut inbound: UnboundedReceiver<PeerEvent>,
@@ -1416,8 +1382,19 @@ fn spawn_pump(
 
                     // A request is settled on arrival, not when its manager gets to it: blocks
                     // wait in height order behind a gap and filters in a long backlog, and
-                    // charging that wait to the peer reads as a stall.
-                    if let Some(key) = ended_request(&msg).await {
+                    // charging that wait to the peer reads as a stall. The last `cfilter` of a
+                    // reply is the one for the stop hash that keys the request.
+                    let arrived = match &*msg {
+                        NetworkMessage::Block(block) => Some(RequestKey::Block(block.block_hash())),
+                        NetworkMessage::CFilter(filter) => {
+                            Some(RequestKey::CFilters(filter.block_hash))
+                        }
+                        NetworkMessage::CFHeaders(headers) => {
+                            Some(RequestKey::CfHeaders(headers.stop_hash))
+                        }
+                        _ => None,
+                    };
+                    if let Some(key) = arrived {
                         broker.arrived(peer, key).await;
                     }
 
@@ -1579,7 +1556,7 @@ mod tests {
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
     use crate::test_utils::{
-        cfheaders, cfilter, get_block, get_cfheaders, get_cfilters, test_socket_address,
+        cfheaders, get_block, get_cfheaders, get_cfilters, test_socket_address,
     };
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
@@ -1656,14 +1633,11 @@ mod tests {
         panic!("the reader of {id:?} never counted {} bytes", bytes.len());
     }
 
-    /// Filter data reaches its manager only from the peer that was asked for it.
-    #[test_case(get_cfheaders(3), cfheaders(3); "cfheaders")]
-    #[test_case(get_cfilters(3), cfilter(3); "cfilter")]
+    /// A `cfheaders` reaches its manager only from the peer that was asked for it.
     #[tokio::test]
-    async fn unasked_filter_data_is_dropped(request: NetworkMessage, reply: NetworkMessage) {
+    async fn an_unasked_cfheaders_is_dropped() {
         let net = broker().await;
-        let kinds = [MessageType::CfHeaders, MessageType::CFilter, MessageType::Headers];
-        let mut inbound = net.subscribe(&kinds).await;
+        let mut inbound = net.subscribe(&[MessageType::CfHeaders, MessageType::Headers]).await;
         let session = net.session.lock().await.clone();
         let mut far_ends = Vec::new();
         for id in [conn(1, 0), conn(2, 0)] {
@@ -1683,37 +1657,17 @@ mod tests {
         let [(asked, asked_far), (other, other_far)] = &mut far_ends[..] else {
             unreachable!()
         };
-        assert!(net.send_to(asked.addr(), request).await);
+        assert!(net.send_to(asked.addr(), get_cfheaders(3)).await);
 
         // The headers show that what came before them was read.
-        deliver(&net, *other, other_far, &frame(reply.clone())).await;
+        deliver(&net, *other, other_far, &frame(cfheaders(3))).await;
         deliver(&net, *other, other_far, &frame(NetworkMessage::Headers(vec![]))).await;
         let (_, first) = inbound.recv().await.unwrap();
         assert!(matches!(**first, NetworkMessage::Headers(_)), "it was not asked");
 
-        deliver(&net, *asked, asked_far, &frame(reply.clone())).await;
+        deliver(&net, *asked, asked_far, &frame(cfheaders(3))).await;
         let (from, answer) = inbound.recv().await.unwrap();
-        assert_eq!((from, &**answer), (asked.addr(), &reply));
-        // Its manager can tell which batches the sender was asked for.
-        if matches!(reply, NetworkMessage::CFilter(_)) {
-            assert!(answer.is_for_batch(&BlockHash::dummy(3)).await);
-            assert!(!answer.is_for_batch(&BlockHash::dummy(4)).await);
-        }
-    }
-
-    /// A request that waits for a peer is settled by any copy of its reply. So the filter that ends
-    /// it must not count from a peer that was asked only for another batch: the filters manager
-    /// drops it, and nobody would send the request.
-    #[test_case(3, true; "the batch asked for")]
-    #[test_case(5, false; "another batch")]
-    #[tokio::test]
-    async fn a_filter_ends_only_a_reply_its_sender_was_asked_for(asked_for: u32, ends: bool) {
-        let asked = Arc::new(AskedFilters::default());
-        asked.note(&get_cfilters(asked_for)).await;
-        let last = InboundMessage::from_peer(cfilter(3), &asked);
-
-        let ended = RequestKey::CFilters(BlockHash::dummy(3));
-        assert_eq!(ended_request(&last).await, ends.then_some(ended));
+        assert_eq!((from, &**answer), (asked.addr(), &cfheaders(3)));
     }
 
     /// Advances the clock `secs` seconds in flow controller ticks, nobody receiving.

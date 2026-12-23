@@ -236,19 +236,8 @@ impl FiltersPipeline {
         {
             let headers = storage.load_headers(start..end + 1).await?;
             self.block_heights.extend(headers.iter().zip(start..).map(|(h, i)| (*h.hash(), i)));
-            if let (Some(tracker), Some(last)) =
-                (self.batch_trackers.get_mut(&start), headers.last())
-            {
-                tracker.set_stop(*last.hash());
-            }
         }
         Ok(Some(height))
-    }
-
-    /// Stop hash of the wanted batch that contains `height`, once [`Self::resolve_height`] found a
-    /// block of it.
-    pub(super) fn stop_of(&self, height: u32) -> Option<BlockHash> {
-        self.batch_trackers.get(&self.find_batch_for_height(height)?)?.stop()
     }
 
     /// Handle a received CFilter message with filter data.

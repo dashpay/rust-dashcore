@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use dashcore::hash_types::FilterHeader;
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
-use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFHeaders, GetCFilters};
+use dashcore::network::message_filter::{CFHeaders, GetCFHeaders, GetCFilters};
 use dashcore::BlockHash;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, Mutex, RwLock};
@@ -53,15 +53,6 @@ pub fn cfheaders(stop: u32) -> NetworkMessage {
         stop_hash: BlockHash::dummy(stop),
         previous_filter_header: FilterHeader::all_zeros(),
         filter_hashes: Vec::new(),
-    })
-}
-
-/// Returns an empty `cfilter` of the block `BlockHash::dummy(block)`.
-pub fn cfilter(block: u32) -> NetworkMessage {
-    NetworkMessage::CFilter(CFilter {
-        filter_type: 0,
-        block_hash: BlockHash::dummy(block),
-        filter: Vec::new(),
     })
 }
 
