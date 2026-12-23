@@ -215,7 +215,8 @@ async fn verify_folder<I: Persistable>(folder: &Path) -> Result<(), MigratorErro
 }
 
 /// Returns `MigratorError::Corruption` if `data`, the encoded segment `segment_id` read from
-/// `path`, has an empty slot where an item must be
+/// `path`, has an empty slot where an item must be. Only items of a fixed size are checked, so
+/// filters are not.
 fn check_no_gaps<I: Persistable>(
     path: &Path,
     segment_id: u32,
