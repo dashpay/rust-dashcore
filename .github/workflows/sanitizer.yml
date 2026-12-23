@@ -9,6 +9,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/actions/setup-self-hosted/**'
+      - '.github/workflows/draft-gate.yml'
       - '.github/workflows/sanitizer.yml'
       - 'Justfile'
       - 'mod.just'
