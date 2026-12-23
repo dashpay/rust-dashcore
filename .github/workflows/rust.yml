@@ -1,6 +1,6 @@
 name: Continuous integration
 
-# "CI tiers" in `AGENTS.md` lists what runs when. `nightly.yml` calls this workflow to run every job.
+# "CI tiers" in `AGENTS.md` lists what runs when
 
 on:
   workflow_dispatch:
@@ -92,7 +92,9 @@ jobs:
   checks:
     name: Checks
     needs: [draft-gate, changes]
-    if: needs.draft-gate.outputs.run == 'true'
+    if: >-
+      needs.draft-gate.outputs.run == 'true' && (needs.changes.outputs.rust == 'true'
+      || needs.changes.outputs.manifests == 'true' || needs.changes.outputs.workflows == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -100,6 +102,7 @@ jobs:
         with:
           tool: just,cargo-deny
       - name: Resolve dependencies into the cache key
+        if: needs.changes.outputs.rust == 'true'
         run: cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2.9.3
         if: needs.changes.outputs.rust == 'true'

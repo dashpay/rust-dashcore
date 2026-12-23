@@ -1,6 +1,6 @@
 name: Sanitizer
 
-# `rust.yml` calls this workflow. A pull request runs it directly when it changes how the sanitizers run.
+# A pull request runs the sanitizers only when it changes how they run
 
 on:
   workflow_dispatch:

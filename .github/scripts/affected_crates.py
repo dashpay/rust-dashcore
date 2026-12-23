@@ -87,8 +87,8 @@ def platform_specific(files, read):
             or file.endswith((".rs", ".toml")) and PLATFORM_CODE.search(read(file))]
 
 
-def run(*command, check=True):
-    return os.fsdecode(subprocess.run(command, check=check, capture_output=True).stdout)
+def run(*command):
+    return os.fsdecode(subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout)
 
 
 def main():
@@ -101,7 +101,8 @@ def main():
     elif command == "platforms":
         # An added or deleted file is missing from one of the two commits.
         print(*platform_specific(files, lambda file: "\n".join(
-            run("git", "show", f"{commit}:{file}", check=False) for commit in (base, "HEAD"))))
+            run("git", "show", f"{commit}:{file}") for commit in (base, "HEAD")
+            if run("git", "ls-tree", "--full-tree", "--name-only", commit, "--", file))))
     else:
         sys.exit(__doc__)
 
