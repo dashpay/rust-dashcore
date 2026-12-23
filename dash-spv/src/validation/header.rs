@@ -9,6 +9,9 @@ use thiserror::Error;
 use crate::types::HashedBlockHeader;
 use crate::validation::Validator;
 
+/// Headers whose median time the next one's must exceed, Dash Core's `nMedianTimeSpan`.
+const MEDIAN_TIME_SPAN: usize = 11;
+
 /// Why [`BlockHeaderValidator`] refuses a batch of headers.
 #[derive(Debug, Error)]
 pub enum BlockHeaderValidationError {
@@ -24,12 +27,20 @@ pub enum BlockHeaderValidationError {
         required: u32,
     },
 
+    #[error("Header at height {height} has time {time}, not after the median time {median}")]
+    TimeTooOld {
+        height: u32,
+        time: u32,
+        median: u32,
+    },
+
     #[error("Invalid header chain: {0}")]
     HeaderChain(String),
 }
 
-/// Checks a batch of headers for continuity, proof of work and the difficulty Dash Core
-/// requires. Headers without enough history before them are not checked for difficulty.
+/// Checks a batch of headers for continuity, proof of work, and the difficulty and time Dash
+/// Core requires. A header without enough history before it is not checked for the difficulty
+/// or for the median time.
 pub struct BlockHeaderValidator {
     network: Network,
     /// The stored headers the batch extends, oldest first.
@@ -48,6 +59,19 @@ impl BlockHeaderValidator {
             tip_height,
         }
     }
+}
+
+/// The median time of the last [`MEDIAN_TIME_SPAN`] of `before`, the headers below `height`.
+///
+/// `None` when it is not known: `before` holds fewer and does not reach down to genesis.
+fn median_time_past(before: &[Header], height: u32) -> Option<u32> {
+    if before.is_empty() || (before.len() < MEDIAN_TIME_SPAN && before.len() as u32 != height) {
+        return None;
+    }
+    let span = &before[before.len().saturating_sub(MEDIAN_TIME_SPAN)..];
+    let mut times: Vec<u32> = span.iter().map(|header| header.time).collect();
+    times.sort_unstable();
+    Some(times[times.len() / 2])
 }
 
 impl Validator<&[HashedBlockHeader]> for BlockHeaderValidator {
@@ -98,6 +122,16 @@ impl Validator<&[HashedBlockHeader]> for BlockHeaderValidator {
                     required: required.to_consensus(),
                 });
             }
+
+            let time = header.header().time;
+            if let Some(median) = median_time_past(window, height).filter(|&median| time <= median)
+            {
+                return Err(BlockHeaderValidationError::TimeTooOld {
+                    height,
+                    time,
+                    median,
+                });
+            }
             Ok(())
         })?;
 
@@ -114,6 +148,7 @@ impl Validator<&[HashedBlockHeader]> for BlockHeaderValidator {
 #[cfg(test)]
 mod tests {
     use dashcore::{constants::genesis_block, BlockHash, Header, Network};
+    use test_case::test_case;
 
     use super::*;
 
@@ -213,5 +248,60 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Has each header follow the one before it again.
+    fn relink(headers: &mut [Header]) {
+        for i in 1..headers.len() {
+            headers[i].prev_blockhash = headers[i - 1].block_hash();
+        }
+    }
+
+    /// Twelve headers whose times do not rise, and one more. The last eleven have the median 7.
+    #[test_case(7, false; "at the median")]
+    #[test_case(8, true; "after the median")]
+    fn a_time_must_be_after_the_median(time: u32, valid: bool) {
+        let times = [100, 2, 11, 3, 10, 4, 9, 5, 8, 6, 7, 12, time];
+        let mut headers = Header::dummy_chain(times.len(), BlockHash::all_zeros());
+        for (header, time) in headers.iter_mut().zip(times) {
+            header.time = time;
+        }
+        relink(&mut headers);
+
+        // As one batch, and on top of stored ancestors.
+        for split in [0, 1, 6, 12] {
+            let (ancestors, batch) = headers.split_at(split);
+            let tip = 99 + split as u32;
+            let validator = BlockHeaderValidator::new(Network::Regtest, ancestors.to_vec(), tip);
+
+            let result = validator.validate(&hashed(batch.to_vec()));
+
+            assert_eq!(result.is_ok(), valid, "{split} ancestors: {result:?}");
+            if let Err(e) = result {
+                assert!(matches!(
+                    e,
+                    BlockHeaderValidationError::TimeTooOld {
+                        height: 112,
+                        time: 7,
+                        median: 7,
+                    }
+                ));
+            }
+        }
+    }
+
+    /// With fewer than eleven headers before it, the median is known only from genesis. Of an even
+    /// number it is the upper one of the two in the middle.
+    #[test_case(0, 5, false; "five from genesis")]
+    #[test_case(0, 4, false; "four from genesis")]
+    #[test_case(500, 5, true; "from a later height")]
+    fn the_median_of_a_short_history(start: u32, count: usize, valid: bool) {
+        let mut headers = Header::dummy_chain(count + 1, BlockHash::all_zeros());
+        headers[count].time = 3;
+        let batch = headers.split_off(count);
+
+        let tip = start + count as u32 - 1;
+        let validator = BlockHeaderValidator::new(Network::Regtest, headers, tip);
+        assert_eq!(validator.validate(&hashed(batch)).is_ok(), valid);
     }
 }

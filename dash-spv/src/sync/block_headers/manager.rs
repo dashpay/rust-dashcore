@@ -837,7 +837,7 @@ mod tests {
 
         let parent_hash = *chain[parent].hash();
         let header = if valid {
-            Header::dummy_chain(1, parent_hash)[0]
+            Header::dummy_chain_after(1, chain[parent].header())[0]
         } else {
             Header {
                 prev_blockhash: parent_hash,
@@ -869,6 +869,24 @@ mod tests {
             4
         };
         assert_eq!(manager.tip().await.unwrap().height(), tip);
+    }
+
+    /// Dash Core accepts such a header from nobody, so an honest peer does not have it.
+    #[tokio::test]
+    async fn the_sender_of_a_header_that_is_too_old_is_banned() {
+        let mut manager = create_test_manager().await;
+        let tip = manager.tip().await.unwrap();
+        manager.pipeline.init(tip.height(), *tip.hash(), vec![]);
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let peer = test_socket_address(1);
+        let mut old = Header::dummy_chain(1, *tip.hash())[0];
+        old.time = tip.header().time;
+
+        manager.handle_headers_pipeline(peer, &[old.into()], &network).await.unwrap_err();
+
+        assert_eq!(mock.banned_peers().await, [peer]);
+        assert_eq!(manager.tip().await.unwrap().height(), tip.height());
     }
 
     /// Create a manager in synced state with an initialized pipeline.
