@@ -643,20 +643,23 @@ impl Rig {
         self.checked(events).await
     }
 
-    /// A peer delivers the filters at `heights`, with the filter headers up to there chained
-    /// from genesis.
+    /// A peer delivers the filters at `heights`, after the missing filter headers up to there,
+    /// chained from genesis, are stored.
     async fn deliver(&mut self, heights: Range<u32>) -> Vec<SyncEvent> {
         let storage = Arc::clone(&self.manager.header_storage);
         let headers = storage.read().await.load_headers(0..heights.end).await.unwrap();
+        let filter_headers = Arc::clone(&self.manager.filter_header_storage);
+        let stored = filter_headers.read().await.get_filter_tip_height().await.unwrap();
         let (mut events, mut filter_header) = (vec![], FilterHeader::all_zeros());
         for (height, header) in (0..).zip(&headers) {
             let kept = self.filters.iter().find(|(_, key)| key.height() == height);
             let filter =
                 kept.map_or_else(|| BlockFilter::new(&[0; 32]), |(filter, _)| filter.clone());
             filter_header = filter.filter_header(&filter_header);
-            let mut storage = self.manager.filter_header_storage.write().await;
-            storage.store_filter_headers_at_height(&[filter_header], height).await.unwrap();
-            drop(storage);
+            if stored.is_none_or(|tip| height > tip) {
+                let mut storage = filter_headers.write().await;
+                storage.store_filter_headers_at_height(&[filter_header], height).await.unwrap();
+            }
             if !heights.contains(&height) {
                 continue;
             }
