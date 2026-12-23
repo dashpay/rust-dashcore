@@ -124,7 +124,7 @@ fn warn_unreadable(batch_start: u32, heights: &BTreeSet<u32>) {
 }
 
 /// Batch size for processing filters.
-const BATCH_PROCESSING_SIZE: u32 = 5000;
+pub(super) const BATCH_PROCESSING_SIZE: u32 = 5000;
 
 /// One wallet's scripts to rescan, keyed by the block pass that derived them.
 pub(super) type DerivedScripts = BTreeMap<u64, HashSet<ScriptBuf>>;

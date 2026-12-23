@@ -8,7 +8,7 @@ use dashcore::prelude::CoreBlockHeight;
 use dashcore::ScriptBuf;
 use key_wallet_manager::{FilterMatchKey, WalletId, WalletInterface};
 
-use super::manager::{match_filters, FiltersManager};
+use super::manager::{match_filters, FiltersManager, BATCH_PROCESSING_SIZE};
 use crate::error::SyncResult;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
 use crate::sync::filters::block_match_tracker::NO_BATCH;
@@ -236,7 +236,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     }
 
     /// Returns the blocks within the windows that match their items, with the wallets
-    /// each one matches. Overlapping windows load their filters once.
+    /// each one matches. Overlapping windows load their filters once, a batch at a time.
     async fn match_lookback(
         &self,
         mut windows: Vec<Window>,
@@ -259,33 +259,37 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             let (group, others) = rest.split_at(overlapping);
             rest = others;
 
-            let start = first.start;
-            let filters = Arc::new(self.load_filters(start, end).await?);
-            let union = group.iter().flat_map(|window| window.items.iter().cloned()).collect();
-            let matches = match_filters(&filters, vec![], union, start.saturating_sub(1)).await;
+            let union: Vec<_> =
+                group.iter().flat_map(|window| window.items.iter().cloned()).collect();
             let queries: Vec<_> =
                 group.iter().map(|window| (window, filter_query(&window.items))).collect();
             let found = blocks.len();
-            for key in matches {
-                let Some(filter) = filters.get(&key) else {
-                    continue;
-                };
-                // A filter that cannot be decoded for a wallet counts as a match for it.
-                let wallets = queries
-                    .iter()
-                    .filter(|(window, query)| {
-                        (window.start..=window.end).contains(&key.height())
-                            && !matches!(filter.match_any(key.hash(), query), Ok(false))
-                    })
-                    .map(|(window, _)| window.wallet_id)
-                    .collect::<BTreeSet<_>>();
-                if !wallets.is_empty() {
-                    blocks.insert(key, wallets);
+            for start in (first.start..=end).step_by(BATCH_PROCESSING_SIZE as usize) {
+                let chunk_end = end.min(start + BATCH_PROCESSING_SIZE - 1);
+                let filters = Arc::new(self.load_filters(start, chunk_end).await?);
+                let matches =
+                    match_filters(&filters, vec![], union.clone(), start.saturating_sub(1)).await;
+                for key in matches {
+                    let Some(filter) = filters.get(&key) else {
+                        continue;
+                    };
+                    // A filter that cannot be decoded for a wallet counts as a match for it.
+                    let wallets = queries
+                        .iter()
+                        .filter(|(window, query)| {
+                            (window.start..=window.end).contains(&key.height())
+                                && !matches!(filter.match_any(key.hash(), query), Ok(false))
+                        })
+                        .map(|(window, _)| window.wallet_id)
+                        .collect::<BTreeSet<_>>();
+                    if !wallets.is_empty() {
+                        blocks.insert(key, wallets);
+                    }
                 }
             }
             tracing::info!(
                 "Looked back over filters {}-{} for new scripts of {} wallet(s): {} matching blocks",
-                start,
+                first.start,
                 end,
                 group.len(),
                 blocks.len() - found

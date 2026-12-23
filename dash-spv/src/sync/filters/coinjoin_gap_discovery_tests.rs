@@ -786,7 +786,7 @@ async fn a_lookback_reaches_below_the_block_that_derived_the_script(
 }
 
 /// Each wallet's lookback requests the blocks in its own window that pay it, whether the
-/// windows share one filter load or lie apart. `a` grows from a block, so its window ends
+/// windows share their filter loads or lie apart. `a` grows from a block, so its window ends
 /// at its height when that block was reported. `b` grows from the mempool, up to its tip.
 /// A block whose filter cannot be decoded for a wallet is requested for it too, by the scan
 /// and by the lookback.
