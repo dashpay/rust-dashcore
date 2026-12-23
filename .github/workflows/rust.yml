@@ -32,7 +32,7 @@ jobs:
     name: Detect Changes
     needs: draft-gate
     if: needs.draft-gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.draft-gate.outputs.light-runner }}
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       full: ${{ steps.scope.outputs.full }}
@@ -44,6 +44,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2
+      - uses: $/.github/actions/setup-self-hosted
+        with:
+          build-tools: false
       - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
@@ -95,9 +98,10 @@ jobs:
     if: >-
       needs.draft-gate.outputs.run == 'true' && (needs.changes.outputs.rust == 'true'
       || needs.changes.outputs.manifests == 'true' || needs.changes.outputs.workflows == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.draft-gate.outputs.build-runner }}
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-self-hosted
       - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just,cargo-deny
@@ -131,9 +135,10 @@ jobs:
     name: MSRV Check
     needs: [draft-gate, changes]
     if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.manifests == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.draft-gate.outputs.build-runner }}
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-self-hosted
       - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
@@ -149,9 +154,10 @@ jobs:
     name: Check Crates Alone
     needs: [draft-gate, changes]
     if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.manifests == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.draft-gate.outputs.build-runner }}
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-self-hosted
       - name: Resolve dependencies into the cache key
         run: cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2.9.3
@@ -171,6 +177,7 @@ jobs:
     with:
       matrix: ${{ needs.changes.outputs.matrix }}
       os: ubuntu-latest
+      runner: ${{ needs.draft-gate.outputs.build-runner }}
       coverage: true
     secrets: inherit
 

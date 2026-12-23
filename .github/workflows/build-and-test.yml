@@ -6,6 +6,10 @@ on:
       os:
         required: true
         type: string
+      # Label of the runner to use for `os`, by default `os` itself
+      runner:
+        required: false
+        type: string
       coverage:
         required: false
         type: boolean
@@ -27,7 +31,7 @@ env:
 jobs:
   test:
     name: ${{ matrix.group }}
-    runs-on: ${{ inputs.os }}
+    runs-on: ${{ inputs.runner || inputs.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +41,7 @@ jobs:
       CACHE_DIR: ${{ github.workspace }}/.rust-dashcore-test
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-self-hosted
       - name: Resolve dependencies into the cache key
         run: cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2.9.3

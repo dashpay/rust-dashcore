@@ -32,9 +32,10 @@ jobs:
     name: Address Sanitizer
     needs: draft-gate
     if: needs.draft-gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.draft-gate.outputs.build-runner }}
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-self-hosted
       - name: Install nightly toolchain
         run: rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
 
@@ -49,9 +50,10 @@ jobs:
     name: Thread Sanitizer
     needs: draft-gate
     if: needs.draft-gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.draft-gate.outputs.build-runner }}
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-self-hosted
       - name: Install nightly toolchain
         run: rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
 
