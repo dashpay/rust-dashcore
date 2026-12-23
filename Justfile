@@ -108,10 +108,12 @@ tsan *crates:
     {{ error(unix_only) }}
 
 # Dash Platform builds these crates for wasm32
+wasm32_crates := "dashcore dashcore-crypto dashcore_hashes dash-network dash-network-seeds dashcore-rpc-json"
+
 # Debian's clang adds the host's libc headers to wasm32 builds of the C dependencies
 # The tests read fixtures by their absolute path, so wasmtime shares the repository at that path
-# Run the tests of the crates Dash Platform builds for wasm32, under wasmtime
+# Run the tests of the given crates, or of every crate Dash Platform builds for wasm32, under wasmtime
 [env("CFLAGS_wasm32_wasip1", "-nostdlibinc")]
-test-wasm32:
+test-wasm32 *crates=wasm32_crates:
     rustup target add wasm32-wasip1
-    CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir {{ justfile_directory() }}::{{ justfile_directory() }}" cargo test --target wasm32-wasip1 -p dashcore -p dashcore-crypto -p dashcore_hashes -p dash-network -p dash-network-seeds -p dashcore-rpc-json --all-features --lib --tests
+    CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir {{ justfile_directory() }}::{{ justfile_directory() }}" cargo test --target wasm32-wasip1 {{ prepend("-p ", crates) }} --all-features --lib --tests

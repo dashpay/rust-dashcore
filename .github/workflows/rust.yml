@@ -31,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      wasm32: ${{ steps.crates.outputs.wasm32 }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -47,6 +48,8 @@ jobs:
             crates=$(just gha::tested-crates)
           fi
           echo "crates=$(jq -cR 'split(" ") | map(select(. != ""))' <<< "$crates")" >> "$GITHUB_OUTPUT"
+          wasm32=$(comm -12 <(tr ' ' '\n' <<< "$crates" | sort) <(just --evaluate wasm32_crates | tr ' ' '\n' | sort) | xargs)
+          echo "wasm32=$wasm32" >> "$GITHUB_OUTPUT"
       # dash-spv takes about as long as every other crate together, so it gets a job of its own
       - id: matrix
         env:
@@ -152,8 +155,8 @@ jobs:
 
   test-wasm32:
     name: Tests on wasm32
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
+    needs: [draft-gate, changes]
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.wasm32 != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -166,7 +169,9 @@ jobs:
         with:
           tool: just,wasmtime
       - name: Run the tests on wasm32
-        run: just test-wasm32
+        env:
+          CRATES: ${{ needs.changes.outputs.wasm32 }}
+        run: just test-wasm32 $CRATES
 
   test-ubuntu:
     name: Ubuntu
