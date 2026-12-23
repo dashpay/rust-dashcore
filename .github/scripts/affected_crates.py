@@ -21,12 +21,12 @@ IGNORED = re.compile(r"""
 """, re.VERBOSE)
 
 # What each OS runs differently without naming a platform in its source
-PLATFORM_FILES = {".github/workflows/build-and-test.yml", "Justfile", "contrib/setup-dashd.py", "mod.just",
-                  "rust-toolchain.toml"}
+PLATFORM_FILES = {".github/workflows/build-and-test.yml", ".github/workflows/rust.yml", "Justfile",
+                  "contrib/setup-dashd.py", "mod.just", "rust-toolchain.toml"}
 PLATFORM_CODE = re.compile(
-    r"\btarget_(os|arch|family|env|endian|pointer_width|feature)\b"
+    r"\btarget_(os|arch|family|vendor|env|abi|endian|pointer_width|feature|has_atomic)\b|^\s*\[target\."
     r"|\bcfg(_attr)?!?\([^\]]*?\b(unix|windows)\b"
-    r"|\bstd::os::")
+    r"|\bstd::os::|\bos::(unix|windows|linux|macos|fd)\b", re.MULTILINE)
 
 
 def affected(metadata, files, untested):
@@ -93,7 +93,7 @@ def run(*command, check=True):
 
 def main():
     command, base, *untested = sys.argv[1:]
-    files = run("git", "diff", "--name-only", "--no-renames", base, "HEAD").splitlines()
+    files = run("git", "diff", "-z", "--name-only", "--no-renames", base, "HEAD").split("\0")[:-1]
 
     if command == "crates":
         metadata = json.loads(run("cargo", "metadata", "--no-deps", "--format-version", "1"))

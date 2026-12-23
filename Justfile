@@ -62,6 +62,7 @@ test *crates: (_cargo "test" crates)
 # CI skips the summary, as its next step writes the lcov report
 # Run the tests of the given crates, or of every tested crate, under cargo-llvm-cov and print a coverage summary
 coverage *crates: _coverage-clean (_cargo "llvm-cov --no-report" crates)
+    {{ if crates =~ '^$|(^| )key-wallet-manager( |$)' { "cargo llvm-cov --no-report -p key-wallet-manager --no-fail-fast" } else { "" } }}
     {{ if env("GITHUB_ACTIONS", "") == "true" { "" } else { "cargo llvm-cov report --summary-only" } }}
 
 _coverage-clean:

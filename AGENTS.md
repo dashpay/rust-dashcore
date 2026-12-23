@@ -45,8 +45,8 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 ## CI tiers
 
 - A pull request runs pre-commit with clippy, the docs build and the Ubuntu tests of the affected crates. A changed `Cargo.toml` adds the dependency audit, the MSRV check and `gha::check-crates`. A changed file with platform-specific code (`cfg(unix)`, `target_arch`, `std::os`) adds clippy on Windows and the tests on Ubuntu ARM, macOS and Windows.
-- A push to `dev` runs the same checks and the Ubuntu tests for every crate.
-- `Nightly` adds the tests on the other platforms, the sanitizers, and pre-commit on macOS and Windows. It opens an issue when it fails on `dev`. A release PR runs the same jobs.
+- A push to `dev` runs the same checks and the Ubuntu tests for every crate. It is the first to report source that needs a Rust newer than the MSRV, or a dependency feature its own crate does not enable, unless the manifest changed too.
+- `Nightly` adds the tests on the other platforms, the sanitizers, the doc tests, and pre-commit on every platform. It opens an issue when it fails on `dev`. A release PR runs the same jobs.
 - To run every job on your branch, for example for a risky concurrency change, start the CI by hand: `gh workflow run rust.yml --ref <branch>`.
 
 ## Branches and releases

@@ -47,10 +47,12 @@ jobs:
       - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
-      # Only a pull request leaves crates out
+      # Only a pull request leaves crates out. One into `master` is a release and tests them all.
       - id: crates
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE_REF" != master ]]; then
             crates=$(just gha::affected-crates HEAD^1)
           else
             crates=$(just gha::tested-crates)
@@ -71,7 +73,7 @@ jobs:
         run: |
           full=false platforms=false rust=true manifests=true workflows=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            files=$(git diff -z --name-only --no-renames HEAD^1 HEAD | tr '\0' '\n')
             changed() { grep -qE "$1" <<< "$files"; }
             changed '\.(rs|toml)$|^(Justfile|mod\.just)$' || rust=false
             changed '(^|/)Cargo\.toml$|^(deny\.toml|Justfile|mod\.just|\.github/mod\.just|\.github/workflows/rust\.yml)$' || manifests=false
@@ -82,7 +84,6 @@ jobs:
               echo "::notice::Testing every platform because of $platform_files"
             fi
           fi
-          # Every pull request into `master` is a release
           if [[ "$BASE_REF" == master || ! "$GITHUB_EVENT_NAME" =~ ^(pull_request|push)$ ]]; then
             full=true platforms=true rust=true manifests=true workflows=true
           fi
@@ -208,7 +209,7 @@ jobs:
       pull-requests: read
     uses: $/.github/workflows/pre-commit.yml
     with:
-      os: ${{ needs.changes.outputs.full == 'true' && '["macos-latest", "windows-latest"]' || '["windows-latest"]' }}
+      os: ${{ needs.changes.outputs.full == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["windows-latest"]' }}
 
   sanitizer:
     name: Sanitizer

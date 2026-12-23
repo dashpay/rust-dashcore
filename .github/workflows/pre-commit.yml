@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests and pushes check Ubuntu only. `rust.yml` calls this workflow for macOS and Windows.
+        # Pull requests and pushes check Ubuntu only. `rust.yml` calls this workflow for the other platforms.
         os: ${{ fromJSON(inputs.os || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout repository

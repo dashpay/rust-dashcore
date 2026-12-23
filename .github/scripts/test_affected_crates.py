@@ -60,9 +60,11 @@ class PlatformSpecificTest(unittest.TestCase):
     def test_code_that_names_a_platform_is_found(self):
         for text in ['#[cfg(target_arch = "aarch64")]', "#[cfg(unix)]", "#[cfg(not(windows))]", "if cfg!(windows) {",
                      '#[cfg_attr(windows, ignore = "slow")]', "#[cfg_attr(\n    windows,\n    ignore\n)]",
-                     '#[cfg(any(test, target_os = "macos"))]', "use std::os::fd::AsFd;"]:
+                     '#[cfg(any(test, target_os = "macos"))]', "use std::os::fd::AsFd;", "use std::{fs::File, os::windows::io::AsHandle};",
+                     '#[cfg(target_vendor = "apple")]']:
             self.assertTrue(self.found("dash/src/lib.rs", text), text)
-        self.assertTrue(self.found("hashes/Cargo.toml", "[target.'cfg(windows)'.dependencies]"))
+        for text in ["[target.'cfg(windows)'.dependencies]", "[features]\n\n[target.x86_64-pc-windows-msvc.dependencies]"]:
+            self.assertTrue(self.found("hashes/Cargo.toml", text), text)
 
     def test_portable_code_is_not_found(self):
         for text in ["#[cfg(test)]", '#[cfg(feature = "std")]', "// Works on unix and windows",
@@ -75,6 +77,7 @@ class PlatformSpecificTest(unittest.TestCase):
     def test_a_file_each_os_runs_differently_is_found(self):
         self.assertTrue(self.found("contrib/setup-dashd.py"))
         self.assertTrue(self.found("Justfile"))
+        self.assertTrue(self.found(".github/workflows/rust.yml"))
         self.assertTrue(self.found(".github/workflows/build-and-test.yml"))
 
 
