@@ -67,9 +67,11 @@ class PlatformSpecificTest(unittest.TestCase):
                      '#[cfg_attr(windows, ignore = "slow")]', "#[cfg_attr(\n    windows,\n    ignore\n)]",
                      '#[cfg(any(test, target_os = "macos"))]', "use std::os::fd::AsFd;", "use std::{fs::File, os::windows::io::AsHandle};",
                      '#[cfg(target_vendor = "apple")]', '#[cfg(target_has_atomic_load_store = "64")]',
-                     "#[cfg(target_thread_local)]", "use std::{os::{unix::fs::PermissionsExt}};"]:
+                     "#[cfg(target_thread_local)]", "use std::{os::{unix::fs::PermissionsExt}};",
+                     "#[cfg (unix)]", "if cfg! (windows) {"]:
             self.assertTrue(self.found("dash/src/lib.rs", text), text)
-        for text in ["[target.'cfg(windows)'.dependencies]", "[features]\n\n[target.x86_64-pc-windows-msvc.dependencies]"]:
+        for text in ["[target.'cfg(windows)'.dependencies]", "[features]\n\n[target.x86_64-pc-windows-msvc.dependencies]",
+                     "[ target . x86_64-pc-windows-msvc . dependencies ]"]:
             self.assertTrue(self.found("hashes/Cargo.toml", text), text)
 
     def test_portable_code_is_not_found(self):
@@ -82,7 +84,10 @@ class PlatformSpecificTest(unittest.TestCase):
 
     def test_a_file_each_os_runs_differently_is_found(self):
         self.assertTrue(self.found("contrib/setup-dashd.py"))
+        self.assertTrue(self.found("contrib/run_clippy.py"))
+        self.assertTrue(self.found("dash-spv/src/logging.rs"))
         self.assertTrue(self.found("dash-spv/src/storage/io.rs"))
+        self.assertTrue(self.found("dash-spv/src/storage/migrator/v2.rs"))
         self.assertTrue(self.found("Justfile"))
         self.assertTrue(self.found(".github/workflows/rust.yml"))
         self.assertTrue(self.found(".github/workflows/build-and-test.yml"))
@@ -107,12 +112,13 @@ class PlatformSpecificTest(unittest.TestCase):
             (root / "deleted.rs").unlink()
             (root / "added.rs").write_text("#[cfg(windows)]\n")
             (root / "portable.rs").write_text("#[cfg(test)]\n")
-            git("add", "deleted.rs", "added.rs", "portable.rs")
+            (root / ":colon.rs").write_text("#[cfg(windows)]\n")
+            git("--literal-pathspecs", "add", "deleted.rs", "added.rs", "portable.rs", ":colon.rs")
             git("commit", "-m", "change")
 
             result = platforms()
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.split(), ["added.rs", "deleted.rs"])
+            self.assertEqual(result.stdout.split(), [":colon.rs", "added.rs", "deleted.rs"])
 
             blob = git("rev-parse", "HEAD:added.rs")
             (root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()

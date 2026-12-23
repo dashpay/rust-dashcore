@@ -1,6 +1,6 @@
 name: Sanitizer
 
-# A pull request runs the sanitizers only when it changes how they run
+# A pull request into `dev` runs the sanitizers only when it changes how they run
 
 on:
   workflow_dispatch:

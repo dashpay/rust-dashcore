@@ -22,10 +22,12 @@ IGNORED = re.compile(r"""
 
 # What each OS runs differently without naming a platform in its source
 PLATFORM_FILES = {".github/workflows/build-and-test.yml", ".github/workflows/rust.yml", "Justfile",
-                  "contrib/setup-dashd.py", "dash-spv/src/storage/io.rs", "mod.just", "rust-toolchain.toml"}
+                  "contrib/run_clippy.py", "contrib/setup-dashd.py", "dash-spv/src/logging.rs",
+                  "dash-spv/src/storage/io.rs", "dash-spv/src/storage/migrator/v2.rs", "mod.just",
+                  "rust-toolchain.toml"}
 PLATFORM_CODE = re.compile(
-    r"\btarget_(os|arch|family|vendor|env|abi|endian|pointer_width|feature|has_atomic\w*|thread_local)\b|^\s*\[target\."
-    r"|\bcfg(_attr)?!?\([^\]]*?\b(unix|windows)\b"
+    r"\btarget_(os|arch|family|vendor|env|abi|endian|pointer_width|feature|has_atomic\w*|thread_local)\b|^\s*\[\s*target\s*\."
+    r"|\bcfg(_attr)?\s*!?\s*\([^\]]*?\b(unix|windows)\b"
     r"|\bstd::os::|\bos::(\{|(unix|windows|linux|macos|fd)\b)", re.MULTILINE)
 
 
@@ -102,7 +104,7 @@ def main():
         # An added or deleted file is missing from one of the two commits.
         print(*platform_specific(files, lambda file: "\n".join(
             run("git", "show", f"{commit}:{file}") for commit in (base, "HEAD")
-            if run("git", "ls-tree", "--full-tree", "--name-only", commit, "--", file))))
+            if run("git", "--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", commit, "--", file))))
     else:
         sys.exit(__doc__)
 
