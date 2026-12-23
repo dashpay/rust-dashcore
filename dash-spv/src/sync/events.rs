@@ -89,6 +89,8 @@ pub enum SyncEvent {
     /// Emitted by: `FiltersManager`
     /// Consumed by: `BlocksManager`
     BlocksNeeded {
+        /// The scan the blocks are for. A scan that starts over has a higher number.
+        scan: u64,
         /// Blocks to download (height-ordered by `FilterMatchKey`), each
         /// associated with the wallet ids that need it.
         blocks: BTreeMap<FilterMatchKey, BTreeSet<WalletId>>,
@@ -101,6 +103,9 @@ pub enum SyncEvent {
     /// Consumed by: `FiltersManager` (for gap limit rescanning),
     ///              `MempoolManager` (to remove confirmed txs)
     BlockProcessed {
+        /// The newest scan that had asked for the block when it was applied. `None` if none had, and
+        /// for a pass a wallet asked for.
+        scan: Option<u64>,
         /// Hash of the processed block
         block_hash: BlockHash,
         /// Height of the processed block
@@ -253,6 +258,7 @@ impl fmt::Display for SyncEvent {
             } => write!(f, "FiltersSyncComplete(tip={})", tip_height),
             SyncEvent::BlocksNeeded {
                 blocks,
+                ..
             } => write!(f, "BlocksNeeded(count={})", blocks.len()),
             SyncEvent::BlockProcessed {
                 height,

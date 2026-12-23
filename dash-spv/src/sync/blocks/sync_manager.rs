@@ -121,9 +121,11 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
     ) -> SyncResult<Vec<SyncEvent>> {
         // React to BlocksNeeded events
         if let SyncEvent::BlocksNeeded {
+            scan,
             blocks,
         } = event
         {
+            self.scans.extend(blocks.keys().map(|key| (*key.hash(), *scan)));
             if blocks.is_empty() {
                 return Ok(vec![]);
             }

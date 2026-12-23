@@ -185,6 +185,8 @@ pub struct FiltersManager<
     /// Lowest height to sync down to, whatever a wallet's birth height: the
     /// explicit start height, or else the network's HD sync floor.
     sync_floor: u32,
+    /// Number of the running scan. Only reports of blocks that were applied for it end a wait.
+    pub(super) scan: u64,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -226,6 +228,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
+            scan: 0,
         })
     }
 
@@ -248,6 +251,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// in-progress work intact. The batches already requested keep their keys
     /// until their replies end, see [`FiltersPipeline::reset`].
     pub(super) fn reset_for_rescan(&mut self) {
+        self.scan += 1;
         self.active_batches.clear();
         self.tracker.clear();
         self.pending_batches.clear();
@@ -1055,6 +1059,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         }
         if !blocks_needed.is_empty() {
             events.push(SyncEvent::BlocksNeeded {
+                scan: self.scan,
                 blocks: blocks_needed,
             });
         }
@@ -1251,6 +1256,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
         if !blocks_needed.is_empty() {
             events.push(SyncEvent::BlocksNeeded {
+                scan: self.scan,
                 blocks: blocks_needed,
             });
         }
@@ -1361,6 +1367,7 @@ mod tests {
     };
     use key_wallet_manager::WalletManager;
     use std::net::SocketAddr;
+    use std::slice;
     use std::sync::atomic::AtomicUsize;
 
     type TestFiltersManager = FiltersManager<
@@ -2275,6 +2282,7 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
@@ -2343,6 +2351,7 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
@@ -2402,6 +2411,7 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
@@ -2460,6 +2470,7 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
@@ -2552,6 +2563,7 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
@@ -2653,12 +2665,52 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
             .expect("InFlight path must still emit BlocksNeeded for wallet-set merge");
         let attribution = blocks.get(&key_40).expect("entry for the in-flight block");
         assert!(attribution.contains(&wallet_id));
+    }
+
+    /// A late report can come from a wallet that was removed and added again. Its scripts must not
+    /// count as matched before the new wallet has them, or a block that pays them is not applied again.
+    #[tokio::test]
+    async fn a_report_for_an_old_scan_brings_no_scripts() {
+        let watched = Address::dummy(Network::Regtest, 61);
+        let derived = Address::dummy(Network::Regtest, 62).script_pubkey();
+        let mut manager = create_test_manager().await;
+        manager.wallet.write().await.set_addresses(vec![watched.clone()]);
+        manager.set_state(SyncState::Syncing);
+        manager.reset_for_rescan();
+        let block = Block::dummy(60, vec![Transaction::dummy(&watched, 0..0, &[60])]);
+        let key = FilterMatchKey::new(60, block.block_hash());
+        let mut batch =
+            FiltersBatch::new(0, 99, HashMap::from([(key, BlockFilter::dummy(&block))]));
+        batch.mark_verified();
+        manager.active_batches.insert(0, batch);
+        manager.progress.update_stored_height(99);
+        manager.progress.update_filter_header_tip_height(99);
+        manager.try_process_batch().await.unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        for (scan, untested) in [(manager.scan - 1, 1), (manager.scan, 0)] {
+            let report = SyncEvent::BlockProcessed {
+                scan: Some(scan),
+                block_hash: BlockHash::dummy(50),
+                height: 50,
+                wallets: BTreeSet::from([MOCK_WALLET_ID]),
+                new_scripts: BTreeMap::from([(MOCK_WALLET_ID, vec![derived.clone()])]),
+                confirmed_txids: vec![],
+            };
+            manager.handle_sync_event(&report, &network).await.unwrap();
+            let batch = &manager.active_batches[&0];
+            assert_eq!(
+                batch.untested(&MOCK_WALLET_ID, slice::from_ref(&derived)).count(),
+                untested
+            );
+        }
     }
 
     /// A re-application that derives scripts reports them with its own pass.
@@ -2728,6 +2780,7 @@ mod tests {
                 {
                     if let SyncEvent::BlocksNeeded {
                         blocks,
+                        ..
                     } = &event
                     {
                         requested_60 += usize::from(blocks.contains_key(&key_60));
@@ -2791,7 +2844,7 @@ mod tests {
         let events = manager.scan_batch(0).await.unwrap();
         assert!(matches!(
             events.as_slice(),
-            [SyncEvent::BlocksNeeded { blocks }] if blocks.get(&key_40) == Some(&BTreeSet::from([wallet_a]))
+            [SyncEvent::BlocksNeeded { blocks, .. }] if blocks.get(&key_40) == Some(&BTreeSet::from([wallet_a]))
         ));
         assert!(manager.scan_batch(100).await.unwrap().is_empty());
 
@@ -2800,12 +2853,14 @@ mod tests {
             events.iter().find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => blocks.get(key).cloned(),
                 _ => None,
             })
         };
         let block_20 = Header::dummy(20).block_hash();
         let report = |wallet_id: WalletId| SyncEvent::BlockProcessed {
+            scan: Some(0),
             block_hash: block_20,
             height: 20,
             wallets: BTreeSet::from([wallet_id]),
@@ -2935,6 +2990,7 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
@@ -3075,6 +3131,7 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
@@ -3299,6 +3356,7 @@ mod tests {
         manager.wallet.write().await.set_scan_addresses(wallet_id, vec![watched, derived.clone()]);
         let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
         let event = SyncEvent::BlockProcessed {
+            scan: Some(0),
             block_hash: Header::dummy(20).block_hash(),
             height: 20,
             wallets: BTreeSet::from([wallet_id]),
@@ -3317,6 +3375,7 @@ mod tests {
             .filter_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks.keys().cloned()),
                 _ => None,
             })
@@ -3371,6 +3430,7 @@ mod tests {
         let queued = events.iter().any(|e| match e {
             SyncEvent::BlocksNeeded {
                 blocks,
+                ..
             } => blocks.contains_key(&key),
             _ => false,
         });
@@ -4159,6 +4219,7 @@ mod tests {
             .find_map(|e| match e {
                 SyncEvent::BlocksNeeded {
                     blocks,
+                    ..
                 } => Some(blocks),
                 _ => None,
             })
@@ -4575,6 +4636,7 @@ mod tests {
             .process_block_for_wallets(&block_40, block_40.block_hash(), 40, &wallets)
             .await;
         let processed = SyncEvent::BlockProcessed {
+            scan: Some(0),
             block_hash: block_40.block_hash(),
             height: 40,
             wallets,

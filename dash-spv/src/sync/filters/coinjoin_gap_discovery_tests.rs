@@ -44,20 +44,24 @@
 use super::tests::anchor_headers_at;
 use super::*;
 use crate::storage::{
-    DiskStorageManager, PersistentBlockHeaderStorage, PersistentFilterHeaderStorage,
-    PersistentFilterStorage, StorageManager,
+    DiskStorageManager, PersistentBlockHeaderStorage, PersistentBlockStorage,
+    PersistentFilterHeaderStorage, PersistentFilterStorage, StorageManager,
 };
-use crate::test_utils::MockNetworkManager;
+use crate::sync::BlocksManager;
+use crate::test_utils::{test_socket_address, MockNetworkManager};
+use crate::types::HashedBlockHeader;
 use dashcore::bip158::BlockFilterWriter;
 use dashcore::consensus::encode::serialize;
+use dashcore::network::message::NetworkMessage;
 use dashcore::{
-    Address, Block, BlockHash, Network, OutPoint, Transaction, TxIn, TxOut, Txid, Witness,
+    Address, Block, BlockHash, Header, Network, OutPoint, Transaction, TxIn, TxOut, Txid, Witness,
 };
 use key_wallet::account::{AccountType, ManagedAccountTrait, StandardAccountType};
 use key_wallet::managed_account::address_pool::DEFAULT_COINJOIN_GAP_LIMIT;
 use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::ChildIndex;
 use key_wallet_manager::test_utils::{coinjoin_external_addresses, external_addresses};
@@ -217,6 +221,7 @@ async fn drive_to_quiescence(
         for event in events.drain(..) {
             if let SyncEvent::BlocksNeeded {
                 blocks: needed,
+                ..
             } = event
             {
                 for (key, wallets) in needed {
@@ -231,7 +236,7 @@ async fn drive_to_quiescence(
         let mut next_events = Vec::new();
         for ((height, block_hash), wallets) in pending {
             let block = blocks.get(&block_hash).expect("BlocksNeeded for an unknown test block");
-            let event = process_block(wallet, wallets, block, height).await;
+            let event = process_block(manager.scan, wallet, wallets, block, height).await;
             *passes.entry(block_hash).or_default() += 1;
             next_events
                 .extend(manager.handle_sync_event(&event, &network).await.expect("BlockProcessed"));
@@ -482,6 +487,14 @@ async fn store_chain(
     matched: &[(BlockFilter, FilterMatchKey)],
 ) {
     anchor_headers_at(&manager.header_storage, heights.start, heights.len() as u32).await;
+    store_filters(manager, heights, matched).await;
+}
+
+async fn store_filters(
+    manager: &CjFiltersManager,
+    heights: Range<u32>,
+    matched: &[(BlockFilter, FilterMatchKey)],
+) {
     let mut filters = manager.filter_storage.write().await;
     for height in heights {
         let stored = matched
@@ -492,9 +505,10 @@ async fn store_chain(
     }
 }
 
-/// Applies `block` to `wallets` and returns the `BlockProcessed` event the blocks
+/// Applies `block` to `wallets` for `scan` and returns the `BlockProcessed` event the blocks
 /// manager reports for it.
 async fn process_block(
+    scan: u64,
     wallet: &Arc<RwLock<WalletManager<ManagedWalletInfo>>>,
     wallets: impl IntoIterator<Item = WalletId>,
     block: &Block,
@@ -506,11 +520,226 @@ async fn process_block(
         wallet.write().await.process_block_for_wallets(block, hash, height, &wallets).await;
     let confirmed_txids = result.relevant_txids().cloned().collect();
     SyncEvent::BlockProcessed {
+        scan: Some(scan),
         block_hash: hash,
         height,
         wallets,
         new_scripts: result.new_scripts,
         confirmed_txids,
+    }
+}
+
+type TestBlocksManager = BlocksManager<
+    PersistentBlockHeaderStorage,
+    PersistentBlockStorage,
+    WalletManager<ManagedWalletInfo>,
+>;
+
+/// Hands `events` and what follows from them to both managers, until neither has work left.
+async fn settle(
+    filters: &mut CjFiltersManager,
+    blocks: &mut TestBlocksManager,
+    network: &Arc<dyn NetworkManager>,
+    mut events: Vec<SyncEvent>,
+) {
+    // A tick can leave work for the next one without an event.
+    let mut idle = 0;
+    while idle < 5 {
+        let mut next = Vec::new();
+        for event in &events {
+            next.extend(blocks.handle_sync_event(event, network).await.unwrap());
+            next.extend(filters.handle_sync_event(event, network).await.unwrap());
+        }
+        next.extend(filters.tick(network).await.unwrap());
+        next.extend(blocks.tick(network).await.unwrap());
+        idle = if next.is_empty() {
+            idle + 1
+        } else {
+            0
+        };
+        events = next;
+    }
+}
+
+/// Stores a chain up to `tip` whose blocks pay `paid`, and returns these blocks.
+async fn store_blocks_paying(
+    filters: &CjFiltersManager,
+    tip: u32,
+    paid: &[(u32, Vec<Address>)],
+) -> Vec<Block> {
+    let mut chain = Header::dummy_batch(0..tip + 1);
+    let mut matched = Vec::new();
+    let mut blocks = Vec::new();
+    for (height, to) in paid {
+        let (mut block, _, _) = block_paying(*height, to);
+        let miner = Address::dummy(Network::Regtest, *height as usize);
+        block.txdata.insert(0, Transaction::dummy_coinbase(&miner, 50));
+        block.header.merkle_root = block.compute_merkle_root().unwrap();
+        chain[*height as usize] = block.header;
+        let key = FilterMatchKey::new(*height, block.block_hash());
+        matched.push((filter_with_elements(&block, &[]), key));
+        blocks.push(block);
+    }
+    store_filters(filters, 0..tip + 1, &matched).await;
+    let chain: Vec<_> = chain.iter().map(HashedBlockHeader::from).collect();
+    filters.header_storage.write().await.store_headers_at_height(&chain, 0).await.unwrap();
+    blocks
+}
+
+/// The managers of the next start of an app that is closed now.
+async fn reopened(
+    filters: &CjFiltersManager,
+    blocks: &Arc<RwLock<PersistentBlockStorage>>,
+) -> (CjFiltersManager, TestBlocksManager) {
+    let (wallet, headers) = (filters.wallet.clone(), filters.header_storage.clone());
+    let blocks = BlocksManager::new(wallet.clone(), headers.clone(), blocks.clone()).await;
+    let filter_headers = filters.filter_header_storage.clone();
+    let filters =
+        FiltersManager::new(wallet, headers, filter_headers, filters.filter_storage.clone(), 0)
+            .await
+            .unwrap();
+    (filters, blocks)
+}
+
+async fn apply(
+    blocks: &mut TestBlocksManager,
+    block: &Block,
+    network: &Arc<dyn NetworkManager>,
+) -> Vec<SyncEvent> {
+    let block = NetworkMessage::Block(block.clone());
+    blocks.handle_message(test_socket_address(1), block.into(), network).await.unwrap()
+}
+
+/// The scan starts over while the first of these blocks has to be applied once more, as it also
+/// pays an address that only the last one derives. No report of the scan before ends the wait for
+/// that, whether the app goes on or is closed meanwhile.
+///
+/// `queued`: both blocks wait for a lower one, and are applied only after the new scan asked for
+/// that. Otherwise they are applied before the scan starts over, and reported after.
+#[test_case(false, false; "reported late, app goes on")]
+#[test_case(false, true; "reported late, app closed")]
+#[test_case(true, false; "applied late, app goes on")]
+#[test_case(true, true; "applied late, app closed")]
+#[tokio::test]
+async fn a_report_for_an_old_scan_ends_no_wait_of_a_new_one(queued: bool, closed: bool) {
+    let (mut filters, wallet, id) = new_manager().await;
+    let addresses = external_addresses(&*wallet.read().await, &id, BIP44, 36);
+    let to = |indexes: &[usize]| indexes.iter().map(|i| addresses[*i].clone()).collect::<Vec<_>>();
+    let paid = [(5_100, to(&[1])), (10_300, to(&[0, 35])), (10_400, to(&[10]))];
+    let [lower, first, last] = &store_blocks_paying(&filters, 14_999, &paid).await[..] else {
+        panic!("three blocks");
+    };
+    let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+    let headers = filters.header_storage.clone();
+    let mut blocks = BlocksManager::new(wallet.clone(), headers, storage.blocks()).await;
+    let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+    let complete = SyncEvent::FilterHeadersSyncComplete {
+        tip_height: 14_999,
+    };
+    settle(&mut filters, &mut blocks, &network, vec![complete.clone()]).await;
+    assert_eq!(filters.progress.committed_height(), 4_999);
+
+    let mut reports = Vec::new();
+    if !queued {
+        reports.extend(apply(&mut blocks, lower, &network).await);
+    }
+    for block in [first, last] {
+        reports.extend(apply(&mut blocks, block, &network).await);
+    }
+    wallet.write().await.get_wallet_info_mut(&id).unwrap().update_synced_height(4_500);
+    let mut unheard = filters.tick(&network).await.unwrap();
+    if queued {
+        for event in unheard.split_off(0) {
+            reports.extend(blocks.handle_sync_event(&event, &network).await.unwrap());
+        }
+        reports.extend(apply(&mut blocks, lower, &network).await);
+        unheard.extend(filters.tick(&network).await.unwrap());
+    }
+    assert_eq!(reports.len(), 3);
+    for report in &reports {
+        unheard.extend(filters.handle_sync_event(report, &network).await.unwrap());
+    }
+
+    if closed {
+        (filters, blocks) = reopened(&filters, &storage.blocks()).await;
+        unheard = vec![complete];
+    }
+    settle(&mut filters, &mut blocks, &network, unheard).await;
+    let wallet = wallet.read().await;
+    assert_eq!(wallet.get_wallet_info(&id).unwrap().utxos().len(), 4);
+    assert_eq!(wallet.wallet_synced_height(&id), 14_999);
+    assert_eq!(filters.state(), SyncState::Synced);
+}
+
+/// What happens to a block a scan waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meanwhile {
+    /// A peer answers with other transactions first.
+    WrongBlock,
+    /// The wallet it is for is removed.
+    WalletRemoved,
+    /// The scan starts over, twice.
+    StartsOver,
+}
+
+/// The wait for a block ends whatever happens to it, so the other wallet gets to the tip, too.
+#[test_case(Meanwhile::WrongBlock)]
+#[test_case(Meanwhile::WalletRemoved)]
+#[test_case(Meanwhile::StartsOver)]
+#[tokio::test]
+async fn a_wait_ends_whatever_happens_to_its_block(meanwhile: Meanwhile) {
+    let (mut filters, wallet, first) = new_manager().await;
+    let mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    let options = WalletAccountCreationOptions::Default;
+    let second = wallet.write().await.create_wallet_from_mnemonic(mnemonic, 0, options).unwrap();
+    let mut paid = Vec::new();
+    for (id, height) in [(first, 5_100), (second, 5_200)] {
+        paid.push((height, external_addresses(&*wallet.read().await, &id, BIP44, 1)));
+    }
+    let awaited = store_blocks_paying(&filters, 5_999, &paid).await;
+    let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+    let headers = filters.header_storage.clone();
+    let mut blocks = BlocksManager::new(wallet.clone(), headers, storage.blocks()).await;
+    let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+    let complete = SyncEvent::FilterHeadersSyncComplete {
+        tip_height: 5_999,
+    };
+    settle(&mut filters, &mut blocks, &network, vec![complete]).await;
+    assert_eq!(filters.progress.committed_height(), 4_999);
+
+    let mut left = vec![first, second];
+    match meanwhile {
+        Meanwhile::WrongBlock => {
+            let mut wrong = awaited[0].clone();
+            wrong.txdata.pop();
+            let message = NetworkMessage::Block(wrong).into();
+            let refused = blocks.handle_message(test_socket_address(1), message, &network).await;
+            assert!(refused.is_err());
+        }
+        Meanwhile::WalletRemoved => {
+            wallet.write().await.remove_wallet(&first).unwrap();
+            left.remove(0);
+        }
+        Meanwhile::StartsOver => {
+            for height in [4_500, 4_000] {
+                let mut wallet = wallet.write().await;
+                wallet.get_wallet_info_mut(&first).unwrap().update_synced_height(height);
+                drop(wallet);
+                let events = filters.tick(&network).await.unwrap();
+                settle(&mut filters, &mut blocks, &network, events).await;
+            }
+        }
+    }
+    for block in &awaited {
+        let reports = apply(&mut blocks, block, &network).await;
+        settle(&mut filters, &mut blocks, &network, reports).await;
+    }
+
+    assert_eq!(filters.state(), SyncState::Synced);
+    let wallet = wallet.read().await;
+    for id in left {
+        assert_eq!(wallet.wallet_synced_height(&id), 5_999);
+        assert_eq!(wallet.get_wallet_info(&id).unwrap().utxos().len(), 1);
     }
 }
 
@@ -559,11 +788,11 @@ async fn a_pass_queued_over_an_account_rescan_does_not_hide_its_block(queued: bo
     let mut started = manager.handle_sync_event(&stored, &network).await.unwrap();
     started.extend(manager.tick(&network).await.unwrap());
     let requested = started.iter().any(
-        |event| matches!(event, SyncEvent::BlocksNeeded { blocks } if blocks.contains_key(&key)),
+        |event| matches!(event, SyncEvent::BlocksNeeded { blocks, .. } if blocks.contains_key(&key)),
     );
     assert!(requested, "the second batch requests the block");
     assert_eq!(manager.progress.committed_height(), 4_999);
-    let event = process_block(&wallet, [wallet_id], &block, 5_600).await;
+    let event = process_block(manager.scan, &wallet, [wallet_id], &block, 5_600).await;
 
     add_account(&mut *wallet.write().await, &wallet_id, SECOND_BIP44);
     let mut events = vec![];

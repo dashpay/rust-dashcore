@@ -3,9 +3,10 @@
 //! Downloads blocks that matched wallet filters and processes them in height order.
 //! Subscribes to BlockNeeded events and emits BlockProcessed events.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dashcore::BlockHash;
 use tokio::sync::RwLock;
 
 use super::pipeline::BlocksPipeline;
@@ -41,6 +42,8 @@ pub struct BlocksManager<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterf
     pub(super) pipeline: BlocksPipeline,
     /// Whether FiltersSyncComplete has been received.
     pub(super) filters_sync_complete: bool,
+    /// The newest scan that asked for each block that is still to be applied.
+    pub(super) scans: HashMap<BlockHash, u64>,
 }
 
 impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H, B, W> {
@@ -62,6 +65,7 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
             wallet,
             pipeline: BlocksPipeline::new(),
             filters_sync_complete: false,
+            scans: HashMap::new(),
         }
     }
 
@@ -97,6 +101,7 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
             self.progress.update_last_processed(height);
 
             events.push(SyncEvent::BlockProcessed {
+                scan: self.scans.remove(&hash),
                 block_hash: hash,
                 height,
                 wallets: interested,
@@ -189,6 +194,9 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
                 }),
             );
             events.push(SyncEvent::BlockProcessed {
+                // The pass a scan asked for still follows if one did. Two reports with its number
+                // would end two waits.
+                scan: None,
                 block_hash: *block.hash(),
                 height,
                 wallets,
@@ -270,6 +278,7 @@ mod tests {
         let result = manager
             .handle_sync_event(
                 &SyncEvent::BlocksNeeded {
+                    scan: 0,
                     blocks: BTreeMap::from([(
                         FilterMatchKey::new(needed, *HashedBlock::dummy(needed, vec![]).hash()),
                         BTreeSet::from([MOCK_WALLET_ID]),
@@ -308,6 +317,7 @@ mod tests {
 
     fn blocks_needed(height: u32, hash: BlockHash) -> SyncEvent {
         SyncEvent::BlocksNeeded {
+            scan: 0,
             blocks: BTreeMap::from([(
                 FilterMatchKey::new(height, hash),
                 BTreeSet::from([MOCK_WALLET_ID]),
@@ -396,6 +406,47 @@ mod tests {
         let processed = processed.lock().await;
         assert_eq!(processed.len(), 1);
         assert_eq!(processed[0].1, 100);
+    }
+
+    /// Each request for a block brings one report with the number of its scan, also if a wallet
+    /// has the block applied once more before that.
+    #[tokio::test]
+    async fn a_request_brings_one_report_with_its_scan() {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let mut wallet = MockWallet::new();
+        wallet.set_reapply_heights(100, BTreeSet::from([200]));
+        let mut manager: TestBlocksManager = BlocksManager::new(
+            Arc::new(RwLock::new(wallet)),
+            storage.block_headers(),
+            storage.blocks(),
+        )
+        .await;
+        let mut needed = BTreeMap::new();
+        for height in [100, 200] {
+            let block = HashedBlock::dummy(height, vec![]);
+            let key = FilterMatchKey::new(height, *block.hash());
+            needed.insert(key, BTreeSet::from([MOCK_WALLET_ID]));
+            storage.blocks().write().await.store_block(height, block).await.unwrap();
+        }
+        let needed = SyncEvent::BlocksNeeded {
+            scan: 1,
+            blocks: needed,
+        };
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        let events = manager.handle_sync_event(&needed, &network).await.unwrap();
+        let reports: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                SyncEvent::BlockProcessed {
+                    scan,
+                    height,
+                    ..
+                } => Some((*height, *scan)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reports, [(100, Some(1)), (200, None), (200, Some(1))]);
     }
 
     /// A re-application reports its own `BlockProcessed` with the scripts it
