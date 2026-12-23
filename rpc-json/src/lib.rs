@@ -2668,8 +2668,10 @@ impl DMNState {
     /// printed ports turn to `-1`, and Core's own diff does not print that change either.
     pub fn compare_to_newer_dmn_state(&self, newer: &DMNState) -> Option<DMNStateDiff> {
         let mut has_diff = false;
+        // `apply_diff` can read a new operator key without an address as an emptied address.
+        let operator_key_changed = self.pub_key_operator != newer.pub_key_operator;
         let diff = DMNStateDiff {
-            service: if self.service != newer.service {
+            service: if self.service != newer.service || operator_key_changed {
                 has_diff = true;
                 Some(newer.service)
             } else {
@@ -2726,7 +2728,7 @@ impl DMNState {
             } else {
                 None
             },
-            pub_key_operator: if self.pub_key_operator != newer.pub_key_operator {
+            pub_key_operator: if operator_key_changed {
                 has_diff = true;
                 Some(newer.pub_key_operator.clone())
             } else {
@@ -2764,7 +2766,7 @@ impl DMNState {
             } else {
                 None
             },
-            addresses: if self.addresses != newer.addresses {
+            addresses: if self.addresses != newer.addresses || operator_key_changed {
                 has_diff = true;
                 Some(newer.addresses.clone())
             } else {
@@ -2792,10 +2794,12 @@ impl DMNState {
     /// doesn't say whether the Evo was extended-address when it was reset.
     ///
     /// A new operator key without an address also empties the addresses if the masternode ends
-    /// up banned and the diff shows no revive, or shows one with a `PoSePenalty` of 0. A key only
-    /// re-encoded for the basic BLS scheme keeps the address. A diff that spans a revive and a
-    /// later operator key change but prints no zero penalty keeps the old address, because it
-    /// looks like a revive followed by a PoSe ban.
+    /// up banned, unless the diff shows a revive and a `PoSePenalty` of 100 or more. A key only
+    /// re-encoded for the basic BLS scheme keeps the address.
+    ///
+    /// Core's diff leaves some cases ambiguous. A revive and a later key change with a printed
+    /// penalty of 100 or more keeps the old address. A second PoSe ban that leaves the penalty
+    /// unchanged reads as a reset. A key changed away and back within one diff is not visible.
     ///
     /// The operator payout keeps the last value a diff set: Core prints none when it empties
     /// the payout (an operator key change, a revocation, a ProUpServTx without one), so only a
@@ -2828,11 +2832,13 @@ impl DMNState {
             self.pose_ban_height = pose_ban_height;
         }
         // An operator key change empties the address and bans the masternode. Only a ProUpServTx
-        // lifts the ban, and it sets an address again. A PoSe ban after that has a non-zero penalty.
+        // lifts the ban, and it sets an address again. A PoSe ban after that has a penalty of at
+        // least `MIN_POSE_BAN_PENALTY`, and Core prints no penalty when it did not change.
         let operator_reset = pub_key_operator
             .as_deref()
             .is_some_and(|key| !is_same_operator_key(key, &self.pub_key_operator))
-            && (pose_revived_height.is_none() || pose_penalty == Some(0))
+            && (pose_revived_height.is_none()
+                || pose_penalty.is_none_or(|penalty| penalty < MIN_POSE_BAN_PENALTY))
             && self.pose_ban_height.is_some();
         let service = service.or(operator_reset.then_some(UNSPECIFIED_SERVICE));
         if let Some(pub_key_operator) = pub_key_operator {
@@ -2894,6 +2900,9 @@ impl DMNState {
         }
     }
 }
+
+/// The lowest penalty at which Core bans a masternode for PoSe.
+const MIN_POSE_BAN_PENALTY: u32 = 100;
 
 /// Whether both encode the same x coordinate. The legacy and basic BLS schemes differ only in
 /// the top three bits of the first byte.
@@ -5684,6 +5693,13 @@ mod tests {
         assert_eq!(diff.payout_address, None);
         assert_eq!(diff.payouts, None);
         assert_compare_then_apply_round_trips(&older, &newer);
+
+        // A ban at the same address, without and with a revive before it.
+        assert!(older.addresses.as_ref().is_some_and(|addresses| !addresses.core_p2p.is_empty()));
+        newer.pose_ban_height = Some(1400);
+        assert_compare_then_apply_round_trips(&older, &newer);
+        newer.pose_revived_height = Some(1301);
+        assert_compare_then_apply_round_trips(&older, &newer);
     }
 
     // Network fields of a diff as Core's diff emitter prints them (`CDeterministicMNStateDiff::
@@ -5920,6 +5936,27 @@ mod tests {
                 Some(1200),
                 &new_key,
                 json!({"PoSePenalty": 0, "PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
+                true,
+            ),
+            (
+                "key change after a ban and a revive in the diff",
+                None,
+                &new_key,
+                json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
+                true,
+            ),
+            (
+                "key change after a revive with an unchanged penalty",
+                Some(1200),
+                &new_key,
+                json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
+                true,
+            ),
+            (
+                "key change after a revive with a penalty too low for a PoSe ban",
+                Some(1200),
+                &new_key,
+                json!({"PoSePenalty": 99, "PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
                 true,
             ),
         ] {
