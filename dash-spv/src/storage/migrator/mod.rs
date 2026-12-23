@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use crate::error::{StorageError, StorageResult};
 use crate::storage::io::{atomic_write, ChecksummedFile};
 use crate::storage::segments::{Persistable, SegmentCache};
+use crate::storage::PersistentFilterStorage;
 use crate::types::{HashedBlock, HashedBlockHeader};
 use dashcore::consensus;
 use dashcore::hash_types::FilterHeader;
@@ -95,7 +96,8 @@ impl StorageMigrator {
         tracing::warn!("Storage migration failed, clearing storage and starting over: {}", e);
 
         // From the highest down, as a gap in the filters is not found at the next start.
-        SegmentCache::<Vec<u8>>::unread(storage_path.join("filters")).clear().await?;
+        let filters = storage_path.join(PersistentFilterStorage::FOLDER_NAME);
+        SegmentCache::<Vec<u8>>::unread(filters).clear().await?;
 
         let mut entries = tokio::fs::read_dir(storage_path).await?;
         while let Some(entry) = entries.next_entry().await? {
@@ -180,7 +182,7 @@ async fn migration_loop(storage_path: &Path) -> Result<(), MigratorError> {
 async fn verify_segments(storage_path: &Path) -> Result<(), MigratorError> {
     verify_folder::<HashedBlockHeader>(&storage_path.join("block_headers")).await?;
     verify_folder::<FilterHeader>(&storage_path.join("filter_headers")).await?;
-    verify_folder::<Vec<u8>>(&storage_path.join("filters")).await?;
+    verify_folder::<Vec<u8>>(&storage_path.join(PersistentFilterStorage::FOLDER_NAME)).await?;
     verify_folder::<HashedBlock>(&storage_path.join("blocks")).await
 }
 
@@ -333,7 +335,7 @@ mod tests {
     async fn test_wipe_deletes_the_filters_from_the_highest_down() {
         let temp_dir = TempDir::new().unwrap();
         let storage_path = temp_dir.path().to_path_buf();
-        let filters = storage_path.join("filters");
+        let filters = storage_path.join(PersistentFilterStorage::FOLDER_NAME);
         let file = |id| filters.join(Vec::<u8>::segment_file_name(id));
         StorageMigrator::migrate(&storage_path).await.unwrap();
         fs::write(storage_path.join("migration_in_progress"), []).unwrap();

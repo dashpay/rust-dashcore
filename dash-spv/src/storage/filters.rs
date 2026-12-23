@@ -57,7 +57,7 @@ pub struct PersistentFilterStorage {
 }
 
 impl PersistentFilterStorage {
-    const FOLDER_NAME: &str = "filters";
+    pub(super) const FOLDER_NAME: &str = "filters";
 }
 
 #[async_trait]

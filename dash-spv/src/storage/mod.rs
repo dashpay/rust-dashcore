@@ -511,7 +511,10 @@ impl masternode::MasternodeStorage for DiskStorageManager {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+    use crate::storage::segments::Persistable;
     use dashcore::Header as BlockHeader;
     use tempfile::TempDir;
 
@@ -706,6 +709,24 @@ mod tests {
                 assert_eq!(height, Some(i), "Height mismatch after reload for header {}", i);
             }
         }
+    }
+
+    /// A wipe that stops half way leaves the lower filters, as a gap in them is not found.
+    #[tokio::test]
+    async fn test_clear_deletes_the_filters_from_the_highest_down() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let filters = storage.storage_path.join(PersistentFilterStorage::FOLDER_NAME);
+        let file = |id| filters.join(Vec::<u8>::segment_file_name(id));
+        fs::create_dir_all(&filters).unwrap();
+        fs::write(file(0), []).unwrap();
+        // It is no file, so it cannot be deleted as one.
+        fs::create_dir(file(1)).unwrap();
+        fs::write(file(2), []).unwrap();
+
+        assert!(storage.clear().await.is_err());
+
+        assert!(file(0).exists());
+        assert!(!file(2).exists());
     }
 
     #[tokio::test]
