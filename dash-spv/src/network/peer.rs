@@ -635,8 +635,18 @@ impl DisconnectedPeer {
                 Ok(None) => return Err(NetworkError::PeerDisconnected),
                 Ok(Some(Err(e))) => return Err(e.into()),
                 Ok(Some(Ok(Frame::Skipped {
-                    ..
-                }))) => continue,
+                    command,
+                    error,
+                }))) => {
+                    tracing::debug!(
+                        target: "dash_spv::network",
+                        "skipped a {:?} message from {} in the handshake that failed to decode: {}",
+                        command.as_ref().map_or("unnamed", AsRef::as_ref),
+                        self.addr,
+                        error
+                    );
+                    continue;
+                }
                 Ok(Some(Ok(Frame::Message(raw, _)))) => raw,
             };
             if raw.magic != magic {
