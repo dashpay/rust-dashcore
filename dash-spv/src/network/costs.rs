@@ -10,7 +10,7 @@ use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::{BlockHash, Txid};
 use dashcore_hashes::sha256d;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::Instant;
 
 use crate::network::broker::RequestKey;
@@ -176,8 +176,47 @@ struct Awaited {
     bytes: u64,
 }
 
+/// The filter batches a peer was asked for on its connection, by stop hash. Any peer could
+/// otherwise answer for the one asked. An entry stays, so a late reply, or one whose request
+/// another reply settled, is still taken.
+#[derive(Debug, Default)]
+pub struct AskedFilters {
+    cfheaders: RwLock<HashSet<BlockHash>>,
+    cfilters: RwLock<HashSet<BlockHash>>,
+}
+
+impl AskedFilters {
+    pub(crate) async fn note(&self, request: &NetworkMessage) {
+        match request {
+            NetworkMessage::GetCFHeaders(m) => {
+                self.cfheaders.write().await.insert(m.stop_hash);
+            }
+            NetworkMessage::GetCFilters(m) => {
+                self.cfilters.write().await.insert(m.stop_hash);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the peer may send `msg`. A `cfilter` passes once any were asked for, as its batch
+    /// is known only from the chain. [`Self::covers`] is for whoever knows it.
+    pub(super) async fn allow(&self, msg: &NetworkMessage) -> bool {
+        match msg {
+            NetworkMessage::CFHeaders(m) => self.cfheaders.read().await.contains(&m.stop_hash),
+            NetworkMessage::CFilter(_) => !self.cfilters.read().await.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// Whether the peer was asked for the filters up to `stop`.
+    pub(super) async fn covers(&self, stop: &BlockHash) -> bool {
+        self.cfilters.read().await.contains(stop)
+    }
+}
+
 pub struct Ledger {
     costs: Arc<ResponseCosts>,
+    asked: Arc<AskedFilters>,
     awaited: Mutex<Vec<Awaited>>,
     last_answer: Mutex<Instant>,
     in_flight_bytes: AtomicU64,
@@ -190,6 +229,7 @@ impl Ledger {
     pub fn new(costs: Arc<ResponseCosts>) -> Self {
         Self {
             costs,
+            asked: Arc::default(),
             awaited: Mutex::new(Vec::new()),
             last_answer: Mutex::new(Instant::now()),
             in_flight_bytes: AtomicU64::new(0),
@@ -197,6 +237,10 @@ impl Ledger {
             latency_count: AtomicU64::new(0),
             latency_max_ns: AtomicU64::new(0),
         }
+    }
+
+    pub(super) fn asked(&self) -> &Arc<AskedFilters> {
+        &self.asked
     }
 
     pub fn in_flight_bytes(&self) -> u64 {
@@ -223,6 +267,7 @@ impl Ledger {
     }
 
     pub async fn charge(&self, msg: &NetworkMessage) {
+        self.asked.note(msg).await;
         let mut awaited = self.awaited.lock().await;
         for reply in Reply::awaited(msg) {
             let cost = self.costs.expected(&reply);
@@ -233,22 +278,6 @@ impl Ledger {
                 sent: Instant::now(),
                 bytes: 0,
             });
-        }
-    }
-
-    /// Whether the peer owes `msg`, if it holds filter data. Any connected peer could otherwise
-    /// answer for the one asked. Ask before [`Self::settle`].
-    pub(super) async fn is_asked_for(&self, msg: &NetworkMessage) -> bool {
-        let awaited = self.awaited.lock().await;
-        match msg {
-            NetworkMessage::CFHeaders(m) => {
-                awaited.iter().any(|a| a.reply == Reply::CfHeaders(m.stop_hash))
-            }
-            // Which batch a filter belongs to is known only from the chain.
-            NetworkMessage::CFilter(_) => {
-                awaited.iter().any(|a| matches!(a.reply, Reply::CFilters(_)))
-            }
-            _ => true,
         }
     }
 
@@ -335,10 +364,11 @@ impl Ledger {
 mod tests {
     use super::*;
     use crate::network::broker::request_keys;
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
-    use dashcore::hash_types::FilterHeader;
+    use crate::test_utils::{
+        cfheaders, cfilter, get_block, get_cfheaders, get_cfilter_range, get_cfilters,
+    };
     use dashcore::network::message_blockdata::GetHeadersMessage;
-    use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
+    use dashcore::network::message_filter::GetCFilters;
     use dashcore::network::message_headers2::Headers2Message;
     use dashcore::{Block, Header};
     use test_case::test_case;
@@ -346,23 +376,6 @@ mod tests {
 
     fn locator() -> GetHeadersMessage {
         GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0))
-    }
-
-    fn cfheaders(stop: u32) -> NetworkMessage {
-        NetworkMessage::CFHeaders(CFHeaders {
-            filter_type: 0,
-            stop_hash: BlockHash::dummy(stop),
-            previous_filter_header: FilterHeader::all_zeros(),
-            filter_hashes: Vec::new(),
-        })
-    }
-
-    fn cfilter(block: u32) -> NetworkMessage {
-        NetworkMessage::CFilter(CFilter {
-            filter_type: 0,
-            block_hash: BlockHash::dummy(block),
-            filter: Vec::new(),
-        })
     }
 
     fn block(n: u32) -> NetworkMessage {
@@ -423,20 +436,32 @@ mod tests {
     async fn filter_data_must_be_asked_for(
         request: Option<NetworkMessage>,
         reply: NetworkMessage,
-        asked: bool,
+        allowed: bool,
     ) {
         let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
         if let Some(request) = request {
             ledger.charge(&request).await;
         }
 
-        assert_eq!(ledger.is_asked_for(&reply).await, asked);
+        assert_eq!(ledger.asked().allow(&reply).await, allowed);
+    }
 
-        // Answered once, it is not asked for any more.
-        ledger.settle(&reply, 100).await;
-        if matches!(reply, NetworkMessage::CFHeaders(_)) {
-            assert!(!ledger.is_asked_for(&reply).await);
+    /// The first reply holds the stop of the second batch, which settles both requests before
+    /// their replies end. The rest must still be taken.
+    #[tokio::test]
+    async fn replies_that_overlap_stay_asked_for() {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        ledger.charge(&get_cfilter_range(100, 105)).await;
+        ledger.charge(&get_cfilter_range(102, 103)).await;
+
+        ledger.settle(&cfilter(103), 100).await;
+        assert_eq!(ledger.in_flight_bytes(), 0);
+
+        assert!(ledger.asked().allow(&cfilter(104)).await);
+        for stop in [103, 105] {
+            assert!(ledger.asked().covers(&BlockHash::dummy(stop)).await);
         }
+        assert!(!ledger.asked().covers(&BlockHash::dummy(104)).await);
     }
 
     #[tokio::test(start_paused = true)]

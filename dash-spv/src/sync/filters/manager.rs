@@ -1338,7 +1338,7 @@ mod coinjoin_gap_discovery_tests;
 mod tests {
     use super::*;
     use crate::error::{StorageError, SyncError};
-    use crate::network::{MessageType, RequestKey};
+    use crate::network::{AskedFilters, InboundMessage, MessageType, RequestKey};
     use crate::storage::{
         BlockHeaderStorage, BlockStorage, DiskStorageManager, PersistentBlockHeaderStorage,
         PersistentFilterHeaderStorage, PersistentFilterStorage, StorageManager,
@@ -4346,6 +4346,52 @@ mod tests {
         let unknown = BlockHash::dummy(7);
         assert!(manager.handle_message(peer, last_filter(unknown), &requests).await.is_err());
         assert_eq!(mock.released_keys().await.last(), Some(&RequestKey::CFilters(unknown)));
+    }
+
+    /// While every peer owes some batch, only the one asked may send the filters of a batch, end its
+    /// reply, or end the reply that a rescan waits for.
+    #[tokio::test]
+    async fn a_filter_counts_only_from_a_peer_asked_for_its_batch() {
+        let mut manager = create_anchored_test_manager(200_000, 2_000).await;
+        manager.filter_storage.write().await.clear_filters().await.unwrap();
+        manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_499);
+        let mock = Arc::new(MockNetworkManager::new());
+        let requests: Arc<dyn NetworkManager> = mock.clone();
+        manager.handle_new_filter_headers(202_000, &requests).await.unwrap();
+
+        // One peer for each of the batches 200_500..=201_499 and 201_500..=202_000.
+        let mut peers = Vec::new();
+        for request in mock.sent_messages().await {
+            let asked = Arc::new(AskedFilters::default());
+            asked.note(&request).await;
+            peers.push(asked);
+        }
+        let [first, second] = &peers[..] else {
+            panic!("two batches are on the wire")
+        };
+        let headers = manager.header_storage.read().await.load_headers(201_499..201_500).await;
+        let stop = *headers.unwrap()[0].hash();
+        let last_of_first = NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: stop,
+            filter: vec![0; 4],
+        });
+        let from = |asked| InboundMessage::from_peer(last_of_first.clone(), asked);
+        let peer = test_socket_address(1);
+
+        manager.handle_message(peer, from(second), &requests).await.unwrap();
+        assert!(mock.released_keys().await.is_empty(), "the reply of the other peer goes on");
+        manager.handle_message(peer, from(first), &requests).await.unwrap();
+        let ended = vec![RequestKey::CFilters(stop)];
+        assert_eq!(mock.released_keys().await, ended, "the reply ended short of its batch");
+
+        manager.tick(&requests).await.unwrap();
+        manager.wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&requests).await.unwrap();
+        manager.handle_message(peer, from(second), &requests).await.unwrap();
+        assert_eq!(mock.released_keys().await, ended, "the rescan still waits for the reply");
+        manager.handle_message(peer, from(first), &requests).await.unwrap();
+        assert_eq!(mock.released_keys().await.len(), 2);
     }
 
     /// A rescan must not request a batch that overlaps a reply of the run before it. Either

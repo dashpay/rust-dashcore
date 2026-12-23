@@ -15,6 +15,8 @@ pub(super) struct BatchTracker {
     received: HashSet<u32>,
     /// Buffered filters of this batch.
     filters: HashMap<FilterMatchKey, BlockFilter>,
+    /// Hash of the block at `end_height`, known from the first filter on.
+    stop: Option<BlockHash>,
 }
 
 impl BatchTracker {
@@ -24,7 +26,16 @@ impl BatchTracker {
             end_height,
             received: HashSet::new(),
             filters: HashMap::new(),
+            stop: None,
         }
+    }
+
+    pub(super) fn set_stop(&mut self, stop: BlockHash) {
+        self.stop = Some(stop);
+    }
+
+    pub(super) fn stop(&self) -> Option<BlockHash> {
+        self.stop
     }
 
     /// Insert a filter with its data.

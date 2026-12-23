@@ -6,9 +6,10 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
+use dashcore::hash_types::FilterHeader;
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
-use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
+use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFHeaders, GetCFilters};
 use dashcore::BlockHash;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, Mutex, RwLock};
@@ -42,6 +43,25 @@ pub fn get_cfheaders(stop: u32) -> NetworkMessage {
         filter_type: 0,
         start_height: 0,
         stop_hash: BlockHash::dummy(stop),
+    })
+}
+
+/// Returns an empty `cfheaders` up to the block `BlockHash::dummy(stop)`.
+pub fn cfheaders(stop: u32) -> NetworkMessage {
+    NetworkMessage::CFHeaders(CFHeaders {
+        filter_type: 0,
+        stop_hash: BlockHash::dummy(stop),
+        previous_filter_header: FilterHeader::all_zeros(),
+        filter_hashes: Vec::new(),
+    })
+}
+
+/// Returns an empty `cfilter` of the block `BlockHash::dummy(block)`.
+pub fn cfilter(block: u32) -> NetworkMessage {
+    NetworkMessage::CFilter(CFilter {
+        filter_type: 0,
+        block_hash: BlockHash::dummy(block),
+        filter: Vec::new(),
     })
 }
 
