@@ -24,9 +24,9 @@ IGNORED = re.compile(r"""
 PLATFORM_FILES = {".github/workflows/build-and-test.yml", ".github/workflows/rust.yml", "Justfile",
                   "contrib/setup-dashd.py", "mod.just", "rust-toolchain.toml"}
 PLATFORM_CODE = re.compile(
-    r"\btarget_(os|arch|family|vendor|env|abi|endian|pointer_width|feature|has_atomic)\b|^\s*\[target\."
+    r"\btarget_(os|arch|family|vendor|env|abi|endian|pointer_width|feature|has_atomic\w*|thread_local)\b|^\s*\[target\."
     r"|\bcfg(_attr)?!?\([^\]]*?\b(unix|windows)\b"
-    r"|\bstd::os::|\bos::(unix|windows|linux|macos|fd)\b", re.MULTILINE)
+    r"|\bstd::os::|\bos::(\{|(unix|windows|linux|macos|fd)\b)", re.MULTILINE)
 
 
 def affected(metadata, files, untested):

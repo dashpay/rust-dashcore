@@ -66,7 +66,8 @@ class PlatformSpecificTest(unittest.TestCase):
         for text in ['#[cfg(target_arch = "aarch64")]', "#[cfg(unix)]", "#[cfg(not(windows))]", "if cfg!(windows) {",
                      '#[cfg_attr(windows, ignore = "slow")]', "#[cfg_attr(\n    windows,\n    ignore\n)]",
                      '#[cfg(any(test, target_os = "macos"))]', "use std::os::fd::AsFd;", "use std::{fs::File, os::windows::io::AsHandle};",
-                     '#[cfg(target_vendor = "apple")]']:
+                     '#[cfg(target_vendor = "apple")]', '#[cfg(target_has_atomic_load_store = "64")]',
+                     "#[cfg(target_thread_local)]", "use std::{os::{unix::fs::PermissionsExt}};"]:
             self.assertTrue(self.found("dash/src/lib.rs", text), text)
         for text in ["[target.'cfg(windows)'.dependencies]", "[features]\n\n[target.x86_64-pc-windows-msvc.dependencies]"]:
             self.assertTrue(self.found("hashes/Cargo.toml", text), text)
