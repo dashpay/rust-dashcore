@@ -366,6 +366,10 @@ impl WalletInterface for NonMatchingMockWallet {
         Vec::new()
     }
 
+    fn monitored_script_count_for(&self, _wallet_id: &WalletId) -> usize {
+        0
+    }
+
     fn watched_outpoints(&self) -> Vec<OutPoint> {
         Vec::new()
     }
@@ -530,6 +534,10 @@ impl WalletInterface for MultiMockWallet {
             .get(wallet_id)
             .map(|s| s.addresses.iter().map(|a| a.script_pubkey()).collect())
             .unwrap_or_default()
+    }
+
+    fn monitored_script_count_for(&self, wallet_id: &WalletId) -> usize {
+        self.wallets.get(wallet_id).map_or(0, |s| s.addresses.len())
     }
 
     fn scan_script_pubkeys_for(&self, wallet_id: &WalletId) -> Vec<ScriptBuf> {
