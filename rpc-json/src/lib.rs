@@ -2216,8 +2216,8 @@ impl MasternodeAddresses {
     }
 
     /// A masternode's addresses after a diff's `addresses`, as Core prints the resulting full
-    /// state. `current` is `None` when the state predates nested addresses, so its core address
-    /// is unknown.
+    /// state. `current` is `None` when the state has neither nested addresses nor a `service`, so
+    /// its core address is unknown.
     ///
     /// Core's diff prints `addresses` per changed purpose, not as a whole. A changed core
     /// address (`core_address_changed`: the diff has a `service`, printed or derived) prints the
@@ -2225,8 +2225,7 @@ impl MasternodeAddresses {
     /// while a legacy Evo's leaves out a platform entry whose port did not change, and Core renders
     /// it on the new primary address. A legacy Evo's platform port changing alone prints the
     /// entry with [`PLACEHOLDER_PLATFORM_HOST`] for the primary host; with the primary host
-    /// unknown the entry is dropped, leaving the flat port the diff also prints. Without a core
-    /// address Core prints no platform entries.
+    /// unknown the entry is dropped. Without a core address Core prints no platform entries.
     fn merged_with_diff(current: Option<Self>, diff: Self, core_address_changed: bool) -> Self {
         let core_address_changed = core_address_changed || !diff.core_p2p.is_empty();
         let current_known = current.is_some();
@@ -2886,8 +2885,19 @@ impl DMNState {
 
         match addresses {
             Some(Some(addresses)) => {
+                // Core never prints empty `addresses` in a diff, `compare_to_newer_dmn_state` does.
+                let has_entries = addresses != MasternodeAddresses::default();
+                // Without nested addresses, `service` still gives the core address.
+                let current = self.addresses.take().or_else(|| {
+                    (has_entries && self.service != UNSPECIFIED_SERVICE).then(|| {
+                        MasternodeAddresses {
+                            core_p2p: vec![self.service.to_string()],
+                            ..Default::default()
+                        }
+                    })
+                });
                 self.addresses = Some(MasternodeAddresses::merged_with_diff(
-                    self.addresses.take(),
+                    current,
                     addresses,
                     service.is_some(),
                 ));
@@ -5821,6 +5831,20 @@ mod tests {
             assert_eq!(state.platform_p2p_address(), Some(("192.0.2.41".to_string(), 36656)));
             assert_eq!(state.platform_http_address(), Some(("192.0.2.41".to_string(), 443)));
         }
+
+        // Core 24 without `-deprecatedrpc=service` prints a port only in `addresses`.
+        let p2p_change = core_diff(json!({
+            "addresses": {"platform_p2p": ["255.255.255.255:36656"]}
+        }));
+        let http_change = core_diff(json!({
+            "addresses": {"platform_https": ["255.255.255.255:1443"]}
+        }));
+        let state = applied(reloaded, [p2p_change]);
+        assert_eq!(state.platform_p2p_address(), Some(("192.0.2.40".to_string(), 36656)));
+        assert_eq!(state.platform_http_address(), Some(("192.0.2.40".to_string(), 443)));
+        let state = applied(state, [http_change]);
+        assert_eq!(state.platform_p2p_address(), Some(("192.0.2.40".to_string(), 36656)));
+        assert_eq!(state.platform_http_address(), Some(("192.0.2.40".to_string(), 1443)));
     }
 
     #[test]
