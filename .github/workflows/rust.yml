@@ -75,7 +75,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             files=$(git diff -z --name-only --no-renames HEAD^1 HEAD | tr '\0' '\n')
             changed() { grep -qE "$1" <<< "$files"; }
-            changed '\.(rs|toml)$|^(Justfile|mod\.just)$' || rust=false
+            changed '\.(rs|toml)$|^(Justfile|mod\.just|\.github/workflows/rust\.yml)$' || rust=false
             changed '(^|/)Cargo\.toml$|^(deny\.toml|Justfile|mod\.just|\.github/mod\.just|\.github/workflows/rust\.yml)$' || manifests=false
             changed '^\.github/' || workflows=false
             platform_files=$(just gha::platform-files HEAD^1)
@@ -174,7 +174,7 @@ jobs:
   test-ubuntu-arm:
     name: Ubuntu ARM
     needs: [draft-gate, changes]
-    if: needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
       matrix: ${{ needs.changes.outputs.matrix }}
@@ -183,7 +183,7 @@ jobs:
   test-macos:
     name: macOS
     needs: [draft-gate, changes]
-    if: needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
       matrix: ${{ needs.changes.outputs.matrix }}
@@ -192,7 +192,7 @@ jobs:
   test-windows:
     name: Windows
     needs: [draft-gate, changes]
-    if: needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
       matrix: ${{ needs.changes.outputs.matrix }}
@@ -202,7 +202,7 @@ jobs:
   pre-commit-platforms:
     name: Other Platforms
     needs: [draft-gate, changes]
-    if: needs.changes.outputs.platforms == 'true'
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.platforms == 'true'
     # `Draft Gate` in the called workflow reads PRs
     permissions:
       contents: read
@@ -214,7 +214,7 @@ jobs:
   sanitizer:
     name: Sanitizer
     needs: [draft-gate, changes]
-    if: needs.changes.outputs.full == 'true'
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.full == 'true'
     permissions:
       contents: read
       pull-requests: read
