@@ -171,7 +171,12 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         let stored_start = self.filter_storage.read().await.filter_start_height().await;
         let lowest_stored = stored_start.unwrap_or(CoreBlockHeight::MAX);
         let stored_end = self.progress.stored_height();
+        let header_start = self.header_storage.read().await.get_start_height().await.unwrap_or(0);
+        let birth_height = self.wallet.read().await.earliest_required_height().await;
+        // No scan reaches below this height, and the genesis block pays no wallet.
+        let scan_floor = birth_height.max(header_start).max(1);
         let mut windows = Vec::new();
+        let mut unstored = BTreeSet::new();
         let mut pending = HashSet::new();
         for (id, new, synced, _) in &grown {
             if new.is_empty() {
@@ -190,15 +195,27 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 pending.insert(*id);
                 continue;
             }
+            let wanted = (anchor + 1).saturating_sub(SCRIPT_LOOKBACK);
+            let missing = wanted.max(scan_floor)..lowest_stored.min(end + 1);
+            if !missing.is_empty() {
+                unstored.insert((missing.start, missing.end - 1));
+            }
             windows.push(Window {
                 wallet_id: *id,
-                start: (anchor + 1).saturating_sub(SCRIPT_LOOKBACK).max(lowest_stored),
+                start: wanted.max(lowest_stored),
                 end,
                 items: new.clone(),
             });
         }
         windows.retain(|window| window.start <= window.end);
         let blocks = self.match_lookback(windows).await?;
+        for (start, end) in unstored {
+            tracing::warn!(
+                "No filters are stored for heights {}-{}: payments there to new scripts of a wallet are not found",
+                start,
+                end
+            );
+        }
 
         for (id, _, _, now) in grown.into_iter().filter(|(id, ..)| !pending.contains(id)) {
             self.lookbacks.watched.insert(id, now);
