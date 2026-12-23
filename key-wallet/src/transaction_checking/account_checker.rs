@@ -724,7 +724,10 @@ impl ManagedCoreFundsAccount {
 
         // Check inputs (sent) - rely on tracked UTXOs to determine spends
         if !tx.is_coin_base() {
-            let spent_by_tx = self.unsettled_spends.get(&tx.txid());
+            // Each account is asked, so the hash of a large transaction is worth avoiding.
+            let spent_by_tx = (!self.unsettled_spends.is_empty())
+                .then(|| self.unsettled_spends.get(&tx.txid()))
+                .flatten();
             for input in &tx.input {
                 if let Some(utxo) = self
                     .utxos
