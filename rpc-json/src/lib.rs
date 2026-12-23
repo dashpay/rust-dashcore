@@ -2505,9 +2505,9 @@ impl DMNState {
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
 #[serde(try_from = "DMNStateDiffIntermediate")]
 pub struct DMNStateDiff {
-    /// The new primary core P2P address. Without `-deprecatedrpc=service`, Core 24 prints no
-    /// field when it empties the address. A revocation still reads as `[::]:0` from the null
-    /// operator key it prints, but an operator key change reads as `None`.
+    /// The new primary core P2P address, `[::]:0` after a revocation or an operator key change.
+    /// Without `-deprecatedrpc=service`, Core 24 prints nothing that shows the emptied address
+    /// of a regular masternode whose operator key changed, so that reads as `None`.
     pub service: Option<SocketAddr>,
     pub registered_height: Option<u32>,
     pub last_paid_height: Option<u32>,
@@ -2589,14 +2589,13 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
             }
             (service, _) => service,
         };
-        // Only a revocation leaves the operator key null, and a masternode without an operator
-        // has no address. Core 24 prints no `service` for that change otherwise.
-        let service = match (service, pub_key_operator.as_deref()) {
-            (None, Some(key)) if !key.is_empty() && key.iter().all(|byte| *byte == 0) => {
-                Some(UNSPECIFIED_SERVICE)
-            }
-            (service, _) => service,
-        };
+        // A null operator key (a revocation) or a null platform node ID (any operator reset of
+        // an Evo) means the masternode has no address, even when Core 24 prints no `service`.
+        let operator_revoked = pub_key_operator
+            .as_deref()
+            .is_some_and(|key| !key.is_empty() && key.iter().all(|byte| *byte == 0));
+        let evo_reset = platform_node_id == Some([0; 20]);
+        let service = service.or((operator_revoked || evo_reset).then_some(UNSPECIFIED_SERVICE));
 
         Ok(DMNStateDiff {
             service,
@@ -5845,6 +5844,20 @@ mod tests {
         let state = applied(legacy_evo_full_state("192.0.2.40", 26656, 443), [diff]);
         assert_eq!(state, revoked, "applying Core's diff yields Core's new full state");
         assert_eq!(state.legacy_platform_p2p_port, Some(26656));
+    }
+
+    #[test]
+    fn evo_operator_key_change_diff_without_service_empties_its_addresses() {
+        // Core 24 without `-deprecatedrpc=service` shows the emptied address of this Evo only
+        // through its null platform node ID, because the new operator key is a valid one.
+        let diff = core_diff(json!({
+            "PoSeBanHeight": 1300,
+            "pubKeyOperator": "8e".repeat(48),
+            "platformNodeID": "0000000000000000000000000000000000000000"
+        }));
+        let state = applied(legacy_evo_full_state("192.0.2.40", 26656, 443), [diff]);
+        assert_eq!(state.service, unspecified_service());
+        assert_eq!(state.addresses, Some(MasternodeAddresses::default()));
     }
 
     #[test]

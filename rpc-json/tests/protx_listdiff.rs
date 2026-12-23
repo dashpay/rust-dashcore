@@ -154,9 +154,9 @@ impl Recording {
     }
 
     /// Core's full list at `height`, except that an operator payout Core reset in that block
-    /// keeps the payout it had: no diff prints such a reset. Without `service`, the diff of an
-    /// operator key change does not print the reset of the core address either, so the address
-    /// stays too.
+    /// keeps the payout it had: no diff prints such a reset. Without `service`, the diff of
+    /// MN1's operator key change does not show the reset of its core address either, so the
+    /// address stays too.
     fn full_list_without_payout_resets(&self, height: u32) -> MasternodeList {
         let mut list = self.full_list(height);
         for (masternode, reset_height) in

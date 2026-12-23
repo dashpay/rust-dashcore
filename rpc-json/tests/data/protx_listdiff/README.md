@@ -31,7 +31,8 @@ The diffs show the operator payout reset on an operator key change (305) and on 
 (310). A ProUpServTx without an operator payout also empties it, but Core's
 `protx update_service` reuses the current payout when given none, so that case is not recorded.
 Both resets also empty the core address, which only `service` shows in a diff. The `v24.0.5`
-diff of 310 still reads as one through its null operator key, but the diff of 305 does not.
+diff of 310 still reads as one through its null operator key, but the diff of 305 does not,
+because MN1 is a regular masternode. An Evo's diff would show it through its null `platformNodeID`.
 No recorded diff adds or removes a masternode (a revocation is an update).
 
 Files:
