@@ -2792,8 +2792,9 @@ impl DMNState {
     /// doesn't say whether the Evo was extended-address when it was reset.
     ///
     /// A new operator key without an address also empties the addresses if the masternode ends
-    /// up banned and the diff shows no revive. A banned legacy masternode moving to the basic
-    /// BLS scheme looks the same, so it loses its address until the next full state.
+    /// up banned and the diff shows no revive. A key only re-encoded for the basic BLS scheme
+    /// keeps the address. A diff that spans a revive and a later operator key change keeps the
+    /// old address, because it shows the revive.
     ///
     /// The operator payout keeps the last value a diff set: Core prints none when it empties
     /// the payout (an operator key change, a revocation, a ProUpServTx without one), so only a
@@ -2826,7 +2827,9 @@ impl DMNState {
         }
         // An operator key change empties the address and bans the masternode. Only a ProUpServTx
         // lifts the ban, and it sets an address again.
-        let operator_reset = pub_key_operator.is_some()
+        let operator_reset = pub_key_operator
+            .as_deref()
+            .is_some_and(|key| !is_same_operator_key(key, &self.pub_key_operator))
             && pose_revived_height.is_none()
             && self.pose_ban_height.is_some();
         let service = service.or(operator_reset.then_some(UNSPECIFIED_SERVICE));
@@ -2887,6 +2890,17 @@ impl DMNState {
             }
             None => {}
         }
+    }
+}
+
+/// Whether both encode the same x coordinate. The legacy and basic BLS schemes differ only in
+/// the top three bits of the first byte.
+fn is_same_operator_key(a: &[u8], b: &[u8]) -> bool {
+    match (a.split_first(), b.split_first()) {
+        (Some((a_first, a_rest)), Some((b_first, b_rest))) => {
+            a_first & 0x1f == b_first & 0x1f && a_rest == b_rest
+        }
+        _ => false,
     }
 }
 
@@ -5858,24 +5872,30 @@ mod tests {
 
     #[test]
     fn operator_key_diff_without_an_address_empties_it_only_after_a_reset() {
-        let key = "8e".repeat(48);
-        for (case, banned_before, diff, emptied) in [
-            ("key change", None, json!({"PoSeBanHeight": 1300}), true),
+        // The same key in both BLS schemes, from Core's `src/test/bls_tests.cpp`.
+        let legacy_key = "8572cbea904d67468808c8eb50a9450c9721db309128012543902d0ac358a62ae28f75bb8f1c7c42c39a8c5529bf0f4e";
+        let basic_key = "a572cbea904d67468808c8eb50a9450c9721db309128012543902d0ac358a62ae28f75bb8f1c7c42c39a8c5529bf0f4e";
+        let new_key = "8e".repeat(48);
+        for (case, banned_before, key, diff, emptied) in [
+            ("key change", None, &*new_key, json!({"PoSeBanHeight": 1300}), true),
             (
                 "Evo key change",
                 None,
+                &new_key,
                 json!({
                     "PoSeBanHeight": 1300,
                     "platformNodeID": "0000000000000000000000000000000000000000"
                 }),
                 true,
             ),
-            ("key change while banned", Some(1200), json!({}), true),
-            ("key re-encoded without a reset", None, json!({}), false),
-            ("same address set again", None, json!({"PoSeRevivedHeight": 1301}), false),
+            ("key change while banned", Some(1200), &new_key, json!({}), true),
+            ("key re-encoded without a reset", None, basic_key, json!({}), false),
+            ("key re-encoded while banned", Some(1200), basic_key, json!({}), false),
+            ("same address set again", None, &new_key, json!({"PoSeRevivedHeight": 1301}), false),
             (
                 "same address set again after a ban",
                 Some(1200),
+                &new_key,
                 json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": -1}),
                 false,
             ),
@@ -5888,7 +5908,10 @@ mod tests {
             assert_eq!(diff.service, diff_service, "{case}");
             let before = applied(
                 legacy_evo_full_state("192.0.2.40", 26656, 443),
-                [core_diff(json!({"PoSeBanHeight": banned_before.unwrap_or(-1)}))],
+                [
+                    core_diff(json!({"pubKeyOperator": legacy_key})),
+                    core_diff(json!({"PoSeBanHeight": banned_before.unwrap_or(-1)})),
+                ],
             );
             let after = applied(before.clone(), [diff]);
             let expected = if emptied {
