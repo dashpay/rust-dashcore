@@ -1191,11 +1191,11 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                         Ok(matched) => matched,
                         Err(e) => {
                             tracing::warn!(
-                                "filter match_any error during attribution at height {}: {}; treating as non-match",
+                                "filter match_any error during attribution at height {}: {}; treating as a match",
                                 key.height(),
                                 e
                             );
-                            false
+                            true
                         }
                     };
                     if matched {
@@ -1849,6 +1849,32 @@ mod tests {
         assert_eq!(manager.progress.committed_height(), 9999);
         assert_eq!(manager.wallet.read().await.wallet_synced_height(&MOCK_WALLET_ID), 4999);
         assert_eq!(manager.wallet.read().await.last_processed_height(), 4999);
+    }
+
+    /// The block of a filter that cannot be decoded is needed, or a payment in it would be missed.
+    #[tokio::test]
+    async fn the_block_of_an_unreadable_filter_is_needed() {
+        let watched = Address::dummy(Network::Regtest, 61);
+        let mut manager = create_test_manager().await;
+        manager.wallet.write().await.set_addresses(vec![watched.clone()]);
+        manager.set_state(SyncState::Syncing);
+        let block = Block::dummy(60, vec![Transaction::dummy(&watched, 0..0, &[60])]);
+        let key = FilterMatchKey::new(60, block.block_hash());
+        let mut filter = BlockFilter::dummy(&block);
+        filter.content.pop();
+        let mut batch = FiltersBatch::new(0, 99, HashMap::from([(key.clone(), filter)]));
+        batch.mark_verified();
+        manager.active_batches.insert(0, batch);
+        manager.progress.update_stored_height(99);
+        manager.progress.update_filter_header_tip_height(99);
+
+        let events = manager.try_process_batch().await.unwrap();
+
+        assert!(
+            matches!(&events[..], [SyncEvent::BlocksNeeded { blocks, .. }] if blocks.contains_key(&key)),
+            "{events:?}"
+        );
+        assert!(manager.active_batches.contains_key(&0), "the batch waits for the block");
     }
 
     /// Two wallets in the same batch: only the wallet recorded in
