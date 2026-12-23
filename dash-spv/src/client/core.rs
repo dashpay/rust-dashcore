@@ -20,7 +20,7 @@ use crate::network::NetworkManager;
 use crate::storage::{
     BlockHeaderStorage, BlockHeaderTip, DiskStorageManager, PersistentBlockHeaderStorage,
     PersistentBlockStorage, PersistentFilterHeaderStorage, PersistentFilterStorage,
-    PersistentMetadataStorage, StorageManager,
+    PersistentMetadataStorage,
 };
 use crate::sync::{Managers, SyncCoordinator};
 use crate::types::HashedBlockHeader;
@@ -186,13 +186,16 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// Stop the client and clear all persisted storage (headers, filters, state, sync state)
     /// and the in-memory state derived from it.
     pub async fn clear_storage(&self) -> Result<()> {
-        self.stop().await;
+        let mut sync_loop = self.sync_loop.lock().await;
+        if let Some(running) = sync_loop.take() {
+            self.stop_locked(running).await;
+        }
+        // A new run must not build managers on the storage we are about to clear.
+        let wiped = self.wipe_locked().await;
+        drop(sync_loop);
 
-        self.storage.lock().await.clear().await?;
-
-        self.sync_coordinator.lock().await.reset_progress();
-
-        Ok(())
+        self.join_detached_tasks().await;
+        wiped
     }
 
     // ============ Configuration ============
