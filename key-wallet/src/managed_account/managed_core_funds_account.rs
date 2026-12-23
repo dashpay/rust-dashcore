@@ -1311,7 +1311,12 @@ impl ManagedCoreFundsAccount {
         promoted
     }
 
-    /// Update the account balance.
+    /// Recomputes `balance` with [`Self::computed_balance`].
+    pub fn update_balance(&mut self, last_processed_height: u32) {
+        self.balance = self.computed_balance(last_processed_height);
+    }
+
+    /// Returns the account balance at `last_processed_height` without storing it.
     ///
     /// Mature, non-locked UTXOs land in either the `confirmed` bucket
     /// (in a block, InstantSend-locked, or trusted mempool change) or
@@ -1320,7 +1325,7 @@ impl ManagedCoreFundsAccount {
     /// previously-tracked funds returning, see [`Utxo::is_trusted`].
     /// Both buckets are spendable per [`Utxo::is_spendable`]. The split
     /// is only for display.
-    pub fn update_balance(&mut self, last_processed_height: u32) {
+    pub fn computed_balance(&self, last_processed_height: u32) -> WalletCoreBalance {
         let mut confirmed = 0;
         let mut unconfirmed = 0;
         let mut immature = 0;
@@ -1337,7 +1342,7 @@ impl ManagedCoreFundsAccount {
                 unconfirmed += value;
             }
         }
-        self.balance = WalletCoreBalance::new(confirmed, unconfirmed, immature, locked);
+        WalletCoreBalance::new(confirmed, unconfirmed, immature, locked)
     }
 
     /// Generate the next receive address using the optionally provided extended public key
