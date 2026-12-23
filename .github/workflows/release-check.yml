@@ -15,7 +15,7 @@ permissions: {}
 jobs:
   release-check:
     name: release-check
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:
