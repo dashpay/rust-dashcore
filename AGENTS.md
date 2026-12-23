@@ -31,7 +31,7 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 - `just check` is the gate before every commit and PR. It runs all pre-commit hooks including the push stage: rustfmt, typos, actionlint, file checks and clippy in three profiles with `-D warnings`. Without just: `pre-commit run --all-files --hook-stage pre-push`.
 - `just doc` and `just msrv` run the documentation and MSRV checks CI runs.
 - Targeted tests: `cargo test -p <crate> --lib <name>`. Drop `--lib` only when you need doc tests or `tests/` integration tests.
-- `just test [crates]` runs the tests of the given crates, or of every tested crate. CI tests only the crates a pull request changes and those that depend on them. A crate CI must not test goes in `untested_crates` in `mod.just`.
+- `just test [crates]` runs the tests of the given crates, or of every tested crate. CI tests only the crates a pull request changes and those that depend on them, on Ubuntu. See [CI tiers](#ci-tiers). A crate CI must not test goes in `untested_crates` in `mod.just`.
 
 ### dashd integration tests
 
@@ -41,6 +41,13 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 - To call cargo directly, load the environment first: `eval $(python3 contrib/setup-dashd.py)`.
 - `DASHD_TEST_RETAIN_DIR=<dir>` keeps the data of failed tests. The just recipes default it to `target/dashd-test-logs`. Each test gets a directory with its SPV log at `spv/logs/run.log`.
 - `DASHD_TEST_LOG=1` (with `--nocapture`) prints the logs, `DASHD_TEST_RETAIN_ALWAYS=1` also keeps passing tests. `just dash-spv::test-log` sets both.
+
+## CI tiers
+
+- A pull request runs pre-commit with clippy, the docs build and the Ubuntu tests of the affected crates. A changed `Cargo.toml` adds the dependency audit, the MSRV check and `gha::check-crates`. A changed file with platform-specific code (`cfg(unix)`, `target_arch`, `std::os`) adds clippy on Windows and the tests on Ubuntu ARM, macOS and Windows.
+- A push to `dev` runs the same checks and the Ubuntu tests for every crate.
+- `Nightly` adds the tests on the other platforms, the sanitizers, and pre-commit on macOS and Windows. It opens an issue when it fails on `dev`. A release PR runs the same jobs.
+- To run every job on your branch, for example for a risky concurrency change, start the CI by hand: `gh workflow run rust.yml --ref <branch>`.
 
 ## Branches and releases
 

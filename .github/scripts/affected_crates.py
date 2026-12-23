@@ -1,15 +1,38 @@
-"""Prints the tested crates that files changed since a base commit affect, with their dependents."""
+"""Decides what a pull request tests from the files changed since a base commit.
+
+Subcommands:
+    crates <base> [untested...]   Print the tested crates the files affect, with their dependents
+    platforms <base>              Print the files that can behave differently on another OS or architecture
+"""
 
 import json
 import os
+import re
 import subprocess
 import sys
+
+# Files outside every crate that no crate's build or tests read. Any other file outside every crate tests them all.
+IGNORED = re.compile(r"""
+    .*\.md
+    | \.codecov\.yml | \.editorconfig | \.gitignore | \.manki\.yml | \.pre-commit-config\.yaml
+    | LICENSE | _typos\.toml | deny\.toml
+    | contrib/logo/.* | contrib/run_clippy\.py
+    | \.github/(?!workflows/(build-and-test|rust)\.yml$|mod\.just$|scripts/affected_crates\.py$).*
+""", re.VERBOSE)
+
+# What each OS runs differently without naming a platform in its source
+PLATFORM_FILES = {".github/workflows/build-and-test.yml", "Justfile", "contrib/setup-dashd.py", "mod.just",
+                  "rust-toolchain.toml"}
+PLATFORM_CODE = re.compile(
+    r"\btarget_(os|arch|family|env|endian|pointer_width|feature)\b"
+    r"|\bcfg(_attr)?!?\([^\]]*?\b(unix|windows)\b"
+    r"|\bstd::os::")
 
 
 def affected(metadata, files, untested):
     """Returns the tested crates that hold one of `files` or depend on one that does.
 
-    A file outside every crate can change any of them, so it affects every tested crate.
+    A file outside every crate can change any of them, so it affects every tested crate unless `IGNORED` lists it.
     """
 
     root = metadata["workspace_root"]
@@ -30,7 +53,7 @@ def affected(metadata, files, untested):
     crates = set()
 
     for file in files:
-        if file.endswith(".md"):
+        if IGNORED.fullmatch(file):
             continue
 
         top_dir = file.split("/")[0]
@@ -54,12 +77,33 @@ def affected(metadata, files, untested):
     return sorted(crates - set(untested))
 
 
+def platform_specific(files, read):
+    """Returns the `files` whose text names a platform before or after the change.
+
+    `read` returns both versions of a file as one text.
+    """
+
+    return [file for file in files if file in PLATFORM_FILES
+            or file.endswith((".rs", ".toml")) and PLATFORM_CODE.search(read(file))]
+
+
+def run(*command, check=True):
+    return subprocess.run(command, check=check, capture_output=True, text=True).stdout
+
+
 def main():
-    base, *untested = sys.argv[1:]
-    diff = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], check=True, capture_output=True, text=True)
-    cargo = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], check=True,
-                           capture_output=True, text=True)
-    print(*affected(json.loads(cargo.stdout), diff.stdout.split(), untested))
+    command, base, *untested = sys.argv[1:]
+    files = run("git", "diff", "--name-only", "--no-renames", base, "HEAD").splitlines()
+
+    if command == "crates":
+        metadata = json.loads(run("cargo", "metadata", "--no-deps", "--format-version", "1"))
+        print(*affected(metadata, files, untested))
+    elif command == "platforms":
+        # An added or deleted file is missing from one of the two commits.
+        print(*platform_specific(files, lambda file: "\n".join(
+            run("git", "show", f"{commit}:{file}", check=False) for commit in (base, "HEAD"))))
+    else:
+        sys.exit(__doc__)
 
 
 if __name__ == "__main__":

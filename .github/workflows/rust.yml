@@ -1,3 +1,7 @@
+name: Continuous integration
+
+# "CI tiers" in `AGENTS.md` lists what runs when. `nightly.yml` calls this workflow to run every job.
+
 on:
   workflow_dispatch:
   push:
@@ -6,14 +10,14 @@ on:
       - dev
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-
-name: Continuous integration
+  workflow_call:
 
 permissions:
   contents: read
 
+# The prefix keeps the workflows of one run apart, since `github.workflow` names the caller
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: rust-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -31,6 +35,11 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      full: ${{ steps.scope.outputs.full }}
+      platforms: ${{ steps.scope.outputs.platforms }}
+      rust: ${{ steps.scope.outputs.rust }}
+      manifests: ${{ steps.scope.outputs.manifests }}
+      workflows: ${{ steps.scope.outputs.workflows }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -38,7 +47,7 @@ jobs:
       - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
-      # Pushes and manual runs test every crate
+      # Only a pull request leaves crates out
       - id: crates
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
@@ -56,20 +65,68 @@ jobs:
             | [{group: "others", crates: (. - $spv)}, {group: "spv", crates: (. - (. - $spv))}]
             | map(select(.crates != []))' <<< "$CRATES")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+      - id: scope
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          full=false platforms=false rust=true manifests=true workflows=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            changed() { grep -qE "$1" <<< "$files"; }
+            changed '\.(rs|toml)$|^(Justfile|mod\.just)$' || rust=false
+            changed '(^|/)Cargo\.toml$|^(deny\.toml|Justfile|mod\.just|\.github/mod\.just|\.github/workflows/rust\.yml)$' || manifests=false
+            changed '^\.github/' || workflows=false
+            platform_files=$(just gha::platform-files HEAD^1)
+            if [[ -n "$platform_files" ]]; then
+              platforms=true
+              echo "::notice::Testing every platform because of $platform_files"
+            fi
+          fi
+          # Every pull request into `master` is a release
+          if [[ "$BASE_REF" == master || ! "$GITHUB_EVENT_NAME" =~ ^(pull_request|push)$ ]]; then
+            full=true platforms=true rust=true manifests=true workflows=true
+          fi
+          printf '%s\n' "full=$full" "platforms=$platforms" "rust=$rust" "manifests=$manifests" "workflows=$workflows" | tee -a "$GITHUB_OUTPUT"
 
-  security:
-    name: Security Audit
-    needs: draft-gate
+  checks:
+    name: Checks
+    needs: [draft-gate, changes]
     if: needs.draft-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
+      - uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: just,cargo-deny
+      - name: Resolve dependencies into the cache key
+        run: cargo generate-lockfile
+      - uses: Swatinem/rust-cache@v2.9.3
+        if: needs.changes.outputs.rust == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          # A new advisory fails this job without making its build stale
+          cache-on-failure: true
+      # Each check runs even when one before it failed, so one run reports them all
+      - name: Test the workflow scripts
+        if: ${{ !cancelled() && needs.changes.outputs.workflows == 'true' }}
+        run: just gha::test-scripts
+      - name: Verify the action lockfile
+        if: ${{ !cancelled() && needs.changes.outputs.workflows == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: just gha::setup gha::verify
+      - name: Audit dependencies
+        if: ${{ !cancelled() && needs.changes.outputs.manifests == 'true' }}
+        run: just deny
+      - name: Build documentation
+        if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
+        run: just doc
 
+  # Clippy's `incompatible_msrv` lint catches standard library items newer than the MSRV on every pull request
   msrv:
     name: MSRV Check
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
+    needs: [draft-gate, changes]
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.manifests == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -84,28 +141,10 @@ jobs:
       - name: Check workspace compiles on MSRV
         run: just msrv
 
-  docs:
-    name: Documentation
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - name: Resolve dependencies into the cache key
-        run: cargo generate-lockfile
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - uses: taiki-e/install-action@v2.91.1
-        with:
-          tool: just
-      - name: Build documentation
-        run: just doc
-
   check-crates:
     name: Check Crates Alone
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
+    needs: [draft-gate, changes]
+    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.manifests == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -119,36 +158,6 @@ jobs:
           tool: just
       - name: Check each tested crate compiles on its own
         run: just gha::check-crates
-
-  test-scripts:
-    name: Test Workflow Scripts
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: taiki-e/install-action@v2.91.1
-        with:
-          tool: just
-      - name: Test the workflow scripts
-        run: just gha::test-scripts
-
-  verify-actions-lock:
-    name: Verify Action Lockfile
-    needs: draft-gate
-    if: needs.draft-gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: taiki-e/install-action@v2.91.1
-        with:
-          tool: just
-      - name: Verify the action lockfile
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: just gha::setup gha::verify
 
   test-ubuntu:
     name: Ubuntu
@@ -164,7 +173,7 @@ jobs:
   test-ubuntu-arm:
     name: Ubuntu ARM
     needs: [draft-gate, changes]
-    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.matrix != '[]'
+    if: needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
       matrix: ${{ needs.changes.outputs.matrix }}
@@ -173,7 +182,7 @@ jobs:
   test-macos:
     name: macOS
     needs: [draft-gate, changes]
-    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.matrix != '[]'
+    if: needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
       matrix: ${{ needs.changes.outputs.matrix }}
@@ -182,8 +191,30 @@ jobs:
   test-windows:
     name: Windows
     needs: [draft-gate, changes]
-    if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.matrix != '[]'
+    if: needs.changes.outputs.platforms == 'true' && needs.changes.outputs.matrix != '[]'
     uses: $/.github/workflows/build-and-test.yml
     with:
       matrix: ${{ needs.changes.outputs.matrix }}
       os: windows-latest
+
+  # Clippy on Ubuntu never compiles the Windows branch of platform code
+  pre-commit-platforms:
+    name: Other Platforms
+    needs: [draft-gate, changes]
+    if: needs.changes.outputs.platforms == 'true'
+    # `Draft Gate` in the called workflow reads PRs
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: $/.github/workflows/pre-commit.yml
+    with:
+      os: ${{ needs.changes.outputs.full == 'true' && '["macos-latest", "windows-latest"]' || '["windows-latest"]' }}
+
+  sanitizer:
+    name: Sanitizer
+    needs: [draft-gate, changes]
+    if: needs.changes.outputs.full == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: $/.github/workflows/sanitizer.yml

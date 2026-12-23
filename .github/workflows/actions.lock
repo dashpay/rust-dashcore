@@ -26,10 +26,10 @@ workflows:
     '.github/workflows/manki.yml':
         - 'actions/setup-node@v7.2.0'
         - 'manki-review/manki@v7.10.3'
+    '.github/workflows/nightly.yml': []
     '.github/workflows/pr-review-policy.yml': []
     '.github/workflows/pr-title.yml':
         - 'amannn/action-semantic-pull-request@v6.1.4'
-    '.github/workflows/pre-commit-nightly.yml': []
     '.github/workflows/pre-commit.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
@@ -42,7 +42,6 @@ workflows:
         - 'peter-evans/create-pull-request@v8.1.4'
     '.github/workflows/rust.yml':
         - 'actions/checkout@v7.0.1'
-        - 'embarkstudios/cargo-deny-action@v2.1.5'
         - 'swatinem/rust-cache@v2.9.3'
         - 'taiki-e/install-action@v2.91.1'
     '.github/workflows/sanitizer.yml':
@@ -101,11 +100,6 @@ dependencies:
         repo_id: 200299178
         uses:
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
-    'embarkstudios/cargo-deny-action@v2.1.5':
-        ref: 'v2.1.5'
-        commit: 'sha1-bb119f768ea239e765aeaef5769558d4f21213aa'
-        owner_id: 44887257
-        repo_id: 228054692
     'eps1lon/actions-label-merge-conflict@v3.1.0':
         ref: 'v3.1.0'
         commit: 'sha1-0273be72a0bbd58fcd71d0d6c02c209b50d1e5e1'

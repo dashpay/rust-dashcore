@@ -1,6 +1,6 @@
 import unittest
 
-from affected_crates import affected
+from affected_crates import affected, platform_specific
 
 
 def package(name, dir, *dependencies):
@@ -32,6 +32,16 @@ class AffectedTest(unittest.TestCase):
         self.assertEqual(affected(METADATA, ["rpc-client/src/lib.rs", ".cargo/config.toml"], ["fuzz"]),
                          ["core", "hashes", "rpc", "spv", "wallet"])
 
+    def test_a_file_no_test_reads_affects_nothing(self):
+        for file in [".manki.yml", ".codecov.yml", ".github/workflows/manki.yml", ".github/scripts/draft_ci.py", "deny.toml",
+                     "contrib/run_clippy.py", "contrib/logo/logo.svg"]:
+            self.assertEqual(affected(METADATA, [file], []), [], file)
+
+    def test_a_file_the_tests_run_through_affects_every_tested_crate(self):
+        for file in ["Cargo.toml", "Justfile", "mod.just", "rust-toolchain.toml", "contrib/setup-dashd.py", "contrib/new.py",
+                     ".github/workflows/rust.yml", ".github/workflows/build-and-test.yml", ".github/mod.just"]:
+            self.assertEqual(affected(METADATA, [file], ["fuzz"]), ["core", "hashes", "rpc", "spv", "wallet"], file)
+
     def test_untested_crates_are_left_out(self):
         self.assertEqual(affected(METADATA, ["dash/src/lib.rs"], ["fuzz", "rpc"]), ["core", "spv", "wallet"])
 
@@ -41,6 +51,31 @@ class AffectedTest(unittest.TestCase):
             {"name": "bench", "manifest_path": "/repo/bench/Cargo.toml", "dependencies": [{"name": "core"}]},
         ]}
         self.assertEqual(affected(metadata, ["dash/src/lib.rs"], []), ["core"])
+
+
+class PlatformSpecificTest(unittest.TestCase):
+    def found(self, file, text=""):
+        return platform_specific([file], lambda _: text) == [file]
+
+    def test_code_that_names_a_platform_is_found(self):
+        for text in ['#[cfg(target_arch = "aarch64")]', "#[cfg(unix)]", "#[cfg(not(windows))]", "if cfg!(windows) {",
+                     '#[cfg_attr(windows, ignore = "slow")]', "#[cfg_attr(\n    windows,\n    ignore\n)]",
+                     '#[cfg(any(test, target_os = "macos"))]', "use std::os::fd::AsFd;"]:
+            self.assertTrue(self.found("dash/src/lib.rs", text), text)
+        self.assertTrue(self.found("hashes/Cargo.toml", "[target.'cfg(windows)'.dependencies]"))
+
+    def test_portable_code_is_not_found(self):
+        for text in ["#[cfg(test)]", '#[cfg(feature = "std")]', "// Works on unix and windows",
+                     "#[cfg(test)]\nfn f(x: &[u8]) { x.windows(2); }"]:
+            self.assertFalse(self.found("dash/src/lib.rs", text), text)
+
+    def test_only_rust_and_toml_text_is_read(self):
+        self.assertFalse(self.found("dash/README.md", "#[cfg(unix)]"))
+
+    def test_a_file_each_os_runs_differently_is_found(self):
+        self.assertTrue(self.found("contrib/setup-dashd.py"))
+        self.assertTrue(self.found("Justfile"))
+        self.assertTrue(self.found(".github/workflows/build-and-test.yml"))
 
 
 if __name__ == "__main__":

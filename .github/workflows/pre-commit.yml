@@ -14,9 +14,10 @@ on:
         required: true
         type: string
 
-# The event keeps a manual nightly run from cancelling the scheduled one.
+# The event keeps a manual nightly run from cancelling the scheduled one, and the prefix keeps the workflows
+# of one run apart, since `github.workflow` names the caller.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: pre-commit-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -35,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests and pushes check Ubuntu only. pre-commit-nightly.yml covers macOS and Windows.
+        # Pull requests and pushes check Ubuntu only. `rust.yml` calls this workflow for macOS and Windows.
         os: ${{ fromJSON(inputs.os || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout repository

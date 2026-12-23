@@ -52,7 +52,7 @@ msrv: msrv-toolchain
 
 # Audit dependencies with cargo-deny
 deny:
-    cargo deny check
+    cargo deny --all-features check
 
 # `--all-features` turns on `keep-finalized-transactions`, so key-wallet-manager also runs with its defaults
 # Run the tests of the given crates, or of every tested crate
