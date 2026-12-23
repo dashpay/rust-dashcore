@@ -94,6 +94,9 @@ impl StorageMigrator {
 
         tracing::warn!("Storage migration failed, clearing storage and starting over: {}", e);
 
+        // From the highest down, as a gap in the filters is not found at the next start.
+        SegmentCache::<Vec<u8>>::unread(storage_path.join("filters")).clear().await?;
+
         let mut entries = tokio::fs::read_dir(storage_path).await?;
         while let Some(entry) = entries.next_entry().await? {
             let file_type = entry.file_type().await?;
@@ -323,6 +326,27 @@ mod tests {
 
         assert!(!snapshot_path.exists());
         assert!(!marker_path.exists());
+    }
+
+    /// A wipe that stops half way leaves the lower filters, as a gap in them is not found.
+    #[tokio::test]
+    async fn test_wipe_deletes_the_filters_from_the_highest_down() {
+        let temp_dir = TempDir::new().unwrap();
+        let storage_path = temp_dir.path().to_path_buf();
+        let filters = storage_path.join("filters");
+        let file = |id| filters.join(Vec::<u8>::segment_file_name(id));
+        StorageMigrator::migrate(&storage_path).await.unwrap();
+        fs::write(storage_path.join("migration_in_progress"), []).unwrap();
+        fs::create_dir(&filters).unwrap();
+        fs::write(file(0), []).unwrap();
+        // It is no file, so it cannot be deleted as one.
+        fs::create_dir(file(1)).unwrap();
+        fs::write(file(2), []).unwrap();
+
+        assert!(StorageMigrator::migrate(&storage_path).await.is_err());
+
+        assert!(file(0).exists());
+        assert!(!file(2).exists());
     }
 
     /// A filter header segment left stale below a newer one is a gap, so the storage is wiped.

@@ -26,12 +26,12 @@ pub trait BlockStorage: Send + Sync + 'static {
     /// Drop all blocks with `height > target_height`.
     ///
     /// Truncating above the current tip is a no-op, truncating below
-    /// `start_height` drops everything. Changes are applied in-memory and
-    /// flushed on the next `persist`.
+    /// `start_height` drops everything. The files above are deleted at once,
+    /// the highest first. An error or a crash in between leaves the lower ones.
     ///
-    /// The truncation is not durable until the next successful `persist` call.
-    /// A crash between `truncate_above` and `persist` may leave orphaned segment
-    /// files on disk and cause the storage to reopen at the pre-truncation tip.
+    /// The end of the file `target_height` is in goes on the next successful
+    /// `persist` call. A crash before it reopens the storage with that file as
+    /// it was.
     async fn truncate_above(&mut self, target_height: CoreBlockHeight) -> StorageResult<()>;
 }
 
