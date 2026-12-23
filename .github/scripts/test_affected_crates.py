@@ -82,6 +82,7 @@ class PlatformSpecificTest(unittest.TestCase):
 
     def test_a_file_each_os_runs_differently_is_found(self):
         self.assertTrue(self.found("contrib/setup-dashd.py"))
+        self.assertTrue(self.found("dash-spv/src/storage/io.rs"))
         self.assertTrue(self.found("Justfile"))
         self.assertTrue(self.found(".github/workflows/rust.yml"))
         self.assertTrue(self.found(".github/workflows/build-and-test.yml"))

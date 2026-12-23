@@ -22,7 +22,7 @@ IGNORED = re.compile(r"""
 
 # What each OS runs differently without naming a platform in its source
 PLATFORM_FILES = {".github/workflows/build-and-test.yml", ".github/workflows/rust.yml", "Justfile",
-                  "contrib/setup-dashd.py", "mod.just", "rust-toolchain.toml"}
+                  "contrib/setup-dashd.py", "dash-spv/src/storage/io.rs", "mod.just", "rust-toolchain.toml"}
 PLATFORM_CODE = re.compile(
     r"\btarget_(os|arch|family|vendor|env|abi|endian|pointer_width|feature|has_atomic\w*|thread_local)\b|^\s*\[target\."
     r"|\bcfg(_attr)?!?\([^\]]*?\b(unix|windows)\b"
