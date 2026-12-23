@@ -5857,24 +5857,19 @@ mod tests {
     }
 
     #[test]
-    fn evo_operator_key_change_diff_without_service_empties_its_addresses() {
-        // Without `-deprecatedrpc=service`, the null platform node ID shows the emptied address.
-        let diff = core_diff(json!({
-            "PoSeBanHeight": 1300,
-            "pubKeyOperator": "8e".repeat(48),
-            "platformNodeID": "0000000000000000000000000000000000000000"
-        }));
-        assert_eq!(diff.service, Some(unspecified_service()));
-        let state = applied(legacy_evo_full_state("192.0.2.40", 26656, 443), [diff]);
-        assert_eq!(state.service, unspecified_service());
-        assert_eq!(state.addresses, Some(MasternodeAddresses::default()));
-    }
-
-    #[test]
     fn operator_key_diff_without_an_address_empties_it_only_after_a_reset() {
         let key = "8e".repeat(48);
         for (case, banned_before, diff, emptied) in [
             ("key change", None, json!({"PoSeBanHeight": 1300}), true),
+            (
+                "Evo key change",
+                None,
+                json!({
+                    "PoSeBanHeight": 1300,
+                    "platformNodeID": "0000000000000000000000000000000000000000"
+                }),
+                true,
+            ),
             ("key change while banned", Some(1200), json!({}), true),
             ("key re-encoded without a reset", None, json!({}), false),
             ("same address set again", None, json!({"PoSeRevivedHeight": 1301}), false),
@@ -5887,11 +5882,15 @@ mod tests {
         ] {
             let mut diff = diff;
             diff["pubKeyOperator"] = json!(key);
+            // Only the null platform node ID shows the emptied address in the diff itself.
+            let diff_service = diff.get("platformNodeID").map(|_| unspecified_service());
+            let diff = core_diff(diff);
+            assert_eq!(diff.service, diff_service, "{case}");
             let before = applied(
                 legacy_evo_full_state("192.0.2.40", 26656, 443),
                 [core_diff(json!({"PoSeBanHeight": banned_before.unwrap_or(-1)}))],
             );
-            let after = applied(before.clone(), [core_diff(diff)]);
+            let after = applied(before.clone(), [diff]);
             let expected = if emptied {
                 (unspecified_service(), Some(MasternodeAddresses::default()))
             } else {
