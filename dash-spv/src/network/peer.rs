@@ -752,6 +752,8 @@ impl DisconnectedPeer {
         // The controller grows it from the peer's measured serving rate.
         let cap = Arc::new(AtomicU64::new(INITIAL_CAP_BYTES));
         let token = shutdown.child_token();
+        // The reader backs off a peer whose stream breaks, so the old backoff is cleared first.
+        state.bans.dialed(self.addr).await;
         spawn_reader(id, magic, reader, writer.clone(), state, token.clone(), ledger.clone());
 
         tracing::debug!(
