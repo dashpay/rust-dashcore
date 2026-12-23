@@ -2215,6 +2215,14 @@ impl MasternodeAddresses {
         addrs.iter().filter_map(|a| parse_host_port(a)).find(|(_, p)| *p != 0)
     }
 
+    /// Ports of the first platform P2P and HTTPS entries, zero included.
+    fn platform_ports(&self) -> (Option<u32>, Option<u32>) {
+        let first_port = |entries: &[String]| {
+            entries.first().and_then(|entry| parse_host_port(entry)).map(|(_, port)| port)
+        };
+        (first_port(&self.platform_p2p), first_port(&self.platform_https))
+    }
+
     /// A masternode's addresses after a diff's `addresses`, as Core prints the resulting full
     /// state. `current` is `None` when the state has neither nested addresses nor a `service`, so
     /// its core address is unknown.
@@ -2787,8 +2795,8 @@ impl DMNState {
     /// primary core address. For a legacy Evo the resolved platform addresses are then the
     /// same however the changes are batched into diffs. A diff with a `service`, printed or
     /// derived, but no `addresses` empties the addresses (a revocation or an operator change). The
-    /// flat platform ports keep what the diff prints, so after an extended-address Evo's revocation
-    /// they keep their last value, while Core's full state prints `-1`; which value that is
+    /// flat platform ports then hold the last known ports. After an extended-address Evo's
+    /// revocation they keep that value, while Core's full state prints `-1`; which value that is
     /// can depend on how Core batched the changes before the revocation, because the diff
     /// doesn't say whether the Evo was extended-address when it was reset.
     ///
@@ -2873,16 +2881,11 @@ impl DMNState {
             self.platform_node_id = Some(platform_node_id);
         }
 
-        #[allow(deprecated)]
-        if let Some(legacy_platform_p2p_port) = legacy_platform_p2p_port {
-            self.legacy_platform_p2p_port = Some(legacy_platform_p2p_port);
-        }
-
-        #[allow(deprecated)]
-        if let Some(legacy_platform_http_port) = legacy_platform_http_port {
-            self.legacy_platform_http_port = Some(legacy_platform_http_port);
-        }
-
+        // Core keeps a legacy Evo's platform ports when it empties the addresses, and a revival
+        // with the same ports does not print them again.
+        let (emptied_p2p_port, emptied_http_port) =
+            self.addresses.as_ref().map(MasternodeAddresses::platform_ports).unwrap_or_default();
+        let mut kept_ports = (None, None);
         match addresses {
             Some(Some(addresses)) => {
                 // Core never prints empty `addresses` in a diff, `compare_to_newer_dmn_state` does.
@@ -2896,20 +2899,32 @@ impl DMNState {
                         }
                     })
                 });
-                self.addresses = Some(MasternodeAddresses::merged_with_diff(
-                    current,
-                    addresses,
-                    service.is_some(),
-                ));
+                let (p2p_port, http_port) = addresses.platform_ports();
+                let merged =
+                    MasternodeAddresses::merged_with_diff(current, addresses, service.is_some());
+                if has_entries && merged == MasternodeAddresses::default() {
+                    kept_ports = (p2p_port.or(emptied_p2p_port), http_port.or(emptied_http_port));
+                }
+                self.addresses = Some(merged);
             }
             Some(None) => self.addresses = None,
             // A `service`, printed or derived, without `addresses` means the masternode's addresses
-            // were emptied (a revocation or an operator change). The flat platform ports stay as
-            // the diff left them: a legacy Evo keeps printing them after a revocation.
+            // were emptied (a revocation or an operator change).
             None if service.is_some() && self.addresses.is_some() => {
+                kept_ports = (emptied_p2p_port, emptied_http_port);
                 self.addresses = Some(MasternodeAddresses::default());
             }
             None => {}
+        }
+
+        #[allow(deprecated)]
+        if let Some(port) = legacy_platform_p2p_port.or(kept_ports.0) {
+            self.legacy_platform_p2p_port = Some(port);
+        }
+
+        #[allow(deprecated)]
+        if let Some(port) = legacy_platform_http_port.or(kept_ports.1) {
+            self.legacy_platform_http_port = Some(port);
         }
     }
 }
@@ -5913,6 +5928,31 @@ mod tests {
         let state = applied(legacy_evo_full_state("192.0.2.40", 26656, 443), [diff]);
         assert_eq!(state, revoked, "applying Core's diff yields Core's new full state");
         assert_eq!(state.legacy_platform_p2p_port, Some(26656));
+
+        // Core 24 without `-deprecatedrpc=service` prints the ports only in `addresses`. The
+        // revival after a reset does not print them again, so they must survive the reset, even
+        // over an older flat port and across a second reset with a changed port.
+        let reset = json!({
+            "PoSeBanHeight": 1300,
+            "pubKeyOperator": "8e".repeat(48),
+            "platformNodeID": "0000000000000000000000000000000000000000"
+        });
+        let mut reset_with_port_change = reset.clone();
+        reset_with_port_change["addresses"] = json!({"platform_p2p": ["[::]:36656"]});
+        let revival = core_diff(json!({"addresses": {"core_p2p": ["192.0.2.41:9999"]}}));
+        for flat_port in [None, Some(16656)] {
+            let mut state = legacy_evo_full_state("192.0.2.40", 26656, 443);
+            state.legacy_platform_p2p_port = flat_port;
+            state.legacy_platform_http_port = flat_port;
+            for (reset, p2p_port) in [(&reset, 26656), (&reset_with_port_change, 36656)] {
+                state = applied(state, [core_diff(reset.clone())]);
+                assert_eq!(state.addresses, Some(MasternodeAddresses::default()));
+                state = applied(state, [revival.clone()]);
+                let host = "192.0.2.41".to_string();
+                assert_eq!(state.platform_p2p_address(), Some((host.clone(), p2p_port)));
+                assert_eq!(state.platform_http_address(), Some((host, 443)));
+            }
+        }
     }
 
     #[test]
