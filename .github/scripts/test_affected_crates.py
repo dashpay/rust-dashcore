@@ -1,5 +1,10 @@
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
+import affected_crates
 from affected_crates import affected, platform_specific
 
 
@@ -79,6 +84,37 @@ class PlatformSpecificTest(unittest.TestCase):
         self.assertTrue(self.found("Justfile"))
         self.assertTrue(self.found(".github/workflows/rust.yml"))
         self.assertTrue(self.found(".github/workflows/build-and-test.yml"))
+
+    def test_the_command_reads_added_and_deleted_files_and_fails_on_an_unreadable_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                                       "-c", "commit.gpgsign=false", *args],
+                                      cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+            def platforms():
+                return subprocess.run([sys.executable, affected_crates.__file__, "platforms", "HEAD^"],
+                                      cwd=root, capture_output=True, text=True)
+
+            git("init")
+            (root / "deleted.rs").write_text("#[cfg(unix)]\n")
+            git("add", "deleted.rs")
+            git("commit", "-m", "base")
+            (root / "deleted.rs").unlink()
+            (root / "added.rs").write_text("#[cfg(windows)]\n")
+            (root / "portable.rs").write_text("#[cfg(test)]\n")
+            git("add", "deleted.rs", "added.rs", "portable.rs")
+            git("commit", "-m", "change")
+
+            result = platforms()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.split(), ["added.rs", "deleted.rs"])
+
+            blob = git("rev-parse", "HEAD:added.rs")
+            (root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+            self.assertNotEqual(platforms().returncode, 0)
 
 
 if __name__ == "__main__":
