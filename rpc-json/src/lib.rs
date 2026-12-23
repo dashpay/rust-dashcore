@@ -2220,10 +2220,10 @@ impl MasternodeAddresses {
     /// is unknown.
     ///
     /// Core's diff prints `addresses` per changed purpose, not as a whole. A changed core
-    /// address (`core_address_changed`: the diff prints `service`) prints the whole new
-    /// `core_p2p`; an extended-address masternode's diff then prints every purpose, while a
-    /// legacy Evo's leaves out a platform entry whose port did not change, and Core renders it
-    /// on the new primary address. A legacy Evo's platform port changing alone prints the
+    /// address (`core_address_changed`: the diff has a `service`, printed or derived) prints the
+    /// whole new `core_p2p`; an extended-address masternode's diff then prints every purpose,
+    /// while a legacy Evo's leaves out a platform entry whose port did not change, and Core renders
+    /// it on the new primary address. A legacy Evo's platform port changing alone prints the
     /// entry with [`PLACEHOLDER_PLATFORM_HOST`] for the primary host; with the primary host
     /// unknown the entry is dropped, leaving the flat port the diff also prints. Without a core
     /// address Core prints no platform entries.
@@ -2784,9 +2784,9 @@ impl DMNState {
     /// merged per purpose: a changed core address moves a legacy Evo's platform entries onto
     /// it, and the `255.255.255.255` host of a legacy Evo's port-only change stands for the
     /// primary core address. For a legacy Evo the resolved platform addresses are then the
-    /// same however the changes are batched into diffs. A diff that prints `service` but no
-    /// `addresses` empties the addresses (a revocation or an operator change). The flat
-    /// platform ports keep what the diff prints, so after an extended-address Evo's revocation
+    /// same however the changes are batched into diffs. A diff with a `service`, printed or
+    /// derived, but no `addresses` empties the addresses (a revocation or an operator change). The
+    /// flat platform ports keep what the diff prints, so after an extended-address Evo's revocation
     /// they keep their last value, while Core's full state prints `-1`; which value that is
     /// can depend on how Core batched the changes before the revocation, because the diff
     /// doesn't say whether the Evo was extended-address when it was reset.
@@ -2879,9 +2879,9 @@ impl DMNState {
                 ));
             }
             Some(None) => self.addresses = None,
-            // Core prints `service` but no `addresses` when a masternode's addresses were
-            // emptied (a revocation or an operator change). The flat platform ports stay as the
-            // diff left them: a legacy Evo keeps printing them after a revocation.
+            // A `service`, printed or derived, without `addresses` means the masternode's addresses
+            // were emptied (a revocation or an operator change). The flat platform ports stay as
+            // the diff left them: a legacy Evo keeps printing them after a revocation.
             None if service.is_some() && self.addresses.is_some() => {
                 self.addresses = Some(MasternodeAddresses::default());
             }
