@@ -2793,13 +2793,15 @@ impl DMNState {
     /// can depend on how Core batched the changes before the revocation, because the diff
     /// doesn't say whether the Evo was extended-address when it was reset.
     ///
-    /// A new operator key without an address also empties the addresses if the masternode ends
-    /// up banned, unless the diff shows a revive and a `PoSePenalty` of 100 or more. A key only
-    /// re-encoded for the basic BLS scheme keeps the address.
+    /// An operator reset of an Evo shows as a null `platformNodeID`. For a regular masternode, a
+    /// new operator key without an address empties the addresses if the masternode ends up banned,
+    /// unless the diff shows a revive and a `PoSePenalty` of 100 or more. A key only re-encoded
+    /// for the basic BLS scheme keeps the address.
     ///
-    /// Core's diff leaves some cases ambiguous. A revive and a later key change with a printed
-    /// penalty of 100 or more keeps the old address. A second PoSe ban that leaves the penalty
-    /// unchanged reads as a reset. A key changed away and back within one diff is not visible.
+    /// That leaves some cases ambiguous for a regular masternode. A revive and a later key change
+    /// with a printed penalty of 100 or more keeps the old address. A second PoSe ban that leaves
+    /// the penalty unchanged reads as a reset. A key changed away and back within one diff is not
+    /// visible.
     ///
     /// The operator payout keeps the last value a diff set: Core prints none when it empties
     /// the payout (an operator key change, a revocation, a ProUpServTx without one), so only a
@@ -2834,9 +2836,10 @@ impl DMNState {
         // An operator key change empties the address and bans the masternode. Only a ProUpServTx
         // lifts the ban, and it sets an address again. A PoSe ban after that has a penalty of at
         // least `MIN_POSE_BAN_PENALTY`, and Core prints no penalty when it did not change.
-        let operator_reset = pub_key_operator
-            .as_deref()
-            .is_some_and(|key| !is_same_operator_key(key, &self.pub_key_operator))
+        let operator_reset = self.platform_node_id.is_none_or(|id| id == [0; 20])
+            && pub_key_operator
+                .as_deref()
+                .is_some_and(|key| !is_same_operator_key(key, &self.pub_key_operator))
             && (pose_revived_height.is_none()
                 || pose_penalty.is_none_or(|penalty| penalty < MIN_POSE_BAN_PENALTY))
             && self.pose_ban_height.is_some();
@@ -5894,18 +5897,29 @@ mod tests {
         let legacy_key = "8572cbea904d67468808c8eb50a9450c9721db309128012543902d0ac358a62ae28f75bb8f1c7c42c39a8c5529bf0f4e";
         let basic_key = "a572cbea904d67468808c8eb50a9450c9721db309128012543902d0ac358a62ae28f75bb8f1c7c42c39a8c5529bf0f4e";
         let new_key = "8e".repeat(48);
-        for (case, banned_before, key, diff, emptied) in [
-            ("key change", None, &*new_key, json!({"PoSeBanHeight": 1300}), true),
+        let regular = core_v24_listdiff().added_mns[1].state.clone();
+        let evo = legacy_evo_full_state("192.0.2.40", 26656, 443);
+        let evo_cases = [
             (
                 "Evo key change",
                 None,
-                &new_key,
+                &*new_key,
                 json!({
                     "PoSeBanHeight": 1300,
                     "platformNodeID": "0000000000000000000000000000000000000000"
                 }),
                 true,
             ),
+            (
+                "Evo PoSe ban with an unchanged penalty after the same address was set again",
+                None,
+                &new_key,
+                json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": 1400}),
+                false,
+            ),
+        ];
+        let regular_cases = [
+            ("key change", None, &*new_key, json!({"PoSeBanHeight": 1300}), true),
             ("key change while banned", Some(1200), &new_key, json!({}), true),
             ("key re-encoded without a reset", None, basic_key, json!({}), false),
             ("key re-encoded while banned", Some(1200), basic_key, json!({}), false),
@@ -5959,7 +5973,12 @@ mod tests {
                 json!({"PoSePenalty": 99, "PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
                 true,
             ),
-        ] {
+        ];
+        let cases = regular_cases
+            .into_iter()
+            .map(|case| (&regular, case))
+            .chain(evo_cases.into_iter().map(|case| (&evo, case)));
+        for (state, (case, banned_before, key, diff, emptied)) in cases {
             let mut diff = diff;
             diff["pubKeyOperator"] = json!(key);
             // Only the null platform node ID shows the emptied address in the diff itself.
@@ -5967,7 +5986,7 @@ mod tests {
             let diff = core_diff(diff);
             assert_eq!(diff.service, diff_service, "{case}");
             let before = applied(
-                legacy_evo_full_state("192.0.2.40", 26656, 443),
+                state.clone(),
                 [
                     core_diff(json!({"pubKeyOperator": legacy_key})),
                     core_diff(json!({"PoSeBanHeight": banned_before.unwrap_or(-1)})),
