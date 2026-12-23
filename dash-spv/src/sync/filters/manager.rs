@@ -113,6 +113,18 @@ fn rescan_match(
     RescanMatch::Element
 }
 
+/// Warns once for the filters at `heights` of the batch at `batch_start`, none of which decodes.
+fn warn_unreadable(batch_start: u32, heights: &BTreeSet<u32>) {
+    if let Some(first) = heights.first() {
+        tracing::warn!(
+            "Batch at {}: {} filters cannot be decoded, the first at height {}; their blocks count as matches",
+            batch_start,
+            heights.len(),
+            first
+        );
+    }
+}
+
 /// Batch size for processing filters.
 const BATCH_PROCESSING_SIZE: u32 = 5000;
 
@@ -1001,6 +1013,15 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             }
         }
 
+        let unreadable = block_to_wallets
+            .iter()
+            .filter(|(_, matched)| {
+                matched.values().any(|m| matches!(m, RescanMatch::DecodeFailure))
+            })
+            .map(|(key, _)| key.height())
+            .collect();
+        warn_unreadable(batch_start, &unreadable);
+
         let mut events = Vec::new();
         let mut blocks_needed: BTreeMap<FilterMatchKey, BTreeSet<WalletId>> = BTreeMap::new();
         let mut new_blocks_count = 0;
@@ -1174,6 +1195,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 match_filters(&batch_filters, union_scripts, union_elements, min_synced).await;
             let mut block_to_wallets: BTreeMap<FilterMatchKey, BTreeSet<WalletId>> =
                 BTreeMap::new();
+            let mut unreadable = BTreeSet::new();
             for key in matches {
                 let Some(filter) = batch_filters.get(&key) else {
                     tracing::warn!(
@@ -1187,22 +1209,16 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                     if key.height() <= *wallet_synced {
                         continue;
                     }
-                    let matched = match filter.match_any(key.hash(), query) {
-                        Ok(matched) => matched,
-                        Err(e) => {
-                            tracing::warn!(
-                                "filter match_any error during attribution at height {}: {}; treating as a match",
-                                key.height(),
-                                e
-                            );
-                            true
-                        }
-                    };
+                    let matched = filter.match_any(key.hash(), query).unwrap_or_else(|_| {
+                        unreadable.insert(key.height());
+                        true
+                    });
                     if matched {
                         block_to_wallets.entry(key.clone()).or_default().insert(*wallet_id);
                     }
                 }
             }
+            warn_unreadable(batch_start, &unreadable);
             block_to_wallets
         };
 
@@ -1857,24 +1873,28 @@ mod tests {
         let watched = Address::dummy(Network::Regtest, 61);
         let mut manager = create_test_manager().await;
         manager.wallet.write().await.set_addresses(vec![watched.clone()]);
-        manager.set_state(SyncState::Syncing);
-        let block = Block::dummy(60, vec![Transaction::dummy(&watched, 0..0, &[60])]);
-        let key = FilterMatchKey::new(60, block.block_hash());
-        let mut filter = BlockFilter::dummy(&block);
-        filter.content.pop();
-        let mut batch = FiltersBatch::new(0, 99, HashMap::from([(key.clone(), filter)]));
-        batch.mark_verified();
-        manager.active_batches.insert(0, batch);
-        manager.progress.update_stored_height(99);
+        let mut blocks: Vec<Block> = (0..100).map(|height| Block::dummy(height, vec![])).collect();
+        blocks[60] = Block::dummy(60, vec![Transaction::dummy(&watched, 0..0, &[60])]);
+        let headers: Vec<_> = blocks.iter().map(|block| (&block.header).into()).collect();
+        manager.header_storage.write().await.store_headers(&headers).await.unwrap();
+        for (height, block) in blocks.iter().enumerate() {
+            let mut filter = BlockFilter::dummy(block);
+            if height == 60 {
+                filter.content.pop();
+            }
+            let mut storage = manager.filter_storage.write().await;
+            storage.store_filter(height as u32, &filter.content).await.unwrap();
+        }
         manager.progress.update_filter_header_tip_height(99);
 
-        let events = manager.try_process_batch().await.unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let events = manager.start_download(&network).await.unwrap();
 
+        let key = FilterMatchKey::new(60, blocks[60].block_hash());
         assert!(
-            matches!(&events[..], [SyncEvent::BlocksNeeded { blocks, .. }] if blocks.contains_key(&key)),
+            matches!(&events[..], [SyncEvent::BlocksNeeded { blocks, .. }] if blocks.keys().eq([&key])),
             "{events:?}"
         );
-        assert!(manager.active_batches.contains_key(&0), "the batch waits for the block");
     }
 
     /// Two wallets in the same batch: only the wallet recorded in

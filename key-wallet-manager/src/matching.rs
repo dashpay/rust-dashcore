@@ -27,7 +27,8 @@ impl FilterMatchKey {
 }
 
 /// Check compact filters against a set of scriptPubKeys plus any bare
-/// filter elements, returning the keys that matched.
+/// filter elements, returning the keys that matched and those whose filter
+/// fails to decode before that is settled.
 ///
 /// `extra_elements` carries arbitrary-length elements a peer inserts into the
 /// compact filter that are not scriptPubKeys, notably the provider owner/voting
@@ -70,7 +71,7 @@ pub fn check_compact_filters_shard(
             Ok(matched) => matched.then(|| key.clone()),
             // Its block tells what the filter cannot.
             Err(e) => {
-                tracing::warn!(
+                tracing::debug!(
                     "filter match_any error at height {}: {}; treating as a match",
                     key.height(),
                     e
