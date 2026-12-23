@@ -255,11 +255,12 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 let Some(filter) = filters.get(&key) else {
                     continue;
                 };
+                // A filter that cannot be decoded for a wallet counts as a match for it.
                 let wallets = queries
                     .iter()
                     .filter(|(window, query)| {
                         (window.start..=window.end).contains(&key.height())
-                            && matches!(filter.match_any(key.hash(), query), Ok(true))
+                            && !matches!(filter.match_any(key.hash(), query), Ok(false))
                     })
                     .map(|(window, _)| window.wallet_id)
                     .collect::<BTreeSet<_>>();

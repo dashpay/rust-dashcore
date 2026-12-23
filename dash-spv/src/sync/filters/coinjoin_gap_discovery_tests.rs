@@ -746,10 +746,12 @@ async fn a_lookback_reaches_below_the_block_that_derived_the_script(
 /// Each wallet's lookback requests the blocks in its own window that pay it, whether the
 /// windows share one filter load or lie apart. `a` grows from a block, so its window ends
 /// at its height when that block was reported. `b` grows from the mempool, up to its tip.
-#[test_case(10_500 ; "overlapping")]
-#[test_case(20_500 ; "apart")]
+/// A block whose filter cannot be decoded for a wallet is requested for it too, by the scan
+/// and by the lookback.
+#[test_case(10_500, true ; "overlapping")]
+#[test_case(20_500, false ; "apart")]
 #[tokio::test]
-async fn lookbacks_over_different_windows_keep_their_own_ranges(tip: u32) {
+async fn lookbacks_over_different_windows_keep_their_own_ranges(tip: u32, overlapping: bool) {
     let mut rig = Rig::new().await;
     let a = rig.a;
     let mut probe = WalletManager::<ManagedWalletInfo>::new(Network::Regtest);
@@ -759,27 +761,44 @@ async fn lookbacks_over_different_windows_keep_their_own_ranges(tip: u32) {
     let both = [a_addresses[GAP + 5].clone(), b_addresses[GAP + 5].clone()];
     let reveal = rig.block(9_000, &[a_addresses[GAP - 1].clone()]);
     let low = rig.block(1_500, &both);
-    // In both windows when they overlap.
-    let mid = rig.block(4_500, &both[..1]);
+    // Only the element count is left of its filter, so no query can decode it.
+    let cut = rig.keep(1_600, block_paying(1_600, &[]).0, &[vec![1]]);
+    rig.filters.last_mut().unwrap().0.content.truncate(1);
+    // In both windows when they overlap. Its filter holds every script `reveal` derives and is
+    // cut after the first few values, so it matches `a` and cannot be decoded for `b`. Before
+    // `reveal`, it cannot be decoded for `a` either.
+    let derived = a_addresses[GAP..2 * GAP].iter().map(|to| to.script_pubkey().into_bytes());
+    let mid = rig.keep(4_500, block_paying(4_500, &both[..1]).0, &derived.collect::<Vec<_>>());
+    rig.filters.last_mut().unwrap().0.content.truncate(9);
     let high = rig.block(tip - 2_000, &both[1..]);
     // The last batch waits to be scanned for the scripts `reveal` derives, so its report does
     // not complete the scan.
     rig.block(tip - 100, &a_addresses[GAP + 6..][..1]);
     let below = rig.block(tip - 8_050, &a_addresses[3 * GAP + 5..]);
     let ahead = rig.block(tip + 50, &a_addresses[2 * GAP + 5..][..1]);
-    rig.start(0..tip).await;
+    let scanned = rig.start(0..tip).await;
+    assert!(needed(&scanned).keys().eq([&cut, &mid]));
     // `b` is added to the running client at a saved height, and the next tick tracks it.
     add_second_wallet(&mut *rig.wallet.write().await);
     rig.wallet.write().await.update_wallet_synced_height(&b, 4_999);
     let events = rig.tick().await;
     assert!(needed(&events).keys().eq([&reveal]));
+    // Neither block pays a script `a` watches yet, so its first batch commits without a change.
+    rig.apply(a, &cut).await;
+    rig.apply(a, &mid).await;
+    assert_eq!(rig.synced(a).await, 4_999);
     // No tick until `b` grows too, so both grow before the same lookback.
     rig.apply(a, &reveal).await;
     assert_eq!((rig.synced(a).await, rig.synced(b).await), (tip - 501, tip - 501));
     rig.receive(tip + 1, &b_addresses[GAP - 1]).await;
 
     let events = rig.tick().await;
-    let expected = [(low, a), (mid, a), (high, b)].map(|(block, id)| (block, BTreeSet::from([id])));
+    let mid_wallets = if overlapping {
+        BTreeSet::from([a, b])
+    } else {
+        BTreeSet::from([a])
+    };
+    let expected = [(low, [a].into()), (cut, [a].into()), (mid, mid_wallets), (high, [b].into())];
     assert_eq!(needed(&events), BTreeMap::from(expected));
     rig.drive(events).await;
     assert_eq!((rig.confirmed(a).await, rig.confirmed(b).await), (4 * DENOMINATION, DENOMINATION));
