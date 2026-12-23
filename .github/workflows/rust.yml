@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2
-      - uses: taiki-e/install-action@v2.90.19
+      - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
       # Pushes and manual runs test every crate
@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: taiki-e/install-action@v2.90.19
+      - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
       - name: Resolve dependencies on MSRV into the cache key
@@ -96,7 +96,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - uses: taiki-e/install-action@v2.90.19
+      - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
       - name: Build documentation
@@ -114,7 +114,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - uses: taiki-e/install-action@v2.90.19
+      - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
       - name: Check each tested crate compiles on its own
@@ -127,7 +127,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: taiki-e/install-action@v2.90.19
+      - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
       - name: Test the workflow scripts
@@ -142,7 +142,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: taiki-e/install-action@v2.90.19
+      - uses: taiki-e/install-action@v2.91.1
         with:
           tool: just
       - name: Verify the action lockfile

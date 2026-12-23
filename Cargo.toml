@@ -58,9 +58,9 @@ tracing = "0.1"
 tracing-subscriber = "0.3.20"
 
 # Packages from `dashpay/base-sdk`
-dash-num = { version = "0.3.0-beta", default-features = false }
-dash-params = { version = "0.1.0-beta", default-features = false }
-dash-pkc = { version = "0.3.0-beta", default-features = false }
+dash-num = { version = "0.3.1-beta", default-features = false }
+dash-params = { version = "0.1.1-beta", default-features = false }
+dash-pkc = { version = "0.4.0-beta", default-features = false }
 dash-pow = { version = "0.1.1-beta", default-features = false }
 dash-types = { version = "0.3.0-beta", default-features = false }
 

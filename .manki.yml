@@ -5,19 +5,20 @@ auto_review: true
 auto_approve: true
 
 models:
+  judge: claude-opus-5-6
   # A second refuter on another model than the judge's Claude Opus. A blocker the
   # base branch already had stops blocking only when both refuters prove it.
   second_refuter: gpt-6.2-sol
   # A call that a model refuses on safety grounds is sent to this model instead.
-  fallback: claude-sonnet-5-5
+  fallback: claude-sonnet-5-6
 
 review:
   # Who reviews. A trivial change gets a quick check, a low-risk change one reader,
   # and everything else Claude Opus and an OpenAI model side by side.
   groups:
-    trivial: [claude-sonnet-5-5]
-    solo: [claude-opus-5-5]
-    full: [claude-opus-5-5, gpt-6.2-sol]
+    trivial: [claude-sonnet-5-6]
+    solo: [claude-opus-5-6]
+    full: [claude-opus-5-6, gpt-6.2-sol]
   # A blocker the review keeps starts one search of the diff for other places with
   # the same kind of mistake.
   sweep: blockers

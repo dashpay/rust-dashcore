@@ -1,0 +1,93 @@
+{
+  "getblockchaininfo": {
+    "chain": "regtest",
+    "blocks": 10,
+    "headers": 10,
+    "bestblockhash": "60816e1edbe355df403c88552162a630d2abba08172614d31db2494d288e23ba",
+    "difficulty": 4.656542373906925e-10,
+    "time": 1797900161,
+    "mediantime": 1797900160,
+    "verificationprogress": 1,
+    "initialblockdownload": false,
+    "chainwork": "0000000000000000000000000000000000000000000000000000000000000016",
+    "size_on_disk": 2484,
+    "pruned": false,
+    "warnings": ""
+  },
+  "getnetworkinfo": {
+    "version": 240007,
+    "buildversion": "v24.0.7",
+    "subversion": "/Dash Core:24.0.7/",
+    "protocolversion": 70242,
+    "localservices": "0000000000001c05",
+    "localservicesnames": [
+      "NETWORK",
+      "BLOOM",
+      "NETWORK_LIMITED",
+      "HEADERS_COMPRESSED",
+      "P2P_V2"
+    ],
+    "localrelay": true,
+    "timeoffset": 0,
+    "networkactive": true,
+    "connections": 0,
+    "connections_in": 0,
+    "connections_out": 0,
+    "connections_mn": 0,
+    "connections_mn_in": 0,
+    "connections_mn_out": 0,
+    "socketevents": "epoll",
+    "networks": [
+      {
+        "name": "ipv4",
+        "limited": false,
+        "reachable": true,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      },
+      {
+        "name": "ipv6",
+        "limited": false,
+        "reachable": true,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      },
+      {
+        "name": "onion",
+        "limited": true,
+        "reachable": false,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      },
+      {
+        "name": "i2p",
+        "limited": true,
+        "reachable": false,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      },
+      {
+        "name": "cjdns",
+        "limited": true,
+        "reachable": false,
+        "proxy": "",
+        "proxy_randomize_credentials": false
+      }
+    ],
+    "relayfee": 0.00001000,
+    "incrementalfee": 0.00001000,
+    "localaddresses": [
+    ],
+    "warnings": ""
+  },
+  "getmininginfo": {
+    "blocks": 10,
+    "currentblocksize": 1000,
+    "currentblocktx": 0,
+    "difficulty": 4.656542373906925e-10,
+    "networkhashps": 5.260571576252206e-08,
+    "pooledtx": 0,
+    "chain": "regtest",
+    "warnings": ""
+  }
+}

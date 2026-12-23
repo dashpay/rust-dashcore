@@ -276,12 +276,11 @@ impl GcsFilterReader {
         let mut decoder = reader;
         let n_elements: VarInt = Decodable::consensus_decode(&mut decoder).unwrap_or(VarInt(0));
         let reader = &mut decoder;
-        // map hashes to [0, n_elements << grp]
-        let nm = n_elements.0 * self.m;
         // For an empty query set, "any" should be false (no items to match).
         if query.is_empty() || n_elements.0 == 0 {
             return Ok(false);
         }
+        let nm = self.hash_range(n_elements.0)?;
         let mut mapped = self.filter.hash_query(query, nm);
 
         let mut reader = BitStreamReader::new(reader);
@@ -293,6 +292,14 @@ impl GcsFilterReader {
         // sort
         mapped.sort_unstable();
         self.match_any_merging(&mut reader, n_elements.0, &mapped)
+    }
+
+    /// The end of the range `[0, n_elements * m)` hashes are mapped to. A filter whose range does
+    /// not fit in 64 bits is refused, as no block has that many elements.
+    fn hash_range(&self, n_elements: u64) -> Result<u64, Error> {
+        n_elements.checked_mul(self.m).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "impossible element count").into()
+        })
     }
 
     /// Returns true if any of the sorted `mapped` values is among the `n_elements` values
@@ -389,12 +396,11 @@ impl GcsFilterReader {
         let mut decoder = reader;
         let n_elements: VarInt = Decodable::consensus_decode(&mut decoder).unwrap_or(VarInt(0));
         let reader = &mut decoder;
-        // map hashes to [0, n_elements << grp]
-        let nm = n_elements.0 * self.m;
-        let mut mapped = self.filter.hash_query(query, nm);
-        if mapped.is_empty() {
+        if query.is_empty() {
             return Ok(true);
         }
+        let nm = self.hash_range(n_elements.0)?;
+        let mut mapped = self.filter.hash_query(query, nm);
         // sort
         mapped.sort_unstable();
         mapped.dedup();
@@ -900,6 +906,23 @@ mod test {
             let mut query: FilterQuery = patterns.iter().map(|v| v.as_slice()).collect();
             query.push(&hex!("abcdef"));
             assert!(!reader.match_all(&mut bytes.as_slice(), &query).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_filter_with_an_impossible_element_count_is_refused() {
+        let mut content = Vec::new();
+        VarInt(u64::MAX).consensus_encode(&mut content).unwrap();
+        content.extend([0; 64]);
+        let filter = BlockFilter::new(&content);
+        let hash = BlockHash::dummy(1);
+        let query: FilterQuery = [b"element"].into_iter().collect();
+
+        for result in [filter.match_any(&hash, &query), filter.match_all(&hash, &query)] {
+            let Err(Error::Io(e)) = result else {
+                panic!("{result:?}");
+            };
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         }
     }
 
