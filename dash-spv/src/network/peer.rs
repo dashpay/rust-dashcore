@@ -839,6 +839,7 @@ fn spawn_reader(
                         state.headers2_failed(addr.addr()).await;
                         break;
                     }
+                    ledger.release_undecodable(name).await;
                 }
                 Some(Ok(Frame::Message(raw, size))) => {
                     if raw.magic != magic {

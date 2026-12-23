@@ -1571,7 +1571,7 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::constants::NODE_HEADERS_COMPRESSED;
@@ -1581,6 +1581,7 @@ mod tests {
     use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
     use dashcore::network::message_filter::CFilter;
     use dashcore::network::message_headers2::{CompressionState, Headers2Message};
+    use dashcore::network::message_qrinfo::GetQRInfo;
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, Future, FutureExt};
     use std::slice;
@@ -3096,12 +3097,57 @@ mod tests {
         assert!(handles[1].in_flight_bytes() > 0, "the overdue block is hedged");
     }
 
+    /// A `command` message with an empty payload, which fails to decode for every reply kind.
+    fn undecodable(command: &'static str) -> NetworkMessage {
+        NetworkMessage::Unknown {
+            command: CommandString::try_from_static(command).expect("a command"),
+            payload: Vec::new(),
+        }
+    }
+
+    fn get_qrinfo() -> NetworkMessage {
+        NetworkMessage::GetQRInfo(GetQRInfo {
+            base_block_hashes: Vec::new(),
+            block_request_hash: BlockHash::dummy(1),
+            extra_share: false,
+        })
+    }
+
+    /// A reply that fails to decode releases the charge of its request, unless it is one filter
+    /// of a batch. The `notfound` after it shows that the reader handled it.
+    #[test_case(get_qrinfo(), "qrinfo", true; "qrinfo")]
+    #[test_case(get_cfheaders(1), "cfheaders", true; "filter headers")]
+    #[test_case(get_cfilters(1), "cfilter", false; "one filter of a batch")]
+    #[tokio::test]
+    async fn an_undecodable_reply_releases_its_charge(
+        request: NetworkMessage,
+        command: &'static str,
+        released: bool,
+    ) {
+        let net = broker().await;
+        let (peer, mut far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let handle = peer.handle();
+        handle.send(&request).await.expect("loopback send");
+        let owed = if released {
+            0
+        } else {
+            handle.in_flight_bytes()
+        };
+        handle.send(&NetworkMessage::GetData(vec![block(2)])).await.expect("loopback send");
+
+        for reply in [undecodable(command), NetworkMessage::NotFound(vec![block(2)])] {
+            far.write_all(&regtest_frame(reply)).await.expect("loopback write");
+        }
+        eventually(|| async { handle.in_flight_bytes() == owed }).await;
+    }
+
     /// The only peer answers the second of two blocks first, or sends `notfound` for the first.
     /// The first goes to the peer that joins next, not back to the peer that refused it.
-    #[test_case(NetworkMessage::Block(Block::dummy(2, Vec::new())); "a later block answered")]
-    #[test_case(NetworkMessage::NotFound(vec![Inventory::Block(Header::dummy(1).block_hash())]); "a block not found")]
+    #[test_case(&[NetworkMessage::Block(Block::dummy(2, Vec::new()))]; "a later block answered")]
+    #[test_case(&[undecodable("block"), NetworkMessage::Block(Block::dummy(2, Vec::new()))]; "a later block answered after an undecodable one")]
+    #[test_case(&[NetworkMessage::NotFound(vec![Inventory::Block(Header::dummy(1).block_hash())])]; "a block not found")]
     #[tokio::test(start_paused = true)]
-    async fn a_refused_block_goes_to_another_peer(refusal: NetworkMessage) {
+    async fn a_refused_block_goes_to_another_peer(refusal: &[NetworkMessage]) {
         let net = broker().await;
         let session = net.session.lock().await.clone();
         let (refusing, mut far) =
@@ -3121,11 +3167,8 @@ mod tests {
         let owed = 2 * net.state.costs.cost(&get_block(Header::dummy(1).block_hash()));
         yield_until(|| handle.in_flight_bytes() == owed).await;
 
-        let frame = serialize(&RawNetworkMessage {
-            magic: Network::Regtest.magic(),
-            payload: refusal,
-        });
-        deliver(&net, conn(1, 0), &mut far, &frame).await;
+        let frames: Vec<u8> = refusal.iter().cloned().flat_map(regtest_frame).collect();
+        deliver(&net, conn(1, 0), &mut far, &frames).await;
         let queued = || net.state.broker.state_of(&key).now_or_never() == Some(Some("queued"));
         yield_until(queued).await;
         assert!(matches!(admit(other).await, Admission::Joined));
