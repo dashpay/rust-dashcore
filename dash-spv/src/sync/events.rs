@@ -61,6 +61,15 @@ pub enum SyncEvent {
         tip_height: u32,
     },
 
+    /// A block proves a stored filter header wrong.
+    ///
+    /// Emitted by: `FiltersManager`
+    /// Consumed by: The client, which drops it with those above it and asks another peer for them
+    FilterHeadersRejected {
+        /// Height of the block
+        height: u32,
+    },
+
     /// Filters have been stored and are ready for matching.
     ///
     /// Emitted by: `FiltersManager`
@@ -244,6 +253,9 @@ impl fmt::Display for SyncEvent {
             SyncEvent::FilterHeadersSyncComplete {
                 tip_height,
             } => write!(f, "FilterHeadersSyncComplete(tip={})", tip_height),
+            SyncEvent::FilterHeadersRejected {
+                height,
+            } => write!(f, "FilterHeadersRejected(height={})", height),
             SyncEvent::FiltersStored {
                 start_height,
                 end_height,

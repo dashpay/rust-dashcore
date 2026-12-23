@@ -61,6 +61,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         // connection events.
         let sync_event_rx = self.subscribe_sync_events().await;
         let mut fork_rx = self.subscribe_sync_events().await;
+        let mut filter_headers_rx = self.subscribe_sync_events().await;
         let mut corruption_rx = self.subscribe_sync_events().await;
         let chainlock_dispatch_rx = self.subscribe_sync_events().await;
         let network_event_rx = self.subscribe_network_events().await;
@@ -165,6 +166,25 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                         client.detached_tasks.lock().await.spawn(async move {
                             if let Err(e) = recovering.handle_fork(fork_height, loop_id).await {
                                 tracing::warn!("Error recovering from the fork: {}", e);
+                            }
+                        });
+
+                        break None
+                    }
+                    result @ (Ok(_) | Err(RecvError::Lagged(_))) = filter_headers_rx.recv() => {
+                        let Ok(SyncEvent::FilterHeadersRejected { .. }) = result else {
+                            continue;
+                        };
+                        loop_shutdown.cancel();
+                        let recovering = client.clone();
+                        let handlers = handlers.clone();
+
+                        client.detached_tasks.lock().await.spawn(async move {
+                            if let Err(e) = recovering.handle_wrong_filter_header(loop_id).await {
+                                tracing::warn!("Error dropping filter headers: {}", e);
+                                for handler in handlers.iter() {
+                                    handler.on_error(&e.to_string());
+                                }
                             }
                         });
 

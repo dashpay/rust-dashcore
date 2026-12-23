@@ -2,7 +2,7 @@ use super::manager::DerivedScripts;
 use dashcore::bip158::BlockFilter;
 use dashcore::ScriptBuf;
 use key_wallet_manager::{FilterMatchKey, WalletId};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::sync::Arc;
 
@@ -19,6 +19,8 @@ pub(super) struct FiltersBatch {
     end_height: u32,
     /// Filters of this batch, shared with the matching tasks.
     filters: Arc<HashMap<FilterMatchKey, BlockFilter>>,
+    /// Heights whose filter the client built from the block, which no filter header has.
+    own: BTreeSet<u32>,
     /// Whether this batch was verified already (loaded from storage).
     verified: bool,
     /// Whether this batch was scanned already.
@@ -52,6 +54,7 @@ impl FiltersBatch {
             start_height,
             end_height,
             filters: Arc::new(filters),
+            own: BTreeSet::new(),
             verified: false,
             scanned: false,
             pending_blocks: 0,
@@ -59,6 +62,15 @@ impl FiltersBatch {
             tested: HashMap::new(),
             deferred_scripts: HashMap::new(),
         }
+    }
+    /// The same batch with filters the client built from the block at `own`.
+    pub(super) fn with_own(mut self, own: BTreeSet<u32>) -> Self {
+        self.own = own;
+        self
+    }
+    /// Heights whose filter the client built from the block.
+    pub(super) fn own(&self) -> &BTreeSet<u32> {
+        &self.own
     }
     /// Start height of this batch (inclusive).
     pub(super) fn start_height(&self) -> u32 {

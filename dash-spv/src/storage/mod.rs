@@ -293,6 +293,10 @@ impl StorageManager for DiskStorageManager {
 
         // Remove all files and directories under storage_path
         if self.storage_path.exists() {
+            // These from the highest down. The rest goes in any order, and if that stops half way, a
+            // missing file between others would read as blocks without anything for a wallet.
+            self.clear_filters().await?;
+            self.clear_filter_headers().await?;
             // Best-effort removal; if concurrent files appear, retry once
             match tokio::fs::remove_dir_all(&self.storage_path).await {
                 Ok(_) => {}
@@ -428,6 +432,10 @@ impl FilterHeaderStorage for DiskStorageManager {
 
     async fn get_filter_start_height(&self) -> Option<u32> {
         self.filter_headers.read().await.get_filter_start_height().await
+    }
+
+    async fn clear_filter_headers(&mut self) -> StorageResult<()> {
+        self.filter_headers.write().await.clear_filter_headers().await
     }
 
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()> {

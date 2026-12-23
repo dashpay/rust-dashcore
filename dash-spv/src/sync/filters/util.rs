@@ -1,7 +1,13 @@
 use crate::error::SyncResult;
 use crate::storage::FilterHeaderStorage;
 use crate::SyncError;
-use dashcore::hash_types::FilterHeader;
+use dashcore::hash_types::{FilterHash, FilterHeader};
+use dashcore_hashes::sha256d;
+
+/// The hash filter headers commit to a filter with.
+pub(super) fn cfilter_hash(filter: &[u8]) -> FilterHash {
+    FilterHash::from_raw_hash(sha256d::Hash::hash(filter))
+}
 
 /// Get previous filter header for verification.
 ///

@@ -401,10 +401,11 @@ impl<I: Persistable> SegmentCache<I> {
 
     /// Truncate the cache so that no items above `target_height` remain.
     ///
-    /// Segments entirely above the target are dropped from memory and their
-    /// files deleted. The segment containing `target_height + 1`
-    /// has its tail slots reset to `I::sentinel()` so subsequent `Segment::insert`
-    /// calls into the same range remain sound.
+    /// Segments entirely above the target are deleted, the highest first, so
+    /// neither an error nor a crash in between leaves a gap. The segment
+    /// containing `target_height + 1` has its tail slots reset to
+    /// `I::sentinel()` last, so subsequent `Segment::insert` calls into the
+    /// same range remain sound.
     ///
     /// A `target_height` below `start_height` drops every item, as
     /// [`Self::clear`] does.
@@ -432,13 +433,17 @@ impl<I: Persistable> SegmentCache<I> {
 
         // Load the boundary segment first so a read error is surfaced before
         // mutating cache state.
-        if boundary_offset + 1 < Segment::<I>::ITEMS_PER_SEGMENT {
-            let segment = self.get_segment_mut(&boundary_segment_id).await?;
-            segment.reset_above(boundary_offset);
+        let is_cut = boundary_offset + 1 < Segment::<I>::ITEMS_PER_SEGMENT;
+        if is_cut {
+            self.get_segment_mut(&boundary_segment_id).await?;
         }
 
-        for id in (boundary_segment_id + 1)..=max_segment_id {
-            self.remove_segment(id).await?;
+        for id in ((boundary_segment_id + 1)..=max_segment_id).rev() {
+            self.remove_last_segment(id).await?;
+        }
+
+        if is_cut {
+            self.get_segment_mut(&boundary_segment_id).await?.reset_above(boundary_offset);
         }
 
         self.tip_height = Some(target_height);
@@ -478,11 +483,13 @@ impl<I: Persistable> SegmentCache<I> {
 
         // Scan succeeded — now it is safe to mutate cache state. Resident
         // segments may be dirty and not persisted yet, so the scan above
-        // cannot see them; `remove_segment` ignores their missing files.
+        // cannot see them; `remove_last_segment` ignores their missing files.
         to_delete.extend(self.segments.keys().copied());
 
-        for id in to_delete {
-            self.remove_segment(id).await?;
+        let mut to_delete: Vec<_> = to_delete.into_iter().collect();
+        to_delete.sort_unstable();
+        for id in to_delete.into_iter().rev() {
+            self.remove_last_segment(id).await?;
         }
 
         self.tip_height = None;
@@ -517,17 +524,22 @@ impl<I: Persistable> SegmentCache<I> {
         Ok(())
     }
 
-    async fn remove_segment(&mut self, id: u32) -> StorageResult<()> {
-        self.segments.remove(&id);
-
+    /// Deletes the segment `id`, above which there is none, and lowers the tip to what is left.
+    async fn remove_last_segment(&mut self, id: u32) -> StorageResult<()> {
         let path = self.segments_dir.join(I::segment_file_name(id));
         match tokio::fs::remove_file(&path).await {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(StorageError::WriteFailed(format!(
-                "Failed to delete segment file {path:?}: {e}"
-            ))),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(StorageError::WriteFailed(format!(
+                    "Failed to delete segment file {path:?}: {e}"
+                )))
+            }
         }
+        self.segments.remove(&id);
+        let below = (id * Segment::<I>::ITEMS_PER_SEGMENT).checked_sub(1);
+        self.tip_height = self.tip_height.min(below).filter(|tip| Some(*tip) >= self.start_height);
+        Ok(())
     }
 
     #[inline]
@@ -731,6 +743,7 @@ mod tests {
     use std::fs;
 
     use tempfile::TempDir;
+    use test_case::test_case;
 
     use super::*;
     use crate::test_utils::corrupt_file;
@@ -1190,6 +1203,42 @@ mod tests {
         let mut cache =
             SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path().join("empty")).await.unwrap();
         assert!(matches!(cache.get_items(0..1).await, Err(StorageError::ReadFailed(_))));
+    }
+
+    /// When a file cannot be deleted, or the app ends, what is left has no gap, in memory and once
+    /// it is saved.
+    #[test_case(None; "clear")]
+    #[test_case(Some(10); "truncate")]
+    #[tokio::test]
+    async fn a_deletion_that_stops_leaves_no_gap(target: Option<u32>) {
+        let tmp_dir = TempDir::new().unwrap();
+        const ITEMS_PER_SEGMENT: u32 = Segment::<FilterHeader>::ITEMS_PER_SEGMENT;
+        let items = FilterHeader::dummy_batch(0..3 * ITEMS_PER_SEGMENT + 5);
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        cache.store_items_at_height(&items, 0).await.unwrap();
+        cache.persist(tmp_dir.path()).await;
+        let file = |id| tmp_dir.path().join(FilterHeader::segment_file_name(id));
+        // It is no file any more, so it cannot be deleted as one.
+        let saved = fs::read(file(2)).unwrap();
+        fs::remove_file(file(2)).unwrap();
+        fs::create_dir(file(2)).unwrap();
+
+        let deleted = match target {
+            Some(target) => cache.truncate_above(target).await,
+            None => cache.clear().await,
+        };
+        assert!(deleted.is_err());
+
+        fs::remove_dir(file(2)).unwrap();
+        fs::write(file(2), saved).unwrap();
+        cache.persist(tmp_dir.path()).await;
+        let reopened = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        for mut cache in [cache, reopened] {
+            assert_eq!(cache.start_height(), Some(0));
+            assert_eq!(cache.tip_height(), Some(3 * ITEMS_PER_SEGMENT - 1));
+            let left = cache.get_items(0..3 * ITEMS_PER_SEGMENT).await.unwrap();
+            assert!(left == items[..left.len()]);
+        }
     }
 
     #[tokio::test]

@@ -1,11 +1,13 @@
 use crate::error::{SyncError, SyncResult};
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
+use crate::sync::filters::util::cfilter_hash;
 use crate::sync::sync_manager::ensure_not_started;
 use crate::sync::{
     FiltersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
 use async_trait::async_trait;
+use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::WalletInterface;
 use std::net::SocketAddr;
@@ -36,7 +38,7 @@ impl<
     }
 
     fn wanted_message_types(&self) -> &'static [MessageType] {
-        &[MessageType::CFilter]
+        &[MessageType::CFilter, MessageType::Block]
     }
 
     /// Keep all batch state across a disconnect: a re-scan after reconnect would
@@ -114,8 +116,10 @@ impl<
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
-        let NetworkMessage::CFilter(cfilter) = &*msg else {
-            return Ok(vec![]);
+        let cfilter = match &*msg {
+            NetworkMessage::CFilter(cfilter) => cfilter,
+            NetworkMessage::Block(block) => return self.settle_dispute(block, network).await,
+            _ => return Ok(vec![]),
         };
 
         // Ends the reply to a batch requested before the last rescan.
@@ -145,6 +149,44 @@ impl<
             )));
         };
 
+        // Its filters would only be disputed again.
+        if self.record.is_distrusted(peer).await {
+            if let Some(stop_hash) = self.filter_pipeline.batch_ending_at(h) {
+                self.reject_reply(stop_hash, peer, network).await;
+            }
+            return Ok(vec![]);
+        }
+
+        // Checked before it is buffered, since any peer that owes some filters can send this one.
+        let hash = cfilter_hash(&cfilter.filter);
+        let matches = self.filter_pipeline.matches_header(h, hash, &self.filter_header_storage);
+        let matches = matches.await;
+        if matches.is_err() {
+            // Not at once, and without blame, since the storage is at fault.
+            self.reject_reply(cfilter.block_hash, peer, network).await;
+        }
+        let filter = BlockFilter::new(&cfilter.filter);
+        if !matches? {
+            self.dispute(h, cfilter.block_hash, peer, filter, network).await;
+            if let Some(stop_hash) = self.filter_pipeline.batch_ending_at(h) {
+                self.reject_reply(stop_hash, peer, network).await;
+            }
+            self.request_disputed(network).await;
+            return Ok(vec![]);
+        }
+        if self.filter_pipeline.elements(h).is_some_and(|elements| elements.refute(&filter)) {
+            // Held again, so that the batch is not completed.
+            self.filter_pipeline.dispute(h, cfilter.block_hash, None);
+            self.convict(peer, network).await;
+            return Ok(vec![self.reject_filter_header(h, cfilter.block_hash).await]);
+        }
+
+        if self.filter_pipeline.is_header_open(h) {
+            self.filter_pipeline.dispute(h, cfilter.block_hash, None);
+            self.request_disputed(network).await;
+        }
+        self.filter_pipeline.note_sender(h, peer);
+
         // Buffer filter in pipeline
         let request_over =
             self.filter_pipeline.receive_with_data(h, cfilter.block_hash, &cfilter.filter);
@@ -152,7 +194,12 @@ impl<
         // One `getcfilters` is answered only once its whole batch has arrived, so
         // individual `cfilter`s are never answered on their own.
         if let Some(stop_hash) = request_over {
-            network.release_request(RequestKey::CFilters(stop_hash)).await;
+            if self.filter_pipeline.lacks_filters(h) {
+                // The last filter came but not all, and maybe not from the peer that was asked.
+                self.reject_reply(stop_hash, peer, network).await;
+            } else {
+                network.release_request(RequestKey::CFilters(stop_hash)).await;
+            }
         }
 
         // No `send_pending` here: re-declaring per `cfilter` would re-scan every
@@ -254,6 +301,8 @@ impl<
                 }
             }
         }
+
+        self.request_disputed(network).await;
 
         // Run tick when Syncing OR when Synced with pending work (new blocks arriving)
         let has_pending_work = !self.active_batches.is_empty();

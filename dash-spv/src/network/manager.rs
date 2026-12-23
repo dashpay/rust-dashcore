@@ -366,6 +366,10 @@ impl NetworkManager for PeerNetworkManager {
         self.state.broker.release(&key).await;
     }
 
+    async fn reject_reply(&self, key: RequestKey, addr: SocketAddr) -> bool {
+        self.state.broker.reject(key, addr).await
+    }
+
     /// Broadcast a message to all connected peers
     async fn broadcast(&self, msg: NetworkMessage) -> NetworkResult<()> {
         let handles: Vec<PeerHandle> =

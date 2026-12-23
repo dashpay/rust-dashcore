@@ -1042,6 +1042,7 @@ The trait provides a default `run()` implementation with the standard event loop
 | `BlockHeadersStored` | BlockHeadersManager | FilterHeadersManager, MasternodesManager |
 | `BlockHeaderSyncComplete` | BlockHeadersManager | MasternodesManager |
 | `FilterHeadersStored` | FilterHeadersManager | FiltersManager |
+| `FilterHeadersRejected` | FiltersManager | Client (drops the filter headers and starts again) |
 | `FiltersSyncComplete` | FiltersManager | BlocksManager |
 | `BlocksNeeded` | FiltersManager | BlocksManager |
 | `BlockProcessed` | BlocksManager | FiltersManager (gap limit rescan), MempoolManager (confirmed tx removal) |
@@ -1077,13 +1078,14 @@ sync/<manager>/
 
 - Listens for `BlockHeadersStored` events to know download range
 - Downloads BIP158 filter headers in batches
-- Validates filter header chain continuity
+- Builds the filter header chain from the filter hashes in each batch
 - Emits `FilterHeadersStored` events
 
 ##### `src/sync/filters/` - Filter Download and Matching
 
 - Listens for `FilterHeadersStored` to know available filter headers
 - Downloads compact block filters
+- Fetches the block when a filter does not match its filter header, and bans the peer or rejects the filter header if the block proves one of them wrong
 - Matches filters against wallet addresses
 - Emits `BlocksNeeded` when matches found
 - Handles gap limit rescanning when wallet discovers new addresses

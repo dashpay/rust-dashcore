@@ -1,3 +1,4 @@
+use dashcore::Block;
 use thiserror::Error;
 
 use crate::types::HashedBlock;
@@ -8,6 +9,14 @@ use crate::validation::Validator;
 pub enum BlockValidationError {
     #[error("Invalid merkle root: {0}")]
     InvalidMerkleRoot(String),
+}
+
+/// Whether `block` holds the transactions its header commits to. The merkle root alone does not
+/// tell, since the 64 bytes of the two hashes below it can be made to read as a transaction. That
+/// one is no coinbase, which starts with too many zeros for a hash.
+pub(crate) fn has_its_transactions(block: &Block) -> bool {
+    // Also rejects a repeated txid, see `Block::check_merkle_root`.
+    block.txdata.first().is_some_and(|tx| tx.is_coin_base()) && block.check_merkle_root()
 }
 
 /// Validates a block's transactions against its header.
@@ -27,8 +36,7 @@ impl Validator<&HashedBlock> for BlockValidator {
     type Error = BlockValidationError;
 
     fn validate(&self, block: &HashedBlock) -> Result<(), BlockValidationError> {
-        // Also rejects a repeated txid, see `Block::check_merkle_root`.
-        if !block.block().check_merkle_root() {
+        if !has_its_transactions(block.block()) {
             return Err(BlockValidationError::InvalidMerkleRoot(format!(
                 "transactions of block {} do not match the header merkle root",
                 block.hash()
@@ -41,14 +49,31 @@ impl Validator<&HashedBlock> for BlockValidator {
 
 #[cfg(test)]
 mod tests {
-    use dashcore::{Address, Block, Network, Transaction};
+    use dashcore::consensus::encode::{deserialize, serialize};
+    use dashcore::{Address, Network, Transaction};
     use test_case::test_case;
 
     use super::*;
 
+    /// Replaces the transactions with one of 64 bytes, and the root with its hash. A miner who
+    /// chooses the transactions of a block can make those bytes the two hashes below its root.
+    fn made_of_hashes(block: &mut Block) {
+        let mut hashes = [0x11; 64];
+        // One input, a script of 13 bytes and no output.
+        for (at, byte) in [(0, 1), (1, 0), (2, 0), (3, 0), (4, 1), (41, 13), (59, 0)] {
+            hashes[at] = byte;
+        }
+        block.txdata = vec![deserialize(&hashes).unwrap()];
+        assert_eq!(serialize(&block.txdata[0]), hashes);
+        block.header.merkle_root = block.compute_merkle_root().unwrap();
+        assert!(block.check_merkle_root());
+    }
+
     #[test_case(|_| {}, true; "matching transactions")]
     #[test_case(|b| b.txdata[1].output[0].value = 20, false; "changed transaction")]
     #[test_case(|b| b.txdata.push(b.txdata[2].clone()), false; "repeated txid")]
+    #[test_case(|b| b.txdata.clear(), false; "no transactions")]
+    #[test_case(made_of_hashes, false; "a transaction made of two hashes")]
     fn test_block_validation(mutate: fn(&mut Block), valid: bool) {
         let address = Address::dummy(Network::Testnet, 0);
         let mut txdata = vec![Transaction::dummy_coinbase(&address, 50)];

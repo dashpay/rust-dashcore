@@ -5,20 +5,24 @@
 //! Emits FiltersStored, FiltersSyncComplete and BlocksNeeded events.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use dashcore::bip158::{BlockFilter, FilterQuery};
-use dashcore::ScriptBuf;
+use dashcore::{Block, BlockHash, ScriptBuf};
 
 use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::FiltersPipeline;
 use crate::error::{SyncError, SyncResult};
-use crate::network::NetworkManager;
+use crate::network::{NetworkManager, RequestKey, SendRequest};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
+use crate::sync::filter_headers::FilterRecord;
 use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::{FiltersProgress, SyncEvent, SyncManager, SyncState};
-use crate::validation::{FilterValidationInput, FilterValidator, Validator};
+use crate::validation::{
+    has_its_transactions, BlockElements, FilterValidationInput, FilterValidator, Validator,
+};
 
 use crate::sync::progress::ProgressPercentage;
 use dashcore::hash_types::FilterHeader;
@@ -161,7 +165,7 @@ pub struct FiltersManager<
     /// Block header storage (for block hash lookups).
     pub(super) header_storage: Arc<RwLock<H>>,
     /// Filter header storage (for verification).
-    filter_header_storage: Arc<RwLock<FH>>,
+    pub(super) filter_header_storage: Arc<RwLock<FH>>,
     /// Filter storage (for storing filters).
     pub(super) filter_storage: Arc<RwLock<F>>,
     /// Wallet for matching filters.
@@ -185,6 +189,7 @@ pub struct FiltersManager<
     /// Lowest height to sync down to, whatever a wallet's birth height: the
     /// explicit start height, or else the network's HD sync floor.
     sync_floor: u32,
+    pub(super) record: Arc<FilterRecord>,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -226,6 +231,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
+            record: Arc::default(),
         })
     }
 
@@ -438,6 +444,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             self.progress.filter_header_tip_height()
         );
 
+        self.restore_disputes().await?;
         self.set_state(SyncState::Syncing);
 
         // Initialize download pipeline for remaining filters
@@ -491,6 +498,162 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         }
     }
 
+    /// Keeps what this learns in `record`, over a restart too.
+    pub(crate) fn with_record(mut self, record: Arc<FilterRecord>) -> Self {
+        self.record = record;
+        self
+    }
+
+    /// Takes over the disputes from before a restart or rescan, but for blocks replaced since.
+    async fn restore_disputes(&mut self) -> SyncResult<()> {
+        let mut disputes = self.record.disputes().await;
+        let storage = self.header_storage.read().await;
+        for (height, block_hash) in disputes.clone() {
+            let header = storage.get_header(height).await?;
+            if header.is_none_or(|header| *header.hash() != block_hash) {
+                disputes.remove(&height);
+            }
+        }
+        drop(storage);
+        self.record.forget_disputes(|height| !disputes.contains_key(&height)).await;
+        self.filter_pipeline.restore_disputes(disputes);
+        Ok(())
+    }
+
+    /// Requests the lowest blocks whose filter is disputed.
+    pub(super) async fn request_disputed(&mut self, network: &Arc<dyn NetworkManager>) {
+        for request in self.filter_pipeline.take_wanted_blocks() {
+            network.send(request).await;
+        }
+    }
+
+    /// Handles the `filter` of `peer` for the block at `height`, which does not match the stored
+    /// filter header. The batch waits for the block then, as either can be wrong.
+    pub(super) async fn dispute(
+        &mut self,
+        height: u32,
+        block_hash: BlockHash,
+        peer: SocketAddr,
+        filter: BlockFilter,
+        network: &Arc<dyn NetworkManager>,
+    ) {
+        if self.filter_pipeline.is_own(height) {
+            // The block has settled it. Without room for what that shows, nobody is blamed.
+            let elements = self.filter_pipeline.elements(height);
+            if elements.is_some_and(|elements| elements.refute(&filter)) {
+                self.convict(peer, network).await;
+            }
+        } else if self.filter_pipeline.dispute(height, block_hash, Some((peer, filter))) {
+            tracing::debug!("{} has another filter at {} than its header", peer, height);
+            self.record.note_dispute(height, block_hash).await;
+        }
+    }
+
+    /// Settles which filter `block` has, if that is disputed. A filter it proves wrong costs its
+    /// peer its place, and the stored filter header too if that stands for it. Else the filter the
+    /// client builds from the block is used, since the block proves none right.
+    pub(super) async fn settle_dispute(
+        &mut self,
+        block: &Block,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        if !self.filter_pipeline.is_disputed() {
+            return Ok(vec![]);
+        }
+        let block_hash = block.block_hash();
+        let Some(height) = self.filter_pipeline.disputed_height(&block_hash) else {
+            return Ok(vec![]);
+        };
+        // The blocks manager bans the sender of a wrong one.
+        if !has_its_transactions(block) {
+            return Ok(vec![]);
+        }
+        let Some((elements, filter)) = BlockElements::new(block) else {
+            return Err(SyncError::InvalidState(format!("no filter for block {block_hash}")));
+        };
+
+        let (wrong, is_header_wrong) =
+            self.filter_pipeline.settle(height, block_hash, elements, &filter);
+        for peer in wrong {
+            self.convict(peer, network).await;
+        }
+        if is_header_wrong {
+            return Ok(vec![self.reject_filter_header(height, block_hash).await]);
+        }
+        for stop_hash in self.filter_pipeline.complete_settled() {
+            network.release_request(RequestKey::CFilters(stop_hash)).await;
+        }
+        self.request_disputed(network).await;
+        self.store_and_match_batches().await
+    }
+
+    pub(super) async fn reject_filter_header(
+        &self,
+        height: u32,
+        block_hash: BlockHash,
+    ) -> SyncEvent {
+        self.record.note_rejected(height, block_hash).await;
+        tracing::warn!("The stored filter header at {} is proven wrong", height);
+        SyncEvent::FilterHeadersRejected {
+            height,
+        }
+    }
+
+    /// Bans `peer` for a filter that a block proves wrong.
+    pub(super) async fn convict(&self, peer: SocketAddr, network: &Arc<dyn NetworkManager>) {
+        if self.record.convict(peer).await {
+            tracing::warn!("Banning {} for a wrong filter", peer);
+            network.ban_peer(peer).await;
+        }
+    }
+
+    /// Has the batch ending with the block `stop_hash` requested from another peer than `peer`,
+    /// unless another one is still answering.
+    pub(super) async fn reject_reply(
+        &mut self,
+        stop_hash: BlockHash,
+        peer: SocketAddr,
+        network: &Arc<dyn NetworkManager>,
+    ) {
+        if network.reject_reply(RequestKey::CFilters(stop_hash), peer).await {
+            self.filter_pipeline.count_useless_reply(&stop_hash);
+            self.filter_pipeline.forget_stop(&stop_hash);
+        }
+    }
+
+    /// Stores the filters of `batch`, unless one does not match its filter header.
+    async fn verify_and_store(&self, batch: &FiltersBatch) -> SyncResult<bool> {
+        // Load filter headers for verification
+        let filter_header_storage = self.filter_header_storage.read().await;
+        let filter_headers_map: HashMap<u32, FilterHeader> = (batch.start_height()..)
+            .zip(
+                filter_header_storage
+                    .load_filter_headers(batch.start_height()..batch.end_height() + 1)
+                    .await?,
+            )
+            .collect();
+        let prev_filter_header =
+            get_prev_filter_header(&*filter_header_storage, batch.start_height()).await?;
+        drop(filter_header_storage);
+
+        let validation_input = FilterValidationInput {
+            filters: batch.filters(),
+            expected_headers: &filter_headers_map,
+            own: batch.own(),
+            prev_filter_header,
+        };
+        if let Err(e) = FilterValidator::new().validate(validation_input) {
+            tracing::warn!("Requesting filter batch {} again: {}", batch.start_height(), e);
+            return Ok(false);
+        }
+
+        let mut filter_storage = self.filter_storage.write().await;
+        for (key, filter) in batch.filters() {
+            filter_storage.store_filter(key.height(), &filter.content).await?;
+        }
+        Ok(true)
+    }
+
     /// Store completed filter batches to disk and do speculative matching.
     /// This is decoupled from block processing - we store and match as fast as possible.
     pub(super) async fn store_and_match_batches(&mut self) -> SyncResult<Vec<SyncEvent>> {
@@ -535,41 +698,19 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
             // Verify and store filters
             if !batch.verified() {
-                // Load filter headers for verification
-                let filter_headers = self
-                    .filter_header_storage
-                    .read()
-                    .await
-                    .load_filter_headers(batch.start_height()..batch.end_height() + 1)
-                    .await?;
-
-                let filter_headers_map: HashMap<u32, FilterHeader> = filter_headers
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, header)| (batch.start_height() + idx as u32, header))
-                    .collect();
-
-                let filter_header_storage = self.filter_header_storage.read().await;
-                let prev_filter_header =
-                    get_prev_filter_header(&*filter_header_storage, batch.start_height()).await?;
-                drop(filter_header_storage);
-
-                let validator = FilterValidator::new();
-                let validation_input = FilterValidationInput {
-                    filters: batch.filters(),
-                    expected_headers: &filter_headers_map,
-                    prev_filter_header,
-                };
-                validator
-                    .validate(validation_input)
-                    .map_err(|e| SyncError::Validation(e.to_string()))?;
-
-                // Store verified filters to disk
-                let mut filter_storage = self.filter_storage.write().await;
-                for (key, filter) in batch.filters() {
-                    filter_storage.store_filter(key.height(), &filter.content).await?;
+                match self.verify_and_store(&batch).await {
+                    Ok(true) => {}
+                    // They arrived before their filter headers, or would not be here.
+                    Ok(false) => {
+                        self.filter_pipeline.retry(&batch);
+                        break;
+                    }
+                    Err(e) => {
+                        // Nothing else asks for it again.
+                        self.pending_batches.insert(batch);
+                        return Err(e);
+                    }
                 }
-                drop(filter_storage);
 
                 events.push(SyncEvent::FiltersStored {
                     start_height: batch.start_height(),
@@ -702,6 +843,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             let end = batch.end_height();
             if end > self.progress.committed_height() {
                 self.progress.update_committed_height(end);
+                self.record.forget_disputes(|height| height <= end).await;
                 let scanned_wallets = batch.scanned_wallets().clone();
                 if !scanned_wallets.is_empty() {
                     let mut wallet = self.wallet.write().await;
@@ -1345,14 +1487,15 @@ mod tests {
     };
     use crate::sync::{BlocksManager, ManagerIdentifier, SyncManagerProgress};
     use crate::test_utils::{
-        test_socket_address, FailingFrom, MockHeaderStorage, MockNetworkManager,
+        test_socket_address, FailingFrom, MockHeaderStorage, MockNetworkManager, MockNode,
     };
     use crate::types::{HashedBlock, HashedBlockHeader};
     use dashcore::bip158::BlockFilter;
     use dashcore::network::message::NetworkMessage;
-    use dashcore::network::message_filter::CFilter;
+    use dashcore::network::message_blockdata::Inventory;
+    use dashcore::network::message_filter::{CFilter, GetCFilters};
     use dashcore::{Address, Header};
-    use dashcore::{Block, BlockHash, Network, Transaction};
+    use dashcore::{Block, BlockHash, Network, PubkeyHash, Transaction};
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -1360,8 +1503,12 @@ mod tests {
         coinjoin_external_addresses, MockWallet, MockWalletState, MultiMockWallet, MOCK_WALLET_ID,
     };
     use key_wallet_manager::WalletManager;
+    use std::iter;
     use std::net::SocketAddr;
     use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+    use test_case::test_case;
+    use tokio::time;
 
     type TestFiltersManager = FiltersManager<
         PersistentBlockHeaderStorage,
@@ -1612,6 +1759,665 @@ mod tests {
         (manager, headers, boundary_filter)
     }
 
+    fn a_script(height: u32) -> ScriptBuf {
+        ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([height as u8; 20]))
+    }
+
+    /// A manager that has the block headers and filter headers of `node` and requested their
+    /// filters.
+    async fn manager_fed_by(
+        node: &MockNode,
+    ) -> (TestFiltersManager, Arc<MockNetworkManager>, Arc<dyn NetworkManager>) {
+        restarted_manager_fed_by(node, Arc::default()).await
+    }
+
+    /// The same as after a restart, with the `record` of the manager before.
+    async fn restarted_manager_fed_by(
+        node: &MockNode,
+        record: Arc<FilterRecord>,
+    ) -> (TestFiltersManager, Arc<MockNetworkManager>, Arc<dyn NetworkManager>) {
+        let mut manager = create_test_manager().await.with_record(record);
+        let headers: Vec<_> = node.headers().iter().map(HashedBlockHeader::from).collect();
+        manager.header_storage.write().await.store_headers_at_height(&headers, 0).await.unwrap();
+        let storage = Arc::clone(&manager.filter_header_storage);
+        let filter_headers = node.filter_headers();
+        storage.write().await.store_filter_headers_at_height(&filter_headers, 0).await.unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let tip = headers.len() as u32 - 1;
+        manager.handle_new_filter_headers(tip, &network).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+        (manager, mock, network)
+    }
+
+    /// Delivers the filters `node` has at `heights` as from the peer `id`.
+    async fn deliver(
+        manager: &mut TestFiltersManager,
+        network: &Arc<dyn NetworkManager>,
+        id: u8,
+        node: &MockNode,
+        heights: impl IntoIterator<Item = usize>,
+    ) {
+        for height in heights {
+            let Some(filter) = &node.filters[height] else {
+                continue;
+            };
+            let cfilter = NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: node.blocks[height].block_hash(),
+                filter: filter.content.clone(),
+            });
+            let peer = test_socket_address(id);
+            let events = manager.handle_message(peer, cfilter.into(), network).await.unwrap();
+            assert!(events.is_empty() || manager.progress.stored_height() > 0, "{events:?}");
+        }
+    }
+
+    /// The heights of the blocks requested since the last call.
+    async fn blocks_asked(mock: &MockNetworkManager, node: &MockNode) -> Vec<usize> {
+        let position = |hash| node.blocks.iter().position(|block| block.block_hash() == hash);
+        let sent = mock.sent_messages().await;
+        mock.clear_sent().await;
+        sent.iter()
+            .filter_map(|message| match message {
+                NetworkMessage::GetData(items) => match items[..] {
+                    [Inventory::Block(hash)] => position(hash),
+                    _ => panic!("{items:?}"),
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn deliver_block(
+        manager: &mut TestFiltersManager,
+        network: &Arc<dyn NetworkManager>,
+        node: &MockNode,
+        height: usize,
+    ) -> Vec<SyncEvent> {
+        let block = NetworkMessage::Block(node.blocks[height].clone());
+        manager.handle_message(test_socket_address(9), block.into(), network).await.unwrap()
+    }
+
+    async fn stored_filters(manager: &TestFiltersManager) -> Option<Vec<Vec<u8>>> {
+        let storage = manager.filter_storage.read().await;
+        storage.filter_start_height().await?;
+        Some(storage.load_filters(0..5).await.unwrap())
+    }
+
+    fn contents(node: &MockNode) -> Vec<Vec<u8>> {
+        node.filters.iter().map(|filter| filter.as_ref().unwrap().content.clone()).collect()
+    }
+
+    /// Asserts that the stored filters are those of `node`, but at `own` heights ones with all that
+    /// the block shows.
+    async fn assert_stored(manager: &TestFiltersManager, node: &MockNode, own: &[usize]) {
+        let stored = stored_filters(manager).await.expect("the batch is stored");
+        for (height, (stored, right)) in stored.iter().zip(contents(node)).enumerate() {
+            let is_own = own.contains(&height);
+            assert_eq!(*stored != right, is_own, "at {height}");
+            if is_own {
+                let shown = [a_script(height as u32), node.spent_script(height as u32)];
+                let query: FilterQuery = shown.iter().map(|script| script.as_bytes()).collect();
+                let hash = node.blocks[height].block_hash();
+                assert!(BlockFilter::new(stored).match_all(&hash, &query).unwrap());
+            }
+        }
+    }
+
+    /// While a peer has another filter for a block, the batch waits for that block, whoever sent
+    /// a filter first. A filter without an output of the block bans its peer. Its other disputes
+    /// wait for their blocks all the same, and no filter replaces the one built from a block.
+    #[test_case(true; "the wrong filters first")]
+    #[test_case(false; "the right filters first")]
+    #[tokio::test]
+    async fn a_batch_waits_for_the_block_of_a_disputed_filter(is_wrong_first: bool) {
+        let honest = MockNode::honest(4, a_script);
+        let liar = honest.clone().with_empty_filters_from(2);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+
+        if is_wrong_first {
+            deliver(&mut manager, &network, 1, &liar, 0..=4).await;
+            deliver(&mut manager, &network, 2, &honest, 0..=4).await;
+        } else {
+            // Not all of them, or the batch is complete.
+            deliver(&mut manager, &network, 2, &honest, 0..=3).await;
+            deliver(&mut manager, &network, 1, &liar, 0..=4).await;
+            deliver(&mut manager, &network, 2, &honest, [4]).await;
+        }
+        manager.tick(&network).await.unwrap();
+        assert_eq!(stored_filters(&manager).await, None);
+        assert_eq!(blocks_asked(&mock, &honest).await, [2, 3, 4]);
+
+        // Another block, and one with other transactions, say nothing.
+        deliver_block(&mut manager, &network, &honest, 1).await;
+        let mut forged = honest.clone();
+        forged.blocks[3].txdata.pop();
+        deliver_block(&mut manager, &network, &forged, 3).await;
+        assert_eq!(stored_filters(&manager).await, None);
+        assert_eq!(mock.banned_peers().await, []);
+
+        deliver_block(&mut manager, &network, &honest, 3).await;
+        assert_eq!(mock.banned_peers().await, [test_socket_address(1)]);
+        deliver(&mut manager, &network, 2, &honest, [3]).await;
+        deliver_block(&mut manager, &network, &honest, 2).await;
+        assert_eq!(stored_filters(&manager).await, None);
+        deliver_block(&mut manager, &network, &honest, 4).await;
+        assert_stored(&manager, &honest, &[2, 3, 4]).await;
+        manager.tick(&network).await.unwrap();
+        assert!(blocks_asked(&mock, &honest).await.is_empty());
+    }
+
+    /// The client rejects a stored filter header once the block proves the filter for it wrong,
+    /// also if that filter comes after the block. The peer that sent it is banned, whoever sent the
+    /// filter header, and the batch is not completed with it.
+    #[test_case(MockNode::with_empty_filters_from, true; "without outputs")]
+    #[test_case(MockNode::with_surplus_filter, true; "with a surplus element")]
+    #[test_case(MockNode::with_empty_filters_from, false; "without outputs and after the block")]
+    #[tokio::test]
+    async fn a_wrong_filter_header_is_found(
+        lie: fn(MockNode, usize) -> MockNode,
+        is_before_block: bool,
+    ) {
+        let honest = MockNode::honest(4, a_script);
+        let liar = lie(honest.clone(), 2);
+        let (mut manager, mock, network) = manager_fed_by(&liar).await;
+
+        deliver(&mut manager, &network, 2, &honest, 0..=1).await;
+        deliver(&mut manager, &network, 2, &honest, [2]).await;
+        let events = if is_before_block {
+            deliver(&mut manager, &network, 1, &liar, 0..=4).await;
+            assert_eq!(stored_filters(&manager).await, None);
+            deliver_block(&mut manager, &network, &honest, 2).await
+        } else {
+            assert!(deliver_block(&mut manager, &network, &honest, 2).await.is_empty());
+            let late = NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: liar.blocks[2].block_hash(),
+                filter: liar.filters[2].as_ref().unwrap().content.clone(),
+            });
+            manager.handle_message(test_socket_address(1), late.into(), &network).await.unwrap()
+        };
+        assert!(
+            matches!(
+                events[..],
+                [SyncEvent::FilterHeadersRejected {
+                    height: 2
+                }]
+            ),
+            "{events:?}"
+        );
+
+        assert_eq!(mock.banned_peers().await, [test_socket_address(1)]);
+        let block_hash = honest.blocks[2].block_hash();
+        assert_eq!(manager.record.rejected().await, BTreeMap::from([(2, block_hash)]));
+        deliver(&mut manager, &network, 1, &liar, 3..=4).await;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(stored_filters(&manager).await, None);
+    }
+
+    fn as_it_is(node: MockNode, _: usize) -> MockNode {
+        node
+    }
+
+    /// A block tells nothing certain about the scripts it spends. If the filters differ in that
+    /// alone, no peer is blamed and no filter header is replaced, and the wallets get a filter with
+    /// all that the block shows.
+    #[test_case(as_it_is, MockNode::with_another_spend; "the filter header is right")]
+    #[test_case(MockNode::with_another_spend, as_it_is; "the filter header is wrong")]
+    #[test_case(MockNode::with_made_up_hash, as_it_is; "nobody has a filter for the filter header")]
+    #[tokio::test]
+    async fn a_block_that_proves_nothing_blames_nobody(
+        stored: fn(MockNode, usize) -> MockNode,
+        other: fn(MockNode, usize) -> MockNode,
+    ) {
+        let honest = MockNode::honest(4, a_script);
+        let (stored, other) = (stored(honest.clone(), 2), other(honest.clone(), 2));
+        let (mut manager, mock, network) = manager_fed_by(&stored).await;
+        deliver(&mut manager, &network, 1, &other, 0..=2).await;
+        deliver(&mut manager, &network, 2, &stored, 0..=3).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, [2]);
+
+        let events = deliver_block(&mut manager, &network, &honest, 2).await;
+        assert!(events.is_empty(), "{events:?}");
+        deliver(&mut manager, &network, 2, &stored, [4]).await;
+
+        assert_stored(&manager, &honest, &[2]).await;
+        assert_eq!(mock.banned_peers().await, []);
+        assert!(!manager.record.is_distrusted(test_socket_address(1)).await);
+    }
+
+    /// A filter that does not match counts whoever is asked for the batch by then. An earlier peer
+    /// can be the only honest one, and its answer come after another one's while the batch waits.
+    #[tokio::test]
+    async fn a_peer_that_is_not_asked_any_more_raises_a_dispute() {
+        let honest = MockNode::honest(4, a_script);
+        let liar = honest.clone().with_filter(3, BlockFilter::new(&[0]));
+        let (mut manager, mock, network) = manager_fed_by(&liar).await;
+        let key = RequestKey::CFilters(honest.blocks[4].block_hash());
+        mock.route_to(key, test_socket_address(1)).await;
+        deliver(&mut manager, &network, 1, &liar.clone().with_another_spend(1), [1]).await;
+        deliver(&mut manager, &network, 1, &liar, 0..=4).await;
+        assert_eq!(stored_filters(&manager).await, None, "it waits for the block 1");
+
+        deliver(&mut manager, &network, 2, &honest, [3]).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, [1, 3]);
+        let events = deliver_block(&mut manager, &network, &honest, 3).await;
+        assert!(
+            matches!(
+                events[..],
+                [SyncEvent::FilterHeadersRejected {
+                    height: 3
+                }]
+            ),
+            "{events:?}"
+        );
+    }
+
+    /// Where the input shows nothing of what it spends, a filter without an output is wrong all
+    /// the same.
+    #[tokio::test]
+    async fn a_hidden_spend_does_not_cover_a_missing_output() {
+        let honest = MockNode::honest_hiding(4, a_script, Some(2));
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        let liar = honest.clone().with_empty_filters_from(2);
+        deliver(&mut manager, &network, 1, &liar, [2]).await;
+        deliver_block(&mut manager, &network, &honest, 2).await;
+        assert_eq!(mock.banned_peers().await, [test_socket_address(1)]);
+    }
+
+    /// Its filters do not count any more, also after it connected again, while there can be
+    /// another peer.
+    #[tokio::test]
+    async fn a_banned_peer_raises_no_dispute() {
+        let honest = MockNode::honest(4, a_script);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        let liar = honest.clone().with_corrupt_filter(1).with_corrupt_filter(4);
+        deliver(&mut manager, &network, 1, &liar, [1]).await;
+        deliver_block(&mut manager, &network, &honest, 1).await;
+        assert_eq!(mock.banned_peers().await, [test_socket_address(1)]);
+
+        mock.clear_sent().await;
+        deliver(&mut manager, &network, 1, &liar, [4]).await;
+        manager.tick(&network).await.unwrap();
+        assert!(blocks_asked(&mock, &honest).await.is_empty());
+        assert_eq!(mock.banned_peers().await.len(), 1);
+    }
+
+    /// The batch waits for its disputed blocks also after a rescan or restart, until they are
+    /// scanned or not in the chain any more.
+    #[test_case(false; "a rescan")]
+    #[test_case(true; "a restart")]
+    #[tokio::test]
+    async fn open_disputes_are_not_forgotten(is_restart: bool) {
+        let honest = MockNode::honest(4, a_script);
+        let other = [1, 3].into_iter().fold(honest.clone(), MockNode::with_another_spend);
+        let (mut manager, mut mock, mut network) = manager_fed_by(&honest).await;
+        deliver(&mut manager, &network, 1, &other, [1, 3]).await;
+        manager.record.note_dispute(2, BlockHash::from_byte_array([7; 32])).await;
+        mock.clear_sent().await;
+        mock.release_requests_in_play().await;
+
+        if is_restart {
+            (manager, mock, network) = restarted_manager_fed_by(&honest, manager.record).await;
+        } else {
+            manager.reset_for_rescan();
+            manager.filter_pipeline.finish_draining(&honest.blocks[4].block_hash());
+            manager.start_download(&network).await.unwrap();
+        }
+        manager.tick(&network).await.unwrap();
+        assert_eq!(blocks_asked(&mock, &honest).await, [1, 3]);
+
+        deliver(&mut manager, &network, 2, &honest, 0..=4).await;
+        deliver_block(&mut manager, &network, &honest, 3).await;
+        assert_eq!(stored_filters(&manager).await, None);
+        deliver_block(&mut manager, &network, &honest, 1).await;
+        assert_stored(&manager, &honest, &[1, 3]).await;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(manager.progress.committed_height(), 4);
+        assert!(manager.record.disputes().await.is_empty());
+    }
+
+    /// Another filter header for a block does not end a dispute about it, whoever sent it.
+    #[tokio::test]
+    async fn another_filter_header_does_not_end_a_dispute() {
+        let honest = MockNode::honest(4, a_script);
+        let liar = honest.clone().with_filter(2, BlockFilter::new(&[0]));
+        let (mut manager, _, network) = manager_fed_by(&honest).await;
+        deliver(&mut manager, &network, 1, &liar, [2]).await;
+
+        let (mut manager, mock, network) = restarted_manager_fed_by(&liar, manager.record).await;
+        deliver(&mut manager, &network, 1, &liar, 0..=4).await;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(stored_filters(&manager).await, None);
+        assert_eq!(blocks_asked(&mock, &honest).await, [2]);
+    }
+
+    /// A peer banned for a filter that comes after the block holds up no batch with the other
+    /// disputes it raised.
+    #[tokio::test]
+    async fn a_late_ban_does_not_lose_a_batch() {
+        let honest = MockNode::honest(4, a_script);
+        let other = [1, 3].into_iter().fold(honest.clone(), MockNode::with_another_spend);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        deliver(&mut manager, &network, 1, &other, [1, 3]).await;
+        deliver(&mut manager, &network, 2, &honest, 0..=4).await;
+        deliver_block(&mut manager, &network, &honest, 1).await;
+        deliver(&mut manager, &network, 1, &honest.clone().with_corrupt_filter(1), [1]).await;
+        assert_eq!(mock.banned_peers().await, [test_socket_address(1)]);
+
+        deliver_block(&mut manager, &network, &honest, 3).await;
+        assert_stored(&manager, &honest, &[1, 3]).await;
+    }
+
+    /// The block can complete a batch whose request is still open. It is released then.
+    #[tokio::test]
+    async fn a_block_that_completes_a_batch_ends_its_request() {
+        let honest = MockNode::honest(4, a_script);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        deliver(&mut manager, &network, 1, &honest.clone().with_another_spend(2), [2]).await;
+        deliver(&mut manager, &network, 2, &honest, [4]).await;
+        manager.tick(&network).await.unwrap();
+        deliver(&mut manager, &network, 2, &honest, 0..=3).await;
+        let released = mock.released_keys().await.len();
+
+        deliver_block(&mut manager, &network, &honest, 2).await;
+        assert_stored(&manager, &honest, &[2]).await;
+        let key = RequestKey::CFilters(honest.blocks[4].block_hash());
+        assert_eq!(mock.released_keys().await[released..], [key]);
+    }
+
+    /// Peers that leave out the filter of a disputed block are not asked for ever, since the
+    /// client builds that one itself.
+    #[tokio::test]
+    async fn a_filter_nobody_has_is_not_asked_for_again_and_again() {
+        let honest = MockNode::honest(4, a_script);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        let mut requests = Vec::new();
+        for peer in 1..=4 {
+            deliver(&mut manager, &network, peer, &honest, [0, 1, 3, 4]).await;
+            deliver(&mut manager, &network, peer, &honest.clone().with_another_spend(2), [2]).await;
+            manager.tick(&network).await.unwrap();
+            requests.push(drain_getcfilters(&mock).await);
+        }
+        assert_eq!(requests, [1, 1, 0, 0]);
+    }
+
+    /// A failed read while the disputes are taken over leaves nothing half done, so the next event
+    /// starts the download.
+    #[tokio::test]
+    async fn a_failed_read_of_a_disputed_header_does_not_stop_the_sync() {
+        let honest = MockNode::honest(4, a_script);
+        let heights = honest.blocks.iter().zip(0..).map(|(b, h)| (b.block_hash(), h)).collect();
+        let headers = Arc::new(RwLock::new(FailingFrom {
+            inner: MockHeaderStorage::new(heights),
+            unreadable: honest.blocks[2].block_hash(),
+            readable: 0,
+            reads: AtomicUsize::new(0),
+            hangs: false,
+        }));
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let filter_headers = storage.filter_headers();
+        let stored = honest.filter_headers();
+        filter_headers.write().await.store_filter_headers_at_height(&stored, 0).await.unwrap();
+        let record = Arc::<FilterRecord>::default();
+        record.note_dispute(2, honest.blocks[2].block_hash()).await;
+        let wallet = Arc::new(RwLock::new(MockWallet::new()));
+        let mut manager =
+            FiltersManager::new(wallet, headers.clone(), filter_headers, storage.filters(), 0)
+                .await
+                .unwrap()
+                .with_record(record);
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+
+        assert!(manager.handle_new_filter_headers(4, &network).await.is_err());
+        headers.write().await.readable = usize::MAX;
+        manager.handle_new_filter_headers(4, &network).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+    }
+
+    /// Many large filters that do not match are not all kept, but each still counts as an objection.
+    /// So the one of an honest peer is heard when there is no room any more, and the block settles it.
+    #[tokio::test]
+    async fn an_objection_counts_without_room_for_its_filter() {
+        let honest = MockNode::honest(4, a_script);
+        let liar = honest.clone().with_filter(3, BlockFilter::new(&[0]));
+        let (mut manager, mock, network) = manager_fed_by(&liar).await;
+        let huge_at =
+            |height| honest.clone().with_filter(height, BlockFilter::new(&vec![7; 3 << 20]));
+        // The first one sends its filter twice.
+        for peer in iter::once(10).chain(10..20) {
+            deliver(&mut manager, &network, peer, &huge_at(1), [1]).await;
+        }
+        deliver(&mut manager, &network, 1, &liar, 0..=4).await;
+
+        deliver(&mut manager, &network, 2, &huge_at(3), [3]).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, [1, 3]);
+        let events = deliver_block(&mut manager, &network, &honest, 3).await;
+        assert!(
+            matches!(
+                events[..],
+                [SyncEvent::FilterHeadersRejected {
+                    height: 3
+                }]
+            ),
+            "{events:?}"
+        );
+        // Two filters had room, and only their peers are blamed.
+        deliver_block(&mut manager, &network, &honest, 1).await;
+        let blamed = [1, 10, 11].map(test_socket_address);
+        assert_eq!(mock.banned_peers().await, blamed);
+
+        // Their room is free again.
+        deliver(&mut manager, &network, 12, &huge_at(2), [2]).await;
+        deliver_block(&mut manager, &network, &honest, 2).await;
+        assert_eq!(mock.banned_peers().await.last(), Some(&test_socket_address(12)));
+    }
+
+    /// Without room for what a block shows, it still ends its dispute, and more objections change
+    /// nothing. A filter that matches the stored header has the block fetched once more, to judge
+    /// that.
+    #[test_case(true; "the header is wrong")]
+    #[test_case(false; "the header is right")]
+    #[tokio::test]
+    async fn a_block_judges_a_header_later_if_there_was_no_room(is_wrong: bool) {
+        let honest = MockNode::honest(4, a_script);
+        let liar = honest.clone().with_filter(3, BlockFilter::new(&[0]));
+        let (stored, other) = if is_wrong {
+            (&liar, &honest)
+        } else {
+            (&honest, &liar)
+        };
+        let (mut manager, mock, network) = manager_fed_by(stored).await;
+        // They leave less than what a block shows takes.
+        for (peer, len) in [(10, 3 << 20), (11, 3 << 20), (12, (2 << 20) - 200)] {
+            let huge = honest.clone().with_filter(1, BlockFilter::new(&vec![7; len]));
+            deliver(&mut manager, &network, peer, &huge, [1]).await;
+        }
+        deliver(&mut manager, &network, 2, other, [3]).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, [1, 3]);
+        // As the blocks manager does when it comes.
+        let arrived = RequestKey::Block(honest.blocks[3].block_hash());
+        assert!(deliver_block(&mut manager, &network, &honest, 3).await.is_empty());
+        network.release_request(arrived.clone()).await;
+        deliver(&mut manager, &network, 4, other, [3]).await;
+        assert!(blocks_asked(&mock, &honest).await.is_empty(), "the block has settled it");
+
+        deliver(&mut manager, &network, 1, stored, 0..=4).await;
+
+        assert_eq!(blocks_asked(&mock, &honest).await, [3]);
+        assert_eq!(stored_filters(&manager).await, None);
+        let events = deliver_block(&mut manager, &network, &honest, 3).await;
+        network.release_request(arrived).await;
+        let is_rejected = matches!(
+            events[..],
+            [SyncEvent::FilterHeadersRejected {
+                height: 3
+            }]
+        );
+        assert_eq!(is_rejected, is_wrong, "{events:?}");
+        if !is_wrong {
+            deliver(&mut manager, &network, 5, stored, [3]).await;
+            assert!(blocks_asked(&mock, &honest).await.is_empty(), "it is judged");
+            deliver_block(&mut manager, &network, &honest, 1).await;
+            assert!(stored_filters(&manager).await.is_some());
+        }
+    }
+
+    /// A batch that ends with a filter that does not match is requested again, also when the block
+    /// headers cannot be read at that moment.
+    #[tokio::test]
+    async fn a_failed_read_at_the_end_of_a_batch_does_not_stop_it() {
+        let honest = MockNode::honest(4, a_script);
+        let heights = honest.blocks.iter().zip(0..).map(|(b, h)| (b.block_hash(), h)).collect();
+        // The end of the batch can be read when it is requested and when its filter comes.
+        let headers = Arc::new(RwLock::new(FailingFrom {
+            inner: MockHeaderStorage::new(heights),
+            unreadable: honest.blocks[4].block_hash(),
+            readable: 2,
+            reads: AtomicUsize::new(0),
+            hangs: false,
+        }));
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let filter_headers = storage.filter_headers();
+        let stored = honest.filter_headers();
+        filter_headers.write().await.store_filter_headers_at_height(&stored, 0).await.unwrap();
+        let wallet = Arc::new(RwLock::new(MockWallet::new()));
+        let mut manager =
+            FiltersManager::new(wallet, headers.clone(), filter_headers, storage.filters(), 0)
+                .await
+                .unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        manager.handle_new_filter_headers(4, &network).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+
+        for height in 0..=4 {
+            let filter = honest.clone().with_another_spend(4).filters[height].clone().unwrap();
+            let message = NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: honest.blocks[height].block_hash(),
+                filter: filter.content,
+            });
+            // Only that the batch goes on counts.
+            let _ = manager.handle_message(test_socket_address(1), message.into(), &network).await;
+        }
+        headers.write().await.readable = usize::MAX;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+    }
+
+    /// Many disputed blocks are requested at once, the lowest first, and the next ones as they
+    /// arrive.
+    #[tokio::test]
+    async fn disputed_blocks_are_requested_at_once() {
+        let honest = MockNode::honest(40, a_script);
+        let other = (1..=40).fold(honest.clone(), MockNode::with_another_spend);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        deliver(&mut manager, &network, 1, &other, 1..=40).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, (1..=32).collect::<Vec<_>>());
+        deliver_block(&mut manager, &network, &honest, 5).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, [33]);
+
+        // One whose request is over can still be on its way here.
+        mock.release_requests_in_play().await;
+        manager.tick(&network).await.unwrap();
+        assert!(blocks_asked(&mock, &honest).await.is_empty());
+    }
+
+    /// Filters that arrived without a filter header to check them with wait for it, and are requested
+    /// again if they do not match.
+    #[test_case(true; "they match")]
+    #[test_case(false; "they do not")]
+    #[tokio::test]
+    async fn filters_wait_for_their_filter_headers(is_match: bool) {
+        let honest = MockNode::honest(4, a_script);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        let storage = Arc::clone(&manager.filter_header_storage);
+        storage.write().await.clear_filter_headers().await.unwrap();
+        deliver(&mut manager, &network, 2, &honest, 0..=3).await;
+        let last = honest.answer(&NetworkMessage::GetCFilters(GetCFilters {
+            filter_type: 0,
+            start_height: 4,
+            stop_hash: honest.blocks[4].block_hash(),
+        }));
+        let peer = test_socket_address(2);
+        assert!(manager.handle_message(peer, last[0].clone().into(), &network).await.is_err());
+
+        let other = honest.clone().with_another_spend(3);
+        let headers = if is_match {
+            &honest
+        } else {
+            &other
+        }
+        .filter_headers();
+        storage.write().await.store_filter_headers_at_height(&headers, 0).await.unwrap();
+        manager.tick(&network).await.unwrap();
+        manager.tick(&network).await.unwrap();
+        assert_eq!(stored_filters(&manager).await.is_some(), is_match);
+        assert_eq!(drain_getcfilters(&mock).await, usize::from(!is_match));
+    }
+
+    /// A disputed block that never comes, or comes with other transactions, is requested again.
+    #[tokio::test]
+    async fn a_lost_block_is_requested_again() {
+        let honest = MockNode::honest(4, a_script);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        deliver(&mut manager, &network, 1, &honest.clone().with_another_spend(2), [2]).await;
+        assert_eq!(blocks_asked(&mock, &honest).await, [2]);
+        let mut forged = honest.clone();
+        forged.blocks[2].txdata.pop();
+        deliver_block(&mut manager, &network, &forged, 2).await;
+        mock.release_requests_in_play().await;
+
+        time::pause();
+        time::advance(Duration::from_secs(10)).await;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(blocks_asked(&mock, &honest).await, [2]);
+    }
+
+    /// While one peer is asked for a batch, another one ends it with a filter that does not match.
+    /// The batch is still requested again once the asked one leaves out filters.
+    #[tokio::test]
+    async fn a_reply_of_another_peer_does_not_lose_the_request() {
+        let honest = MockNode::honest(4, a_script);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        let key = RequestKey::CFilters(honest.blocks[4].block_hash());
+        mock.route_to(key, test_socket_address(1)).await;
+
+        let other = honest.clone().with_corrupt_filter(4);
+        deliver(&mut manager, &network, 2, &other, [4]).await;
+        deliver(&mut manager, &network, 1, &honest, [4]).await;
+        manager.tick(&network).await.unwrap();
+
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+    }
+
+    /// An incomplete reply is asked of another peer, and a whole one that only a dispute holds up
+    /// is not asked for again. Its request is over then, so a rescan does not wait for it.
+    #[tokio::test]
+    async fn a_disputed_batch_is_not_requested_again() {
+        let honest = MockNode::honest(4, a_script);
+        let (mut manager, mock, network) = manager_fed_by(&honest).await;
+        let key = RequestKey::CFilters(honest.blocks[4].block_hash());
+        deliver(&mut manager, &network, 1, &honest.clone().with_corrupt_filter(2), 0..=4).await;
+        assert_eq!(mock.rejected_replies().await, [(key, test_socket_address(1))]);
+        manager.tick(&network).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+
+        deliver(&mut manager, &network, 2, &honest, 0..=4).await;
+        manager.tick(&network).await.unwrap();
+
+        assert_eq!(drain_getcfilters(&mock).await, 0);
+        assert_eq!(mock.rejected_replies().await.len(), 1);
+
+        manager.filter_pipeline.reset();
+        manager.filter_pipeline.init(0, 4);
+        manager.tick(&network).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+    }
+
     /// Build a real `BlockFilter` for a single-output block paying `address`.
     fn filter_for_address(
         height: u32,
@@ -1628,7 +2434,7 @@ mod tests {
         let manager = create_test_manager().await;
         assert_eq!(manager.identifier(), ManagerIdentifier::Filter);
         assert_eq!(manager.state(), SyncState::WaitForEvents);
-        assert_eq!(manager.wanted_message_types(), vec![MessageType::CFilter]);
+        assert_eq!(manager.wanted_message_types(), vec![MessageType::CFilter, MessageType::Block]);
         assert_eq!(manager.progress.committed_height(), 0);
         assert_eq!(manager.progress.stored_height(), 0);
         assert_eq!(manager.progress.target_height(), 0);
@@ -4331,6 +5137,11 @@ mod tests {
 
         manager.handle_message(peer, last_filter(stop_hash), &requests).await.unwrap();
         assert_eq!(mock.released_keys().await, vec![RequestKey::CFilters(stop_hash)]);
+        assert_eq!(
+            mock.rejected_replies().await,
+            [(RequestKey::CFilters(stop_hash), peer)],
+            "another peer is asked"
+        );
 
         manager.tick(&requests).await.unwrap();
         assert_eq!(drain_getcfilters(&mock).await, 1, "the incomplete batch must return");
@@ -4368,7 +5179,7 @@ mod tests {
             NetworkMessage::CFilter(CFilter {
                 filter_type: 0,
                 block_hash: *headers[height - 200_000].hash(),
-                filter: vec![0; 4],
+                filter: vec![0; 32],
             })
             .into()
         };
@@ -4378,6 +5189,7 @@ mod tests {
         manager.handle_message(peer, cfilter(202_000), &requests).await.unwrap();
         let ended = RequestKey::CFilters(*headers[2_000].hash());
         assert_eq!(mock.released_keys().await, vec![ended.clone()]);
+        mock.clear_sent().await;
 
         // The wallet falls behind the scan, so the next tick restarts it at the anchor.
         manager.wallet.write().await.truncate_above(0).unwrap();
@@ -4472,6 +5284,56 @@ mod tests {
             "0..=999 overlaps only the released request, 1_000..=1_999 waits for 1_500..=1_999, \
              got {sent:?}"
         );
+    }
+
+    /// When the filter headers cannot be read to check the last filter of a batch, the batch is
+    /// requested again, but not of the same peer at once.
+    #[tokio::test]
+    async fn a_failed_read_of_the_filter_headers_does_not_block_the_batch() {
+        let stop = Header::dummy(1_499).block_hash();
+        let heights = HashMap::from([(stop, 1_499)]);
+        let header_storage = Arc::new(RwLock::new(MockHeaderStorage::new(heights)));
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let filter_headers = storage.filter_headers();
+        let some = FilterHeader::from_byte_array([1; 32]);
+        filter_headers
+            .write()
+            .await
+            .store_filter_headers_at_height(&[some; 1_500], 0)
+            .await
+            .unwrap();
+        let mut wallet = MockWallet::new();
+        wallet.update_wallet_synced_height(&MOCK_WALLET_ID, 499);
+        let mut manager = FiltersManager::new(
+            Arc::new(RwLock::new(wallet)),
+            header_storage,
+            filter_headers.clone(),
+            storage.filters(),
+            0,
+        )
+        .await
+        .unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        manager.handle_new_filter_headers(1_499, &network).await.unwrap();
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+        // The one below the batch 500..=1_499 goes missing.
+        let mut filter_headers = filter_headers.write().await;
+        filter_headers.clear_filter_headers().await.unwrap();
+        filter_headers.store_filter_headers_at_height(&[some; 1_000], 500).await.unwrap();
+        drop(filter_headers);
+
+        let stop_filter = NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: stop,
+            filter: vec![0; 4],
+        });
+        let peer = test_socket_address(1);
+        assert!(manager.handle_message(peer, stop_filter.into(), &network).await.is_err());
+        manager.tick(&network).await.unwrap();
+
+        assert_eq!(drain_getcfilters(&mock).await, 1);
+        assert_eq!(mock.rejected_replies().await, [(RequestKey::CFilters(stop), peer)]);
     }
 
     /// A wallet added at runtime reports `synced_height = 0` regardless of what

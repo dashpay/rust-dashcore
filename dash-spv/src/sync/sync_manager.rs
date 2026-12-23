@@ -250,7 +250,7 @@ pub trait SyncManager: Send + Sync + std::fmt::Debug {
                 Some((peer, message)) = context.message_receiver.recv() => {
                     tracing::trace!("{} received message: {}", identifier, message.cmd());
                     // The last subscriber holds the sole reference, so single-subscriber
-                    // messages are moved without copying; shared ones (`inv`) are cloned.
+                    // messages are moved without copying; shared ones (`inv`, `block`) are cloned.
                     let message =
                         Arc::try_unwrap(message).unwrap_or_else(|shared| (*shared).clone());
                     let progress_before = self.progress();

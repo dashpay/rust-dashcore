@@ -15,14 +15,18 @@ use crate::error::{Result, SpvError};
 use crate::network::NetworkManager;
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::{
-    BlockHeaderStorage, DiskStorageManager, PersistentBlockHeaderStorage, StorageManager,
+    BlockHeaderStorage, DiskStorageManager, FilterHeaderStorage, FilterStorage,
+    PersistentBlockHeaderStorage, StorageManager,
 };
 use crate::sync::{
-    BlockHeadersManager, BlocksManager, ChainLockManager, FilterHeadersManager, FiltersManager,
-    InstantSendManager, Managers, MasternodesManager, MempoolManager, SyncCoordinator,
+    BlockHeadersManager, BlocksManager, ChainLockManager, FilterHeadersManager, FilterRecord,
+    FiltersManager, InstantSendManager, Managers, MasternodesManager, MempoolManager,
+    SyncCoordinator,
 };
 use dashcore::network::constants::NetworkExt;
+use dashcore::BlockHash;
 use key_wallet_manager::WalletInterface;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,8 +65,9 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         };
 
         // Report the progress of the data already in storage before the first run.
+        let record = Arc::<FilterRecord>::default();
         let initial_progress =
-            Self::build_managers(&config, &storage, &wallet, masternode_engine.as_ref())
+            Self::build_managers(&config, &storage, &wallet, masternode_engine.as_ref(), &record)
                 .await?
                 .progress();
 
@@ -80,6 +85,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             running: Arc::new(AtomicBool::new(false)),
             detached_tasks: Arc::new(Mutex::new(JoinSet::new())),
             event_handlers: Arc::new(event_handlers),
+            record,
         };
 
         // Load wallet data from storage
@@ -117,6 +123,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         storage: &DiskStorageManager,
         wallet: &Arc<RwLock<W>>,
         masternode_engine: Option<&Arc<RwLock<MasternodeListEngine<PersistentBlockHeaderStorage>>>>,
+        record: &Arc<FilterRecord>,
     ) -> Result<SyncManagers<W>> {
         let mut managers: SyncManagers<W> = Managers::default();
 
@@ -134,7 +141,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         if config.enable_filters {
             managers.filter_headers = Some(
                 FilterHeadersManager::new(storage.block_headers(), storage.filter_headers())
-                    .await?,
+                    .await?
+                    .with_record(Arc::clone(record)),
             );
             managers.filters = Some(
                 FiltersManager::new(
@@ -146,7 +154,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                         .start_from_height
                         .unwrap_or_else(|| config.network.hd_wallet_sync_floor()),
                 )
-                .await?,
+                .await?
+                .with_record(Arc::clone(record)),
             );
             managers.blocks = Some(
                 BlocksManager::new(wallet.clone(), storage.block_headers(), storage.blocks()).await,
@@ -197,12 +206,23 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 
     /// Build the sync managers, resuming from wherever storage left off.
     async fn build_sync_managers(&self) -> Result<SyncManagers<W>> {
+        if let Err(e) = self.drop_rejected_filter_headers().await {
+            tracing::warn!("Wiping the storage, filter headers not dropped: {}", e);
+            self.wipe_storage().await?;
+        }
         let config = self.config.read().await.clone();
         let mut storage = self.storage.lock().await;
         let start_from_height = Self::resolve_start_height(&config, &self.wallet).await;
         Self::initialize_genesis_block(&config, start_from_height, &mut storage).await?;
 
-        Self::build_managers(&config, &storage, &self.wallet, self.masternode_engine.as_ref()).await
+        Self::build_managers(
+            &config,
+            &storage,
+            &self.wallet,
+            self.masternode_engine.as_ref(),
+            &self.record,
+        )
+        .await
     }
 
     /// Start the sync managers, the network and the storage worker.
@@ -226,7 +246,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     }
 
     /// Stop the SPV client. Returns once nothing the client started holds its
-    /// storage any more.
+    /// storage any more. The caller must not hold the lock of the wallet, which
+    /// this can wait for.
     pub async fn stop(&self) {
         let mut sync_loop = self.sync_loop.lock().await;
         if let Some(running) = sync_loop.take() {
@@ -282,6 +303,80 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         })
     }
 
+    /// Stops the client if its sync loop is `loop_id`, which drops the filter headers proven wrong,
+    /// and runs again, so that it asks another peer for them.
+    ///
+    /// Boxed because the client it runs again can find another one.
+    pub(super) fn handle_wrong_filter_header(
+        &self,
+        loop_id: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async move {
+            let mut sync_loop = self.sync_loop.lock().await;
+            let Some(wrong) = sync_loop.take_if(|running| running.id == loop_id) else {
+                return Ok(());
+            };
+            self.stop_locked(wrong).await;
+            self.run_locked(&mut sync_loop).await
+        })
+    }
+
+    /// Drops the filter headers a block proved wrong since the last start.
+    async fn drop_rejected_filter_headers(&self) -> Result<()> {
+        let rejected = self.record.rejected().await;
+        if rejected.is_empty() {
+            return Ok(());
+        }
+        self.drop_filter_headers(rejected).await?;
+        self.record.forget_rejected().await;
+        Ok(())
+    }
+
+    /// Clears the storage of a stopped client and what is kept in memory about it.
+    pub(super) async fn wipe_storage(&self) -> Result<()> {
+        self.storage.lock().await.clear().await?;
+        self.record.forget_storage().await;
+        self.sync_coordinator.lock().await.reset_progress();
+        Ok(())
+    }
+
+    /// Drops the filter header of each `rejected` block that is still in the chain, with those from
+    /// the first one of its sender on that is not scanned yet. If the lowest one of all came from
+    /// that sender, too, all are dropped, since those below a checkpoint have to end at it.
+    async fn drop_filter_headers(&self, rejected: BTreeMap<u32, BlockHash>) -> Result<()> {
+        let synced = self.wallet.read().await.synced_height();
+        let unscanned = if synced == 0 {
+            0
+        } else {
+            synced + 1
+        };
+        let mut storage = self.storage.lock().await;
+        let mut from = None;
+        for (height, block_hash) in rejected {
+            let header = storage.get_header(height).await?;
+            if header.is_none_or(|header| *header.hash() != block_hash) {
+                continue;
+            }
+            let base = storage.get_filter_start_height().await;
+            let (sender, start) = self.record.convict_sender(height, unscanned, base).await;
+            if let Some(sender) = sender {
+                self.network.ban_peer(sender).await;
+            }
+            from = Some(from.map_or(start, |from: u32| from.min(start)));
+        }
+        let Some(from) = from else {
+            return Ok(());
+        };
+        if let Some(below) = from.checked_sub(1) {
+            FilterStorage::truncate_above(&mut *storage, below).await?;
+            FilterHeaderStorage::truncate_above(&mut *storage, below).await?;
+        } else {
+            storage.clear_filters().await?;
+            storage.clear_filter_headers().await?;
+        }
+        Ok(())
+    }
+
     /// Recover from a storage corruption the sync loop `loop_id` read back:
     /// stop the client, wipe the storage and run again, so the client syncs
     /// it again. A loop that was stopped or replaced in the meantime is left
@@ -301,8 +396,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             self.stop_locked(corrupted).await;
 
             tracing::warn!("Storage corrupted, wiping it and syncing again: {}", error);
-            self.storage.lock().await.clear().await?;
-            self.sync_coordinator.lock().await.reset_progress();
+            self.wipe_storage().await?;
 
             self.run_locked(&mut sync_loop).await
         })
@@ -359,6 +453,11 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             if let Err(e) = monitor.await {
                 tracing::warn!("Event monitor task failed: {}", e);
             }
+        }
+
+        // Before the storage is saved for the last time, as the app can end while stopped.
+        if let Err(e) = self.drop_rejected_filter_headers().await {
+            tracing::warn!("Wrong filter headers not dropped, trying at the next start: {}", e);
         }
 
         // Stop storage to ensure all data is persisted

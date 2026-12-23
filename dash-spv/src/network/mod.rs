@@ -119,6 +119,11 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// sent is dropped.
     async fn release_request(&self, key: RequestKey);
 
+    /// Releases `key` like [`Self::release_request`] after the reply of the peer at `addr` was
+    /// no use. The peer is not asked for it again for a while, so another one is. Returns `false`
+    /// and does nothing while the reply of another peer is awaited.
+    async fn reject_reply(&self, key: RequestKey, addr: SocketAddr) -> bool;
+
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound>;
 
     fn events(&self) -> broadcast::Receiver<NetworkEvent>;
