@@ -977,6 +977,29 @@ async fn a_lookback_that_cannot_read_its_filters_is_retried() {
     assert!(events.iter().any(|event| matches!(event, SyncEvent::FiltersSyncComplete { .. })));
 }
 
+/// A lookback requests its blocks even when a later step of the same tick would fail. Here the
+/// filters of the next batch cannot be read.
+#[tokio::test]
+async fn a_failing_batch_does_not_drop_the_blocks_of_a_lookback() {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let addresses = rig.addresses(2 * GAP).await;
+    let target = rig.block(50, &[addresses[GAP + 5].clone()]);
+    rig.wallet.write().await.update_wallet_synced_height(&a, 99);
+    assert!(needed(&rig.start(0..6_000).await).is_empty());
+    rig.manager.filter_storage.write().await.truncate_above(5_995).await.unwrap();
+    rig.receive(300, &addresses[GAP - 1]).await;
+
+    let events = rig.tick().await;
+    assert!(needed(&events).keys().eq([&target]));
+    assert!(rig.manager.tick(&rig.network).await.is_err(), "the next batch cannot load");
+    for height in 5_996..6_000 {
+        rig.manager.filter_storage.write().await.store_filter(height, &[0; 32]).await.unwrap();
+    }
+    rig.drive(events).await;
+    assert_eq!((rig.confirmed(a).await, rig.synced(a).await), (DENOMINATION, 5_999));
+}
+
 /// The provider owner keys pool of `wallet_id`.
 fn owner_key_pool<'a>(
     manager: &'a mut WalletManager<ManagedWalletInfo>,

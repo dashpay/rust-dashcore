@@ -262,9 +262,13 @@ impl<
             }
         }
 
-        let mut events = Vec::new();
         if matches!(self.state(), SyncState::Syncing | SyncState::Synced) {
-            events.extend(self.look_back().await?);
+            // Returned at once, because an error in a later step would drop the request and
+            // leave its blocks in flight forever. The next tick runs the other steps.
+            let requested = self.look_back().await?;
+            if !requested.is_empty() {
+                return Ok(requested);
+            }
         }
 
         // Run tick when Syncing OR when Synced with pending work (new blocks arriving)
@@ -275,7 +279,7 @@ impl<
             _ => false,
         };
         if !should_tick {
-            return Ok(events);
+            return Ok(vec![]);
         }
 
         // Send pending requests (decoupled from processing)
@@ -283,7 +287,7 @@ impl<
         self.filter_pipeline.send_pending(network, &*header_storage).await?;
         drop(header_storage);
 
-        events.extend(self.rescan_next_deferred().await?);
+        let mut events = self.rescan_next_deferred().await?;
 
         // Store completed batches and do speculative matching
         events.extend(self.store_and_match_batches().await?);
