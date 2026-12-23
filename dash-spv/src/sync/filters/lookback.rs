@@ -187,8 +187,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 Some(derived) => (derived.lowest.min(*synced), *synced),
                 None => (*synced, *synced),
             };
-            // Filters a rescan dropped are matched once they are stored again.
-            if end > stored_end {
+            // The window waits for filters that are still to be stored. Below the next batch
+            // to store none arrive anymore.
+            if end > stored_end && end >= self.next_batch_to_store {
                 pending.insert(*id);
                 continue;
             }

@@ -530,6 +530,11 @@ fn add_second_wallet(manager: &mut WalletManager<ManagedWalletInfo>) -> WalletId
     manager.create_wallet_from_mnemonic(mnemonic, 0, options).expect("second wallet")
 }
 
+/// Whether `events` report the filters synced.
+fn completes(events: &[SyncEvent]) -> bool {
+    events.iter().any(|event| matches!(event, SyncEvent::FiltersSyncComplete { .. }))
+}
+
 /// Returns the blocks `events` ask for, with the wallets each is asked for.
 fn needed(events: &[SyncEvent]) -> BTreeMap<FilterMatchKey, BTreeSet<WalletId>> {
     let mut needed: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
@@ -593,8 +598,8 @@ impl Rig {
         self.restart().await
     }
 
-    /// Replaces the manager with one built over the same storage and reports the tip to it.
-    async fn restart(&mut self) -> Vec<SyncEvent> {
+    /// Replaces the manager with one built over the same storage.
+    async fn reopen(&mut self) {
         self.manager = FiltersManager::new(
             Arc::clone(&self.wallet),
             Arc::clone(&self.manager.header_storage),
@@ -604,6 +609,11 @@ impl Rig {
         )
         .await
         .unwrap();
+    }
+
+    /// Reopens the manager and reports the tip to it.
+    async fn restart(&mut self) -> Vec<SyncEvent> {
+        self.reopen().await;
         let tip_height = self.manager.progress.target_height();
         self.handle(&SyncEvent::FilterHeadersSyncComplete {
             tip_height,
@@ -614,7 +624,7 @@ impl Rig {
     /// Asserts that `events` report the filters complete only when no wallet is behind and
     /// no script waits for its lookback: they ask for no block, and neither does the next tick.
     async fn checked(&mut self, events: Vec<SyncEvent>) -> Vec<SyncEvent> {
-        if events.iter().any(|event| matches!(event, SyncEvent::FiltersSyncComplete { .. })) {
+        if completes(&events) {
             let committed = self.manager.progress.committed_height();
             assert!(self.wallet.read().await.wallets_behind(committed).is_empty());
             assert!(needed(&events).is_empty());
@@ -631,6 +641,35 @@ impl Rig {
     async fn handle(&mut self, event: &SyncEvent) -> Vec<SyncEvent> {
         let events = self.manager.handle_sync_event(event, &self.network).await.unwrap();
         self.checked(events).await
+    }
+
+    /// A peer delivers the filters at `heights`, with the filter headers up to there chained
+    /// from genesis.
+    async fn deliver(&mut self, heights: Range<u32>) -> Vec<SyncEvent> {
+        let storage = Arc::clone(&self.manager.header_storage);
+        let headers = storage.read().await.load_headers(0..heights.end).await.unwrap();
+        let (mut events, mut filter_header) = (vec![], FilterHeader::all_zeros());
+        for (height, header) in (0..).zip(&headers) {
+            let kept = self.filters.iter().find(|(_, key)| key.height() == height);
+            let filter =
+                kept.map_or_else(|| BlockFilter::new(&[0; 32]), |(filter, _)| filter.clone());
+            filter_header = filter.filter_header(&filter_header);
+            let mut storage = self.manager.filter_header_storage.write().await;
+            storage.store_filter_headers_at_height(&[filter_header], height).await.unwrap();
+            drop(storage);
+            if !heights.contains(&height) {
+                continue;
+            }
+            let message = NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: *header.hash(),
+                filter: filter.content,
+            });
+            let peer = test_socket_address(1);
+            let handled = self.manager.handle_message(peer, message.into(), &self.network).await;
+            events.extend(self.checked(handled.unwrap()).await);
+        }
+        events
     }
 
     /// Applies `block` to wallet `id` and returns the pass the blocks manager reports.
@@ -952,24 +991,7 @@ async fn a_lookback_that_cannot_read_its_filters_is_retried() {
     }
     assert!(needed(&events).is_empty(), "no filters are stored to look back over");
 
-    // A peer delivers the filters, with their headers chained from genesis.
-    let headers = rig.manager.header_storage.read().await.load_headers(0..100).await.unwrap();
-    let mut filter_header = FilterHeader::all_zeros();
-    for (height, header) in headers.iter().enumerate() {
-        let kept = rig.filters.iter().find(|(_, key)| key.height() as usize == height);
-        let filter = kept.map_or_else(|| BlockFilter::new(&[0; 32]), |(filter, _)| filter.clone());
-        filter_header = filter.filter_header(&filter_header);
-        let mut storage = rig.manager.filter_header_storage.write().await;
-        storage.store_filter_headers_at_height(&[filter_header], height as u32).await.unwrap();
-        drop(storage);
-        let message = NetworkMessage::CFilter(CFilter {
-            filter_type: 0,
-            block_hash: *header.hash(),
-            filter: filter.content,
-        });
-        let peer = test_socket_address(1);
-        events = rig.manager.handle_message(peer, message.into(), &rig.network).await.unwrap();
-    }
+    let events = rig.deliver(0..100).await;
     assert_eq!(needed(&events).len(), 2, "the last filter completes the scan, then the lookback");
     rig.manager.filter_storage.write().await.truncate_above(95).await.unwrap();
     rig.receive(302, &addresses[2 * GAP + 10]).await;
@@ -981,19 +1003,46 @@ async fn a_lookback_that_cannot_read_its_filters_is_retried() {
     assert_eq!((rig.confirmed(a).await, rig.synced(a).await), (3 * DENOMINATION, 99));
 
     // A reconnect at the tip whose lookback fails reports the filters synced after the retry.
-    rig.manager.filter_storage.write().await.truncate_above(95).await.unwrap();
+    let headers = Arc::clone(&rig.manager.header_storage);
+    let dropped = headers.read().await.load_headers(96..100).await.unwrap();
+    headers.write().await.truncate_above(95).await.unwrap();
     rig.receive(303, &addresses[3 * GAP + 1]).await;
     rig.manager.stop_sync();
-    assert!(rig.manager.start_sync(&rig.network).await.unwrap().is_empty());
-    let complete = SyncEvent::FilterHeadersSyncComplete {
-        tip_height: 99,
-    };
-    assert!(rig.manager.handle_sync_event(&complete, &rig.network).await.is_err());
-    for height in 96..100 {
-        rig.manager.filter_storage.write().await.store_filter(height, &[0; 32]).await.unwrap();
+    assert!(rig.manager.start_sync(&rig.network).await.is_err());
+    headers.write().await.store_headers_at_height(&dropped, 96).await.unwrap();
+    assert!(completes(&rig.tick().await));
+}
+
+/// A wallet saved ahead of the stored filters has the missing ones fetched before the filters
+/// report synced, also when the filter headers reach its height in two steps. A script derived
+/// meanwhile is matched once they are stored, without a new block.
+#[tokio::test]
+async fn filters_missing_below_a_synced_wallet_are_fetched_before_the_sync_completes() {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let addresses = rig.addresses(2 * GAP).await;
+    let target = rig.block(50, &[addresses[GAP + 5].clone()]);
+    store_chain(&rig.manager, 0..100, &rig.filters).await;
+    rig.manager.filter_storage.write().await.truncate_above(89).await.unwrap();
+    rig.wallet.write().await.update_wallet_synced_height(&a, 99);
+    rig.reopen().await;
+    for tip_height in [94, 99] {
+        let stored = SyncEvent::FilterHeadersStored {
+            start_height: 90,
+            end_height: tip_height,
+            tip_height,
+        };
+        assert!(rig.handle(&stored).await.is_empty());
     }
-    let events = rig.tick().await;
-    assert!(events.iter().any(|event| matches!(event, SyncEvent::FiltersSyncComplete { .. })));
+    rig.receive(300, &addresses[GAP - 1]).await;
+    assert!(rig.tick().await.is_empty());
+
+    assert!(!completes(&rig.deliver(90..99).await));
+    let events = rig.deliver(99..100).await;
+    assert!(needed(&events).keys().eq([&target]));
+    assert!(!completes(&events));
+    rig.drive(events).await;
+    assert_eq!((rig.confirmed(a).await, rig.synced(a).await), (DENOMINATION, 99));
 }
 
 /// A lookback requests its blocks even when a later step of the same tick would fail. Here the

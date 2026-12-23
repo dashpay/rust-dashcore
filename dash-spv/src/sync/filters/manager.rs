@@ -181,7 +181,7 @@ pub struct FiltersManager<
     /// Completed batches waiting for verification and storage.
     pub(super) pending_batches: BTreeSet<FiltersBatch>,
     /// Next batch start height to store (for filter verification/storage).
-    next_batch_to_store: u32,
+    pub(super) next_batch_to_store: u32,
 
     // === Multi-batch processing state ===
     /// Active batches being processed (keyed by start_height).
@@ -447,6 +447,15 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
         // Check if already at target (nothing to download)
         if scan_start > self.progress.filter_header_tip_height() {
+            // The wallet can be saved ahead of the stored filters. A lookback may need the
+            // missing ones, so the filters complete only after `try_process_batch` sees them.
+            if download_start <= self.progress.filter_header_tip_height() {
+                self.set_state(SyncState::Syncing);
+                self.filter_pipeline.init(download_start, self.progress.filter_header_tip_height());
+                let header_storage = self.header_storage.read().await;
+                self.filter_pipeline.send_pending(network, &*header_storage).await?;
+                return Ok(vec![]);
+            }
             // Park the idle pipeline at the download frontier so a later
             // `extend_target` from a new block queues from here instead of
             // re-requesting every filter from an uninitialized position.
@@ -664,6 +673,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             && matches!(self.state(), SyncState::Syncing | SyncState::Synced)
             && self.progress.committed_height() >= self.progress.filter_header_tip_height()
             && self.progress.committed_height() >= self.progress.target_height()
+            && self.next_batch_to_store > self.progress.filter_header_tip_height()
             && self.rescan_from().await.is_none();
         if at_tip {
             // A lookback that finds a block for new scripts keeps the filters from completing.
@@ -1299,7 +1309,11 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
         match self.state() {
             SyncState::Syncing | SyncState::Synced
-                if self.progress.committed_height() < self.progress.filter_header_tip_height() =>
+                // The pipeline can end below the tip while it fetches filters missing below a
+                // wallet that is already at the tip.
+                if self.progress.committed_height() < self.progress.filter_header_tip_height()
+                    || self.filter_pipeline.target_height()
+                        < self.progress.filter_header_tip_height() =>
             {
                 // Transition back to Syncing so is_synced() returns false
                 // until all new filters and matched blocks are fully processed.
@@ -4953,6 +4967,7 @@ mod tests {
         manager.progress.update_committed_height(0);
         manager.progress.update_target_height(100);
         manager.processing_height = 0;
+        manager.next_batch_to_store = 101;
 
         // Create a batch that has all filters stored but is not yet scanned.
         // Phase 1 (commit) skips it because it's not scanned.

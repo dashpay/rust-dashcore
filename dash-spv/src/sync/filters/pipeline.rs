@@ -72,6 +72,11 @@ impl FiltersPipeline {
         self.batch_trackers.is_empty()
     }
 
+    /// Returns the highest filter height the pipeline was asked to download.
+    pub(super) fn target_height(&self) -> u32 {
+        self.target_height
+    }
+
     /// Take completed batches with their buffered filter data for processing.
     pub(super) fn take_completed_batches(&mut self) -> BTreeSet<FiltersBatch> {
         std::mem::take(&mut self.completed_batches)
