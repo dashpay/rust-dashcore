@@ -103,7 +103,3 @@ opt-level = 3
 [profile.dev.package.dashcore]
 # Unoptimized hashing through `dashcore_hashes` slows down filter matching
 opt-level = 3
-
-[profile.dev.package.dash-pkc]
-# TODO: remove once dashpay/base-sdk#166 is released; its BLS code reads blst constants misaligned on wasm32
-debug-assertions = false
