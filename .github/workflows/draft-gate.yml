@@ -25,7 +25,7 @@ permissions: {}
 jobs:
   check:
     name: check
-    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
       pull-requests: read
