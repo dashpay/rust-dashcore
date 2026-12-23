@@ -196,7 +196,8 @@ impl<
                 if scan.is_some_and(|scan| scan != self.scan) {
                     return Ok(vec![]);
                 }
-                // A block applied once more on a wallet's wish ends no wait.
+                // A block applied once more on a wallet's wish ends no wait and is not recorded,
+                // which can cost one more pass of it.
                 let none = BTreeSet::new();
                 let wallets = if scan.is_some() {
                     wallets

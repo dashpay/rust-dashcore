@@ -33,13 +33,18 @@
 //!    still find its blocks before it commits.
 //! 7. [`a_pass_queued_over_an_account_rescan_does_not_hide_its_block`] — a block
 //!    applied just before an account is added is applied again by the rescan.
+//! 8. [`a_report_for_an_old_scan_ends_no_wait_of_a_new_one`] — the same with the
+//!    block also paying an address that only a later block derives.
+//! 9. [`a_wait_ends_whatever_happens_to_its_block`] — a wrong block, a removed
+//!    wallet or another rescan leaves no wait open.
 //!
-//! Each test drives the manager exactly the way the production event loop
-//! does: `try_process_batch` → `BlocksNeeded` → (blocks-manager stand-in)
+//! Each test drives the manager the way the production event loop does:
+//! `try_process_batch` → `BlocksNeeded` → blocks manager →
 //! `WalletInterface::process_block_for_wallets` → `BlockProcessed` (with the
 //! wallet's freshly derived scripts) → `handle_sync_event` → commit-time
-//! rescan, iterated to quiescence. Deterministic: fixed mnemonic, synthetic
-//! blocks, real BIP-158 filters, no network.
+//! rescan, iterated to quiescence. Tests 8 and 9 run the real `BlocksManager`,
+//! the others a stand-in. Deterministic: fixed mnemonic, synthetic blocks, real
+//! BIP-158 filters, no network.
 
 use super::tests::anchor_headers_at;
 use super::*;
