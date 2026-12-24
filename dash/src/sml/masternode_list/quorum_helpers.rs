@@ -1,10 +1,9 @@
 use crate::hash_types::QuorumOrderingHash;
-use crate::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
-use crate::sml::llmq_type::{LLMQType, network::NetworkLLMQExt};
+use crate::sml::llmq_type::LLMQType;
 use crate::sml::masternode_list::MasternodeList;
 use crate::sml::message_verification_error::MessageVerificationError;
 use crate::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
-use crate::{Network, QuorumHash, QuorumSigningRequestId};
+use crate::{QuorumHash, QuorumSigningRequestId};
 
 impl MasternodeList {
     pub fn quorum_for_request(
@@ -83,35 +82,5 @@ impl MasternodeList {
         llmq_type: LLMQType,
     ) -> Option<QualifiedQuorumEntry> {
         self.quorum_entry_of_type_for_quorum_hash(llmq_type, hash).cloned()
-    }
-
-    /// Checks if there are any unverified rotating quorums.
-    ///
-    /// # Parameters
-    /// - `network`: The `Network` to check for rotating quorums.
-    ///
-    /// # Returns
-    /// - `bool`: `true` if there are unverified rotating quorums, otherwise `false`.
-    pub fn has_unverified_rotated_quorums(&self, network: Network) -> bool {
-        let isd_llmq_type = network.isd_llmq_type();
-        self.quorums
-            .get(&isd_llmq_type)
-            .map(|q| q.values().any(|llmq| llmq.verified != LLMQEntryVerificationStatus::Verified))
-            .unwrap_or(false)
-    }
-
-    /// Checks if there are any unverified regular quorums.
-    ///
-    /// # Parameters
-    /// - `network`: The `Network` to check for regular quorums.
-    ///
-    /// # Returns
-    /// - `bool`: `true` if there are unverified regular quorums, otherwise `false`.
-    pub fn has_unverified_regular_quorums(&self, network: Network) -> bool {
-        let isd_llmq_type = network.isd_llmq_type();
-        self.quorums
-            .get(&isd_llmq_type)
-            .map(|q| q.values().any(|llmq| llmq.verified != LLMQEntryVerificationStatus::Verified))
-            .unwrap_or(false)
     }
 }

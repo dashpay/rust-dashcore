@@ -917,9 +917,10 @@ mod tests {
         let events = deliver(&mut manager, &network, tip_update).await;
 
         assert_eq!(
-            engine.read().await.latest_masternode_list().unwrap().quorums[&LLMQType::LlmqtypeTest]
-                [&quorum_hash_at(&hashes, MINED)]
-                .verified,
+            engine
+                .read()
+                .await
+                .quorum_status(LLMQType::LlmqtypeTest, quorum_hash_at(&hashes, MINED)),
             LLMQEntryVerificationStatus::Skipped(LLMQEntryVerificationSkipStatus::MissedList(work)),
             "the tip list cannot verify the quorum without its work-block list"
         );
@@ -940,9 +941,7 @@ mod tests {
         let events = deliver(&mut manager, &network, work_list).await;
 
         let engine = engine.read().await;
-        let status = &engine.latest_masternode_list().unwrap().quorums[&LLMQType::LlmqtypeTest]
-            [&quorum_hash_at(&hashes, MINED)]
-            .verified;
+        let status = engine.quorum_status(LLMQType::LlmqtypeTest, quorum_hash_at(&hashes, MINED));
         assert!(
             matches!(
                 status,
