@@ -183,13 +183,13 @@ struct Awaited {
 
 /// A message of a peer that answers one of its requests.
 #[derive(Debug)]
-pub struct Answer {
+pub(super) struct Answer {
     /// When that request was sent.
-    pub sent: Instant,
+    pub(super) sent: Instant,
     /// The request, if this completes its only reply.
-    pub key: Option<RequestKey>,
+    pub(super) key: Option<RequestKey>,
     /// Requests it proves the peer skipped.
-    pub skipped: Vec<RequestKey>,
+    pub(super) skipped: Vec<RequestKey>,
 }
 
 impl Answer {
