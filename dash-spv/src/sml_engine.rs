@@ -2128,10 +2128,10 @@ mod tests {
             [&straggler.llmq_type][&straggler.quorum_hash]
             .verified
             .clone();
-        // The tip diff prunes 376 and 400 before validation; 448 is not served.
+        // The tip diff keeps 376 and 400, but 448 is not served.
         assert_eq!(
             status,
-            LLMQEntryVerificationStatus::Skipped(LLMQEntryVerificationSkipStatus::MissedList(376))
+            LLMQEntryVerificationStatus::Skipped(LLMQEntryVerificationSkipStatus::MissedList(448))
         );
 
         let (mut engine, mut qr_info) = load_qrinfo_597_regtest_fixture();
