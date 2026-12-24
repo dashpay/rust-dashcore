@@ -17,7 +17,7 @@ IGNORED = re.compile(r"""
     | \.codecov\.yml | \.editorconfig | \.gitignore | \.manki\.yml | \.pre-commit-config\.yaml
     | LICENSE | _typos\.toml | deny\.toml
     | contrib/logo/.* | contrib/run_clippy\.py
-    | \.github/(?!workflows/(build-and-test|rust)\.yml$|mod\.just$|scripts/affected_crates\.py$).*
+    | \.github/(?!actions/setup-self-hosted/|workflows/(build-and-test|rust)\.yml$|mod\.just$|scripts/affected_crates\.py$).*
 """, re.VERBOSE)
 
 # What each OS runs differently without naming a platform in its source

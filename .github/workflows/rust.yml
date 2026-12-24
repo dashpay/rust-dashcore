@@ -78,8 +78,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             files=$(git diff -z --name-only --no-renames HEAD^1 HEAD | tr '\0' '\n')
             changed() { grep -qE "$1" <<< "$files"; }
-            changed '\.(rs|toml)$|^(Justfile|mod\.just|\.github/workflows/rust\.yml)$' || rust=false
-            changed '(^|/)Cargo\.toml$|^\.cargo/|^(deny\.toml|Justfile|mod\.just|\.github/mod\.just|\.github/workflows/rust\.yml)$' || manifests=false
+            changed '\.(rs|toml)$|^\.github/actions/setup-self-hosted/|^(Justfile|mod\.just|\.github/workflows/rust\.yml)$' || rust=false
+            changed '(^|/)Cargo\.toml$|^\.cargo/|^\.github/actions/setup-self-hosted/|^(deny\.toml|Justfile|mod\.just|\.github/mod\.just|\.github/workflows/rust\.yml)$' || manifests=false
             changed '^\.github/' || workflows=false
             platform_files=$(just gha::platform-files HEAD^1)
             if [[ -n "$platform_files" ]]; then
