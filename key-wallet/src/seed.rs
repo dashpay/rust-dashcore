@@ -10,10 +10,10 @@ use core::str::FromStr;
 use hex_conservative::DisplayHex;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// A BIP32 seed (512 bits / 64 bytes)
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Zeroize)]
+#[derive(Clone, PartialEq, Eq, Hash, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "bincode", derive(Encode, Decode))]
 pub struct Seed([u8; 64]);
 
@@ -183,6 +183,12 @@ impl<'de> Deserialize<'de> for Seed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seed_is_zeroized_on_drop() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<Seed>();
+    }
 
     #[test]
     fn test_seed_creation() {
