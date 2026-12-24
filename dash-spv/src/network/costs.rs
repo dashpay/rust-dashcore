@@ -302,8 +302,10 @@ impl Ledger {
             }
         };
         let mut a = awaited.remove(i);
-        // A masternode list request replaced by one from another base shares its key with it.
-        if awaited[i..].iter().any(|later| later.key == a.key && later.reply != a.reply) {
+        // A masternode list request replaced by one from another base shares its key with it, and
+        // the broker waits for the newest one.
+        let newest = awaited[i..].iter().rfind(|later| later.key == a.key);
+        if newest.is_some_and(|newest| newest.reply != a.reply) {
             a.key = None;
         }
         let mut keys = Vec::new();
@@ -473,6 +475,7 @@ mod tests {
     #[test_case(&[1, 2], 1 => false; "to the replaced request")]
     #[test_case(&[1, 2], 2 => true; "to the new request")]
     #[test_case(&[1, 1], 1 => true; "to a request sent twice")]
+    #[test_case(&[1, 2, 1], 1 => true; "to a request replaced and asked again")]
     #[tokio::test]
     async fn a_masternode_list_names_the_request_for_its_base(asked: &[u32], base: u32) -> bool {
         let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
