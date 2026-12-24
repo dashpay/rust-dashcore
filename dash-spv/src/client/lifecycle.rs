@@ -234,6 +234,18 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         }
         drop(sync_loop);
 
+        self.join_detached_tasks().await;
+    }
+
+    /// Clears the storage and progress of a stopped client. The caller holds the lock on `sync_loop`.
+    pub(super) async fn wipe_locked(&self) -> Result<()> {
+        self.storage.lock().await.clear().await?;
+        self.sync_coordinator.lock().await.reset_progress();
+        Ok(())
+    }
+
+    /// Waits for detached tasks. They lock `sync_loop`, so the caller must release it first.
+    pub(super) async fn join_detached_tasks(&self) {
         // Joined under the lock, so a concurrent `stop` waits for them too. A
         // task only stops the loop that spawned it, which has already spawned
         // all it does, so none waits on a loop that waits on this lock.
@@ -301,8 +313,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             self.stop_locked(corrupted).await;
 
             tracing::warn!("Storage corrupted, wiping it and syncing again: {}", error);
-            self.storage.lock().await.clear().await?;
-            self.sync_coordinator.lock().await.reset_progress();
+            self.wipe_locked().await?;
 
             self.run_locked(&mut sync_loop).await
         })
