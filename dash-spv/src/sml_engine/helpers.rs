@@ -32,7 +32,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
     /// How far below the newest list the engine still reads a list: the QRInfo
     /// base and quarters, the work block of every active quorum, and Platform's
-    /// walk-back.
+    /// walk-back from up to one active window below the newest list.
     pub(super) fn retention_window(&self) -> CoreBlockHeight {
         let rotation_interval = self.network.isd_llmq_type().dkg_interval();
         let qr_info = (QRINFO_BASE_CYCLES_BEHIND + 1).saturating_mul(rotation_interval);
@@ -40,7 +40,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             .network
             .platform_type()
             .active_window()
-            .saturating_mul(QUORUM_WALK_BACK_ACTIVE_WINDOWS);
+            .saturating_mul(QUORUM_WALK_BACK_ACTIVE_WINDOWS + 1);
         let member_lists = self
             .network
             .enabled_llmq_types()
@@ -499,12 +499,29 @@ mod prune_tests {
         engine.apply_diff(MnListDiff::dummy_between(from, to)).await.unwrap();
     }
 
-    /// 400_85's active window plus 8, beyond Platform's walk-back (2304) and
-    /// the QRInfo reach (1440).
+    /// Platform's walk-back plus one active window, beyond 400_85's active window
+    /// plus 8 (2312) and the QRInfo reach (1440).
     #[test]
-    fn the_mainnet_window_reaches_the_oldest_active_quorums_work_block() {
+    fn the_mainnet_window_reaches_platforms_walk_back_from_a_window_below_the_tip() {
         let engine = TestEngine::empty(Network::Mainnet);
-        assert_eq!(engine.retention_window(), 4 * 576 + 8);
+        assert_eq!(engine.retention_window(), 5 * 576);
+    }
+
+    #[tokio::test]
+    async fn pruning_keeps_platform_lookups_covered_for_a_window_below_the_tip() {
+        let platform_type = Network::Mainnet.platform_type();
+        let mut engine = TestEngine::dummy_with_lists(&[TIP]);
+        let mut tip = TIP;
+        for _ in 0..12 {
+            let next = tip + platform_type.active_window() / 2;
+            extend(&mut engine, tip, next).await;
+            tip = next;
+        }
+
+        assert!(!engine.masternode_lists.contains_key(&TIP), "the oldest list is pruned");
+        for lag in [0, 9, platform_type.active_window()] {
+            assert!(engine.lists_cover_height(platform_type, tip - lag), "{lag} below the tip");
+        }
     }
 
     #[tokio::test]
