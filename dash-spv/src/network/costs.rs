@@ -182,7 +182,7 @@ struct Awaited {
 }
 
 /// A message of a peer that answers one of its requests.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Answer {
     /// When that request was sent.
     pub sent: Instant,
@@ -193,7 +193,8 @@ pub struct Answer {
 }
 
 impl Answer {
-    fn part(sent: Instant) -> Self {
+    /// An answer that completes no request.
+    pub(super) fn part(sent: Instant) -> Self {
         Self {
             sent,
             key: None,
@@ -470,8 +471,7 @@ mod tests {
         assert_eq!(whole.key, request_keys(&get_cfheaders(3)).pop());
     }
 
-    /// The keys of masternode list requests do not tell their bases, so a late reply to a replaced
-    /// one must not name the new one. An earlier one that was ignored changes nothing.
+    /// Whether the reply names the newest request, whatever the peer ignored before.
     #[test_case(&[1, 2], 1 => false; "to the replaced request")]
     #[test_case(&[1, 2], 2 => true; "to the new request")]
     #[test_case(&[1, 1], 1 => true; "to a request sent twice")]

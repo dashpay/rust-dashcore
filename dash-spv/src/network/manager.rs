@@ -1582,6 +1582,13 @@ mod tests {
         PeerNetworkManager::new(&config).await
     }
 
+    fn framed(payload: NetworkMessage) -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload,
+        })
+    }
+
     /// Advances the clock `secs` seconds while peer `id` receives a whole `ping` each second
     /// through its far end `far`.
     async fn advance_receiving(
@@ -2724,12 +2731,6 @@ mod tests {
             assert!(matches!(admitted, Admission::Joined));
         }
         net.state.broker.mark_on_wire(&get_cfilters(0), conn(1, 0)).await;
-        let framed = |payload| {
-            serialize(&RawNetworkMessage {
-                magic: Network::Regtest.magic(),
-                payload,
-            })
-        };
         let long_answer = framed(NetworkMessage::CFilter(CFilter {
             filter_type: 0,
             block_hash: BlockHash::dummy(1),
@@ -2775,12 +2776,11 @@ mod tests {
         assert_eq!(banned, stalls, "a peer kicked beside a witness is banned");
     }
 
-    /// The carrier of a request sends one reply while peer 2 proves that our link works. A reply no
-    /// manager can use changes nothing. One that can be used waits for its manager.
+    /// The carrier of a request sends one reply while peer 2 proves that our link works.
     #[test_case(1, false; "usable")]
     #[test_case(9, true; "from another base")]
     #[tokio::test(start_paused = true)]
-    async fn a_useless_reply_does_not_hold_a_request(base: u32, stalls: bool) {
+    async fn only_a_usable_reply_holds_a_request(base: u32, stalls: bool) {
         let net = broker().await;
         let session = net.session.lock().await.clone();
         let request = NetworkMessage::GetMnListD(GetMnListDiff {
@@ -2798,24 +2798,16 @@ mod tests {
             connected.admit(peer, &session, &net.state.bans, net.state.max_peers, None).await;
         }
         net.state.broker.mark_on_wire(&request, conn(1, 0)).await;
-        let framed = |payload| {
-            serialize(&RawNetworkMessage {
-                magic: Network::Regtest.magic(),
-                payload,
-            })
-        };
         let reply = MnListDiff::dummy_between(base, 4);
         let reply = framed(NetworkMessage::MnListDiff(Box::new(reply)));
         let ping = framed(NetworkMessage::Ping(1));
 
         deliver(&net, conn(1, 0), &mut far_ends[0], &reply).await;
         for _ in 0..20 {
-            tokio::time::advance(TIMEOUT_CHECK).await;
+            time::advance(TIMEOUT_CHECK).await;
             deliver(&net, conn(2, 0), &mut far_ends[1], &ping).await;
             // The carrier is not silent either, which would cost it its place anyway.
-            if !net.state.bans.banned().await.contains(&conn(1, 0).addr()) {
-                deliver(&net, conn(1, 0), &mut far_ends[0], &ping).await;
-            }
+            deliver(&net, conn(1, 0), &mut far_ends[0], &ping).await;
             settle().await;
         }
 

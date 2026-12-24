@@ -14,9 +14,9 @@ use crate::network::costs::{Answer, ResponseCosts};
 use crate::network::peer::{PeerHandle, PeerId};
 
 const KICKING_ATTEMPTS: u32 = 2;
-/// How many timeouts a request lives on bytes of a message still arriving, without an
-/// answer. A big answer on a slow link must fit, but a message that never finishes must
-/// not keep its request alive forever.
+/// How many timeouts a request lives on bytes of a message still arriving, without an answer, or
+/// on a manager that has not used its reply. A big answer on a slow link must fit, but a message
+/// that never finishes must not keep its request alive forever.
 pub(super) const ANSWER_TIMEOUTS: u32 = 6;
 const HEDGE_AFTER: Duration = Duration::from_secs(2);
 /// A request on the wire this long gets a second copy even while its peer delivers other
@@ -299,8 +299,8 @@ impl Broker {
         self.wake();
     }
 
-    /// Peers answer in order, so an `answer` of `peer` is progress on the requests sent after the
-    /// answered one. An earlier one was passed over.
+    /// Refreshes the requests of `peer` sent since the one `answer` belongs to, and records a whole
+    /// reply. Peers answer in order, so an earlier one was passed over.
     pub async fn progress(&self, peer: PeerId, answer: &Answer) {
         self.refresh(&[peer], Some(answer.sent)).await;
         let Some(key) = &answer.key else {
@@ -335,8 +335,8 @@ impl Broker {
     }
 
     /// Returns the peers of stalled requests, each with the earliest instant it is blamed from. A
-    /// stall is a timeout without progress, or [`ANSWER_TIMEOUTS`] timeouts unanswered. Routed
-    /// writes count toward [`KICKING_ATTEMPTS`], hedge copies do not. Past it, stalls blame no one.
+    /// stall is a timeout without progress or [`ANSWER_TIMEOUTS`] without an answer. After
+    /// [`KICKING_ATTEMPTS`] routed writes, or once the whole reply came, it blames no one.
     pub async fn expire(&self, timeout: impl Fn(&PeerId) -> Duration) -> HashMap<PeerId, Instant> {
         let now = Instant::now();
         let mut culprits: HashMap<PeerId, Instant> = HashMap::new();
@@ -999,15 +999,6 @@ mod tests {
         Inventory::Block(BlockHash::dummy(n))
     }
 
-    /// Part of an answer to a request sent at `sent`.
-    fn answer_to(sent: Instant) -> Answer {
-        Answer {
-            sent,
-            key: None,
-            skipped: Vec::new(),
-        }
-    }
-
     async fn hedge_for(
         broker: &Broker,
         request: &NetworkMessage,
@@ -1168,7 +1159,7 @@ mod tests {
         assert_eq!(broker.hedge(&peers).await, None, "the lowest block has not waited long enough");
 
         tokio::time::advance(HEDGE_AFTER / 2).await;
-        broker.progress(slow[0].id(), &answer_to(start)).await;
+        broker.progress(slow[0].id(), &Answer::part(start)).await;
         tokio::time::advance(HEDGE_AFTER / 2).await;
         assert_eq!(broker.hedge(&peers).await, None, "the slow peer is still delivering");
 
@@ -1425,7 +1416,7 @@ mod tests {
             let deadline = Duration::from_secs(deadline);
             while waited < deadline {
                 time::advance(step).await;
-                broker.progress(holder.id(), &answer_to(start)).await;
+                broker.progress(holder.id(), &Answer::part(start)).await;
                 waited += step;
             }
             assert_eq!(hedge_for(&broker, &request, &peers).await, hedged, "after {deadline:?}");
@@ -1543,14 +1534,13 @@ mod tests {
             time::advance(HEDGE_AFTER / 2).await;
             // Both keep delivering, so only the deadline of the lowest batch can hedge.
             for peer in &peers[..2] {
-                broker.progress(peer.id(), &answer_to(start)).await;
+                broker.progress(peer.id(), &Answer::part(start)).await;
             }
             waited += HEDGE_AFTER / 2;
         }
         assert_eq!(broker.hedge_filters(&peers).await, Some(0));
     }
 
-    /// Writes to other peers can hold up a routing pass for longer than a timeout.
     #[tokio::test(start_paused = true)]
     async fn an_answer_during_a_routing_pass_is_progress() {
         let broker = Broker::new();
@@ -1571,19 +1561,21 @@ mod tests {
         assert_eq!(route.as_mut().now_or_never(), None, "the second write is held");
 
         time::advance(second * 2).await;
-        broker.progress(peers[0].id(), &answer_to(written)).await;
+        broker.progress(peers[0].id(), &Answer::part(written)).await;
         time::advance(second).await;
         assert!(!broker.expire(|_| second * 2).await.contains_key(&peers[0].id()));
     }
 
-    /// Peers answer in order, so an answer keeps the requests behind the answered one alive but
-    /// not one before it.
-    #[test_case(0, vec![]; "to the first request")]
-    #[test_case(1, vec![0]; "to a later one")]
+    /// The filters of a batch are answers one by one.
+    #[test_case([get_cfilters(1), get_cfheaders(2)], 0, vec![]; "to the first request")]
+    #[test_case([get_cfheaders(1), get_cfilters(2)], 1, vec![0]; "to a later one")]
     #[tokio::test(start_paused = true)]
-    async fn an_answer_is_no_progress_on_an_earlier_request(answered: usize, stalled: Vec<usize>) {
+    async fn an_answer_is_no_progress_on_an_earlier_request(
+        requests: [NetworkMessage; 2],
+        answered: usize,
+        stalled: Vec<usize>,
+    ) {
         let broker = Broker::new();
-        let requests = [get_cfheaders(1), get_block(BlockHash::dummy(2))];
         let mut sent = Vec::new();
         for request in &requests {
             sent.push(Instant::now());
@@ -1592,7 +1584,7 @@ mod tests {
         }
         let timeout = Duration::from_secs(10);
         for _ in 0..timeout.as_secs() {
-            broker.progress(conn(1, 0), &answer_to(sent[answered])).await;
+            broker.progress(conn(1, 0), &Answer::part(sent[answered])).await;
             time::advance(Duration::from_secs(1)).await;
         }
 
@@ -1602,9 +1594,7 @@ mod tests {
         assert_eq!(culprits, expected);
     }
 
-    /// A manager can take longer than a timeout to use a reply that is no longer tracked as
-    /// arriving, such as a masternode list. That is not the peer's fault. A manager that never
-    /// releases the key does not hold it for ever.
+    /// A manager that never releases the key does not hold it for ever either.
     #[tokio::test(start_paused = true)]
     async fn a_peer_that_answered_is_not_blamed_for_a_slow_manager() {
         let broker = Broker::new();
@@ -1614,14 +1604,14 @@ mod tests {
         broker.mark_on_wire(&request, conn(1, 0)).await;
         let answer = Answer {
             key: Some(key.clone()),
-            ..answer_to(start)
+            ..Answer::part(start)
         };
         let timeout = Duration::from_secs(10);
 
         broker.progress(conn(1, 0), &answer).await;
         time::advance(timeout * ANSWER_TIMEOUTS).await;
         // Further answers do not prolong it.
-        broker.progress(conn(1, 0), &answer_to(start)).await;
+        broker.progress(conn(1, 0), &Answer::part(start)).await;
         broker.progress(conn(1, 0), &answer).await;
         assert!(broker.expire(|_| timeout).await.is_empty());
         assert_eq!(broker.state_of(&key).await, Some("on_wire"));
@@ -1639,7 +1629,7 @@ mod tests {
         broker.mark_on_wire(&request, conn(1, 0)).await;
         let late = Answer {
             key: request_keys(&request).pop(),
-            ..answer_to(start)
+            ..Answer::part(start)
         };
         let timeout = Duration::from_secs(10);
 
@@ -1674,7 +1664,7 @@ mod tests {
         for _ in 0..waited.as_millis() / step.as_millis() {
             time::advance(step).await;
             if delivering {
-                broker.progress(conn(1, 0), &answer_to(start)).await;
+                broker.progress(conn(1, 0), &Answer::part(start)).await;
             }
         }
 
