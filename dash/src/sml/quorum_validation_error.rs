@@ -123,6 +123,9 @@ pub enum QuorumValidationError {
         set: u64,
         resolved: u64,
     },
+
+    #[error("Invalid quorum snapshot bitmap or skip list")]
+    InvalidQuorumSnapshot,
 }
 
 impl From<SmlError> for QuorumValidationError {
