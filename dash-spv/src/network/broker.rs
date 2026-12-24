@@ -429,7 +429,7 @@ impl Broker {
         // Popped but unsent goes back: its key is registered, so a dropped message
         // would stall its pipeline.
         let mut unsent: Vec<(u32, NetworkMessage)> = Vec::new();
-        let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Duration)> = Vec::new();
+        let mut on_wire: Vec<(NetworkMessage, PeerId)> = Vec::new();
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
             // `peers` can be a snapshot taken before the timeout monitor closed one of them.
@@ -447,9 +447,15 @@ impl Broker {
             let tracked = self.put_on_wire(&msg, height, peer.id()).await;
             if peer.send(&msg).await.is_ok() {
                 sent += 1;
-                // Before the next send, which queues behind this request.
-                let overdue_after = overdue_after(peer);
-                on_wire.push((msg, peer.id(), Instant::now(), overdue_after));
+                // Before the next send, which queues behind this request and can take so long
+                // that this one is answered meanwhile.
+                let (sent_at, overdue_after) = (Instant::now(), overdue_after(peer));
+                self.update_on_wire(&msg, peer.id(), |o| {
+                    o.sent = sent_at;
+                    o.overdue_after = overdue_after;
+                })
+                .await;
+                on_wire.push((msg, peer.id()));
             } else {
                 tracing::warn!(target: "dash_spv::network", "router: send to {} failed", peer.addr());
                 if tracked {
@@ -462,23 +468,14 @@ impl Broker {
         unsent.extend(msgs);
         self.queue.push_front_all(unsent).await;
 
-        // Timed from the end of its write and silent from the end of the pass, not from
-        // a later write held up behind it.
-        if !on_wire.is_empty() {
-            let now = Instant::now();
-            let mut reqs = self.requests.lock().await;
-            for (msg, peer, sent_at, overdue_after) in on_wire {
-                for key in request_keys(&msg) {
-                    if let Some(ReqState::OnWire(o)) = reqs.get_mut(&key) {
-                        if o.peer == peer {
-                            o.sent = sent_at;
-                            o.overdue_after = overdue_after;
-                            o.last_progress = now;
-                            o.last_answer = now;
-                        }
-                    }
-                }
-            }
+        // Silent from the end of the pass, not from a later write held up behind it.
+        let now = Instant::now();
+        for (msg, peer) in on_wire {
+            self.update_on_wire(&msg, peer, |o| {
+                o.last_progress = now;
+                o.last_answer = now;
+            })
+            .await;
         }
 
         if sent > 0 {
@@ -491,6 +488,22 @@ impl Broker {
             );
         }
         sent
+    }
+
+    /// Applies `update` to the requests of `msg` that are on the wire at `peer`.
+    async fn update_on_wire(
+        &self,
+        msg: &NetworkMessage,
+        peer: PeerId,
+        update: impl Fn(&mut OnWire),
+    ) {
+        let mut reqs = self.requests.lock().await;
+        for key in request_keys(msg) {
+            match reqs.get_mut(&key) {
+                Some(ReqState::OnWire(o)) if o.peer == peer => update(o),
+                _ => {}
+            }
+        }
     }
 
     /// Puts the registered requests of `msg` on the wire at `peer`. Returns whether it had any.
@@ -1535,6 +1548,32 @@ mod tests {
             waited += HEDGE_AFTER / 2;
         }
         assert_eq!(broker.hedge_filters(&peers).await, Some(0));
+    }
+
+    /// Writes to other peers can hold up a routing pass for longer than a timeout.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_during_a_routing_pass_is_progress() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let first = ConnectedPeer::for_test(conn(1, 0)).await.handle();
+        let peers = [first, ConnectedPeer::for_test(conn(2, 0)).await.handle()];
+        for n in [0, 1000] {
+            broker.enqueue(n, get_cfilters(n)).await;
+        }
+        let second = Duration::from_secs(1);
+        let first_write = peers[0].hold_writes().await;
+        let _second_write = peers[1].hold_writes().await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the first write is held");
+        time::advance(second).await;
+        drop(first_write);
+        let written = Instant::now();
+        assert_eq!(route.as_mut().now_or_never(), None, "the second write is held");
+
+        time::advance(second * 2).await;
+        broker.progress(peers[0].id(), &answer_to(written)).await;
+        time::advance(second).await;
+        assert!(!broker.expire(|_| second * 2).await.contains_key(&peers[0].id()));
     }
 
     /// Peers answer in order, so an answer keeps the requests behind the answered one alive but

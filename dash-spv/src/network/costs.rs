@@ -302,6 +302,10 @@ impl Ledger {
             }
         };
         let mut a = awaited.remove(i);
+        // A masternode list request replaced by one from another base shares its key with it.
+        if awaited[i..].iter().any(|later| later.key == a.key && later.reply != a.reply) {
+            a.key = None;
+        }
         let mut keys = Vec::new();
         if a.reply.in_order() {
             let (skipped, kept): (Vec<Awaited>, Vec<Awaited>) =
@@ -353,6 +357,7 @@ mod tests {
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
+    use dashcore::network::message_sml::{GetMnListDiff, MnListDiff};
     use dashcore::{Block, Header};
     use test_case::test_case;
     use tokio::time;
@@ -461,6 +466,26 @@ mod tests {
         assert_eq!(ledger.settle(&part, 100).await.unwrap().key, None);
         let whole = ledger.settle(&cfheaders(3), 100).await.unwrap();
         assert_eq!(whole.key, request_keys(&get_cfheaders(3)).pop());
+    }
+
+    /// The keys of masternode list requests do not tell their bases, so a late reply to a replaced
+    /// one must not name the new one. An earlier one that was ignored changes nothing.
+    #[test_case(&[1, 2], 1 => false; "to the replaced request")]
+    #[test_case(&[1, 2], 2 => true; "to the new request")]
+    #[test_case(&[1, 1], 1 => true; "to a request sent twice")]
+    #[tokio::test]
+    async fn a_masternode_list_names_the_request_for_its_base(asked: &[u32], base: u32) -> bool {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        for base in asked {
+            let request = GetMnListDiff {
+                base_block_hash: BlockHash::dummy(*base),
+                block_hash: BlockHash::dummy(4),
+            };
+            ledger.charge(&NetworkMessage::GetMnListD(request)).await;
+        }
+
+        let diff = NetworkMessage::MnListDiff(Box::new(MnListDiff::dummy_between(base, 4)));
+        ledger.settle(&diff, 100).await.unwrap().key.is_some()
     }
 
     #[tokio::test(start_paused = true)]
