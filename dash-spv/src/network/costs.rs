@@ -44,7 +44,8 @@ enum Reply {
     Tx(Txid),
     InstantLock(InstantSendLockHash),
     ChainLock(ChainLockHash),
-    MnListDiff(BlockHash),
+    /// Its base and its target. A diff from another base is no use to its manager.
+    MnListDiff(BlockHash, BlockHash),
     QrInfo,
 }
 
@@ -59,7 +60,7 @@ impl Reply {
             Reply::Tx(_) => 5,
             Reply::InstantLock(_) => 6,
             Reply::ChainLock(_) => 7,
-            Reply::MnListDiff(_) => 8,
+            Reply::MnListDiff(..) => 8,
             Reply::QrInfo => 9,
         }
     }
@@ -71,7 +72,9 @@ impl Reply {
             NetworkMessage::GetCFHeaders(m) => vec![Reply::CfHeaders(m.stop_hash)],
             NetworkMessage::GetCFilters(m) => vec![Reply::CFilters(m.stop_hash)],
             NetworkMessage::GetData(inv) => inv.iter().filter_map(Reply::of_item).collect(),
-            NetworkMessage::GetMnListD(m) => vec![Reply::MnListDiff(m.block_hash)],
+            NetworkMessage::GetMnListD(m) => {
+                vec![Reply::MnListDiff(m.base_block_hash, m.block_hash)]
+            }
             NetworkMessage::GetQRInfo(_) => vec![Reply::QrInfo],
             _ => Vec::new(),
         }
@@ -115,25 +118,10 @@ impl Reply {
             NetworkMessage::CLSig(lock) => Reply::ChainLock(ChainLockHash::from_raw_hash(
                 sha256d::Hash::hash(&encode::serialize(lock)),
             )),
-            NetworkMessage::MnListDiff(m) => Reply::MnListDiff(m.block_hash),
+            NetworkMessage::MnListDiff(m) => Reply::MnListDiff(m.base_block_hash, m.block_hash),
             NetworkMessage::QRInfo(_) => Reply::QrInfo,
             _ => return None,
         })
-    }
-}
-
-/// The block that `msg`, a request or its reply, builds on. A reply to another base is no use, but
-/// its type matches all the same. `None` if the type tells enough, or for a reply without headers.
-pub(super) fn base_of(msg: &NetworkMessage) -> Option<BlockHash> {
-    match msg {
-        NetworkMessage::GetHeaders(m) | NetworkMessage::GetHeaders2(m) => {
-            m.locator_hashes.first().copied()
-        }
-        NetworkMessage::Headers(headers) => headers.first().map(|header| header.prev_blockhash),
-        NetworkMessage::Headers2(m) => m.headers.first().and_then(|header| header.prev_blockhash),
-        NetworkMessage::GetMnListD(m) => Some(m.base_block_hash),
-        NetworkMessage::MnListDiff(m) => Some(m.base_block_hash),
-        _ => None,
     }
 }
 
@@ -188,7 +176,6 @@ struct Awaited {
     reply: Reply,
     /// The broker key of a request with a single reply.
     key: Option<RequestKey>,
-    base: Option<BlockHash>,
     cost: u64,
     sent: Instant,
     bytes: u64,
@@ -201,8 +188,6 @@ pub struct Answer {
     pub sent: Instant,
     /// The request, if this completes its only reply.
     pub key: Option<RequestKey>,
-    /// The block it builds on, see [`base_of`].
-    pub base: Option<BlockHash>,
     /// Requests it proves the peer skipped.
     pub skipped: Vec<RequestKey>,
 }
@@ -212,7 +197,6 @@ impl Answer {
         Self {
             sent,
             key: None,
-            base: None,
             skipped: Vec::new(),
         }
     }
@@ -274,7 +258,6 @@ impl Ledger {
             awaited.push(Awaited {
                 reply,
                 key: key.clone(),
-                base: base_of(msg),
                 cost,
                 sent: Instant::now(),
                 bytes: 0,
@@ -285,7 +268,6 @@ impl Ledger {
     /// Settles what `msg` answers, `None` if that is nothing. A skipped request the peer still owes
     /// a later copy of is not reported, since it may answer that.
     pub async fn settle(&self, msg: &NetworkMessage, size: u64) -> Option<Answer> {
-        let base = base_of(msg);
         let mut awaited = self.awaited.lock().await;
         let i = match msg {
             NetworkMessage::NotFound(inv) => {
@@ -313,18 +295,14 @@ impl Ledger {
             }
             msg => {
                 let reply = Reply::of(msg)?;
-                let of_type = |a: &Awaited| a.reply == reply;
-                let i = awaited
-                    .iter()
-                    .position(|a| of_type(a) && a.base == base)
-                    .or_else(|| awaited.iter().position(of_type))?;
+                let i = awaited.iter().position(|a| a.reply == reply)?;
                 *self.last_answer.lock().await = Instant::now();
                 awaited[i].bytes += size;
                 i
             }
         };
         let mut a = awaited.remove(i);
-        let mut skipped_keys = Vec::new();
+        let mut keys = Vec::new();
         if a.reply.in_order() {
             let (skipped, kept): (Vec<Awaited>, Vec<Awaited>) =
                 awaited.drain(..i).partition(|earlier| earlier.reply.in_order());
@@ -343,7 +321,7 @@ impl Ledger {
                     a.bytes += earlier.bytes;
                 }
                 if !owed.contains(&earlier.reply) {
-                    skipped_keys.extend(earlier.reply.request_key());
+                    keys.extend(earlier.reply.request_key());
                 }
             }
         }
@@ -356,8 +334,7 @@ impl Ledger {
         Some(Answer {
             sent: a.sent,
             key: a.key,
-            base,
-            skipped: skipped_keys,
+            skipped: keys,
         })
     }
 
@@ -371,13 +348,11 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::broker::request_keys;
     use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
     use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
-    use dashcore::network::message_headers2::{CompressionState, Headers2Message};
-    use dashcore::network::message_sml::{GetMnListDiff, MnListDiff};
+    use dashcore::network::message_headers2::Headers2Message;
     use dashcore::{Block, Header};
     use test_case::test_case;
     use tokio::time;
@@ -410,13 +385,6 @@ mod tests {
     fn headers2() -> NetworkMessage {
         NetworkMessage::Headers2(Headers2Message {
             headers: Vec::new(),
-        })
-    }
-
-    fn headers2_after(n: u32) -> NetworkMessage {
-        let header = Header::dummy_chain(1, BlockHash::dummy(n))[0];
-        NetworkMessage::Headers2(Headers2Message {
-            headers: vec![CompressionState::new().compress(&header)],
         })
     }
 
@@ -481,47 +449,18 @@ mod tests {
         assert_eq!(answer.map(|answer| (answer.sent - start).as_secs()), answered);
     }
 
-    /// Returns the request a reply names, if both build on the same block, or no manager can use it.
-    #[test_case(NetworkMessage::Headers(vec![]), 0 => None; "no headers")]
-    #[test_case(NetworkMessage::Headers(Header::dummy_chain(2, BlockHash::dummy(9))), 0 => None; "headers after another block")]
-    #[test_case(NetworkMessage::Headers(Header::dummy_chain(2, BlockHash::dummy(1))), 0 => Some(0); "headers after the first locator")]
-    #[test_case(NetworkMessage::Headers(Header::dummy_chain(2, BlockHash::dummy(2))), 1 => Some(1); "headers after the second locator")]
-    #[test_case(headers2_after(3), 2 => Some(2); "compressed headers")]
-    #[test_case(headers2_after(9), 2 => None; "compressed headers after another block")]
-    #[test_case(NetworkMessage::MnListDiff(Box::new(MnListDiff::dummy_between(1, 4))), 3 => Some(3); "a masternode list")]
-    #[test_case(NetworkMessage::MnListDiff(Box::new(MnListDiff::dummy_between(9, 4))), 3 => None; "a masternode list from another base")]
-    #[test_case(cfheaders(5), 4 => Some(4); "filter headers")]
-    #[tokio::test(start_paused = true)]
-    async fn a_usable_reply_builds_on_the_block_of_its_request(
-        reply: NetworkMessage,
-        sent: u64,
-    ) -> Option<usize> {
+    /// One reply names its request only if no other is due for it.
+    #[tokio::test]
+    async fn a_reply_names_the_request_it_completes() {
         let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
-        let start = Instant::now();
-        let after = |n| {
-            GetHeadersMessage::new([n, 90, 91].map(BlockHash::dummy).to_vec(), BlockHash::dummy(0))
-        };
-        let requests = [
-            NetworkMessage::GetHeaders(after(1)),
-            NetworkMessage::GetHeaders(after(2)),
-            NetworkMessage::GetHeaders2(after(3)),
-            NetworkMessage::GetMnListD(GetMnListDiff {
-                base_block_hash: BlockHash::dummy(1),
-                block_hash: BlockHash::dummy(4),
-            }),
-            get_cfheaders(5),
-        ];
-        for request in &requests {
-            ledger.charge(request).await;
-            time::advance(Duration::from_secs(1)).await;
-        }
+        let blocks = [1, 2].map(|n| Inventory::Block(Block::dummy(n, Vec::new()).block_hash()));
+        ledger.charge(&NetworkMessage::GetData(blocks.to_vec())).await;
+        ledger.charge(&get_cfheaders(3)).await;
 
-        let answer = ledger.settle(&reply, 100).await.expect("its type matches a request");
-
-        assert_eq!((answer.sent - start).as_secs(), sent);
-        let key = answer.key?;
-        let named = requests.iter().position(|request| request_keys(request)[0] == key)?;
-        (base_of(&requests[named]) == answer.base).then_some(named)
+        let part = NetworkMessage::Block(Block::dummy(1, Vec::new()));
+        assert_eq!(ledger.settle(&part, 100).await.unwrap().key, None);
+        let whole = ledger.settle(&cfheaders(3), 100).await.unwrap();
+        assert_eq!(whole.key, request_keys(&get_cfheaders(3)).pop());
     }
 
     #[tokio::test(start_paused = true)]

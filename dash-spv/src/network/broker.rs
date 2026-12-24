@@ -10,7 +10,7 @@ use dashcore::BlockHash;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::Instant;
 
-use crate::network::costs::{base_of, Answer, ResponseCosts};
+use crate::network::costs::{Answer, ResponseCosts};
 use crate::network::peer::{PeerHandle, PeerId};
 
 const KICKING_ATTEMPTS: u32 = 2;
@@ -18,9 +18,6 @@ const KICKING_ATTEMPTS: u32 = 2;
 /// answer. A big answer on a slow link must fit, but a message that never finishes must
 /// not keep its request alive forever.
 pub(super) const ANSWER_TIMEOUTS: u32 = 6;
-/// The longest a request waits for the queue of its peer. An honest one on a slow link needs minutes
-/// for a full queue, but one that hardly sends would set its own deadline.
-const MAX_QUEUE_WAIT: Duration = Duration::from_secs(4 * 60);
 const HEDGE_AFTER: Duration = Duration::from_secs(2);
 /// A request on the wire this long gets a second copy even while its peer delivers other
 /// replies, unless [`HEDGE_QUEUE_FACTOR`] gives it longer.
@@ -91,11 +88,10 @@ struct OnWire {
     /// message that never finishes cannot keep the request alive forever.
     last_answer: Instant,
     sent: Instant,
-    /// When a whole reply came that its manager can use, and still has to.
+    /// When the whole reply came, which its manager still has to use.
     answered: Option<Instant>,
-    /// How long after `sent` the request is overdue although its peer keeps delivering, `None` if
-    /// the rate of that peer was not measured yet.
-    overdue_after: Option<Duration>,
+    /// How long after `sent` the request is overdue although its peer keeps delivering.
+    overdue_after: Duration,
     msg: NetworkMessage,
     height: u32,
     /// The peers sent a further copy, any of which can settle the request.
@@ -134,14 +130,9 @@ impl Retry {
 
 impl OnWire {
     /// Whether the request waited long enough for a second copy: its peer answered nothing
-    /// for [`HEDGE_AFTER`], or the request has been on the wire for [`Self::hedge_after`].
+    /// for [`HEDGE_AFTER`], or the request has been on the wire for `overdue_after`.
     fn overdue(&self) -> bool {
-        self.last_answer.elapsed() >= HEDGE_AFTER || self.sent.elapsed() >= self.hedge_after()
-    }
-
-    /// How long the request waits for a second copy while its peer keeps delivering.
-    fn hedge_after(&self) -> Duration {
-        self.overdue_after.unwrap_or(HEDGE_OVERDUE)
+        self.last_answer.elapsed() >= HEDGE_AFTER || self.sent.elapsed() >= self.overdue_after
     }
 
     /// Records `peer` as the holder of a further copy and returns what to send it. Recorded
@@ -153,7 +144,7 @@ impl OnWire {
             self.height,
             self.sent.elapsed().as_secs_f64(),
             self.peer.addr(),
-            self.hedge_after().as_secs_f64(),
+            self.overdue_after.as_secs_f64(),
             self.last_answer.elapsed().as_secs_f64(),
             peer.addr(),
         );
@@ -316,8 +307,7 @@ impl Broker {
             return;
         };
         if let Some(ReqState::OnWire(o)) = self.requests.lock().await.get_mut(key) {
-            // The key of a masternode list request does not tell its base.
-            if o.peer == peer && base_of(&o.msg) == answer.base {
+            if o.peer == peer {
                 o.answered.get_or_insert_with(Instant::now);
             }
         }
@@ -371,14 +361,6 @@ impl Broker {
             } else if now.duration_since(o.last_progress) > timeout {
                 o.last_progress
             } else {
-                // Its peer answers others meanwhile. No second peer is asked, so it moves on.
-                let is_hedged =
-                    matches!(o.msg, NetworkMessage::GetCFilters(_) | NetworkMessage::GetData(_));
-                // Moving it is no use if the link is slow, so it waits longer than a hedge does.
-                let deadline = o.overdue_after.unwrap_or(MAX_QUEUE_WAIT) + long;
-                if !is_hedged && now.duration_since(o.sent) > deadline {
-                    unanswerable.insert(key.clone());
-                }
                 continue;
             };
             if o.retry.attempts < KICKING_ATTEMPTS {
@@ -447,7 +429,7 @@ impl Broker {
         // Popped but unsent goes back: its key is registered, so a dropped message
         // would stall its pipeline.
         let mut unsent: Vec<(u32, NetworkMessage)> = Vec::new();
-        let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Option<Duration>)> = Vec::new();
+        let mut on_wire: Vec<(NetworkMessage, PeerId, Instant, Duration)> = Vec::new();
         let mut msgs = msgs.into_iter();
         for (height, msg) in msgs.by_ref() {
             // `peers` can be a snapshot taken before the timeout monitor closed one of them.
@@ -532,7 +514,7 @@ impl Broker {
                     last_answer: Instant::now(),
                     sent: Instant::now(),
                     answered: None,
-                    overdue_after: None,
+                    overdue_after: HEDGE_OVERDUE,
                     hedges: Vec::new(),
                     retry,
                 }));
@@ -650,7 +632,7 @@ impl Broker {
                 last_answer: Instant::now(),
                 sent: Instant::now(),
                 answered: None,
-                overdue_after: None,
+                overdue_after: HEDGE_OVERDUE,
                 msg: msg.clone(),
                 height: 0,
                 hedges: Vec::new(),
@@ -817,16 +799,16 @@ fn rate(peer: &PeerHandle) -> u64 {
 }
 
 /// Returns how long a request just sent to `peer` may stay on the wire while `peer` keeps
-/// delivering: [`HEDGE_QUEUE_FACTOR`] times the queue it ends, its own reply included, from
-/// [`HEDGE_OVERDUE`] to [`MAX_QUEUE_WAIT`]. Taken at send, as a later rate gives a peer that slows
-/// down more time. `None` if its rate is not measured yet, as that starts near zero.
-fn overdue_after(peer: &PeerHandle) -> Option<Duration> {
+/// delivering: [`HEDGE_QUEUE_FACTOR`] times the queue it ends, its own reply included, at least
+/// [`HEDGE_OVERDUE`]. Taken at send, as a later rate gives a peer that slows down more time.
+fn overdue_after(peer: &PeerHandle) -> Duration {
+    // A rate not measured yet starts near zero.
     if peer.serving_rate() == 0 {
-        return None;
+        return HEDGE_OVERDUE;
     }
-    let secs = queued_secs(peer)? * HEDGE_QUEUE_FACTOR;
-    let queued = Duration::try_from_secs_f64(secs).unwrap_or(MAX_QUEUE_WAIT);
-    Some(queued.clamp(HEDGE_OVERDUE, MAX_QUEUE_WAIT))
+    queued_secs(peer)
+        .and_then(|secs| Duration::try_from_secs_f64(secs * HEDGE_QUEUE_FACTOR).ok())
+        .map_or(HEDGE_OVERDUE, |queued| queued.max(HEDGE_OVERDUE))
 }
 
 /// Seconds the peer needs to serve what it already holds, `None` while it holds work
@@ -1009,7 +991,6 @@ mod tests {
         Answer {
             sent,
             key: None,
-            base: None,
             skipped: Vec::new(),
         }
     }
@@ -1582,77 +1563,6 @@ mod tests {
         assert_eq!(culprits, expected);
     }
 
-    /// A request no second peer is asked for has a deadline of its own, and moves on without
-    /// blame, as its peer keeps answering earlier ones. Filters and blocks are hedged instead.
-    #[test_case(get_cfheaders(1), Some("queued"); "filter headers")]
-    #[test_case(get_cfilters(1), Some("on_wire"); "a filter batch")]
-    #[test_case(get_block(BlockHash::dummy(1)), Some("on_wire"); "a block")]
-    #[tokio::test(start_paused = true)]
-    async fn a_request_waits_for_a_peer_that_keeps_answering_up_to_its_own_deadline(
-        request: NetworkMessage,
-        state: Option<&'static str>,
-    ) {
-        let broker = Broker::new();
-        let start = Instant::now();
-        broker.mark_on_wire(&request, conn(1, 0)).await;
-        let key = &request_keys(&request)[0];
-        let timeout = Duration::from_secs(10);
-        let deadline = MAX_QUEUE_WAIT + timeout * ANSWER_TIMEOUTS;
-        for _ in 0..deadline.as_secs() {
-            time::advance(Duration::from_secs(1)).await;
-            broker.progress(conn(1, 0), &answer_to(start)).await;
-            assert!(broker.expire(|_| timeout).await.is_empty());
-            assert_eq!(broker.state_of(key).await, Some("on_wire"));
-        }
-
-        time::advance(Duration::from_secs(1)).await;
-        assert!(broker.expire(|_| timeout).await.is_empty(), "nobody is blamed");
-        assert_eq!(broker.state_of(key).await, state);
-    }
-
-    /// A peer that hardly sends has a rate that would put its deadline hours away. One whose rate is
-    /// not measured can be slow, so its requests are not moved early.
-    #[test_case(1, MAX_QUEUE_WAIT, MAX_QUEUE_WAIT; "slow")]
-    #[test_case(1 << 40, HEDGE_OVERDUE, HEDGE_OVERDUE; "fast")]
-    #[test_case(0, HEDGE_OVERDUE, MAX_QUEUE_WAIT; "not measured")]
-    #[tokio::test(start_paused = true)]
-    async fn a_slow_peer_does_not_set_its_own_deadline(
-        rate: u64,
-        hedge_after: Duration,
-        queue_wait: Duration,
-    ) {
-        let broker = Broker::new();
-        let costs = ResponseCosts::new();
-        let peer = ConnectedPeer::for_test(conn(1, 0)).await;
-        let request = get_cfheaders(1);
-        peer.handle().send(&get_cfilters(0)).await.expect("loopback send");
-        peer.set_cap(1 << 30);
-        peer.set_serving_rate(rate);
-        let start = Instant::now();
-        broker.enqueue(0, request.clone()).await;
-        broker.enqueue(0, get_cfilters(5)).await;
-        assert_eq!(broker.route(&[peer.handle()], &costs).await, 2);
-        let timeout = Duration::from_secs(10);
-        let step = Duration::from_secs(1);
-        while start.elapsed() < queue_wait + timeout * ANSWER_TIMEOUTS {
-            let is_overdue = start.elapsed() >= hedge_after;
-            for state in broker.requests.lock().await.values() {
-                let ReqState::OnWire(request) = state else {
-                    panic!("both requests stay on the wire");
-                };
-                assert_eq!(request.overdue(), is_overdue, "after {:?}", start.elapsed());
-            }
-            time::advance(step).await;
-            broker.progress(peer.id(), &answer_to(start)).await;
-            assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some("on_wire"));
-            assert!(broker.expire(|_| timeout).await.is_empty());
-        }
-
-        time::advance(step).await;
-        assert!(broker.expire(|_| timeout).await.is_empty(), "nobody is blamed");
-        assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some("queued"));
-    }
-
     /// A manager can take longer than a timeout to use a reply that is no longer tracked as
     /// arriving, such as a masternode list. That is not the peer's fault. A manager that never
     /// releases the key does not hold it for ever.
@@ -1665,7 +1575,6 @@ mod tests {
         broker.mark_on_wire(&request, conn(1, 0)).await;
         let answer = Answer {
             key: Some(key.clone()),
-            base: base_of(&request),
             ..answer_to(start)
         };
         let timeout = Duration::from_secs(10);
@@ -1691,7 +1600,6 @@ mod tests {
         broker.mark_on_wire(&request, conn(1, 0)).await;
         let late = Answer {
             key: request_keys(&request).pop(),
-            base: base_of(&request),
             ..answer_to(start)
         };
         let timeout = Duration::from_secs(10);

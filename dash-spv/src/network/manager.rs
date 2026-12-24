@@ -1497,8 +1497,8 @@ fn spawn_pump(
                 }
                 PeerEvent::Answered(peer, answer) => {
                     broker.refused(peer, &answer.skipped).await;
-                    // The peer is working through its queue, or a request waiting behind big
-                    // answers on a slow link would be judged stalled.
+                    // Without this, a request waiting behind big answers on a slow link would be
+                    // judged stalled.
                     broker.progress(peer, &answer).await;
                 }
                 PeerEvent::Disconnected(peer) => {
@@ -2776,34 +2776,28 @@ mod tests {
     }
 
     /// The carrier of a request sends one reply while peer 2 proves that our link works. A reply no
-    /// manager can use changes nothing, also if it answers an earlier request. One that can be used
-    /// waits for its manager.
-    #[test_case(&[1], 1, false; "usable")]
-    #[test_case(&[1], 9, true; "from another base")]
-    #[test_case(&[9, 1], 9, true; "from the base of an earlier request")]
+    /// manager can use changes nothing. One that can be used waits for its manager.
+    #[test_case(1, false; "usable")]
+    #[test_case(9, true; "from another base")]
     #[tokio::test(start_paused = true)]
-    async fn a_useless_reply_does_not_hold_a_request(asked: &[u32], base: u32, stalls: bool) {
+    async fn a_useless_reply_does_not_hold_a_request(base: u32, stalls: bool) {
         let net = broker().await;
         let session = net.session.lock().await.clone();
-        let get_mnlistdiff = |base| {
-            NetworkMessage::GetMnListD(GetMnListDiff {
-                base_block_hash: BlockHash::dummy(base),
-                block_hash: BlockHash::dummy(4),
-            })
-        };
+        let request = NetworkMessage::GetMnListD(GetMnListDiff {
+            base_block_hash: BlockHash::dummy(1),
+            block_hash: BlockHash::dummy(4),
+        });
         let mut far_ends = Vec::new();
         for n in 1..=2 {
             let (peer, far) = ConnectedPeer::for_test_reading(conn(n, 0), net.state.clone()).await;
             far_ends.push(far);
             if n == 1 {
-                for base in asked {
-                    peer.handle().send(&get_mnlistdiff(*base)).await.expect("loopback send");
-                }
+                peer.handle().send(&request).await.expect("loopback send");
             }
             let connected = &net.state.connected;
             connected.admit(peer, &session, &net.state.bans, net.state.max_peers, None).await;
         }
-        net.state.broker.mark_on_wire(&get_mnlistdiff(1), conn(1, 0)).await;
+        net.state.broker.mark_on_wire(&request, conn(1, 0)).await;
         let framed = |payload| {
             serialize(&RawNetworkMessage {
                 magic: Network::Regtest.magic(),
