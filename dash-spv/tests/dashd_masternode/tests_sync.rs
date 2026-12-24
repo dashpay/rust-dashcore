@@ -164,22 +164,17 @@ async fn test_masternode_list_sync() {
     time::timeout(Duration::from_secs(SYNC_TIMEOUT), async {
         let engine = client_handle.engine.write().await;
         let mut reading = pin!(client.current_masternode_list());
-        // This runtime has one thread and no other task keeps the coordinator across an await, so
-        // `progress` waits only once the read holds it and is waiting for the engine.
-        loop {
-            task::yield_now().await;
-            assert!(poll!(reading.as_mut()).is_pending(), "the engine is locked");
-            if poll!(pin!(client.progress())).is_pending() {
-                break;
-            }
-        }
+        assert!(poll!(reading.as_mut()).is_pending(), "the engine is locked");
+        assert!(
+            poll!(pin!(client.progress())).is_ready(),
+            "a read waiting for the engine must not hold the coordinator"
+        );
         let stopping = client.clone();
         let stopping = task::spawn(async move { stopping.stop().await });
         while client.is_running() {
             assert!(!stopping.is_finished(), "the stop must clear the flag");
             task::yield_now().await;
         }
-        assert!(!stopping.is_finished(), "the read still holds the coordinator");
         drop(engine);
         assert_eq!(reading.await, Err(MasternodeListNotCurrentError::NotRunning));
         stopping.await.unwrap();

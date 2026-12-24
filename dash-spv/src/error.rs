@@ -21,6 +21,9 @@ pub enum SpvError {
     #[error("Sync error: {0}")]
     Sync(#[from] SyncError),
 
+    #[error("Masternode list not current: {0}")]
+    MasternodeListNotCurrent(#[from] MasternodeListNotCurrentError),
+
     #[error("Configuration error: {0}")]
     Config(String),
 
@@ -179,6 +182,9 @@ pub type StorageResult<T> = std::result::Result<T, StorageError>;
 
 /// Type alias for sync operation results.
 pub type SyncResult<T> = std::result::Result<T, SyncError>;
+
+/// Type alias for masternode list check results.
+pub type MasternodeListResult<T> = std::result::Result<T, MasternodeListNotCurrentError>;
 
 /// Type alias for logging operation results.
 pub type LoggingResult<T> = std::result::Result<T, LoggingError>;

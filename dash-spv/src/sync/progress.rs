@@ -84,7 +84,9 @@ impl SyncProgress {
         SyncState::WaitForEvents
     }
 
-    /// Check if all managers are idle (sync complete).
+    /// Whether all enabled header, filter, block and masternode managers report `Synced`.
+    /// The masternode list can still lag the tip because a failed update keeps `Synced`. Use
+    /// [`check_masternode_list`](crate::DashSpvClient::check_masternode_list) to check the list.
     pub fn is_synced(&self) -> bool {
         let states = self.manager_states();
 
