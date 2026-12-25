@@ -32,7 +32,7 @@ jobs:
     name: Pre-commit (${{ matrix.os }})
     needs: draft-gate
     if: needs.draft-gate.outputs.run == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && needs.draft-gate.outputs.build-runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +41,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Set up a self-hosted runner
+        uses: $/.github/actions/setup-self-hosted
 
       - name: Set up Python
         uses: actions/setup-python@v7.1.0
