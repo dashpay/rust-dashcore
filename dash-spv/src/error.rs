@@ -21,6 +21,9 @@ pub enum SpvError {
     #[error("Sync error: {0}")]
     Sync(#[from] SyncError),
 
+    #[error("Masternode list not current: {0}")]
+    MasternodeListNotCurrent(#[from] MasternodeListNotCurrentError),
+
     #[error("Configuration error: {0}")]
     Config(String),
 
@@ -31,6 +34,37 @@ pub enum SpvError {
     /// quorum exists there is unknown. A proof naming it may be honest.
     #[error("Masternode lists do not cover height {0}")]
     QuorumHistoryNotCovered(u32),
+}
+
+/// Why the client cannot confirm that its newest masternode list is current.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum MasternodeListNotCurrentError {
+    /// The client runs without masternode sync.
+    #[error("Masternode sync is disabled")]
+    Disabled,
+
+    /// The client is stopped, starting or stopping. A list it still holds is no longer updated.
+    #[error("The client is not running")]
+    NotRunning,
+
+    /// Header or masternode sync has not caught up, as after a start or the loss of all peers.
+    #[error("Masternode list sync has not caught up")]
+    Syncing,
+
+    /// The newest list is more than two blocks behind the higher reported header tip.
+    #[error("Masternode list at height {list_height} is behind the header tip at {header_tip}")]
+    BehindTip {
+        list_height: u32,
+        header_tip: u32,
+    },
+
+    /// Every other check passed, but the mainnet or testnet tip is too old or more than
+    /// 2 hours ahead of the host clock. Devnet and regtest have no time limits.
+    #[error("Header tip time {tip_time} is outside the allowed range")]
+    TipStale {
+        /// Block time of the header tip, in seconds since the Unix epoch.
+        tip_time: u32,
+    },
 }
 
 /// Logging-related errors.
@@ -148,6 +182,9 @@ pub type StorageResult<T> = std::result::Result<T, StorageError>;
 
 /// Type alias for sync operation results.
 pub type SyncResult<T> = std::result::Result<T, SyncError>;
+
+/// Type alias for masternode list check results.
+pub type MasternodeListResult<T> = std::result::Result<T, MasternodeListNotCurrentError>;
 
 /// Type alias for logging operation results.
 pub type LoggingResult<T> = std::result::Result<T, LoggingError>;

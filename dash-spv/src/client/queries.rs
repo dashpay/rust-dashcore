@@ -6,18 +6,20 @@
 //! - Balance queries
 //! - Filter availability checks
 
-use crate::error::{Result, SpvError};
+use crate::error::{MasternodeListNotCurrentError, MasternodeListResult, Result, SpvError};
 use crate::network::NetworkManager;
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::PersistentBlockHeaderStorage;
+use crate::sync::SyncProgress;
 use dashcore::sml::llmq_type::LLMQType;
 use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
 use dashcore::transaction::special_transaction::coinbase::CoinbasePayload;
-use dashcore::QuorumHash;
+use dashcore::{Network, QuorumHash};
 use key_wallet_manager::WalletInterface;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::SystemTime;
+use tokio::sync::{watch, RwLock};
 
 use super::DashSpvClient;
 use hex_conservative::DisplayHex;
@@ -60,6 +62,51 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     pub fn latest_masternode_list_blocking(&self) -> Option<MasternodeList> {
         let engine = self.masternode_engine.as_ref()?;
         engine.blocking_read().latest_masternode_list().cloned()
+    }
+
+    /// Checks that the client runs, headers and masternodes are synced, and the list trails the
+    /// higher tip by at most two blocks. The header tip may be up to 30 minutes old on mainnet
+    /// or 2 hours on testnet, or 2 hours ahead on either. Devnet and regtest have no time limits.
+    pub async fn check_masternode_list(&self) -> MasternodeListResult<()> {
+        self.masternode_engine.as_ref().ok_or(MasternodeListNotCurrentError::Disabled)?;
+        // A stopping client can hold the coordinator for seconds.
+        if !self.is_running() {
+            return Err(MasternodeListNotCurrentError::NotRunning);
+        }
+        let network = self.network().await;
+        let progress = self.subscribe_progress().await;
+        self.check_masternode_list_with(&progress, network)
+    }
+
+    /// Returns the newest list if [`Self::check_masternode_list`] passes at the time of the read.
+    pub async fn current_masternode_list(&self) -> MasternodeListResult<MasternodeList> {
+        let engine =
+            self.masternode_engine.as_ref().ok_or(MasternodeListNotCurrentError::Disabled)?;
+        if !self.is_running() {
+            return Err(MasternodeListNotCurrentError::NotRunning);
+        }
+        let network = self.network().await;
+        let progress = self.subscribe_progress().await;
+        let engine = engine.read().await;
+        self.check_masternode_list_with(&progress, network)?;
+        engine.latest_masternode_list().cloned().ok_or(MasternodeListNotCurrentError::Syncing)
+    }
+
+    /// Checks the flag before sampling because a restart replaces progress before setting it,
+    /// and again afterward because tasks can still publish after a stop clears it.
+    fn check_masternode_list_with(
+        &self,
+        progress: &watch::Receiver<SyncProgress>,
+        network: Network,
+    ) -> MasternodeListResult<()> {
+        if !self.is_running() {
+            return Err(MasternodeListNotCurrentError::NotRunning);
+        }
+        let checked = progress.borrow().check_masternode_list(network, SystemTime::now());
+        if !self.is_running() {
+            return Err(MasternodeListNotCurrentError::NotRunning);
+        }
+        checked
     }
 
     /// The coinbase payload of the newest block a masternode list diff proved it

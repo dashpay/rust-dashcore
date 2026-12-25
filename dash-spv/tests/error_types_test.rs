@@ -65,6 +65,21 @@ fn test_spv_error_from_sync_error() {
 }
 
 #[test]
+fn test_spv_error_from_masternode_list_error() {
+    fn propagate(result: MasternodeListResult<()>) -> Result<()> {
+        result?;
+        Ok(())
+    }
+
+    let error = propagate(Err(MasternodeListNotCurrentError::NotRunning)).unwrap_err();
+    assert!(matches!(
+        error,
+        SpvError::MasternodeListNotCurrent(MasternodeListNotCurrentError::NotRunning)
+    ));
+    assert_eq!(error.to_string(), "Masternode list not current: The client is not running");
+}
+
+#[test]
 fn test_network_error_variants() {
     let errors = vec![
         (

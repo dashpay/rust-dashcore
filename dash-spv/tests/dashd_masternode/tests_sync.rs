@@ -3,15 +3,17 @@
 //! These tests verify SPV masternode list synchronization against a pre-generated
 //! regtest masternode network (1 controller + 4 masternodes with DKG cycles).
 
+use std::pin::pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dash_spv::{ProgressPercentage, SpvError, SyncEvent, SyncState};
+use dash_spv::{MasternodeListNotCurrentError, ProgressPercentage, SpvError, SyncEvent, SyncState};
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
 use dashcore::{Amount, QuorumHash};
+use futures::poll;
 use tokio::sync::Mutex;
 use tokio::{task, time};
 
@@ -89,6 +91,8 @@ async fn test_masternode_list_sync() {
         let engine_list = client_handle.engine.read().await.latest_masternode_list().cloned();
         assert!(engine_list.is_some());
         assert_eq!(client_handle.client.latest_masternode_list().await, engine_list);
+        assert_eq!(client_handle.client.check_masternode_list().await, Ok(()));
+        assert_eq!(client_handle.client.current_masternode_list().await.ok(), engine_list);
         let client = client_handle.client.clone();
         let blocking_list =
             tokio::task::spawn_blocking(move || client.latest_masternode_list_blocking())
@@ -137,6 +141,46 @@ async fn test_masternode_list_sync() {
         header_height,
         ctx.mn_ctx.expected_height
     );
+
+    // The client keeps its list, which is not current until a new run catches up.
+    let client = client_handle.client.clone();
+    assert_eq!(
+        client.current_masternode_list().await,
+        Err(MasternodeListNotCurrentError::NotRunning)
+    );
+    ctx.mn_ctx.controller.set_network_active(false);
+    client_handle.run().await;
+    assert_eq!(client.current_masternode_list().await, Err(MasternodeListNotCurrentError::Syncing));
+    ctx.mn_ctx.controller.set_network_active(true);
+    time::timeout(Duration::from_secs(SYNC_TIMEOUT), async {
+        while client.check_masternode_list().await.is_err() {
+            time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the list is current once the new run catches up");
+
+    // A read waiting for the engine does not return the list of a client that stopped meanwhile.
+    time::timeout(Duration::from_secs(SYNC_TIMEOUT), async {
+        let engine = client_handle.engine.write().await;
+        let mut reading = pin!(client.current_masternode_list());
+        assert!(poll!(reading.as_mut()).is_pending(), "the engine is locked");
+        assert!(
+            poll!(pin!(client.progress())).is_ready(),
+            "a read waiting for the engine must not hold the coordinator"
+        );
+        let stopping = client.clone();
+        let stopping = task::spawn(async move { stopping.stop().await });
+        while client.is_running() {
+            assert!(!stopping.is_finished(), "the stop must clear the flag");
+            task::yield_now().await;
+        }
+        drop(engine);
+        assert_eq!(reading.await, Err(MasternodeListNotCurrentError::NotRunning));
+        stopping.await.unwrap();
+    })
+    .await
+    .expect("neither the read nor the stop may hang");
 }
 
 /// Sync masternode list, stop, restart with same storage twice without new blocks,
