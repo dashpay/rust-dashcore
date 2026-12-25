@@ -155,13 +155,18 @@ async fn asset_lock_credit_outputs_to_identity_topup_addresses_extend_the_pool()
     let account_index = ChildIndex::new_const(1);
 
     let mut paid = Vec::new();
-    for _ in 0..2 * DEFAULT_SPECIAL_GAP_LIMIT + 1 {
+    for vout in 0..2 * DEFAULT_SPECIAL_GAP_LIMIT + 1 {
         let address = info
             .topup_managed_account_at_registration_index_mut(account_index)
             .expect("managed IdentityTopUp")
             .next_address(None)
             .expect("the previous top-up extended the pool");
-        let tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
+        let mut tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
+        tx.input[0].previous_output.vout = vout;
+        tx.output.push(TxOut {
+            value: ASSET_LOCK_VALUE,
+            script_pubkey: ScriptBuf::new_op_return(&[]),
+        });
         let result =
             info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
         assert_eq!(result.affected_accounts.len(), 1);
