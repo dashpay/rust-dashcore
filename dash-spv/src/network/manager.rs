@@ -1555,12 +1555,12 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
-    use dashcore::network::message_filter::CFilter;
+    use dashcore::network::message_filter::{CFHeaders, CFilter};
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
     use std::slice;
@@ -1629,6 +1629,44 @@ mod tests {
             }
         }
         panic!("the reader of {id:?} never counted {} bytes", bytes.len());
+    }
+
+    /// A `cfheaders` reaches its manager only from the peer that was asked for it.
+    #[tokio::test]
+    async fn an_unasked_cfheaders_is_dropped() {
+        let net = broker().await;
+        let mut inbound = net.subscribe(&[MessageType::CfHeaders, MessageType::Headers]).await;
+        let session = net.session.lock().await.clone();
+        let mut far_ends = Vec::new();
+        for id in [conn(1, 0), conn(2, 0)] {
+            let (peer, far) = ConnectedPeer::for_test_reading(id, net.state.clone()).await;
+            let state = &net.state;
+            let admission =
+                state.connected.admit(peer, &session, &state.bans, state.max_peers, None).await;
+            assert!(matches!(admission, Admission::Joined));
+            far_ends.push((id, far));
+        }
+        let frame = |payload| {
+            serialize(&RawNetworkMessage {
+                magic: Network::Regtest.magic(),
+                payload,
+            })
+        };
+        let [(asked, asked_far), (other, other_far)] = &mut far_ends[..] else {
+            unreachable!()
+        };
+        assert!(net.send_to(asked.addr(), get_cfheaders(3)).await);
+
+        let reply = NetworkMessage::CFHeaders(CFHeaders::dummy(3));
+        // The headers show that what came before them was read.
+        deliver(&net, *other, other_far, &frame(reply.clone())).await;
+        deliver(&net, *other, other_far, &frame(NetworkMessage::Headers(vec![]))).await;
+        let (_, first) = inbound.recv().await.unwrap();
+        assert!(matches!(**first, NetworkMessage::Headers(_)), "it was not asked");
+
+        deliver(&net, *asked, asked_far, &frame(reply.clone())).await;
+        let (from, answer) = inbound.recv().await.unwrap();
+        assert_eq!((from, &**answer), (asked.addr(), &reply));
     }
 
     /// Advances the clock `secs` seconds in flow controller ticks, nobody receiving.

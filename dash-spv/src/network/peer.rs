@@ -802,6 +802,15 @@ fn spawn_reader(
                     if raw.magic != magic {
                         continue;
                     }
+                    if !ledger.is_asked_for(&raw.payload).await {
+                        tracing::warn!(
+                            target: "dash_spv::network",
+                            "dropping a {} from {} that it was not asked for",
+                            raw.payload.cmd(),
+                            addr
+                        );
+                        continue;
+                    }
                     let skipped = ledger.settle(&raw.payload, size).await;
                     if !skipped.is_empty()
                         && inbound.send(PeerEvent::Skipped(addr, skipped)).is_err()
