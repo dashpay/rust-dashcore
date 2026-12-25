@@ -1984,10 +1984,12 @@ pub struct GetMasternodeCountResult {
 
 #[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[serde(try_from = "MasternodeIntermediate")]
 pub struct Masternode {
     #[serde(rename = "proTxHash")]
     pub pro_tx_hash: ProTxHash,
-    #[serde_as(serialize_as = "DisplayFromStr", deserialize_as = "ServiceOrUnspecified")]
+    /// Primary core P2P address, read like [`DMNState::service`].
+    #[serde_as(serialize_as = "DisplayFromStr")]
     pub address: SocketAddr,
     #[serde_as(as = "Bytes")]
     pub payee: Vec<u8>,
@@ -1996,9 +1998,13 @@ pub struct Masternode {
     pub node_type: String,
     #[serde(rename = "platformNodeID")]
     pub platform_node_id: Option<String>,
-    #[serde(default, rename = "platformP2PPort", deserialize_with = "deserialize_u32_opt")]
+    /// `None` for a regular masternode, from Core 24 unless it runs with `-deprecatedrpc=service`,
+    /// and for an Evo with extended addresses but no address (Core prints `-1`). A legacy Evo keeps
+    /// its stored port. Otherwise [`addresses`](Self::addresses) holds it in `platform_p2p`.
+    #[serde(rename = "platformP2PPort")]
     pub platform_p2p_port: Option<u32>,
-    #[serde(default, rename = "platformHTTPPort", deserialize_with = "deserialize_u32_opt")]
+    /// Like [`platform_p2p_port`](Self::platform_p2p_port), with the port in `platform_https`.
+    #[serde(rename = "platformHTTPPort")]
     pub platform_http_port: Option<u32>,
     #[serde(rename = "pospenaltyscore")]
     pub pos_penalty_score: u32,
@@ -2020,6 +2026,97 @@ pub struct Masternode {
     #[serde_as(as = "Bytes")]
     #[serde(rename = "pubkeyoperator")]
     pub pubkey_operator: Vec<u8>,
+    /// Nested addresses; `None` before Core 23.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<MasternodeAddresses>,
+}
+
+/// [`Masternode`] as Core prints it, where `address` can be missing.
+#[serde_as]
+#[derive(Deserialize)]
+struct MasternodeIntermediate {
+    #[serde(rename = "proTxHash")]
+    pro_tx_hash: ProTxHash,
+    #[serde(default)]
+    #[serde_as(deserialize_as = "Option<ServiceOrUnspecified>")]
+    address: Option<SocketAddr>,
+    #[serde_as(as = "Bytes")]
+    payee: Vec<u8>,
+    status: String,
+    #[serde(rename = "type")]
+    node_type: String,
+    #[serde(rename = "platformNodeID")]
+    platform_node_id: Option<String>,
+    #[serde(default, rename = "platformP2PPort", deserialize_with = "deserialize_u32_opt")]
+    platform_p2p_port: Option<u32>,
+    #[serde(default, rename = "platformHTTPPort", deserialize_with = "deserialize_u32_opt")]
+    platform_http_port: Option<u32>,
+    #[serde(rename = "pospenaltyscore")]
+    pos_penalty_score: u32,
+    #[serde(rename = "consecutivePayments")]
+    consecutive_payments: u32,
+    #[serde(rename = "lastpaidtime")]
+    last_paid_time: u32,
+    #[serde(rename = "lastpaidblock")]
+    last_paid_block: u32,
+    #[serde_as(as = "Bytes")]
+    #[serde(rename = "owneraddress")]
+    owner_address: Vec<u8>,
+    #[serde_as(as = "Bytes")]
+    #[serde(rename = "votingaddress")]
+    voting_address: Vec<u8>,
+    #[serde_as(as = "Bytes")]
+    #[serde(rename = "collateraladdress")]
+    collateral_address: Vec<u8>,
+    #[serde_as(as = "Bytes")]
+    #[serde(rename = "pubkeyoperator")]
+    pubkey_operator: Vec<u8>,
+    addresses: Option<MasternodeAddresses>,
+}
+
+impl TryFrom<MasternodeIntermediate> for Masternode {
+    type Error = String;
+
+    fn try_from(value: MasternodeIntermediate) -> Result<Self, Self::Error> {
+        let MasternodeIntermediate {
+            pro_tx_hash,
+            address,
+            payee,
+            status,
+            node_type,
+            platform_node_id,
+            platform_p2p_port,
+            platform_http_port,
+            pos_penalty_score,
+            consecutive_payments,
+            last_paid_time,
+            last_paid_block,
+            owner_address,
+            voting_address,
+            collateral_address,
+            pubkey_operator,
+            addresses,
+        } = value;
+        Ok(Masternode {
+            pro_tx_hash,
+            address: service_or_primary("address", address, addresses.as_ref())?,
+            payee,
+            status,
+            node_type,
+            platform_node_id,
+            platform_p2p_port,
+            platform_http_port,
+            pos_penalty_score,
+            consecutive_payments,
+            last_paid_time,
+            last_paid_block,
+            owner_address,
+            voting_address,
+            collateral_address,
+            pubkey_operator,
+            addresses,
+        })
+    }
 }
 
 // TODO: clean up the new structure + test deserialization
@@ -2118,18 +2215,25 @@ impl MasternodeAddresses {
         addrs.iter().filter_map(|a| parse_host_port(a)).find(|(_, p)| *p != 0)
     }
 
+    /// Ports of the first platform P2P and HTTPS entries, zero included.
+    fn platform_ports(&self) -> (Option<u32>, Option<u32>) {
+        let first_port = |entries: &[String]| {
+            entries.first().and_then(|entry| parse_host_port(entry)).map(|(_, port)| port)
+        };
+        (first_port(&self.platform_p2p), first_port(&self.platform_https))
+    }
+
     /// A masternode's addresses after a diff's `addresses`, as Core prints the resulting full
-    /// state. `current` is `None` when the state predates nested addresses, so its core address
-    /// is unknown.
+    /// state. `current` is `None` when the state has neither nested addresses nor a `service`, so
+    /// its core address is unknown.
     ///
     /// Core's diff prints `addresses` per changed purpose, not as a whole. A changed core
-    /// address (`core_address_changed`: the diff prints `service`) prints the whole new
-    /// `core_p2p`; an extended-address masternode's diff then prints every purpose, while a
-    /// legacy Evo's leaves out a platform entry whose port did not change, and Core renders it
-    /// on the new primary address. A legacy Evo's platform port changing alone prints the
+    /// address (`core_address_changed`: the diff has a `service`, printed or derived) prints the
+    /// whole new `core_p2p`; an extended-address masternode's diff then prints every purpose,
+    /// while a legacy Evo's leaves out a platform entry whose port did not change, and Core renders
+    /// it on the new primary address. A legacy Evo's platform port changing alone prints the
     /// entry with [`PLACEHOLDER_PLATFORM_HOST`] for the primary host; with the primary host
-    /// unknown the entry is dropped, leaving the flat port the diff also prints. Without a core
-    /// address Core prints no platform entries.
+    /// unknown the entry is dropped. Without a core address Core prints no platform entries.
     fn merged_with_diff(current: Option<Self>, diff: Self, core_address_changed: bool) -> Self {
         let core_address_changed = core_address_changed || !diff.core_p2p.is_empty();
         let current_known = current.is_some();
@@ -2244,22 +2348,20 @@ impl<'de> Deserialize<'de> for DMNPayout {
 
 #[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "DMNStateIntermediate")]
 pub struct DMNState {
     /// Primary core P2P address. `[::]:0` when the masternode has no address or its primary
     /// address has no IP form (Tor, I2P); the nested [`addresses`](Self::addresses) keep those.
-    #[serde_as(serialize_as = "DisplayFromStr", deserialize_as = "ServiceOrUnspecified")]
+    #[serde_as(serialize_as = "DisplayFromStr")]
     pub service: SocketAddr,
     pub registered_height: u32,
-    #[serde(default, rename = "PoSeRevivedHeight", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "PoSeRevivedHeight")]
     pub pose_revived_height: Option<u32>,
-    #[serde(default, rename = "PoSeBanHeight", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "PoSeBanHeight")]
     pub pose_ban_height: Option<u32>,
     pub revocation_reason: u32,
     /// `None` for a shared masternode, whose owners are its share holders.
-    #[serde(default, deserialize_with = "deserialize_optional_address_or_hash")]
     pub owner_address: Option<[u8; 20]>,
-    #[serde(deserialize_with = "deserialize_address_or_hash")]
     pub voting_address: [u8; 20],
     /// Single owner payout address. Core prints at most one of `payoutAddress` and `payouts`,
     /// and neither for a shared masternode; [`apply_diff`](Self::apply_diff) keeps at most one
@@ -2272,21 +2374,95 @@ pub struct DMNState {
     #[serde(with = "serde_hex")]
     pub pub_key_operator: Vec<u8>,
     pub operator_payout_address: Option<Address<NetworkUnchecked>>,
-    #[serde(default, rename = "platformNodeID", deserialize_with = "deserialize_platform_node_id")]
+    #[serde(rename = "platformNodeID")]
     pub platform_node_id: Option<[u8; 20]>,
     /// `None` when absent or negative: Core prints `-1` for an Evo with no addresses.
     #[deprecated(note = "Core 23+ nested addresses.platform_p2p should be used instead")]
-    #[serde(default, rename = "platformP2PPort", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "platformP2PPort")]
     pub legacy_platform_p2p_port: Option<u32>,
     /// `None` when absent or negative: Core prints `-1` for an Evo with no addresses.
     #[deprecated(note = "Core 23+ nested addresses.platform_https should be used instead")]
-    #[serde(default, rename = "platformHTTPPort", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "platformHTTPPort")]
     pub legacy_platform_http_port: Option<u32>,
     /// Nested addresses; `None` when the source predates them (Core before 23, or a state
     /// rebuilt from stored ports). [`apply_diff`](Self::apply_diff) merges a diff's per-purpose
     /// `addresses` into them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub addresses: Option<MasternodeAddresses>,
+}
+
+/// [`DMNState`] as Core prints it, where `service` can be missing.
+#[serde_as]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DMNStateIntermediate {
+    #[serde(default)]
+    #[serde_as(deserialize_as = "Option<ServiceOrUnspecified>")]
+    service: Option<SocketAddr>,
+    registered_height: u32,
+    #[serde(default, rename = "PoSeRevivedHeight", deserialize_with = "deserialize_u32_opt")]
+    pose_revived_height: Option<u32>,
+    #[serde(default, rename = "PoSeBanHeight", deserialize_with = "deserialize_u32_opt")]
+    pose_ban_height: Option<u32>,
+    revocation_reason: u32,
+    #[serde(default, deserialize_with = "deserialize_optional_address_or_hash")]
+    owner_address: Option<[u8; 20]>,
+    #[serde(deserialize_with = "deserialize_address_or_hash")]
+    voting_address: [u8; 20],
+    payout_address: Option<Address<NetworkUnchecked>>,
+    payouts: Option<Vec<DMNPayout>>,
+    #[serde(with = "serde_hex")]
+    pub_key_operator: Vec<u8>,
+    operator_payout_address: Option<Address<NetworkUnchecked>>,
+    #[serde(default, rename = "platformNodeID", deserialize_with = "deserialize_platform_node_id")]
+    platform_node_id: Option<[u8; 20]>,
+    #[serde(default, rename = "platformP2PPort", deserialize_with = "deserialize_u32_opt")]
+    legacy_platform_p2p_port: Option<u32>,
+    #[serde(default, rename = "platformHTTPPort", deserialize_with = "deserialize_u32_opt")]
+    legacy_platform_http_port: Option<u32>,
+    addresses: Option<MasternodeAddresses>,
+}
+
+impl TryFrom<DMNStateIntermediate> for DMNState {
+    type Error = String;
+
+    fn try_from(value: DMNStateIntermediate) -> Result<Self, Self::Error> {
+        let DMNStateIntermediate {
+            service,
+            registered_height,
+            pose_revived_height,
+            pose_ban_height,
+            revocation_reason,
+            owner_address,
+            voting_address,
+            payout_address,
+            payouts,
+            pub_key_operator,
+            operator_payout_address,
+            platform_node_id,
+            legacy_platform_p2p_port,
+            legacy_platform_http_port,
+            addresses,
+        } = value;
+        #[expect(deprecated, reason = "Core still prints the legacy platform ports")]
+        Ok(DMNState {
+            service: service_or_primary("service", service, addresses.as_ref())?,
+            registered_height,
+            pose_revived_height,
+            pose_ban_height,
+            revocation_reason,
+            owner_address,
+            voting_address,
+            payout_address,
+            payouts,
+            pub_key_operator,
+            operator_payout_address,
+            platform_node_id,
+            legacy_platform_p2p_port,
+            legacy_platform_http_port,
+            addresses,
+        })
+    }
 }
 
 impl DMNState {
@@ -2336,6 +2512,9 @@ impl DMNState {
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
 #[serde(try_from = "DMNStateDiffIntermediate")]
 pub struct DMNStateDiff {
+    /// The new primary core P2P address, `[::]:0` after a revocation or an operator key change.
+    /// Without `-deprecatedrpc=service`, Core 24 prints no address for a regular masternode's
+    /// operator key change, so that reads as `None` and [`DMNState::apply_diff`] resolves it.
     pub service: Option<SocketAddr>,
     pub registered_height: Option<u32>,
     pub last_paid_height: Option<u32>,
@@ -2367,7 +2546,7 @@ pub struct DMNStateDiff {
 }
 
 impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
-    type Error = encode::Error;
+    type Error = Box<dyn Error + Send + Sync>;
 
     #[allow(deprecated)]
     fn try_from(value: DMNStateDiffIntermediate) -> Result<Self, Self::Error> {
@@ -2409,6 +2588,21 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
 
         let platform_node_id =
             platform_node_id.as_deref().map(decode_platform_node_id).transpose()?;
+        // Core 24 prints `service` only with `-deprecatedrpc=service`. A diff that changes the
+        // core address prints the whole new `core_p2p` in either case, led by the primary one.
+        let service = match (service, addresses.as_ref().and_then(Option::as_ref)) {
+            (None, Some(addresses)) => {
+                addresses.core_p2p.first().map(|entry| parse_service(entry)).transpose()?
+            }
+            (service, _) => service,
+        };
+        // A null operator key (a revocation) or a null platform node ID (any operator reset of
+        // an Evo) means the masternode has no address, even when Core 24 prints no `service`.
+        let operator_revoked = pub_key_operator
+            .as_deref()
+            .is_some_and(|key| !key.is_empty() && key.iter().all(|byte| *byte == 0));
+        let evo_reset = platform_node_id == Some([0; 20]);
+        let service = service.or((operator_revoked || evo_reset).then_some(UNSPECIFIED_SERVICE));
 
         Ok(DMNStateDiff {
             service,
@@ -2481,8 +2675,10 @@ impl DMNState {
     /// printed ports turn to `-1`, and Core's own diff does not print that change either.
     pub fn compare_to_newer_dmn_state(&self, newer: &DMNState) -> Option<DMNStateDiff> {
         let mut has_diff = false;
+        // `apply_diff` can read a new operator key without an address as an emptied address.
+        let operator_key_changed = self.pub_key_operator != newer.pub_key_operator;
         let diff = DMNStateDiff {
-            service: if self.service != newer.service {
+            service: if self.service != newer.service || operator_key_changed {
                 has_diff = true;
                 Some(newer.service)
             } else {
@@ -2539,7 +2735,7 @@ impl DMNState {
             } else {
                 None
             },
-            pub_key_operator: if self.pub_key_operator != newer.pub_key_operator {
+            pub_key_operator: if operator_key_changed {
                 has_diff = true;
                 Some(newer.pub_key_operator.clone())
             } else {
@@ -2577,7 +2773,7 @@ impl DMNState {
             } else {
                 None
             },
-            addresses: if self.addresses != newer.addresses {
+            addresses: if self.addresses != newer.addresses || operator_key_changed {
                 has_diff = true;
                 Some(newer.addresses.clone())
             } else {
@@ -2597,12 +2793,22 @@ impl DMNState {
     /// merged per purpose: a changed core address moves a legacy Evo's platform entries onto
     /// it, and the `255.255.255.255` host of a legacy Evo's port-only change stands for the
     /// primary core address. For a legacy Evo the resolved platform addresses are then the
-    /// same however the changes are batched into diffs. A diff that prints `service` but no
-    /// `addresses` empties the addresses (a revocation or an operator change). The flat
-    /// platform ports keep what the diff prints, so after an extended-address Evo's revocation
-    /// they keep their last value, while Core's full state prints `-1`; which value that is
+    /// same however the changes are batched into diffs. A diff with a `service`, printed or
+    /// derived, but no `addresses` empties the addresses (a revocation or an operator change). The
+    /// flat platform ports then hold the last known ports. After an extended-address Evo's
+    /// revocation they keep that value, while Core's full state prints `-1`; which value that is
     /// can depend on how Core batched the changes before the revocation, because the diff
     /// doesn't say whether the Evo was extended-address when it was reset.
+    ///
+    /// An operator reset of an Evo shows as a null `platformNodeID`. For a regular masternode, a
+    /// new operator key without an address empties the addresses if the masternode ends up banned,
+    /// unless the diff shows a revive and a `PoSePenalty` of 100 or more. A key only re-encoded
+    /// for the basic BLS scheme keeps the address.
+    ///
+    /// That leaves some cases ambiguous for a regular masternode. A revive and a later key change
+    /// with a printed penalty of 100 or more keeps the old address. A second PoSe ban that leaves
+    /// the penalty unchanged reads as a reset. A key changed away and back within one diff is not
+    /// visible.
     ///
     /// The operator payout keeps the last value a diff set: Core prints none when it empties
     /// the payout (an operator key change, a revocation, a ProUpServTx without one), so only a
@@ -2610,6 +2816,7 @@ impl DMNState {
     pub fn apply_diff(&mut self, diff: DMNStateDiff) {
         let DMNStateDiff {
             service,
+            pose_penalty,
             pose_revived_height,
             pose_ban_height,
             revocation_reason,
@@ -2633,6 +2840,17 @@ impl DMNState {
         if let Some(pose_ban_height) = pose_ban_height {
             self.pose_ban_height = pose_ban_height;
         }
+        // An operator key change empties the address and bans the masternode. Only a ProUpServTx
+        // lifts the ban, and it sets an address again. A PoSe ban after that has a penalty of at
+        // least `MIN_POSE_BAN_PENALTY`, and Core prints no penalty when it did not change.
+        let operator_reset = self.platform_node_id.is_none_or(|id| id == [0; 20])
+            && pub_key_operator
+                .as_deref()
+                .is_some_and(|key| !is_same_operator_key(key, &self.pub_key_operator))
+            && (pose_revived_height.is_none()
+                || pose_penalty.is_none_or(|penalty| penalty < MIN_POSE_BAN_PENALTY))
+            && self.pose_ban_height.is_some();
+        let service = service.or(operator_reset.then_some(UNSPECIFIED_SERVICE));
         if let Some(pub_key_operator) = pub_key_operator {
             self.pub_key_operator = pub_key_operator;
         }
@@ -2663,33 +2881,65 @@ impl DMNState {
             self.platform_node_id = Some(platform_node_id);
         }
 
-        #[allow(deprecated)]
-        if let Some(legacy_platform_p2p_port) = legacy_platform_p2p_port {
-            self.legacy_platform_p2p_port = Some(legacy_platform_p2p_port);
-        }
-
-        #[allow(deprecated)]
-        if let Some(legacy_platform_http_port) = legacy_platform_http_port {
-            self.legacy_platform_http_port = Some(legacy_platform_http_port);
-        }
-
+        // Core keeps a legacy Evo's platform ports when it empties the addresses, and a revival
+        // with the same ports does not print them again.
+        let (emptied_p2p_port, emptied_http_port) =
+            self.addresses.as_ref().map(MasternodeAddresses::platform_ports).unwrap_or_default();
+        let mut kept_ports = (None, None);
         match addresses {
             Some(Some(addresses)) => {
-                self.addresses = Some(MasternodeAddresses::merged_with_diff(
-                    self.addresses.take(),
-                    addresses,
-                    service.is_some(),
-                ));
+                // Core never prints empty `addresses` in a diff, `compare_to_newer_dmn_state` does.
+                let has_entries = addresses != MasternodeAddresses::default();
+                // Without nested addresses, `service` still gives the core address.
+                let current = self.addresses.take().or_else(|| {
+                    (has_entries && self.service != UNSPECIFIED_SERVICE).then(|| {
+                        MasternodeAddresses {
+                            core_p2p: vec![self.service.to_string()],
+                            ..Default::default()
+                        }
+                    })
+                });
+                let (p2p_port, http_port) = addresses.platform_ports();
+                let merged =
+                    MasternodeAddresses::merged_with_diff(current, addresses, service.is_some());
+                if has_entries && merged == MasternodeAddresses::default() {
+                    kept_ports = (p2p_port.or(emptied_p2p_port), http_port.or(emptied_http_port));
+                }
+                self.addresses = Some(merged);
             }
             Some(None) => self.addresses = None,
-            // Core prints `service` but no `addresses` when a masternode's addresses were
-            // emptied (a revocation or an operator change). The flat platform ports stay as the
-            // diff left them: a legacy Evo keeps printing them after a revocation.
+            // A `service`, printed or derived, without `addresses` means the masternode's addresses
+            // were emptied (a revocation or an operator change).
             None if service.is_some() && self.addresses.is_some() => {
+                kept_ports = (emptied_p2p_port, emptied_http_port);
                 self.addresses = Some(MasternodeAddresses::default());
             }
             None => {}
         }
+
+        #[allow(deprecated)]
+        if let Some(port) = legacy_platform_p2p_port.or(kept_ports.0) {
+            self.legacy_platform_p2p_port = Some(port);
+        }
+
+        #[allow(deprecated)]
+        if let Some(port) = legacy_platform_http_port.or(kept_ports.1) {
+            self.legacy_platform_http_port = Some(port);
+        }
+    }
+}
+
+/// The lowest penalty at which Core bans a masternode for PoSe.
+const MIN_POSE_BAN_PENALTY: u32 = 100;
+
+/// Whether both encode the same x coordinate. The legacy and basic BLS schemes differ only in
+/// the top three bits of the first byte.
+fn is_same_operator_key(a: &[u8], b: &[u8]) -> bool {
+    match (a.split_first(), b.split_first()) {
+        (Some((a_first, a_rest)), Some((b_first, b_rest))) => {
+            a_first & 0x1f == b_first & 0x1f && a_rest == b_rest
+        }
+        _ => false,
     }
 }
 
@@ -3164,19 +3414,68 @@ pub struct QuorumSnapshot {
 
 #[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "QuorumMasternodeListItemIntermediate")]
 pub struct QuorumMasternodeListItem {
     #[serde(with = "serde_hex")]
     pub pro_reg_tx_hash: Vec<u8>,
     #[serde(with = "serde_hex")]
     pub confirmed_hash: Vec<u8>,
-    #[serde_as(serialize_as = "DisplayFromStr", deserialize_as = "ServiceOrUnspecified")]
+    /// Primary core P2P address, read like [`DMNState::service`].
+    #[serde_as(serialize_as = "DisplayFromStr")]
     pub service: SocketAddr,
     #[serde(with = "serde_hex")]
     pub pub_key_operator: Vec<u8>,
     #[serde_as(as = "Bytes")]
     pub voting_address: Vec<u8>,
     pub is_valid: bool,
+    /// Nested addresses; `None` before Core 23.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<MasternodeAddresses>,
+}
+
+/// [`QuorumMasternodeListItem`] as Core prints it, where `service` can be missing.
+#[serde_as]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuorumMasternodeListItemIntermediate {
+    #[serde(with = "serde_hex")]
+    pro_reg_tx_hash: Vec<u8>,
+    #[serde(with = "serde_hex")]
+    confirmed_hash: Vec<u8>,
+    #[serde(default)]
+    #[serde_as(deserialize_as = "Option<ServiceOrUnspecified>")]
+    service: Option<SocketAddr>,
+    #[serde(with = "serde_hex")]
+    pub_key_operator: Vec<u8>,
+    #[serde_as(as = "Bytes")]
+    voting_address: Vec<u8>,
+    is_valid: bool,
+    addresses: Option<MasternodeAddresses>,
+}
+
+impl TryFrom<QuorumMasternodeListItemIntermediate> for QuorumMasternodeListItem {
+    type Error = String;
+
+    fn try_from(value: QuorumMasternodeListItemIntermediate) -> Result<Self, Self::Error> {
+        let QuorumMasternodeListItemIntermediate {
+            pro_reg_tx_hash,
+            confirmed_hash,
+            service,
+            pub_key_operator,
+            voting_address,
+            is_valid,
+            addresses,
+        } = value;
+        Ok(QuorumMasternodeListItem {
+            pro_reg_tx_hash,
+            confirmed_hash,
+            service: service_or_primary("service", service, addresses.as_ref())?,
+            pub_key_operator,
+            voting_address,
+            is_valid,
+            addresses,
+        })
+    }
 }
 
 #[serde_as]
@@ -3715,12 +4014,35 @@ impl<'de> DeserializeAs<'de, SocketAddr> for ServiceOrUnspecified {
     where
         D: Deserializer<'de>,
     {
-        let service = String::deserialize(deserializer)?;
-        match service.parse() {
-            Ok(service) => Ok(service),
-            Err(_) if is_privacy_network_service(&service) => Ok(UNSPECIFIED_SERVICE),
-            Err(err) => Err(D::Error::custom(format_args!("invalid service {service:?}: {err}"))),
+        parse_service(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+/// Parses a masternode `service` the way [`ServiceOrUnspecified`] reads it.
+fn parse_service(service: &str) -> Result<SocketAddr, String> {
+    match service.parse() {
+        Ok(service) => Ok(service),
+        Err(_) if is_privacy_network_service(service) => Ok(UNSPECIFIED_SERVICE),
+        Err(err) => Err(format!("invalid service {service:?}: {err}")),
+    }
+}
+
+/// Returns the primary core P2P address of a masternode, taken from its `addresses` when Core
+/// left out the `field` that holds it.
+///
+/// Core 24 prints that field only with `-deprecatedrpc=service`. It is the first core P2P
+/// address, or `[::]:0` when the masternode has none.
+fn service_or_primary(
+    field: &str,
+    service: Option<SocketAddr>,
+    addresses: Option<&MasternodeAddresses>,
+) -> Result<SocketAddr, String> {
+    match (service, addresses) {
+        (Some(service), _) => Ok(service),
+        (None, Some(addresses)) => {
+            addresses.core_p2p.first().map_or(Ok(UNSPECIFIED_SERVICE), |entry| parse_service(entry))
         }
+        (None, None) => Err(format!("missing field `{field}`")),
     }
 }
 
@@ -3734,10 +4056,12 @@ fn is_privacy_network_service(service: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::fmt::Debug;
     use std::net::SocketAddr;
 
     use dashcore::address::Payload;
     use dashcore::{Address, Network, PubkeyHash, ScriptBuf, ScriptHash};
+    use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
@@ -4336,6 +4660,11 @@ mod tests {
             assert!(state.is_err(), "{service:?} must fail the entry, got {state:?}");
             let diff = serde_json::from_value::<DMNStateDiff>(json!({"service": service}));
             assert!(diff.is_err(), "{service:?} must fail the diff, got {diff:?}");
+            let error = serde_json::from_value::<DMNStateDiff>(
+                json!({"addresses": {"core_p2p": [service]}}),
+            )
+            .expect_err("a malformed core address must fail the diff");
+            assert!(error.to_string().contains("invalid service"), "{service:?}: {error}");
         }
 
         // An absent or null `service` in a diff means "unchanged".
@@ -4472,6 +4801,92 @@ mod tests {
         .expect("non-IP service must not fail the status");
         assert_eq!(status.service, unspecified_service());
         assert_eq!(status.dmn_state.unwrap().service, unspecified_service());
+    }
+
+    /// Reads `entry` as Core 24 prints it by default, and with the primary address in `field`
+    /// as Core 23 prints it, which must give the same value.
+    fn read_with_and_without_service<T: DeserializeOwned + PartialEq + Debug>(
+        entry: serde_json::Value,
+        field: &str,
+    ) -> T {
+        let core_24: T = serde_json::from_value(entry.clone()).expect("Core 24 entry");
+        let mut core_23 = entry;
+        core_23[field] = core_23["addresses"]["core_p2p"][0].clone();
+        assert_eq!(serde_json::from_value::<T>(core_23).expect("Core 23 entry"), core_24);
+        core_24
+    }
+
+    #[test]
+    fn entries_without_service_take_the_first_core_address() {
+        // Recorded from Dash Core v24.0.5 on regtest without `-deprecatedrpc=service`, with a
+        // second core address added.
+        let addresses = json!({"core_p2p": ["127.0.0.1:19960", "127.0.0.2:19961"]});
+        let expected: MasternodeAddresses =
+            serde_json::from_value(addresses.clone()).expect("valid addresses");
+        assert_eq!(expected.core_p2p, ["127.0.0.1:19960", "127.0.0.2:19961"]);
+        let primary: SocketAddr = "127.0.0.1:19960".parse().expect("valid socket address");
+        let state = json!({
+            "version": 2,
+            "addresses": addresses,
+            "registeredHeight": 127,
+            "lastPaidHeight": 406,
+            "consecutivePayments": 0,
+            "PoSePenalty": 0,
+            "PoSeRevivedHeight": -1,
+            "PoSeBanHeight": -1,
+            "revocationReason": 0,
+            "ownerAddress": "yLtLXXMP3bwcChuYSt91Ps8TRL2FthMqw4",
+            "votingAddress": "ygYrjegsbyAVsYyxGn8fEQJgbVcgw3qhfA",
+            "payoutAddress": "yXFbapavdDe2mPm2nNfmzHFyGTukjLn53L",
+            "pubKeyOperator": "a23cddaf6310d615ac2260866cc19932a27b6e833072ab863359cb0208e4ea26d15b962934c9c7e3608150a8536c24af"
+        });
+        let read: DMNState = read_with_and_without_service(state.clone(), "service");
+        assert_eq!(read.service, primary);
+        assert_eq!(read.addresses.as_ref(), Some(&expected));
+
+        let list_entry = json!({
+            "proTxHash": "225ffa7f45698da5c82b19d047f22804cd8290d12e0126f7e5e25ce44b77b821",
+            "addresses": addresses,
+            "payee": "yXFbapavdDe2mPm2nNfmzHFyGTukjLn53L",
+            "status": "ENABLED",
+            "type": "Regular",
+            "pospenaltyscore": 0,
+            "consecutivePayments": 0,
+            "lastpaidtime": 1417735458,
+            "lastpaidblock": 406,
+            "owneraddress": "yLtLXXMP3bwcChuYSt91Ps8TRL2FthMqw4",
+            "votingaddress": "ygYrjegsbyAVsYyxGn8fEQJgbVcgw3qhfA",
+            "collateraladdress": "yS7TUUgK13PinNANJMYaFpKdo5KRVxRkcy",
+            "pubkeyoperator": "a23cddaf6310d615ac2260866cc19932a27b6e833072ab863359cb0208e4ea26d15b962934c9c7e3608150a8536c24af"
+        });
+        let read: Masternode = read_with_and_without_service(list_entry, "address");
+        assert_eq!(read.address, primary);
+        assert_eq!(read.addresses.as_ref(), Some(&expected));
+
+        let diff_entry = json!({
+            "nVersion": 2,
+            "nType": 0,
+            "proRegTxHash": "225ffa7f45698da5c82b19d047f22804cd8290d12e0126f7e5e25ce44b77b821",
+            "confirmedHash": "00e4363bdea2b49c67fd5585f12d6fa9fa152ee871d7e931119a7c06d294a6e3",
+            "addresses": addresses,
+            "pubKeyOperator": "a23cddaf6310d615ac2260866cc19932a27b6e833072ab863359cb0208e4ea26d15b962934c9c7e3608150a8536c24af",
+            "votingAddress": "ygYrjegsbyAVsYyxGn8fEQJgbVcgw3qhfA",
+            "isValid": true
+        });
+        let read: QuorumMasternodeListItem = read_with_and_without_service(diff_entry, "service");
+        assert_eq!(read.service, primary);
+        assert_eq!(read.addresses.as_ref(), Some(&expected));
+
+        // A masternode without a core address reads as `[::]:0`, which Core 23 prints for it.
+        let mut no_address = state.clone();
+        no_address["addresses"] = json!({});
+        let read: DMNState = serde_json::from_value(no_address).expect("expected to deserialize");
+        assert_eq!(read.service, unspecified_service());
+
+        let mut neither = state;
+        neither.as_object_mut().expect("an object").remove("addresses");
+        let error = serde_json::from_value::<DMNState>(neither).expect_err("no address at all");
+        assert!(error.to_string().contains("missing field `service`"), "{error}");
     }
 
     #[test]
@@ -5306,6 +5721,13 @@ mod tests {
         assert_eq!(diff.payout_address, None);
         assert_eq!(diff.payouts, None);
         assert_compare_then_apply_round_trips(&older, &newer);
+
+        // A ban at the same address, without and with a revive before it.
+        assert!(older.addresses.as_ref().is_some_and(|addresses| !addresses.core_p2p.is_empty()));
+        newer.pose_ban_height = Some(1400);
+        assert_compare_then_apply_round_trips(&older, &newer);
+        newer.pose_revived_height = Some(1301);
+        assert_compare_then_apply_round_trips(&older, &newer);
     }
 
     // Network fields of a diff as Core's diff emitter prints them (`CDeterministicMNStateDiff::
@@ -5365,15 +5787,20 @@ mod tests {
 
     #[test]
     fn legacy_evo_core_address_diff_moves_platform_entries_to_the_new_address() {
-        // ProUpServTx changing only the core IP of a legacy Evo.
-        let diff = core_diff(json!({
-            "service": "192.0.2.41:9999",
-            "addresses": {"core_p2p": ["192.0.2.41:9999"]}
-        }));
-        let state = applied(legacy_evo_full_state("192.0.2.40", 26656, 443), [diff]);
-        assert_eq!(state, legacy_evo_full_state("192.0.2.41", 26656, 443));
-        assert_eq!(state.platform_p2p_address(), Some(("192.0.2.41".to_string(), 26656)));
-        assert_eq!(state.platform_http_address(), Some(("192.0.2.41".to_string(), 443)));
+        // ProUpServTx changing only the core IP of a legacy Evo, as Core 24 prints it with and
+        // without `-deprecatedrpc=service`.
+        let addresses = json!({"core_p2p": ["192.0.2.41:9999"]});
+        for diff in [
+            json!({"service": "192.0.2.41:9999", "addresses": addresses}),
+            json!({"addresses": addresses}),
+        ] {
+            let diff = core_diff(diff);
+            assert_eq!(diff.service, Some("192.0.2.41:9999".parse().expect("valid address")));
+            let state = applied(legacy_evo_full_state("192.0.2.40", 26656, 443), [diff]);
+            assert_eq!(state, legacy_evo_full_state("192.0.2.41", 26656, 443));
+            assert_eq!(state.platform_p2p_address(), Some(("192.0.2.41".to_string(), 26656)));
+            assert_eq!(state.platform_http_address(), Some(("192.0.2.41".to_string(), 443)));
+        }
     }
 
     #[test]
@@ -5419,6 +5846,20 @@ mod tests {
             assert_eq!(state.platform_p2p_address(), Some(("192.0.2.41".to_string(), 36656)));
             assert_eq!(state.platform_http_address(), Some(("192.0.2.41".to_string(), 443)));
         }
+
+        // Core 24 without `-deprecatedrpc=service` prints a port only in `addresses`.
+        let p2p_change = core_diff(json!({
+            "addresses": {"platform_p2p": ["255.255.255.255:36656"]}
+        }));
+        let http_change = core_diff(json!({
+            "addresses": {"platform_https": ["255.255.255.255:1443"]}
+        }));
+        let state = applied(reloaded, [p2p_change]);
+        assert_eq!(state.platform_p2p_address(), Some(("192.0.2.40".to_string(), 36656)));
+        assert_eq!(state.platform_http_address(), Some(("192.0.2.40".to_string(), 443)));
+        let state = applied(state, [http_change]);
+        assert_eq!(state.platform_p2p_address(), Some(("192.0.2.40".to_string(), 36656)));
+        assert_eq!(state.platform_http_address(), Some(("192.0.2.40".to_string(), 1443)));
     }
 
     #[test]
@@ -5487,6 +5928,142 @@ mod tests {
         let state = applied(legacy_evo_full_state("192.0.2.40", 26656, 443), [diff]);
         assert_eq!(state, revoked, "applying Core's diff yields Core's new full state");
         assert_eq!(state.legacy_platform_p2p_port, Some(26656));
+
+        // Core 24 without `-deprecatedrpc=service` prints the ports only in `addresses`. The
+        // revival after a reset does not print them again, so they must survive the reset, even
+        // over an older flat port and across a second reset with a changed port.
+        let reset = json!({
+            "PoSeBanHeight": 1300,
+            "pubKeyOperator": "8e".repeat(48),
+            "platformNodeID": "0000000000000000000000000000000000000000"
+        });
+        let mut reset_with_port_change = reset.clone();
+        reset_with_port_change["addresses"] = json!({"platform_p2p": ["[::]:36656"]});
+        let revival = core_diff(json!({"addresses": {"core_p2p": ["192.0.2.41:9999"]}}));
+        for flat_port in [None, Some(16656)] {
+            let mut state = legacy_evo_full_state("192.0.2.40", 26656, 443);
+            state.legacy_platform_p2p_port = flat_port;
+            state.legacy_platform_http_port = flat_port;
+            for (reset, p2p_port) in [(&reset, 26656), (&reset_with_port_change, 36656)] {
+                state = applied(state, [core_diff(reset.clone())]);
+                assert_eq!(state.addresses, Some(MasternodeAddresses::default()));
+                state = applied(state, [revival.clone()]);
+                let host = "192.0.2.41".to_string();
+                assert_eq!(state.platform_p2p_address(), Some((host.clone(), p2p_port)));
+                assert_eq!(state.platform_http_address(), Some((host, 443)));
+            }
+        }
+    }
+
+    #[test]
+    fn operator_key_diff_without_an_address_empties_it_only_after_a_reset() {
+        // The same key in both BLS schemes, from Core's `src/test/bls_tests.cpp`.
+        let legacy_key = "8572cbea904d67468808c8eb50a9450c9721db309128012543902d0ac358a62ae28f75bb8f1c7c42c39a8c5529bf0f4e";
+        let basic_key = "a572cbea904d67468808c8eb50a9450c9721db309128012543902d0ac358a62ae28f75bb8f1c7c42c39a8c5529bf0f4e";
+        let new_key = "8e".repeat(48);
+        let regular = core_v24_listdiff().added_mns[1].state.clone();
+        let evo = legacy_evo_full_state("192.0.2.40", 26656, 443);
+        let evo_cases = [
+            (
+                "Evo key change",
+                None,
+                &*new_key,
+                json!({
+                    "PoSeBanHeight": 1300,
+                    "platformNodeID": "0000000000000000000000000000000000000000"
+                }),
+                true,
+            ),
+            (
+                "Evo PoSe ban with an unchanged penalty after the same address was set again",
+                None,
+                &new_key,
+                json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": 1400}),
+                false,
+            ),
+        ];
+        let regular_cases = [
+            ("key change", None, &*new_key, json!({"PoSeBanHeight": 1300}), true),
+            ("key change while banned", Some(1200), &new_key, json!({}), true),
+            ("key re-encoded without a reset", None, basic_key, json!({}), false),
+            ("key re-encoded while banned", Some(1200), basic_key, json!({}), false),
+            ("same address set again", None, &new_key, json!({"PoSeRevivedHeight": 1301}), false),
+            (
+                "same address set again after a ban",
+                Some(1200),
+                &new_key,
+                json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": -1}),
+                false,
+            ),
+            (
+                "same address set again after a PoSe ban",
+                Some(1200),
+                &new_key,
+                json!({"PoSePenalty": 0, "PoSeRevivedHeight": 1301, "PoSeBanHeight": -1}),
+                false,
+            ),
+            (
+                "PoSe ban after the same address was set again",
+                None,
+                &new_key,
+                json!({"PoSePenalty": 100, "PoSeRevivedHeight": 1301, "PoSeBanHeight": 1400}),
+                false,
+            ),
+            (
+                "key change after a revive",
+                Some(1200),
+                &new_key,
+                json!({"PoSePenalty": 0, "PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
+                true,
+            ),
+            (
+                "key change after a ban and a revive in the diff",
+                None,
+                &new_key,
+                json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
+                true,
+            ),
+            (
+                "key change after a revive with an unchanged penalty",
+                Some(1200),
+                &new_key,
+                json!({"PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
+                true,
+            ),
+            (
+                "key change after a revive with a penalty too low for a PoSe ban",
+                Some(1200),
+                &new_key,
+                json!({"PoSePenalty": 99, "PoSeRevivedHeight": 1301, "PoSeBanHeight": 1302}),
+                true,
+            ),
+        ];
+        let cases = regular_cases
+            .into_iter()
+            .map(|case| (&regular, case))
+            .chain(evo_cases.into_iter().map(|case| (&evo, case)));
+        for (state, (case, banned_before, key, diff, emptied)) in cases {
+            let mut diff = diff;
+            diff["pubKeyOperator"] = json!(key);
+            // Only the null platform node ID shows the emptied address in the diff itself.
+            let diff_service = diff.get("platformNodeID").map(|_| unspecified_service());
+            let diff = core_diff(diff);
+            assert_eq!(diff.service, diff_service, "{case}");
+            let before = applied(
+                state.clone(),
+                [
+                    core_diff(json!({"pubKeyOperator": legacy_key})),
+                    core_diff(json!({"PoSeBanHeight": banned_before.unwrap_or(-1)})),
+                ],
+            );
+            let after = applied(before.clone(), [diff]);
+            let expected = if emptied {
+                (unspecified_service(), Some(MasternodeAddresses::default()))
+            } else {
+                (before.service, before.addresses)
+            };
+            assert_eq!((after.service, after.addresses), expected, "{case}");
+        }
     }
 
     #[test]
