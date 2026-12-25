@@ -7,11 +7,11 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 
 use super::helpers::{
-    build_and_sign, count_wallet_transactions, get_spendable_balance, wait_for_mempool_tx,
-    wait_for_sync, wait_for_wallet_synced, EMPTY_MNEMONIC, SECONDARY_MNEMONIC,
+    assert_synced_only_at, build_and_sign, count_wallet_transactions, get_spendable_balance,
+    wait_for_mempool_tx, wait_for_sync, wait_for_wallet_synced, EMPTY_MNEMONIC, SECONDARY_MNEMONIC,
 };
 use super::setup::{create_and_start_client, ClientHandle, TestContext};
-use dash_spv::test_utils::{create_test_wallet, TestChain};
+use dash_spv::test_utils::{create_test_wallet, default_test_account_options, TestChain};
 use dashcore::PublicKey;
 use key_wallet::account::ManagedAccountTrait;
 use key_wallet::bip32::{ChildNumber, ExtendedPrivKey};
@@ -325,6 +325,40 @@ async fn test_burst_payment_beyond_gap_window_synced_from_scratch() {
         "every burst output must be credited, not only those inside the initial gap window"
     );
 
+    client_handle.stop().await;
+}
+
+/// A payment to a script watched only after its filter was committed is found, and the client
+/// reports synced only once the rescan from its block is done. The block pays index 1 and
+/// `2 * gap`, which the wallet watches only after a mempool payment to index `gap`.
+#[tokio::test]
+async fn test_payment_below_committed_filters() {
+    let Some(ctx) = mining_context().await else {
+        return;
+    };
+    let per_output = Amount::from_sat(100_000);
+    let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(Network::Regtest)));
+    let mut client_handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
+    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
+    let options = default_test_account_options();
+    let created = wallet.write().await.create_wallet_from_mnemonic(EMPTY_MNEMONIC, 0, options);
+    let wallet_id = created.expect("wallet");
+    wait_for_wallet_synced(&wallet, &wallet_id, ctx.dashd.initial_height).await;
+
+    let gap = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
+    let addresses = derive_external_addresses(EMPTY_MNEMONIC, 2 * gap as u32 + 1);
+    let node = &ctx.dashd.node;
+    node.send_many(&[1, 2 * gap].map(|index| (addresses[index].clone(), per_output)));
+    node.generate_blocks(1, &node.get_new_address_from_wallet("default"));
+    let tip = ctx.dashd.initial_height + 1;
+    wait_for_sync(&mut client_handle.progress_receiver, tip).await;
+    wait_for_wallet_synced(&wallet, &wallet_id, tip).await;
+    assert_eq!(get_spendable_balance(&wallet, &wallet_id).await, per_output.to_sat());
+    while client_handle.sync_event_receiver.try_recv().is_ok() {}
+
+    node.send_to_address(&addresses[gap], per_output);
+    let found = (tip, 3 * per_output.to_sat());
+    assert_synced_only_at(&mut client_handle, &wallet, &wallet_id, found).await;
     client_handle.stop().await;
 }
 

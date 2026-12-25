@@ -64,7 +64,9 @@ impl BlockProcessingResult {
 pub trait WalletInterface: Send + Sync + 'static {
     /// Process a block, but only against the listed wallets. Implementations
     /// must update the per-wallet `last_processed_height` for each wallet in
-    /// `wallets` once the block is applied to its state.
+    /// `wallets` once the block is applied to its state. A block at or below a
+    /// wallet's `synced_height` that changes the wallet lowers that height to just
+    /// below the block, so the blocks above are scanned again.
     ///
     /// Pass the result of `wallets_behind(height)` for the canonical "scan
     /// only the wallets that need this block" semantics.
@@ -97,6 +99,11 @@ pub trait WalletInterface: Send + Sync + 'static {
 
     /// Get cached scriptPubKeys for every address monitored by `wallet_id`.
     fn monitored_script_pubkeys_for(&self, wallet_id: &WalletId) -> Vec<ScriptBuf>;
+
+    /// Returns how many scripts [`Self::monitored_script_pubkeys_for`] returns. It grows
+    /// with every added address, but not when an address replaces another at its index.
+    /// Polled often, so it must build no script.
+    fn monitored_script_count_for(&self, wallet_id: &WalletId) -> usize;
 
     /// Get the scriptPubKeys `wallet_id` wants matched during a forward
     /// compact-filter scan.

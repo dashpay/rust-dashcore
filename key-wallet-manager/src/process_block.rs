@@ -402,6 +402,10 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             .unwrap_or_default()
     }
 
+    fn monitored_script_count_for(&self, wallet_id: &WalletId) -> usize {
+        self.wallet_infos.get(wallet_id).map_or(0, |info| info.monitored_script_count())
+    }
+
     fn scan_script_pubkeys_for(&self, wallet_id: &WalletId) -> Vec<ScriptBuf> {
         self.wallet_infos.get(wallet_id).map(|info| info.scan_script_pubkeys()).unwrap_or_default()
     }
@@ -698,6 +702,22 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
                 } else {
                     info.update_balance();
                 }
+            }
+        }
+
+        // A block at or below the checkpoint that changes the wallet voids it, since the
+        // blocks above were matched without it. Lowered before the events, so a host saving
+        // the wallet from them resumes below this block.
+        for wallet_id in wallets {
+            let Some(info) = self.wallet_infos.get_mut(wallet_id) else {
+                continue;
+            };
+            let changed = per_wallet_inserted.get(wallet_id).is_some_and(|r| !r.is_empty())
+                || per_wallet_updated.get(wallet_id).is_some_and(|r| !r.is_empty())
+                || per_wallet_derived.get(wallet_id).is_some_and(|d| !d.is_empty())
+                || per_wallet_locked.get(wallet_id).is_some_and(|l| !l.is_empty());
+            if changed && height <= info.synced_height() {
+                info.rewind_synced_height(height.saturating_sub(1));
             }
         }
 
@@ -1257,7 +1277,8 @@ mod tests {
     /// The block after `extending`'s spends the held output of `late` and its far one.
     /// After a checkpoint prunes the observed spends and the account is reloaded through
     /// serde, which rebuilds its spent marks from the records finality kept, delivering
-    /// `late`'s block and the spender again must leave both coins spent.
+    /// `late`'s block and the spender again must leave both coins spent. A delivery that
+    /// changes the wallet lowers the checkpoint below its block, without an event.
     #[tokio::test]
     async fn test_rescan_after_an_account_reload_keeps_late_outputs_spent() {
         let (mut manager, wallet_id, _) = setup_manager_with_wallet();
@@ -1288,6 +1309,8 @@ mod tests {
         let config = bincode::config::standard();
         let bytes = bincode::serde::encode_to_vec(&*account, config).expect("encodes");
         *account = bincode::serde::decode_from_slice(&bytes, config).expect("decodes").0;
+        let generation = manager.wallet_account_generation(&wallet_id);
+        let mut rx = manager.subscribe_events();
         manager.process_block_for_wallets(&funding, funding.block_hash(), HEIGHT, &wallets).await;
         // Kept records rebuild the spender's marks on reload, so only pruned
         // ones leave the far coin credited until its spender comes again.
@@ -1297,6 +1320,15 @@ mod tests {
             BTreeSet::from([1])
         };
         assert_eq!(held_vouts(&manager, &wallet_id, &late.txid()), credited);
+        let synced = manager.wallet_synced_height(&wallet_id);
+        assert_eq!(
+            (synced, manager.wallet_account_generation(&wallet_id)),
+            (HEIGHT - 1, generation + 1)
+        );
+        let advanced = drain_events(&mut rx)
+            .into_iter()
+            .any(|event| matches!(event, WalletEvent::SyncHeightAdvanced { .. }));
+        assert!(!advanced);
         manager.process_block_for_wallets(&spends, spends.block_hash(), HEIGHT + 2, &wallets).await;
 
         let late_coins = held_vouts(&manager, &wallet_id, &late.txid());
@@ -1481,6 +1513,12 @@ mod tests {
             .unwrap();
         let after_wallet = manager.monitor_hash();
         assert_ne!(after_wallet, empty, "after create_wallet_from_mnemonic");
+        let scripts = |manager: &WalletManager<ManagedWalletInfo>| {
+            let count = manager.monitored_script_count_for(&wallet_id);
+            assert_eq!(count, manager.monitored_script_pubkeys_for(&wallet_id).len());
+            count
+        };
+        let created = scripts(&manager);
 
         manager.update_wallet_last_processed_height(&wallet_id, 1000);
         assert_eq!(
@@ -1498,6 +1536,11 @@ mod tests {
         assert!(!generated.is_empty());
         let after_generation = manager.monitor_hash();
         assert_ne!(after_generation, after_wallet, "generating addresses changes the hash");
+        assert_eq!(
+            scripts(&manager),
+            created + generated.len(),
+            "generating addresses adds scripts"
+        );
 
         let addr = manager.monitored_addresses()[0].clone();
         let tx = create_tx_paying_to(&addr, 0xd0);
@@ -1522,5 +1565,6 @@ mod tests {
 
         manager.remove_wallet(&wallet_id).unwrap();
         assert_eq!(manager.monitor_hash(), empty, "after remove_wallet");
+        assert_eq!(manager.monitored_script_count_for(&wallet_id), 0);
     }
 }

@@ -25,15 +25,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use dashcore::BlockHash;
 use key_wallet_manager::{FilterMatchKey, WalletId};
 
+/// The `batch_start` of a block that no batch waits for, such as a lookback's. No
+/// batch starts there.
+pub(super) const NO_BATCH: u32 = u32::MAX;
+
 /// Result of recording a filter match for a block against a candidate wallet
 /// set. The wallet set carried by `NewlyTracked` and `InFlight` is the
 /// residual after subtracting wallets that have already had this block
 /// processed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BlockTrackResult {
-    /// Block was newly tracked for the residual wallets. Caller should emit a
-    /// `BlocksNeeded` event with this set and account for the block in the
-    /// batch's `pending_blocks` count.
+    /// Block was newly tracked for the residual wallets, or is in flight for no
+    /// batch. Caller should emit a `BlocksNeeded` event with this set and account
+    /// for the block in the batch's `pending_blocks` count.
     NewlyTracked {
         wallets: BTreeSet<WalletId>,
     },
@@ -58,6 +62,18 @@ struct InFlightBlock {
     awaiting: BTreeSet<WalletId>,
 }
 
+impl InFlightBlock {
+    /// Makes the batch at `batch_start` wait for the block if no batch does. Returns
+    /// whether it does now.
+    fn adopt(&mut self, batch_start: u32) -> bool {
+        let adopted = self.batch_start == NO_BATCH;
+        if adopted {
+            self.batch_start = batch_start;
+        }
+        adopted
+    }
+}
+
 /// Per-block tracking state for matched blocks flowing through the filter →
 /// block → wallet pipeline. See module-level docs for the invariants.
 #[derive(Debug, Default)]
@@ -67,8 +83,8 @@ pub(super) struct BlockMatchTracker {
     /// Per-(height, hash) record of which wallets have had this block
     /// applied, with the number of each wallet's last pass. Bounded by
     /// `prune_at_or_below` after every commit, since below `committed_height`
-    /// a new wallet can only re-enter via the `tick` rescan trigger which
-    /// calls `clear` outright.
+    /// only a rescan, which calls `clear`, or a lookback, which drops the
+    /// records of its blocks, requests a block again.
     processed_blocks_per_wallet: BTreeMap<u32, HashMap<BlockHash, BTreeMap<WalletId, u64>>>,
     /// Number of the last pass given to `record_processed`. Never reset, so a
     /// record that outlives a `clear` can't look newer than a later pass.
@@ -105,6 +121,11 @@ impl BlockMatchTracker {
         }
         if let Some(in_flight) = self.blocks_remaining.get_mut(key.hash()) {
             in_flight.awaiting.extend(residual.iter().copied());
+            if in_flight.adopt(batch_start) {
+                return BlockTrackResult::NewlyTracked {
+                    wallets: residual,
+                };
+            }
             return BlockTrackResult::InFlight {
                 wallets: residual,
             };
@@ -144,6 +165,12 @@ impl BlockMatchTracker {
             return BlockTrackResult::AlreadyProcessed;
         }
         if let Some(in_flight) = self.blocks_remaining.get_mut(key.hash()) {
+            if in_flight.adopt(batch_start) {
+                in_flight.awaiting.extend(residual.iter().copied());
+                return BlockTrackResult::NewlyTracked {
+                    wallets: residual,
+                };
+            }
             // Passes report in the order they ran and the pass that derived the
             // scripts has reported, so the queued pass runs after it and sees them.
             let added: BTreeSet<WalletId> =
@@ -241,12 +268,38 @@ impl BlockMatchTracker {
     }
 
     /// Drop every per-wallet processing record at or below `height`. Called
-    /// after `try_commit_batches` advances `committed_height`: below the new
-    /// committed height a new wallet can only re-enter via the `tick` rescan
-    /// trigger, which already wipes the map outright via `clear`.
+    /// after `try_commit_batches` advances `committed_height`, below which no
+    /// scan consults them.
     pub(super) fn prune_at_or_below(&mut self, height: u32) {
         self.processed_blocks_per_wallet =
             self.processed_blocks_per_wallet.split_off(&(height + 1));
+    }
+
+    /// Drops the record that the block at `key` was applied to `wallets`, so a scan
+    /// requests it again for them.
+    pub(super) fn forget_processed(&mut self, key: &FilterMatchKey, wallets: &BTreeSet<WalletId>) {
+        let Some(blocks) = self.processed_blocks_per_wallet.get_mut(&key.height()) else {
+            return;
+        };
+        if let Some(passes) = blocks.get_mut(key.hash()) {
+            passes.retain(|id, _| !wallets.contains(id));
+            if passes.is_empty() {
+                blocks.remove(key.hash());
+            }
+        }
+        if blocks.is_empty() {
+            self.processed_blocks_per_wallet.remove(&key.height());
+        }
+    }
+
+    /// Whether a requested block has not been reported by every wallet yet.
+    pub(super) fn has_in_flight(&self) -> bool {
+        !self.blocks_remaining.is_empty()
+    }
+
+    /// Whether a block that no batch waits for, such as a lookback's, is in flight.
+    pub(super) fn has_lookback_in_flight(&self) -> bool {
+        self.blocks_remaining.values().any(|block| block.batch_start == NO_BATCH)
     }
 
     /// True when there is no in-flight or processed-record state.
@@ -403,6 +456,30 @@ mod tests {
             BlockTrackResult::NewlyTracked {
                 wallets: BTreeSet::from([wallet_a])
             }
+        );
+
+        // A batch whose new scripts match a block a lookback has in flight takes it
+        // over and counts it, so the block no longer holds a rescan reset. A later
+        // batch only joins it.
+        let mut adopting = BlockMatchTracker::new(false);
+        adopting.track(&key, NO_BATCH, BTreeSet::from([wallet_a]));
+        assert!(adopting.has_lookback_in_flight());
+        let derived = BTreeMap::from([(wallet_a, 0), (wallet_b, 0)]);
+        assert_eq!(
+            adopting.track_for_new_scripts(&key, 5000, derived.clone()),
+            BlockTrackResult::NewlyTracked {
+                wallets: BTreeSet::from([wallet_a, wallet_b])
+            }
+        );
+        assert!(!adopting.has_lookback_in_flight());
+        assert_eq!(
+            adopting.track_for_new_scripts(&key, 6000, derived),
+            BlockTrackResult::AlreadyProcessed
+        );
+        assert_eq!(adopting.finish_in_flight(&hash, &BTreeSet::from([wallet_a])), None);
+        assert_eq!(
+            adopting.finish_in_flight(&hash, &BTreeSet::from([wallet_b])),
+            Some((100, 5000))
         );
     }
 
