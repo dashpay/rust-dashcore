@@ -65,6 +65,7 @@ serde = { workspace = true, features = [
 ], optional = true }
 
 base64 = { version = "0.23", optional = true }
+bech32 = { workspace = true, features = ["std"] }
 anyhow = { workspace = true }
 hex-conservative = { workspace = true }
 bincode = { workspace = true, optional = true }

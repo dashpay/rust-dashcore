@@ -10,7 +10,7 @@ use bincode::{Decode, Encode};
 use crate::blockdata::opcodes::all::*;
 use crate::blockdata::opcodes::{self};
 use crate::blockdata::script::{Builder, Instruction, PushBytes, Script, opcode_to_verify};
-use crate::hash_types::{PubkeyHash, ScriptHash};
+use crate::hash_types::{PubkeyHash, ScriptHash, ScriptMerkleRoot};
 use crate::key::PublicKey;
 use crate::prelude::*;
 
@@ -107,6 +107,11 @@ impl ScriptBuf {
             .push_slice(script_hash)
             .push_opcode(OP_EQUAL)
             .into_script()
+    }
+
+    /// Generates P2MR-type of scriptPubkey with a given Merkle root of the script tree.
+    pub fn new_p2mr(merkle_root: &ScriptMerkleRoot) -> Self {
+        Builder::new().push_opcode(OP_PUSHNUM_2).push_slice(merkle_root).into_script()
     }
 
     /// Generates OP_RETURN-type of scriptPubkey for the given data.

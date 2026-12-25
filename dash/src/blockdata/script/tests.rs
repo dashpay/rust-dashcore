@@ -7,7 +7,7 @@ use super::*;
 use crate::blockdata::opcodes;
 use crate::consensus::encode::{deserialize, serialize};
 use crate::crypto::key::PublicKey;
-use crate::hash_types::{PubkeyHash, ScriptHash};
+use crate::hash_types::{PubkeyHash, ScriptHash, ScriptMerkleRoot};
 
 #[test]
 #[rustfmt::skip]
@@ -200,6 +200,15 @@ fn script_generators() {
     let p2sh = ScriptBuf::new_p2sh(&script_hash);
     assert!(p2sh.is_p2sh());
     assert_eq!(script.to_p2sh(), p2sh);
+
+    let p2mr = ScriptBuf::new_p2mr(&ScriptMerkleRoot::from_byte_array([7; 32]));
+    assert_eq!(p2mr.to_bytes(), [&[0x52, 0x20][..], &[7; 32]].concat());
+    assert!(p2mr.is_p2mr());
+    // Another encoding of the push, another number or another length is not the output type.
+    assert!(!ScriptBuf::from_bytes([&[0x52, 0x4c, 0x20][..], &[7; 32]].concat()).is_p2mr());
+    assert!(!ScriptBuf::from_bytes([&[0x51, 0x20][..], &[7; 32]].concat()).is_p2mr());
+    assert!(!ScriptBuf::from_bytes([&[0x52, 0x21][..], &[7; 33]].concat()).is_p2mr());
+    assert!(!ScriptBuf::from_bytes([&[0x52, 0x20][..], &[7; 32], &[0x51]].concat()).is_p2mr());
 
     // Test data are taken from the second output of
     // 2ccb3a1f745eb4eefcf29391460250adda5fab78aaddb902d25d3cd97d9d8e61 transaction

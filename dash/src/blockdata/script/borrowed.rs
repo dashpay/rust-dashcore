@@ -170,6 +170,14 @@ impl Script {
             && self.0[24] == OP_CHECKSIG.to_u8()
     }
 
+    /// Checks whether a script pubkey is a P2MR output: `OP_2` and a direct push of 32 bytes.
+    #[inline]
+    pub fn is_p2mr(&self) -> bool {
+        self.0.len() == 34
+            && self.0[0] == OP_PUSHNUM_2.to_u8()
+            && self.0[1] == OP_PUSHBYTES_32.to_u8()
+    }
+
     /// Checks whether a script pubkey is a P2PK output.
     ///
     /// You can obtain the public key, if its valid,
