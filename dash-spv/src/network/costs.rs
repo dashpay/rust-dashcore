@@ -308,6 +308,25 @@ impl Ledger {
         keys
     }
 
+    /// Releases the charge of the oldest owed reply that the undecodable `command` frame names.
+    /// Only covers requests the broker does not track, since nothing else frees their charge. A
+    /// tracked one stays charged, so the byte cap still bounds a peer that garbles its replies.
+    pub(super) async fn release_undecodable(&self, command: &str) {
+        let mut awaited = self.awaited.lock().await;
+        let Some(i) = awaited.iter().position(|a| {
+            matches!(
+                (&a.reply, command),
+                (Reply::Tx(_), "tx")
+                    | (Reply::InstantLock(_), "isdlock")
+                    | (Reply::ChainLock(_), "clsig")
+                    | (Reply::QrInfo, "qrinfo")
+            )
+        }) else {
+            return;
+        };
+        self.release(awaited.remove(i).cost);
+    }
+
     fn release(&self, cost: u64) {
         let _ = self
             .in_flight_bytes

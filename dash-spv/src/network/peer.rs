@@ -4,11 +4,11 @@ use bip324::futures::{handshake as v2_handshake, ProtocolSessionReader};
 use bip324::io::{ProtocolError, ProtocolFailureSuggestion};
 use bip324::{Error as Bip324Error, OutboundCipher, Role};
 use dashcore::{
-    consensus::encode,
+    consensus::{encode, Decodable},
     network::{
         address::Address,
         constants::{ServiceFlags, NODE_HEADERS_COMPRESSED},
-        message::{NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec},
+        message::{CommandString, NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec},
         message_headers2::CompressionState,
         message_network::VersionMessage,
     },
@@ -41,7 +41,7 @@ use crate::network::bans::Ban;
 use crate::network::broker::RequestKey;
 use crate::network::costs::{as_sent, Ledger, HEADERS2_RESP_BYTES};
 use crate::network::manager::{InboundMessage, NetworkState};
-use crate::network::transport::{encrypt_message, TransportPreference, V2Decoder};
+use crate::network::transport::{encrypt_message, Frame, TransportPreference, V2Decoder};
 use crate::{error::NetworkResult, NetworkError};
 
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(0);
@@ -125,15 +125,25 @@ enum SizedCodec {
 }
 
 impl Decoder for SizedCodec {
-    type Item = (RawNetworkMessage, u64);
+    type Item = Frame;
     type Error = encode::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         match self {
             SizedCodec::V1 => {
                 let before = src.len();
-                let raw = RawNetworkMessageCodec.decode(src)?;
-                Ok(raw.map(|raw| (raw, (before - src.len()) as u64)))
+                // The magic and the command, copied before the codec consumes a bad frame.
+                let head = src.first_chunk::<16>().copied();
+                match RawNetworkMessageCodec.decode(src) {
+                    Ok(raw) => Ok(raw.map(|raw| Frame::Message(raw, (before - src.len()) as u64))),
+                    // The codec consumed the bad frame, so the stream is still in sync.
+                    Err(error) if src.len() < before => Ok(Some(Frame::Skipped {
+                        command: head
+                            .and_then(|h| CommandString::consensus_decode(&mut &h[4..]).ok()),
+                        error,
+                    })),
+                    Err(e) => Err(e),
+                }
             }
             SizedCodec::V2(decoder) => decoder.decode(src),
         }
@@ -147,7 +157,7 @@ struct TrackedCodec {
 }
 
 impl Decoder for TrackedCodec {
-    type Item = (RawNetworkMessage, u64);
+    type Item = Frame;
     type Error = encode::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
@@ -624,7 +634,20 @@ impl DisconnectedPeer {
                 Err(_) => return Err(NetworkError::Timeout),
                 Ok(None) => return Err(NetworkError::PeerDisconnected),
                 Ok(Some(Err(e))) => return Err(e.into()),
-                Ok(Some(Ok((raw, _)))) => raw,
+                Ok(Some(Ok(Frame::Skipped {
+                    command,
+                    error,
+                }))) => {
+                    tracing::debug!(
+                        target: "dash_spv::network",
+                        "skipped a {:?} message from {} in the handshake that failed to decode: {}",
+                        command.as_ref().map_or("unnamed", AsRef::as_ref),
+                        self.addr,
+                        error
+                    );
+                    continue;
+                }
+                Ok(Some(Ok(Frame::Message(raw, _)))) => raw,
             };
             if raw.magic != magic {
                 return Err(NetworkError::ProtocolError("wrong network magic".into()));
@@ -685,7 +708,8 @@ impl DisconnectedPeer {
 
         // Announce sendheaders only after the handshake is fully complete, compressed
         // (DIP-25, ~half the bytes) if the peer advertises it.
-        let headers2 = version.services.has(NODE_HEADERS_COMPRESSED);
+        let headers2 =
+            version.services.has(NODE_HEADERS_COMPRESSED) && !state.wants_plain_headers();
         let announce = if headers2 {
             NetworkMessage::SendHeaders2
         } else {
@@ -699,9 +723,10 @@ impl DisconnectedPeer {
         let ping_sent = tokio::time::Instant::now();
         if handshake_send(&mut writer, NetworkMessage::Ping(ping_nonce)).await.is_ok() {
             let deadline = ping_sent + HANDSHAKE_TIMEOUT;
-            while let Ok(Some(Ok((raw, _)))) =
-                tokio::time::timeout_at(deadline, reader.next()).await
-            {
+            while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, reader.next()).await {
+                let Frame::Message(raw, _) = frame else {
+                    continue;
+                };
                 if raw.magic != magic {
                     continue;
                 }
@@ -727,6 +752,8 @@ impl DisconnectedPeer {
         // The controller grows it from the peer's measured serving rate.
         let cap = Arc::new(AtomicU64::new(INITIAL_CAP_BYTES));
         let token = shutdown.child_token();
+        // The reader backs off a peer whose stream breaks, so the old backoff is cleared first.
+        state.bans.dialed(self.addr).await;
         spawn_reader(id, magic, reader, writer.clone(), state, token.clone(), ledger.clone());
 
         tracing::debug!(
@@ -772,10 +799,13 @@ fn spawn_reader(
             tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
         let mut last_ping = None;
         let mut last_seen = tokio::time::Instant::now();
+        // One warning per ping interval, so a peer cannot flood the log.
+        let mut warned = false;
         loop {
             let next = tokio::select! {
                 _ = shutdown.cancelled() => break,
                 _ = ping.tick() => {
+                    warned = false;
                     if last_ping.is_some_and(|sent| last_seen < sent) {
                         tracing::warn!("NETWORK: {} did not answer a ping in {}s", addr, PING_INTERVAL.as_secs());
                         break;
@@ -791,14 +821,39 @@ fn spawn_reader(
             last_seen = tokio::time::Instant::now();
             match next {
                 None => break,
+                // Our decoder can be the one at fault, so a stream it cannot resync costs the
+                // connection and a short dial backoff but no ban. Dash Core only logs a message it
+                // cannot parse.
                 Some(Err(e)) => {
                     tracing::error!("NETWORK: reader {} stopped: {}", addr, e);
                     if !matches!(e, encode::Error::Io(_)) {
-                        state.bans.ban(addr.addr(), Ban::Misbehaved).await;
+                        state.bans.ban(addr.addr(), Ban::DialFailed).await;
                     }
                     break;
                 }
-                Some(Ok((raw, size))) => {
+                Some(Ok(Frame::Skipped {
+                    command,
+                    error,
+                })) => {
+                    let name = command.as_ref().map_or("unnamed", AsRef::as_ref);
+                    // A `headers2` failure ends the connection, so its cause is always logged.
+                    if !warned || name == "headers2" {
+                        warned = true;
+                        tracing::warn!(
+                            target: "dash_spv::network",
+                            "skipped a {:?} message from {} that failed to decode: {}",
+                            name,
+                            addr,
+                            error
+                        );
+                    }
+                    if name == "headers2" {
+                        state.headers2_failed(addr.addr()).await;
+                        break;
+                    }
+                    ledger.release_undecodable(name).await;
+                }
+                Some(Ok(Frame::Message(raw, size))) => {
                     if raw.magic != magic {
                         continue;
                     }
@@ -829,6 +884,7 @@ fn spawn_reader(
                                         break;
                                     }
                                 }
+                                // Dash Core keeps sending headers2 on this connection.
                                 Ok(Err(e)) => {
                                     tracing::warn!(
                                         target: "dash_spv::network",
@@ -836,7 +892,7 @@ fn spawn_reader(
                                         addr,
                                         e
                                     );
-                                    state.bans.ban(addr.addr(), Ban::Misbehaved).await;
+                                    state.headers2_failed(addr.addr()).await;
                                     break;
                                 }
                                 Err(e) => {

@@ -216,6 +216,8 @@ pub struct NetworkState {
     pub required_services: ServiceFlags,
     pub user_agent: String,
     pub transport_preference: TransportPreference,
+    /// How many `headers2` messages failed to parse or decompress, over all peers.
+    headers2_failures: AtomicU32,
     /// Whether the timeout monitor sees our own link stalled.
     link_stalled: AtomicBool,
     /// Whether the flow controller's last tick saw our own link silent.
@@ -229,6 +231,19 @@ impl NetworkState {
     /// sees a stall only after the request timeout.
     fn link_looks_stalled(&self) -> bool {
         self.link_silent.load(Ordering::Relaxed) || self.link_stalled.load(Ordering::Relaxed)
+    }
+
+    /// Records that a `headers2` from `addr` failed to parse or decompress. Only the first failure
+    /// kicks its peer. A second one, despite that kick, points at our own decoding.
+    pub(super) async fn headers2_failed(&self, addr: SocketAddr) {
+        if self.headers2_failures.fetch_add(1, Ordering::Relaxed) == 0 {
+            self.bans.ban(addr, Ban::Kicked).await;
+        }
+    }
+
+    /// Whether new connections ask for plain headers instead of `headers2`.
+    pub(super) fn wants_plain_headers(&self) -> bool {
+        self.headers2_failures.load(Ordering::Relaxed) > 1
     }
 }
 
@@ -278,6 +293,7 @@ impl PeerNetworkManager {
             required_services,
             user_agent: config.user_agent.clone(),
             transport_preference: config.transport_preference,
+            headers2_failures: AtomicU32::new(0),
             link_stalled: AtomicBool::new(false),
             link_silent: AtomicBool::new(false),
             swap_wanted: AtomicBool::new(false),
@@ -923,7 +939,6 @@ impl Supervisor {
                 }
                 continue;
             };
-            self.state.bans.dialed(addr).await;
             let handle = peer.handle();
             self.state.connected.raise_best_tip(peer.version().start_height.max(0) as u32);
 
@@ -1555,14 +1570,19 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfilters, test_socket_address};
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
-    use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
-    use dashcore::network::message_blockdata::Inventory;
+    use dashcore::network::constants::NODE_HEADERS_COMPRESSED;
+    use dashcore::network::message::{
+        CommandString, RawNetworkMessage, RawNetworkMessageCodec, MAX_MSG_SIZE,
+    };
+    use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
     use dashcore::network::message_filter::CFilter;
+    use dashcore::network::message_headers2::{CompressionState, Headers2Message};
+    use dashcore::network::message_qrinfo::GetQRInfo;
     use dashcore::{Block, BlockHash, Header, Network};
-    use futures::{poll, FutureExt};
+    use futures::{poll, Future, FutureExt};
     use std::slice;
     use std::sync::atomic::AtomicUsize;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1751,6 +1771,10 @@ mod tests {
         /// Whether it sends neither filters nor pongs for now.
         silent: Arc<AtomicBool>,
         network: Network,
+        /// The messages the client sent after its version, over all connections.
+        heard: Arc<Mutex<Vec<NetworkMessage>>>,
+        /// Bytes to write to the client once a handshake is answered.
+        say: UnboundedSender<Vec<u8>>,
     }
 
     impl HandshakingPeer {
@@ -1790,6 +1814,7 @@ mod tests {
             network: Network,
         ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+            let (say, mut said) = mpsc::unbounded_channel();
             let peer = HandshakingPeer {
                 addr: listener.local_addr().expect("bound address"),
                 go: Arc::new(Notify::new()),
@@ -1798,12 +1823,17 @@ mod tests {
                 closed: Arc::new(AtomicUsize::new(0)),
                 silent: Arc::new(AtomicBool::new(false)),
                 network,
+                heard: Arc::default(),
+                say,
             };
             let shared = peer.clone();
             tokio::spawn(async move {
                 while let Ok((stream, client)) = listener.accept().await {
                     shared.accepted.fetch_add(1, Ordering::SeqCst);
-                    answer_handshake(stream, client, &shared, services, pong_delay, rate).await;
+                    answer_handshake(
+                        stream, client, &shared, services, pong_delay, rate, &mut said,
+                    )
+                    .await;
                     shared.closed.fetch_add(1, Ordering::SeqCst);
                 }
             });
@@ -1812,7 +1842,9 @@ mod tests {
     }
 
     /// Answers the version handshake of `client` on `stream` once `peer.go` is notified, then
-    /// its pings after `pong_delay` and its filter requests at `rate` unless `peer.silent`.
+    /// its pings after `pong_delay` and its filter requests at `rate` unless `peer.silent`,
+    /// and writes what arrives on `said`. Bytes queued before the handshake go between the
+    /// version and the verack.
     async fn answer_handshake(
         stream: TcpStream,
         client: SocketAddr,
@@ -1820,6 +1852,7 @@ mod tests {
         services: ServiceFlags,
         pong_delay: Option<Duration>,
         rate: usize,
+        said: &mut UnboundedReceiver<Vec<u8>>,
     ) {
         stream.set_nodelay(true).expect("loopback nodelay");
         let (read, mut write) = stream.into_split();
@@ -1839,6 +1872,9 @@ mod tests {
         let mut version = build_version(client, "handshaking");
         version.services = services;
         let mut hello = framed(NetworkMessage::Version(version));
+        while let Ok(bytes) = said.try_recv() {
+            hello.extend(bytes);
+        }
         hello.extend(framed(NetworkMessage::Verack));
         let _ = write.write_all(&hello).await;
         let filters = framed(filter_of(rate / 4));
@@ -1852,21 +1888,29 @@ mod tests {
                     }
                     let _ = write.write_all(&filters).await;
                 }
-                frame = frames.next() => match frame.and_then(Result::ok).map(|raw| raw.payload) {
-                    Some(NetworkMessage::Ping(nonce)) => {
-                        peer.pinged.fetch_add(1, Ordering::SeqCst);
-                        if peer.silent.load(Ordering::SeqCst) {
-                            continue;
+                Some(bytes) = said.recv() => {
+                    let _ = write.write_all(&bytes).await;
+                }
+                frame = frames.next() => {
+                    let Some(payload) = frame.and_then(Result::ok).map(|raw| raw.payload) else {
+                        break;
+                    };
+                    peer.heard.lock().await.push(payload.clone());
+                    match payload {
+                        NetworkMessage::Ping(nonce) => {
+                            peer.pinged.fetch_add(1, Ordering::SeqCst);
+                            if peer.silent.load(Ordering::SeqCst) {
+                                continue;
+                            }
+                            if let Some(delay) = pong_delay {
+                                time::sleep(delay).await;
+                                let _ = write.write_all(&framed(NetworkMessage::Pong(nonce))).await;
+                            }
                         }
-                        if let Some(delay) = pong_delay {
-                            time::sleep(delay).await;
-                            let _ = write.write_all(&framed(NetworkMessage::Pong(nonce))).await;
-                        }
+                        NetworkMessage::GetCFilters(_) => asked = true,
+                        _ => {}
                     }
-                    Some(NetworkMessage::GetCFilters(_)) => asked = true,
-                    Some(_) => {}
-                    None => break,
-                },
+                }
             }
         }
     }
@@ -2044,6 +2088,167 @@ mod tests {
         assert!(net.state.bans.banned().await.contains(&node.addr));
     }
 
+    /// Connects to `node` over V1 and admits the peer to the set of `net`.
+    async fn joined(net: &PeerNetworkManager, node: &HandshakingPeer) -> PeerHandle {
+        node.go.notify_one();
+        let peer = DisconnectedPeer::new(node.addr, Network::Regtest)
+            .connect(net.state.clone(), CancellationToken::new())
+            .await
+            .expect("handshake");
+        let handle = peer.handle();
+        let session = net.session.lock().await.clone();
+        let admitted = net
+            .state
+            .connected
+            .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+            .await;
+        assert!(matches!(admitted, Admission::Joined));
+        handle
+    }
+
+    /// Waits up to five seconds of real time for `done`.
+    async fn eventually<F: Future<Output = bool>>(done: impl Fn() -> F) {
+        for _ in 0..500 {
+            if done().await {
+                return;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never got there");
+    }
+
+    fn regtest_frame(payload: NetworkMessage) -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload,
+        })
+    }
+
+    fn headers_with_a_transaction() -> Vec<u8> {
+        // Each header in a `headers` payload ends in a transaction count that must be zero.
+        let mut payload =
+            regtest_frame(NetworkMessage::Headers(vec![Header::dummy(1)]))[24..].to_vec();
+        payload[81] = 1;
+        regtest_frame(NetworkMessage::Unknown {
+            command: CommandString::try_from_static("headers").expect("a command"),
+            payload,
+        })
+    }
+
+    fn oversized_ping() -> Vec<u8> {
+        let mut frame = regtest_frame(NetworkMessage::Ping(1));
+        frame[16..20].copy_from_slice(&(MAX_MSG_SIZE as u32 + 1).to_le_bytes());
+        frame
+    }
+
+    /// A frame other than `headers2` that fails to decode costs no ban. A whole one is skipped, in
+    /// the handshake too, so the peer answers the ping after it and stays connected. A declared
+    /// length over the limit leaves no frame boundary to resync on, so the peer is dropped and its
+    /// next dial backed off.
+    #[test_case(headers_with_a_transaction(), true; "a payload that fails to parse")]
+    #[test_case(oversized_ping(), false; "a length over the limit")]
+    #[tokio::test]
+    async fn an_undecodable_frame_costs_no_ban(bad: Vec<u8>, skipped: bool) {
+        let node = HandshakingPeer::listen().await;
+        let config = ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
+        let net = PeerNetworkManager::new(&config).await;
+        if skipped {
+            node.say.send(bad.clone()).expect("the peer listens");
+        }
+        net.state.bans.ban(node.addr, Ban::DialFailed).await;
+        let _peer = joined(&net, &node).await;
+        assert!(net.state.bans.banned().await.is_empty(), "the handshake clears the backoff");
+
+        let ping = regtest_frame(NetworkMessage::Ping(7));
+        node.say.send([bad, ping].concat()).expect("the peer listens");
+
+        if skipped {
+            eventually(|| async { node.heard.lock().await.contains(&NetworkMessage::Pong(7)) })
+                .await;
+            assert_eq!(net.connected_count().await, 1);
+        } else {
+            eventually(|| async { net.connected_count().await == 0 }).await;
+        }
+        assert!(!net.state.bans.is_banned(node.addr).await);
+        assert_eq!(net.state.bans.banned().await.is_empty(), skipped);
+    }
+
+    /// A `headers2` whose first compressed header refers to a previous header it does not carry.
+    fn undecompressable_headers2() -> Vec<u8> {
+        let mut state = CompressionState::default();
+        state.compress(&Header::dummy(1));
+        let headers = Headers2Message::new(vec![state.compress(&Header::dummy(1))]);
+        regtest_frame(NetworkMessage::Headers2(headers))
+    }
+
+    /// A `headers2` that announces one header and carries none.
+    fn truncated_headers2() -> Vec<u8> {
+        regtest_frame(NetworkMessage::Unknown {
+            command: CommandString::try_from_static("headers2").expect("a command"),
+            payload: vec![1],
+        })
+    }
+
+    /// The first `headers2` that fails to decompress or to parse kicks its peer, and new
+    /// connections still ask for `headers2`. After the second failure they ask for plain headers,
+    /// and the plain reply settles the request and reaches the sync layer. A configured peer is
+    /// never kicked, so both failures can be its own.
+    #[test_case(false, undecompressable_headers2(); "failing to decompress from two peers")]
+    #[test_case(true, undecompressable_headers2(); "failing to decompress from one configured peer")]
+    #[test_case(false, truncated_headers2(); "failing to parse from two peers")]
+    #[tokio::test]
+    async fn a_second_headers2_failure_switches_to_plain_headers(
+        configured: bool,
+        undecodable: Vec<u8>,
+    ) {
+        let services = ServiceFlags::NETWORK
+            | ServiceFlags::COMPACT_FILTERS
+            | ServiceFlags::BLOOM
+            | NODE_HEADERS_COMPRESSED;
+        let first = HandshakingPeer::serving(services, true).await;
+        let mut config =
+            ClientConfig::regtest().with_transport_preference(TransportPreference::V1Only);
+        let second = if configured {
+            config.add_peer(first.addr);
+            first.clone()
+        } else {
+            HandshakingPeer::serving(services, true).await
+        };
+        let net = PeerNetworkManager::new(&config).await;
+
+        for node in [&first, &second] {
+            node.heard.lock().await.clear();
+            joined(&net, node).await;
+            eventually(|| async {
+                node.heard.lock().await.contains(&NetworkMessage::SendHeaders2)
+            })
+            .await;
+            node.say.send(undecodable.clone()).expect("listens");
+            eventually(|| async { net.connected_count().await == 0 }).await;
+        }
+        assert_eq!(net.state.bans.is_banned(first.addr).await, !configured);
+        assert!(!net.state.bans.is_banned(second.addr).await);
+
+        second.heard.lock().await.clear();
+        let plain = joined(&net, &second).await;
+        let mut headers = net.subscribe(&[MessageType::Headers]).await;
+        let locator = GetHeadersMessage::new(vec![BlockHash::dummy(0)], BlockHash::dummy(0));
+        plain.send(&NetworkMessage::GetHeaders(locator)).await.expect("loopback send");
+        eventually(|| async {
+            second.heard.lock().await.iter().any(|m| matches!(m, NetworkMessage::GetHeaders(_)))
+        })
+        .await;
+        let heard = second.heard.lock().await.clone();
+        assert!(heard.contains(&NetworkMessage::SendHeaders));
+        assert!(!heard.contains(&NetworkMessage::SendHeaders2));
+
+        let reply = NetworkMessage::Headers(vec![Header::dummy(1)]);
+        second.say.send(regtest_frame(reply.clone())).expect("listens");
+        let (_, delivered) = headers.recv().await.expect("the pump is running");
+        assert_eq!(**delivered, reply);
+        assert_eq!(plain.in_flight_bytes(), 0);
+    }
+
     /// The supervisor's candidates leave out the live peers and the banned ones before
     /// sampling, so the one address left is picked every round.
     #[tokio::test(start_paused = true)]
@@ -2062,7 +2267,7 @@ mod tests {
             .admit(live, &session, &net.state.bans, net.state.max_peers, None)
             .await;
         assert!(matches!(admitted, Admission::Joined));
-        // Configured peers are only ever backed off after a failed dial.
+        // Configured peers are only ever backed off, never banned.
         for addr in &addrs[1..9] {
             net.state.bans.ban(*addr, Ban::DialFailed).await;
         }
@@ -2893,6 +3098,50 @@ mod tests {
         assert!(handles[1].in_flight_bytes() > 0, "the overdue block is hedged");
     }
 
+    /// A `command` message with an empty payload, which fails to decode for every reply kind.
+    fn undecodable(command: &'static str) -> NetworkMessage {
+        NetworkMessage::Unknown {
+            command: CommandString::try_from_static(command).expect("a command"),
+            payload: Vec::new(),
+        }
+    }
+
+    fn get_qrinfo() -> NetworkMessage {
+        NetworkMessage::GetQRInfo(GetQRInfo {
+            base_block_hashes: Vec::new(),
+            block_request_hash: BlockHash::dummy(1),
+            extra_share: false,
+        })
+    }
+
+    /// A reply that fails to decode releases the charge of its request, unless the broker tracks
+    /// the request. The `notfound` after it shows that the reader handled it.
+    #[test_case(get_qrinfo(), "qrinfo", true; "qrinfo")]
+    #[test_case(get_cfheaders(1), "cfheaders", false; "filter headers")]
+    #[test_case(get_cfilters(1), "cfilter", false; "one filter of a batch")]
+    #[tokio::test]
+    async fn an_undecodable_reply_releases_its_charge(
+        request: NetworkMessage,
+        command: &'static str,
+        released: bool,
+    ) {
+        let net = broker().await;
+        let (peer, mut far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let handle = peer.handle();
+        handle.send(&request).await.expect("loopback send");
+        let owed = if released {
+            0
+        } else {
+            handle.in_flight_bytes()
+        };
+        handle.send(&NetworkMessage::GetData(vec![block(2)])).await.expect("loopback send");
+
+        for reply in [undecodable(command), NetworkMessage::NotFound(vec![block(2)])] {
+            far.write_all(&regtest_frame(reply)).await.expect("loopback write");
+        }
+        eventually(|| async { handle.in_flight_bytes() == owed }).await;
+    }
+
     /// The only peer answers the second of two blocks first, or sends `notfound` for the first.
     /// The first goes to the peer that joins next, not back to the peer that refused it.
     #[test_case(NetworkMessage::Block(Block::dummy(2, Vec::new())); "a later block answered")]
@@ -2918,11 +3167,7 @@ mod tests {
         let owed = 2 * net.state.costs.cost(&get_block(Header::dummy(1).block_hash()));
         yield_until(|| handle.in_flight_bytes() == owed).await;
 
-        let frame = serialize(&RawNetworkMessage {
-            magic: Network::Regtest.magic(),
-            payload: refusal,
-        });
-        deliver(&net, conn(1, 0), &mut far, &frame).await;
+        deliver(&net, conn(1, 0), &mut far, &regtest_frame(refusal)).await;
         let queued = || net.state.broker.state_of(&key).now_or_never() == Some(Some("queued"));
         yield_until(queued).await;
         assert!(matches!(admit(other).await, Admission::Joined));
