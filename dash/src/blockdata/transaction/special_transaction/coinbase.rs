@@ -34,7 +34,9 @@ use crate::consensus::encode::{
     MAX_COMPACT_SIZE, compact_size_len, read_compact_size, write_compact_size,
 };
 use crate::consensus::{Decodable, Encodable, encode};
-use crate::hash_types::{MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums};
+use crate::hash_types::{
+    MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums, MerkleRootWitnesses,
+};
 use crate::io;
 use crate::io::{Error, ErrorKind};
 
@@ -79,6 +81,8 @@ pub struct CoinbasePayload {
     pub merkle_root_asset_unlocks: Option<MerkleRootAssetUnlocks>,
     /// Adaptive block size commitment. Present from version 5.
     pub block_size: Option<BlockSizeCommitment>,
+    /// Witness merkle root. Present from version 5.
+    pub merkle_root_witnesses: Option<MerkleRootWitnesses>,
 }
 
 // Version-gated fields preserve the shape of payloads persisted through binary serde.
@@ -88,7 +92,7 @@ impl serde::Serialize for CoinbasePayload {
         let len = match self.version {
             0..=3 => 7,
             4 => 8,
-            _ => 9,
+            _ => 10,
         };
         let mut state = serializer.serialize_struct("CoinbasePayload", len)?;
         state.serialize_field("version", &self.version)?;
@@ -103,6 +107,7 @@ impl serde::Serialize for CoinbasePayload {
         }
         if self.version >= 5 {
             state.serialize_field("block_size", &self.block_size)?;
+            state.serialize_field("merkle_root_witnesses", &self.merkle_root_witnesses)?;
         }
         state.end()
     }
@@ -121,6 +126,7 @@ impl<'de> serde::Deserialize<'de> for CoinbasePayload {
             "asset_locked_amount",
             "merkle_root_asset_unlocks",
             "block_size",
+            "merkle_root_witnesses",
         ];
 
         struct CoinbasePayloadVisitor;
@@ -159,6 +165,11 @@ impl<'de> serde::Deserialize<'de> for CoinbasePayload {
                     } else {
                         None
                     },
+                    merkle_root_witnesses: if version >= 5 {
+                        next!(9)
+                    } else {
+                        None
+                    },
                 })
             }
 
@@ -172,6 +183,7 @@ impl<'de> serde::Deserialize<'de> for CoinbasePayload {
                 let mut asset_locked_amount = None;
                 let mut merkle_root_asset_unlocks = None;
                 let mut block_size = None;
+                let mut merkle_root_witnesses = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "version" => version = Some(map.next_value()?),
@@ -187,6 +199,7 @@ impl<'de> serde::Deserialize<'de> for CoinbasePayload {
                             merkle_root_asset_unlocks = map.next_value()?
                         }
                         "block_size" => block_size = map.next_value()?,
+                        "merkle_root_witnesses" => merkle_root_witnesses = map.next_value()?,
                         _ => {
                             map.next_value::<IgnoredAny>()?;
                         }
@@ -203,6 +216,11 @@ impl<'de> serde::Deserialize<'de> for CoinbasePayload {
                 if version < 5 && block_size.is_some() {
                     return Err(de::Error::custom("block_size only exists from version 5"));
                 }
+                if version < 5 && merkle_root_witnesses.is_some() {
+                    return Err(de::Error::custom(
+                        "merkle_root_witnesses only exists from version 5",
+                    ));
+                }
                 Ok(CoinbasePayload {
                     version,
                     height: height.ok_or_else(|| de::Error::missing_field("height"))?,
@@ -215,6 +233,7 @@ impl<'de> serde::Deserialize<'de> for CoinbasePayload {
                     asset_locked_amount,
                     merkle_root_asset_unlocks,
                     block_size,
+                    merkle_root_witnesses,
                 })
             }
         }
@@ -246,6 +265,7 @@ impl CoinbasePayload {
             asset_locked_amount,
             merkle_root_asset_unlocks: None,
             block_size: None,
+            merkle_root_witnesses: None,
         }
     }
 
@@ -296,7 +316,7 @@ impl CoinbasePayload {
     /// in addition to the above, if version >= 3: asset_locked_amount(8) + best_cl_height(compact_size) +
     /// best_cl_signature(96)
     /// in addition to the above, if version >= 4: merkle_root_asset_unlocks(32)
-    /// in addition to the above, if version >= 5: block_size(20)
+    /// in addition to the above, if version >= 5: block_size(20) + merkle_root_witnesses(32)
     pub fn size(&self) -> usize {
         let mut size: usize = 2 + 4 + 32;
         if self.version >= 2 {
@@ -313,7 +333,7 @@ impl CoinbasePayload {
             size += 32;
         }
         if self.version >= 5 {
-            size += 20;
+            size += 20 + 32;
         }
         size
     }
@@ -338,6 +358,7 @@ impl bincode::Encode for CoinbasePayload {
         }
         if self.version >= 5 {
             self.block_size.encode(encoder)?;
+            self.merkle_root_witnesses.encode(encoder)?;
         }
         Ok(())
     }
@@ -363,6 +384,11 @@ impl<C> bincode::Decode<C> for CoinbasePayload {
                 None
             },
             block_size: if version >= 5 {
+                Decode::decode(decoder)?
+            } else {
+                None
+            },
+            merkle_root_witnesses: if version >= 5 {
                 Decode::decode(decoder)?
             } else {
                 None
@@ -419,6 +445,10 @@ impl Encodable for CoinbasePayload {
             len += block_size.control.consensus_encode(w)?;
             len += block_size.buffer.consensus_encode(w)?;
             len += block_size.counted.consensus_encode(w)?;
+            let root = self.merkle_root_witnesses.ok_or_else(|| {
+                Error::new(ErrorKind::InvalidInput, "merkle_root_witnesses is not set")
+            })?;
+            len += root.consensus_encode(w)?;
         }
         Ok(len)
     }
@@ -469,6 +499,11 @@ impl Decodable for CoinbasePayload {
         } else {
             None
         };
+        let merkle_root_witnesses = if version >= 5 {
+            Some(MerkleRootWitnesses::consensus_decode(r)?)
+        } else {
+            None
+        };
         Ok(CoinbasePayload {
             version,
             height,
@@ -479,6 +514,7 @@ impl Decodable for CoinbasePayload {
             asset_locked_amount,
             merkle_root_asset_unlocks,
             block_size,
+            merkle_root_witnesses,
         })
     }
 }
@@ -490,7 +526,9 @@ mod tests {
     use crate::bls_sig_utils::BLSSignature;
     use crate::consensus::encode::MAX_COMPACT_SIZE;
     use crate::consensus::{Decodable, Encodable, deserialize, serialize};
-    use crate::hash_types::{MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums};
+    use crate::hash_types::{
+        MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums, MerkleRootWitnesses,
+    };
     use crate::io::ErrorKind;
     use crate::network::message_sml::MnListDiff;
     use crate::transaction::special_transaction::TransactionPayload;
@@ -533,7 +571,7 @@ mod tests {
 
     #[test]
     fn size() {
-        let test_cases: &[(usize, u16)] = &[(38, 1), (70, 2), (177, 3), (209, 4), (229, 5)];
+        let test_cases: &[(usize, u16)] = &[(38, 1), (70, 2), (177, 3), (209, 4), (261, 5)];
         for (want, version) in test_cases.iter() {
             let payload = CoinbasePayload {
                 height: 1000,
@@ -549,6 +587,7 @@ mod tests {
                     buffer: 256_000_000,
                     counted: 0,
                 }),
+                merkle_root_witnesses: Some(MerkleRootWitnesses::from_byte_array([0xcd; 32])),
             };
             assert_eq!(payload.size(), *want);
             let actual = payload.consensus_encode(&mut Vec::new()).unwrap();
@@ -604,6 +643,7 @@ mod tests {
             asset_locked_amount: None,
             merkle_root_asset_unlocks: None,
             block_size: None,
+            merkle_root_witnesses: None,
         };
         assert_eq!(payload_v1.size(), 38); // 2 + 4 + 32 = 38 (no quorum root)
 
@@ -618,6 +658,7 @@ mod tests {
             asset_locked_amount: None,
             merkle_root_asset_unlocks: None,
             block_size: None,
+            merkle_root_witnesses: None,
         };
         assert_eq!(payload_v2.size(), 70); // 2 + 4 + 32 + 32 = 70 (includes quorum root)
 
@@ -657,6 +698,7 @@ mod tests {
             asset_locked_amount: Some(10000),
             merkle_root_asset_unlocks: Some(root),
             block_size: None,
+            merkle_root_witnesses: None,
         };
 
         let mut encoded = Vec::new();
@@ -671,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn version_5_round_trips_the_block_size_commitment() {
+    fn version_5_round_trips_both_commitments() {
         let bytes = coinbase_v5_payload_bytes();
         let decoded: CoinbasePayload = deserialize(&bytes).unwrap();
         assert_eq!(
@@ -681,6 +723,10 @@ mod tests {
                 buffer: 0x1112131415161718,
                 counted: 0x21222324,
             })
+        );
+        assert_eq!(
+            decoded.merkle_root_witnesses,
+            Some(MerkleRootWitnesses::from_byte_array([0xcd; 32]))
         );
         assert_eq!(serialize(&decoded), bytes);
     }
@@ -712,6 +758,7 @@ mod tests {
             asset_locked_amount: Some(10000),
             merkle_root_asset_unlocks: None,
             block_size: None,
+            merkle_root_witnesses: None,
         };
         let decode = |p: CoinbasePayload| {
             let mut encoded = Vec::new();
@@ -723,17 +770,12 @@ mod tests {
         assert!(decode(payload(max + 1)).is_err());
     }
 
-    #[test_case(4, None; "version 4 without asset unlocks root")]
-    #[test_case(5, Some(MerkleRootAssetUnlocks::all_zeros()); "version 5 without block size")]
-    fn missing_versioned_field_fails_to_encode(
-        version: u16,
-        merkle_root_asset_unlocks: Option<MerkleRootAssetUnlocks>,
-    ) {
-        let payload = CoinbasePayload {
-            version,
-            merkle_root_asset_unlocks,
-            ..CoinbasePayload::dummy(1_000)
-        };
+    #[test_case(|p| { p.version = 4; p.merkle_root_asset_unlocks = None; }; "version 4 without asset unlocks root")]
+    #[test_case(|p| p.block_size = None; "version 5 without block size")]
+    #[test_case(|p| p.merkle_root_witnesses = None; "version 5 without witness root")]
+    fn missing_versioned_field_fails_to_encode(edit: fn(&mut CoinbasePayload)) {
+        let mut payload: CoinbasePayload = deserialize(&coinbase_v5_payload_bytes()).unwrap();
+        edit(&mut payload);
         assert_eq!(
             payload.consensus_encode(&mut Vec::new()).unwrap_err().kind(),
             ErrorKind::InvalidInput
@@ -779,6 +821,7 @@ mod tests {
             asset_locked_amount: Some(10000),
             merkle_root_asset_unlocks: None,
             block_size: None,
+            merkle_root_witnesses: None,
         };
         let pre_v4 = PreV4CoinbasePayload {
             version: 3,
@@ -861,7 +904,7 @@ mod tests {
 
     #[cfg(feature = "bincode")]
     #[test]
-    fn bincode_round_trips_the_block_size_commitment() {
+    fn bincode_round_trips_the_v5_fields() {
         let payload: CoinbasePayload = deserialize(&coinbase_v5_payload_bytes()).unwrap();
         let config = bincode::config::standard();
         let bytes = bincode::encode_to_vec(&payload, config).unwrap();
@@ -872,7 +915,7 @@ mod tests {
 
     #[cfg(all(feature = "serde", feature = "bincode"))]
     #[test]
-    fn binary_serde_round_trips_the_block_size_commitment() {
+    fn binary_serde_round_trips_the_v5_fields() {
         let payload: CoinbasePayload = deserialize(&coinbase_v5_payload_bytes()).unwrap();
         let config = bincode::config::standard();
         let bytes = bincode::serde::encode_to_vec(&payload, config).unwrap();
@@ -883,7 +926,7 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn json_round_trips_the_block_size_commitment() {
+    fn json_round_trips_the_v5_fields() {
         let payload: CoinbasePayload = deserialize(&coinbase_v5_payload_bytes()).unwrap();
         let json = serde_json::to_value(&payload).unwrap();
         assert_eq!(serde_json::from_value::<CoinbasePayload>(json).unwrap(), payload);
@@ -899,7 +942,11 @@ mod tests {
         let payload: CoinbasePayload = deserialize(&coinbase_v5_payload_bytes()).unwrap();
         let mut v5_json = serde_json::to_value(payload).unwrap();
         v5_json["version"] = 4.into();
-        assert!(serde_json::from_value::<CoinbasePayload>(v5_json).is_err());
+        for field in ["block_size", "merkle_root_witnesses"] {
+            let mut json = v5_json.clone();
+            json[field] = serde_json::Value::Null;
+            assert!(serde_json::from_value::<CoinbasePayload>(json).is_err());
+        }
     }
 
     #[test]
@@ -939,6 +986,7 @@ mod tests {
                 buffer: 256_000_000,
                 counted: 0,
             }),
+            merkle_root_witnesses: Some(MerkleRootWitnesses::from_byte_array([0xcd; 32])),
             ..typed
         };
         for version in [6, u16::MAX] {

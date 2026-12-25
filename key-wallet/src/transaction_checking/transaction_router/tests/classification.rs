@@ -197,6 +197,7 @@ fn test_classify_coinbase_transaction() {
         asset_locked_amount: Some(100_000_000_000),
         merkle_root_asset_unlocks: None,
         block_size: None,
+        merkle_root_witnesses: None,
     };
     tx.special_transaction_payload = Some(TransactionPayload::CoinbasePayloadType(payload));
 

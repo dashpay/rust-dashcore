@@ -1464,7 +1464,7 @@ mod tests {
     use bincode::{config, decode_from_slice, Decode};
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
     use dashcore::consensus::{deserialize, serialize};
-    use dashcore::hash_types::{MerkleRootAssetUnlocks, QuorumVVecHash};
+    use dashcore::hash_types::{MerkleRootAssetUnlocks, MerkleRootWitnesses, QuorumVVecHash};
     use dashcore::network::message_qrinfo::QRInfo;
     use dashcore::network::message_sml::{MnListDiff, QuorumCLSigObject};
     use dashcore::prelude::CoreBlockHeight;
@@ -3455,13 +3455,16 @@ mod tests {
             counted: 25,
         });
 
+        let root = MerkleRootWitnesses::from_byte_array([0xcd; 32]);
+        payload.merkle_root_witnesses = Some(root);
         let diff: MnListDiff = deserialize(&serialize(&diff)).expect("v5 diff");
         assert!(matches!(
             diff.coinbase_tx.special_transaction_payload,
             Some(TransactionPayload::CoinbasePayloadType(CoinbasePayload {
                 version: 5,
+                merkle_root_witnesses: Some(decoded),
                 ..
-            }))
+            })) if decoded == root
         ));
         let coinbase = diff.coinbase_tx.clone();
         let list = MasternodeList::from_diff(diff, HEIGHT, Network::Mainnet).expect("list");

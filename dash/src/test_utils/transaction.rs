@@ -4,6 +4,7 @@ use crate::bls_sig_utils::{BLSPublicKey, BLSSignature};
 use crate::consensus::serialize;
 use crate::hash_types::{
     InputsHash, MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums,
+    MerkleRootWitnesses,
 };
 use crate::sml::masternode_list_entry::MasternodeNetInfo;
 use crate::transaction::special_transaction::asset_unlock::qualified_asset_unlock::AssetUnlockPayload;
@@ -179,6 +180,7 @@ impl Transaction {
                 buffer: 256_000_000,
                 counted: 0,
             }),
+            merkle_root_witnesses: Some(MerkleRootWitnesses::from_byte_array([0xcd; 32])),
             ..payload.clone()
         });
         bytes[..2].copy_from_slice(&6u16.to_le_bytes());
@@ -206,6 +208,7 @@ impl CoinbasePayload {
             asset_locked_amount: Some(0),
             merkle_root_asset_unlocks: None,
             block_size: None,
+            merkle_root_witnesses: None,
         }
     }
 }

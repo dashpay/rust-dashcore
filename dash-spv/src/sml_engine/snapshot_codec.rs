@@ -401,7 +401,7 @@ mod tests {
     use bincode::error::DecodeError;
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::consensus::deserialize;
-    use dashcore::hash_types::{MerkleRootAssetUnlocks, QuorumVVecHash};
+    use dashcore::hash_types::{MerkleRootAssetUnlocks, MerkleRootWitnesses, QuorumVVecHash};
     use dashcore::network::message_qrinfo::QRInfo;
     use dashcore::network::message_sml::MnListDiff;
     use dashcore::prelude::CoreBlockHeight;
@@ -578,6 +578,7 @@ mod tests {
                 buffer: 256_006_744,
                 counted: 1_500,
             }),
+            merkle_root_witnesses: Some(MerkleRootWitnesses::from_byte_array([0xcd; 32])),
             ..CoinbasePayload::dummy(100)
         });
 
@@ -597,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_refuses_a_v5_coinbase_with_the_v4_layout() {
+    fn a_snapshot_refuses_an_incomplete_v5_coinbase() {
         let mut engine = TestEngine::empty(Network::Mainnet);
         let payload = CoinbasePayload {
             version: 4,
@@ -613,10 +614,20 @@ mod tests {
         let payload_offset = bytes.len() - payload_bytes.len();
         assert_eq!(&bytes[payload_offset..], payload_bytes);
         bytes[payload_offset] = 5;
-        assert!(matches!(
-            TestEngine::from_snapshot(Network::Mainnet, engine.headers(), &bytes),
-            Err(DecodeError::UnexpectedEnd { .. })
-        ));
+        let assert_incomplete = |bytes: &[u8]| {
+            assert!(matches!(
+                TestEngine::from_snapshot(Network::Mainnet, engine.headers(), bytes),
+                Err(DecodeError::UnexpectedEnd { .. })
+            ));
+        };
+        assert_incomplete(&bytes);
+        let block_size = Some(BlockSizeCommitment {
+            control: 256_000_000,
+            buffer: 256_000_000,
+            counted: 889,
+        });
+        bytes.extend(bincode::encode_to_vec(block_size, config()).expect("encodes"));
+        assert_incomplete(&bytes);
     }
 
     /// The cycle a `QRInfo` stored comes back with its lists, so IS locks of it

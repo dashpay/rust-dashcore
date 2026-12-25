@@ -1181,6 +1181,27 @@ mod tests {
         bytes
     }
 
+    #[test]
+    fn coinbase_v5_from_core_regtest() {
+        // Dash Core be074308, regtest block 211.
+        let bytes = hex!(include_str!("../../../tests/data/core_v25_regtest_coinbase.hex").trim());
+        let tx: Transaction = deserialize(&bytes).unwrap();
+        let payload = CoinbasePayload::from_coinbase_tx(&tx).expect("typed version 5 coinbase");
+        assert_eq!((payload.version, payload.height, payload.size()), (5, 211, 259));
+        let size = payload.block_size.unwrap();
+        assert_eq!((size.control, size.buffer, size.counted), (256_000_000, 256_000_000, 889));
+        assert_eq!(
+            payload.merkle_root_witnesses.unwrap().to_byte_array().as_slice(),
+            hex!("ca0ae978e0ef5c52857266ea4461a352eaad8af105232b1cba08923f8e99156d")
+        );
+        assert_eq!(tx.size(), bytes.len());
+        assert_eq!(serialize(&tx), bytes);
+        assert_eq!(
+            tx.txid().to_string(),
+            "9a342b5d14d062361747c9f4ded4ed03b55921f5ffe12449b6adebfe89e99366"
+        );
+    }
+
     pub(super) fn coinbase_v5_payload_bytes() -> Vec<u8> {
         let mut bytes = serialize(&CoinbasePayload {
             version: 4,
@@ -1189,6 +1210,7 @@ mod tests {
         });
         bytes[..2].copy_from_slice(&5u16.to_le_bytes());
         bytes.extend(hex!("0807060504030201181716151413121124232221"));
+        bytes.extend([0xcd; 32]);
         bytes
     }
 
