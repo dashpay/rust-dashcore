@@ -26,7 +26,7 @@ use p384::{FieldBytes, NistP384, NonZeroScalar, ProjectivePoint, Scalar};
 use thiserror::Error as ThisError;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
+use crate::platform::p384_encoding::{decode_compressed_point, COMPRESSED_POINT_LEN, SCALAR_LEN};
 
 /// Encoded P-384 public key length: a compressed point.
 pub const ECDSA_P384_PK_LEN: usize = COMPRESSED_POINT_LEN;
@@ -282,8 +282,8 @@ mod tests {
     use hex_conservative::DisplayHex;
 
     use super::*;
-    use crate::p384_encoding::test_utils::{bytes, ORDER, SMALL_X_ON_THE_CURVE};
-    use crate::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
+    use crate::platform::p384_encoding::test_utils::{bytes, ORDER, SMALL_X_ON_THE_CURVE};
+    use crate::platform::p384_encoding::{COMPRESSED_EVEN_Y, COMPRESSED_ODD_Y};
 
     const SECRET_KEY: [u8; ECDSA_P384_SECRET_KEY_LEN] = [7; ECDSA_P384_SECRET_KEY_LEN];
     const MESSAGE: &[u8] = b"message";

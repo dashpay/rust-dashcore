@@ -79,11 +79,11 @@ bincode = { workspace = true, features = ["serde"] }
 criterion = { workspace = true }
 dashcore = { workspace = true, features = ["test-utils"] }
 dashcore-crypto = { workspace = true, features = [
-    "ml-dsa",
-    "ml-dsa-ecdsa-p384",
-    "ml-kem",
-    "ml-kem-ecdh-p384",
-    "slh-dsa",
+    "mldsa",
+    "mldsa-ecdsa-p384",
+    "mlkem",
+    "mlkem-ecdh-p384",
+    "slhdsa",
 ] }
 key-wallet = { workspace = true, features = [
     "test-utils",

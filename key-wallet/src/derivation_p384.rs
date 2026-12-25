@@ -2,7 +2,7 @@
 //! extended public key derives the non-hardened children, so a watch-only wallet or a DashPay
 //! contact can derive P-384 addresses.
 
-use dashcore_crypto::ecdsa_p384::{
+use dashcore_crypto::platform::ecdsa_p384::{
     private_key_from_extra_random_bits, EcdsaP384Error, EcdsaP384PublicKey, EcdsaP384SecretKey,
     ECDSA_P384_EXTRA_RANDOM_BITS_LEN, ECDSA_P384_SECRET_KEY_LEN,
 };

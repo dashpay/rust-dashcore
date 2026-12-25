@@ -22,10 +22,10 @@ bincode = [
 bls = ["dash-pkc/bls", "dash-pkc/portable", "dep:tracing"]
 ecdsa-p384 = ["dep:p384", "p384/ecdsa"]
 eddsa = ["dash-pkc/eddsa"]
-ml-dsa = ["dep:ml-dsa"]
-ml-dsa-ecdsa-p384 = ["ml-dsa", "ecdsa-p384"]
-ml-kem = ["dep:ml-kem"]
-ml-kem-ecdh-p384 = ["ml-kem", "dep:p384", "p384/ecdh", "dep:sha3"]
+mldsa = ["dash-pkc/mldsa", "dep:ml-dsa"]
+mldsa-ecdsa-p384 = ["mldsa", "ecdsa-p384"]
+mlkem = ["dash-pkc/mlkem", "dep:ml-kem"]
+mlkem-ecdh-p384 = ["mlkem", "dep:p384", "p384/ecdh", "dep:sha3"]
 rand = ["bitcoin-crypto/rand"]
 serde = [
     "dep:serde",
@@ -35,7 +35,7 @@ serde = [
     "dash-network/serde",
     "dash-pkc/serde",
 ]
-slh-dsa = ["dep:slh-dsa"]
+slhdsa = ["dash-pkc/slhdsa"]
 
 [dependencies]
 base58ck = { workspace = true }
@@ -61,8 +61,6 @@ p384 = { version = "=0.14.0", default-features = false, optional = true }
 serde = { workspace = true, features = ["derive", "alloc"], optional = true }
 # Exact pin, as `ml-dsa` is. `zeroize` wipes the state the shared secrets were absorbed into.
 sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"], optional = true }
-# Exact pin, as `ml-dsa` is. Key generation from chosen seeds is also a hidden function of this release.
-slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"], optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true, optional = true }
 zeroize = { workspace = true }
