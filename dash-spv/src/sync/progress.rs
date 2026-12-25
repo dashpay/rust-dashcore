@@ -1,10 +1,27 @@
-use crate::error::{SyncError, SyncResult};
+use crate::error::{MasternodeListNotCurrentError, SyncError, SyncResult};
 use crate::sync::{
     BlockHeadersProgress, BlocksProgress, ChainLockProgress, FilterHeadersProgress,
     FiltersProgress, InstantSendProgress, MasternodesProgress, MempoolProgress,
 };
 use dashcore::prelude::CoreBlockHeight;
+use dashcore::Network;
 use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// Another block can arrive while the diff for the first is in flight.
+const MASTERNODE_LIST_TIP_TOLERANCE: CoreBlockHeight = 2;
+
+/// Matches Dash Core's two-hour `MAX_FUTURE_BLOCK_TIME` on mainnet and testnet.
+const MAX_FUTURE_TIP_SKEW: Duration = Duration::from_secs(2 * 60 * 60);
+
+// Testnet can have longer gaps between blocks. Devnet and regtest mine on demand.
+fn max_tip_age(network: Network) -> Option<Duration> {
+    match network {
+        Network::Mainnet => Some(Duration::from_secs(30 * 60)),
+        Network::Testnet => Some(Duration::from_secs(2 * 60 * 60)),
+        Network::Devnet | Network::Regtest => None,
+    }
+}
 
 /// Overall state of the parallel sync system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,7 +84,9 @@ impl SyncProgress {
         SyncState::WaitForEvents
     }
 
-    /// Check if all managers are idle (sync complete).
+    /// Whether all enabled header, filter, block and masternode managers report `Synced`.
+    /// The masternode list can still lag the tip because a failed update keeps `Synced`. Use
+    /// [`check_masternode_list`](crate::DashSpvClient::check_masternode_list) to check the list.
     pub fn is_synced(&self) -> bool {
         let states = self.manager_states();
 
@@ -77,6 +96,51 @@ impl SyncProgress {
         }
 
         states.iter().all(|state| *state == SyncState::Synced)
+    }
+
+    /// Checks sync state and list lag. Devnet and regtest mine on demand, so neither
+    /// the age nor the future skew of their tip affects freshness.
+    pub(crate) fn check_masternode_list(
+        &self,
+        network: Network,
+        now: SystemTime,
+    ) -> Result<(), MasternodeListNotCurrentError> {
+        let masternodes =
+            self.masternodes.as_ref().ok_or(MasternodeListNotCurrentError::Disabled)?;
+        let headers = self
+            .headers
+            .as_ref()
+            .filter(|headers| {
+                headers.state() == SyncState::Synced && masternodes.state() == SyncState::Synced
+            })
+            .ok_or(MasternodeListNotCurrentError::Syncing)?;
+
+        // Each manager reports a new tip at its own time.
+        let header_tip = headers.tip_height().max(masternodes.block_header_tip_height());
+        let list_height = masternodes.current_height();
+        if list_height.saturating_add(MASTERNODE_LIST_TIP_TOLERANCE) < header_tip {
+            return Err(MasternodeListNotCurrentError::BehindTip {
+                list_height,
+                header_tip,
+            });
+        }
+
+        let Some(max_age) = max_tip_age(network) else {
+            return Ok(());
+        };
+        // Only the header manager reports a timestamp. Block times need not increase with height.
+        let tip_time = headers.tip_time();
+        let mined_at = UNIX_EPOCH + Duration::from_secs(tip_time.into());
+        let stale = match now.duration_since(mined_at) {
+            Ok(age) => age > max_age,
+            Err(skew) => skew.duration() > MAX_FUTURE_TIP_SKEW,
+        };
+        if stale {
+            return Err(MasternodeListNotCurrentError::TipStale {
+                tip_time,
+            });
+        }
+        Ok(())
     }
 
     /// Returns the states of the managers that reported, in a fixed manager order.
@@ -272,5 +336,116 @@ pub trait ProgressPercentage {
         }
         let done = self.current_height().saturating_sub(self.missing_below());
         (done as f64 / self.target_height() as f64).min(1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use MasternodeListNotCurrentError::{BehindTip, Syncing};
+    use SyncState::{Error, Synced, WaitForEvents, WaitingForConnections};
+
+    const TIP: CoreBlockHeight = 1_000;
+    const TIP_TIME: u32 = 1_800_000_000;
+
+    fn progress(
+        headers: SyncState,
+        masternodes: SyncState,
+        header_tip: CoreBlockHeight,
+        list_height: CoreBlockHeight,
+    ) -> SyncProgress {
+        let mut header_progress = BlockHeadersProgress::default();
+        header_progress.set_state(headers);
+        header_progress.update_tip_height(header_tip);
+        header_progress.update_tip_time(TIP_TIME);
+        let mut masternode_progress = MasternodesProgress::default();
+        masternode_progress.set_state(masternodes);
+        masternode_progress.update_block_header_tip_height(TIP);
+        masternode_progress.update_current_height(list_height);
+        let mut progress = SyncProgress::default();
+        progress.update_headers(header_progress);
+        progress.update_masternodes(masternode_progress);
+        progress
+    }
+
+    fn at(age_secs: i32) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(TIP_TIME.checked_add_signed(age_secs).unwrap().into())
+    }
+
+    #[test]
+    fn a_masternode_list_is_current_only_while_synced_and_near_the_tip() {
+        for (header_tip, list_height, behind) in [
+            (TIP, TIP, None),
+            (TIP, TIP - 2, None),
+            (TIP, TIP - 3, Some(TIP)),
+            // The header manager reports a new tip first.
+            (TIP + 3, TIP, Some(TIP + 3)),
+            // The masternode manager reports it first.
+            (TIP - 1, TIP - 3, Some(TIP)),
+        ] {
+            let expected = match behind {
+                Some(header_tip) => Err(BehindTip {
+                    list_height,
+                    header_tip,
+                }),
+                None => Ok(()),
+            };
+            assert_eq!(
+                progress(Synced, Synced, header_tip, list_height)
+                    .check_masternode_list(Network::Mainnet, at(0)),
+                expected,
+                "headers at {header_tip}, list at {list_height}"
+            );
+        }
+
+        for state in [WaitForEvents, WaitingForConnections, SyncState::Syncing, Error] {
+            for (headers, masternodes) in [(state, Synced), (Synced, state)] {
+                assert_eq!(
+                    progress(headers, masternodes, TIP, TIP - 3)
+                        .check_masternode_list(Network::Mainnet, at(30 * 60 + 1)),
+                    Err(Syncing),
+                    "headers {headers:?}, masternodes {masternodes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_masternode_list_ages_with_the_header_tip() {
+        let stale = Err(MasternodeListNotCurrentError::TipStale {
+            tip_time: TIP_TIME,
+        });
+        let year = 365 * 24 * 60 * 60;
+        // With the header manager one block behind, the age is that of its own header.
+        let synced = [TIP, TIP - 1].map(|header_tip| progress(Synced, Synced, header_tip, TIP));
+        for (network, age, expected) in [
+            (Network::Mainnet, 30 * 60 - 1, Ok(())),
+            (Network::Mainnet, 30 * 60, Ok(())),
+            (Network::Mainnet, 30 * 60 + 1, stale),
+            (Network::Mainnet, -(2 * 60 * 60), Ok(())),
+            (Network::Mainnet, -(2 * 60 * 60 + 1), stale),
+            (Network::Testnet, 2 * 60 * 60, Ok(())),
+            (Network::Testnet, 2 * 60 * 60 + 1, stale),
+            (Network::Testnet, -(2 * 60 * 60), Ok(())),
+            (Network::Testnet, -(2 * 60 * 60 + 1), stale),
+            (Network::Devnet, year, Ok(())),
+            (Network::Devnet, -year, Ok(())),
+            (Network::Regtest, year, Ok(())),
+            (Network::Regtest, -year, Ok(())),
+        ] {
+            for progress in &synced {
+                assert_eq!(
+                    progress.check_masternode_list(network, at(age)),
+                    expected,
+                    "{network} at {age}"
+                );
+            }
+        }
+
+        let behind = progress(Synced, Synced, TIP, TIP - 3);
+        assert!(matches!(
+            behind.check_masternode_list(Network::Mainnet, at(year)),
+            Err(MasternodeListNotCurrentError::BehindTip { .. })
+        ));
     }
 }

@@ -6,18 +6,20 @@
 //! - Balance queries
 //! - Filter availability checks
 
-use crate::error::{Result, SpvError};
+use crate::error::{MasternodeListNotCurrentError, MasternodeListResult, Result, SpvError};
 use crate::network::NetworkManager;
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::PersistentBlockHeaderStorage;
+use crate::sync::SyncProgress;
 use dashcore::sml::llmq_type::LLMQType;
 use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
 use dashcore::transaction::special_transaction::coinbase::CoinbasePayload;
-use dashcore::QuorumHash;
+use dashcore::{Network, QuorumHash};
 use key_wallet_manager::WalletInterface;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::SystemTime;
+use tokio::sync::{watch, RwLock};
 
 use super::DashSpvClient;
 use hex_conservative::DisplayHex;
@@ -62,6 +64,51 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         engine.blocking_read().latest_masternode_list().cloned()
     }
 
+    /// Checks that the client runs, headers and masternodes are synced, and the list trails the
+    /// higher tip by at most two blocks. The header tip may be up to 30 minutes old on mainnet
+    /// or 2 hours on testnet, or 2 hours ahead on either. Devnet and regtest have no time limits.
+    pub async fn check_masternode_list(&self) -> MasternodeListResult<()> {
+        self.masternode_engine.as_ref().ok_or(MasternodeListNotCurrentError::Disabled)?;
+        // A stopping client can hold the coordinator for seconds.
+        if !self.is_running() {
+            return Err(MasternodeListNotCurrentError::NotRunning);
+        }
+        let network = self.network().await;
+        let progress = self.subscribe_progress().await;
+        self.check_masternode_list_with(&progress, network)
+    }
+
+    /// Returns the newest list if [`Self::check_masternode_list`] passes at the time of the read.
+    pub async fn current_masternode_list(&self) -> MasternodeListResult<MasternodeList> {
+        let engine =
+            self.masternode_engine.as_ref().ok_or(MasternodeListNotCurrentError::Disabled)?;
+        if !self.is_running() {
+            return Err(MasternodeListNotCurrentError::NotRunning);
+        }
+        let network = self.network().await;
+        let progress = self.subscribe_progress().await;
+        let engine = engine.read().await;
+        self.check_masternode_list_with(&progress, network)?;
+        engine.latest_masternode_list().cloned().ok_or(MasternodeListNotCurrentError::Syncing)
+    }
+
+    /// Checks the flag before sampling because a restart replaces progress before setting it,
+    /// and again afterward because tasks can still publish after a stop clears it.
+    fn check_masternode_list_with(
+        &self,
+        progress: &watch::Receiver<SyncProgress>,
+        network: Network,
+    ) -> MasternodeListResult<()> {
+        if !self.is_running() {
+            return Err(MasternodeListNotCurrentError::NotRunning);
+        }
+        let checked = progress.borrow().check_masternode_list(network, SystemTime::now());
+        if !self.is_running() {
+            return Err(MasternodeListNotCurrentError::NotRunning);
+        }
+        checked
+    }
+
     /// The coinbase payload of the newest block a masternode list diff proved it
     /// in, `None` while masternode sync is off, has validated none yet, or has
     /// rolled it back after following a fork.
@@ -86,7 +133,9 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// right after a restart only up to the newest list it stored, until sync
     /// catches up.
     ///
-    /// Returns `SpvError::QuorumLookupError` if the quorum is not found.
+    /// Returns `SpvError::QuorumHistoryNotCovered` if no lists surround
+    /// `height` closely enough to rule the quorum out, and
+    /// `SpvError::QuorumLookupError` if they do and the quorum is not found.
     pub async fn get_quorum_at_height(
         &self,
         height: u32,
@@ -94,13 +143,15 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         quorum_hash: QuorumHash,
     ) -> Result<QualifiedQuorumEntry> {
         let engine = self.masternode_list_engine()?;
-        let quorum = engine
-            .read()
-            .await
-            .quorum_entry_at_height(quorum_type, quorum_hash, height)
-            .map(|(_, quorum)| quorum.clone());
+        let engine = engine.read().await;
+        if let Some((_, quorum)) = engine.quorum_entry_at_height(quorum_type, quorum_hash, height) {
+            return Ok(quorum.clone());
+        }
+        if !engine.lists_cover_height(quorum_type, height) {
+            return Err(SpvError::QuorumHistoryNotCovered(height));
+        }
 
-        quorum.ok_or_else(|| {
+        Err({
             let message = format!(
                 "Quorum not found: type {} at height {} with hash {}",
                 quorum_type,

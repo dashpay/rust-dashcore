@@ -65,6 +65,21 @@ fn test_spv_error_from_sync_error() {
 }
 
 #[test]
+fn test_spv_error_from_masternode_list_error() {
+    fn propagate(result: MasternodeListResult<()>) -> Result<()> {
+        result?;
+        Ok(())
+    }
+
+    let error = propagate(Err(MasternodeListNotCurrentError::NotRunning)).unwrap_err();
+    assert!(matches!(
+        error,
+        SpvError::MasternodeListNotCurrent(MasternodeListNotCurrentError::NotRunning)
+    ));
+    assert_eq!(error.to_string(), "Masternode list not current: The client is not running");
+}
+
+#[test]
 fn test_network_error_variants() {
     let errors = vec![
         (
@@ -124,10 +139,6 @@ fn test_sync_error_variants_and_categories() {
             "Missing dependency: Previous block not found",
         ),
         (SyncError::Network("Connection lost".to_string()), "Network error: Connection lost"),
-        (
-            SyncError::Validation("Invalid block header".to_string()),
-            "Validation error: Invalid block header",
-        ),
     ];
 
     for (error, expected_msg) in test_cases {

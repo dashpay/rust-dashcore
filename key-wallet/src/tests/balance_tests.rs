@@ -1,4 +1,4 @@
-//! Tests for update_balance() UTXO categorization.
+//! Tests for `update_balance` and `computed_balance` UTXO categorization.
 
 use crate::managed_account::ManagedCoreFundsAccount;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -19,11 +19,13 @@ fn test_balance_with_mixed_utxo_types() {
     // Immature coinbase (<100 confirmations at height 1100)
     let utxo3 = Utxo::dummy(3, 20_000_000, 1050, true, true);
     account.utxos.insert(utxo3.outpoint, utxo3);
+    let expected = WalletCoreBalance::new(10_100_000, 0, 20_000_000, 0);
+    assert_eq!(account.computed_balance(1100), expected);
+    assert_eq!(account.balance, WalletCoreBalance::default());
     wallet_info.accounts.insert(account).unwrap();
 
     assert_eq!(wallet_info.balance, WalletCoreBalance::default());
     wallet_info.update_last_processed_height(1100);
-    let expected = WalletCoreBalance::new(10_100_000, 0, 20_000_000, 0);
     assert_eq!(wallet_info.balance, expected);
 }
 

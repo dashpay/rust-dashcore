@@ -324,20 +324,6 @@ impl Wallet {
         Ok(wallet)
     }
 
-    /// Create a wallet from seed bytes array
-    ///
-    /// # Arguments
-    /// * `seed_bytes` - The seed bytes array
-    /// * `network` - Network to create accounts for
-    /// * `account_creation_options` - Specifies which accounts to create during initialization
-    pub fn from_seed_bytes(
-        seed_bytes: [u8; 64],
-        network: Network,
-        account_creation_options: WalletAccountCreationOptions,
-    ) -> Result<Self> {
-        Self::from_seed(Seed::new(seed_bytes), network, account_creation_options)
-    }
-
     /// Create a wallet from an extended private key
     ///
     /// # Arguments

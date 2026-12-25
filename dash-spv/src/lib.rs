@@ -79,7 +79,10 @@ pub mod types;
 // Re-export main types for convenience
 pub use client::config::MempoolStrategy;
 pub use client::{ClientConfig, DashSpvClient, DevnetConfig, EventHandler};
-pub use error::{LoggingError, LoggingResult, NetworkError, SpvError, StorageError, SyncError};
+pub use error::{
+    LoggingError, LoggingResult, MasternodeListNotCurrentError, NetworkError, SpvError,
+    StorageError, SyncError,
+};
 #[cfg(feature = "logging")]
 pub use logging::{init_console_logging, init_logging, LogFileConfig, LoggingConfig, LoggingGuard};
 pub use sml_engine::QRInfoFeedResult;

@@ -13,15 +13,12 @@ use dashcore::ScriptBuf;
 use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::FiltersPipeline;
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
-use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::{FiltersProgress, SyncEvent, SyncManager, SyncState};
-use crate::validation::{FilterValidationInput, FilterValidator, Validator};
 
 use crate::sync::progress::ProgressPercentage;
-use dashcore::hash_types::FilterHeader;
 use hex_conservative::DisplayHex;
 use key_wallet_manager::WalletInterface;
 use key_wallet_manager::{check_compact_filters_shard, FilterMatchKey, WalletId};
@@ -113,6 +110,18 @@ fn rescan_match(
     RescanMatch::Element
 }
 
+/// Warns once for the filters at `heights` of the batch at `batch_start`, none of which decodes.
+fn warn_unreadable(batch_start: u32, heights: &BTreeSet<u32>) {
+    if let Some(first) = heights.first() {
+        tracing::warn!(
+            "Batch at {}: {} filters cannot be decoded, the first at height {}; their blocks count as matches",
+            batch_start,
+            heights.len(),
+            first
+        );
+    }
+}
+
 /// Batch size for processing filters.
 const BATCH_PROCESSING_SIZE: u32 = 5000;
 
@@ -161,7 +170,7 @@ pub struct FiltersManager<
     /// Block header storage (for block hash lookups).
     pub(super) header_storage: Arc<RwLock<H>>,
     /// Filter header storage (for verification).
-    filter_header_storage: Arc<RwLock<FH>>,
+    pub(super) filter_header_storage: Arc<RwLock<FH>>,
     /// Filter storage (for storing filters).
     pub(super) filter_storage: Arc<RwLock<F>>,
     /// Wallet for matching filters.
@@ -533,37 +542,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 batch.filters().len()
             );
 
-            // Verify and store filters
+            // Store filters, verified as they arrived
             if !batch.verified() {
-                // Load filter headers for verification
-                let filter_headers = self
-                    .filter_header_storage
-                    .read()
-                    .await
-                    .load_filter_headers(batch.start_height()..batch.end_height() + 1)
-                    .await?;
-
-                let filter_headers_map: HashMap<u32, FilterHeader> = filter_headers
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, header)| (batch.start_height() + idx as u32, header))
-                    .collect();
-
-                let filter_header_storage = self.filter_header_storage.read().await;
-                let prev_filter_header =
-                    get_prev_filter_header(&*filter_header_storage, batch.start_height()).await?;
-                drop(filter_header_storage);
-
-                let validator = FilterValidator::new();
-                let validation_input = FilterValidationInput {
-                    filters: batch.filters(),
-                    expected_headers: &filter_headers_map,
-                    prev_filter_header,
-                };
-                validator
-                    .validate(validation_input)
-                    .map_err(|e| SyncError::Validation(e.to_string()))?;
-
                 // Store verified filters to disk
                 let mut filter_storage = self.filter_storage.write().await;
                 for (key, filter) in batch.filters() {
@@ -1001,6 +981,15 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             }
         }
 
+        let unreadable = block_to_wallets
+            .iter()
+            .filter(|(_, matched)| {
+                matched.values().any(|m| matches!(m, RescanMatch::DecodeFailure))
+            })
+            .map(|(key, _)| key.height())
+            .collect();
+        warn_unreadable(batch_start, &unreadable);
+
         let mut events = Vec::new();
         let mut blocks_needed: BTreeMap<FilterMatchKey, BTreeSet<WalletId>> = BTreeMap::new();
         let mut new_blocks_count = 0;
@@ -1174,6 +1163,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 match_filters(&batch_filters, union_scripts, union_elements, min_synced).await;
             let mut block_to_wallets: BTreeMap<FilterMatchKey, BTreeSet<WalletId>> =
                 BTreeMap::new();
+            let mut unreadable = BTreeSet::new();
             for key in matches {
                 let Some(filter) = batch_filters.get(&key) else {
                     tracing::warn!(
@@ -1187,22 +1177,16 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                     if key.height() <= *wallet_synced {
                         continue;
                     }
-                    let matched = match filter.match_any(key.hash(), query) {
-                        Ok(matched) => matched,
-                        Err(e) => {
-                            tracing::warn!(
-                                "filter match_any error during attribution at height {}: {}; treating as non-match",
-                                key.height(),
-                                e
-                            );
-                            false
-                        }
-                    };
+                    let matched = filter.match_any(key.hash(), query).unwrap_or_else(|_| {
+                        unreadable.insert(key.height());
+                        true
+                    });
                     if matched {
                         block_to_wallets.entry(key.clone()).or_default().insert(*wallet_id);
                     }
                 }
             }
+            warn_unreadable(batch_start, &unreadable);
             block_to_wallets
         };
 
@@ -1349,6 +1333,7 @@ mod tests {
     };
     use crate::types::{HashedBlock, HashedBlockHeader};
     use dashcore::bip158::BlockFilter;
+    use dashcore::hash_types::FilterHeader;
     use dashcore::network::message::NetworkMessage;
     use dashcore::network::message_filter::CFilter;
     use dashcore::{Address, Header};
@@ -1362,6 +1347,7 @@ mod tests {
     use key_wallet_manager::WalletManager;
     use std::net::SocketAddr;
     use std::sync::atomic::AtomicUsize;
+    use test_case::test_case;
 
     type TestFiltersManager = FiltersManager<
         PersistentBlockHeaderStorage,
@@ -1849,6 +1835,36 @@ mod tests {
         assert_eq!(manager.progress.committed_height(), 9999);
         assert_eq!(manager.wallet.read().await.wallet_synced_height(&MOCK_WALLET_ID), 4999);
         assert_eq!(manager.wallet.read().await.last_processed_height(), 4999);
+    }
+
+    /// The block of a filter that cannot be decoded is needed, or a payment in it would be missed.
+    #[tokio::test]
+    async fn the_block_of_an_unreadable_filter_is_needed() {
+        let watched = Address::dummy(Network::Regtest, 61);
+        let mut manager = create_test_manager().await;
+        manager.wallet.write().await.set_addresses(vec![watched.clone()]);
+        let mut blocks: Vec<Block> = (0..100).map(|height| Block::dummy(height, vec![])).collect();
+        blocks[60] = Block::dummy(60, vec![Transaction::dummy(&watched, 0..0, &[60])]);
+        let headers: Vec<_> = blocks.iter().map(|block| (&block.header).into()).collect();
+        manager.header_storage.write().await.store_headers(&headers).await.unwrap();
+        for (height, block) in blocks.iter().enumerate() {
+            let mut filter = BlockFilter::dummy(block);
+            if height == 60 {
+                filter.content.pop();
+            }
+            let mut storage = manager.filter_storage.write().await;
+            storage.store_filter(height as u32, &filter.content).await.unwrap();
+        }
+        manager.progress.update_filter_header_tip_height(99);
+
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let events = manager.start_download(&network).await.unwrap();
+
+        let key = FilterMatchKey::new(60, blocks[60].block_hash());
+        assert!(
+            matches!(&events[..], [SyncEvent::BlocksNeeded { blocks, .. }] if blocks.keys().eq([&key])),
+            "{events:?}"
+        );
     }
 
     /// Two wallets in the same batch: only the wallet recorded in
@@ -3833,7 +3849,8 @@ mod tests {
         // Fully-synced restart: `start_sync` requires `WaitingForConnections`.
         manager.set_state(SyncState::WaitingForConnections);
 
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let mock = Arc::new(MockNetworkManager::new());
+        let requests: Arc<dyn NetworkManager> = mock.clone();
 
         // Reconnect: the already-synced branch reports completion and anchors the
         // store/processing cursors at the frontier.
@@ -3859,6 +3876,20 @@ mod tests {
             )
             .await
             .unwrap();
+
+        // A filter that does not hash to its header bans its sender and is not stored.
+        let bad_peer = test_socket_address(2);
+        let bad_cfilter = CFilter {
+            filter_type: 0,
+            block_hash: headers[101].block_hash(),
+            filter: BlockFilter::new(&[1; 32]).content,
+        };
+        let events = manager
+            .handle_message(bad_peer, NetworkMessage::CFilter(bad_cfilter).into(), &requests)
+            .await
+            .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(mock.banned_peers().await, vec![bad_peer]);
 
         // The peer answers with the boundary filter body over the real path.
         let peer: SocketAddr = "127.0.0.1:19999".parse().unwrap();
@@ -4303,9 +4334,14 @@ mod tests {
     }
 
     /// The broker settles a request when the last filter of its reply arrives, so
-    /// only the manager can tell that the reply was not enough.
+    /// only the manager can tell that the reply was not enough. An invalid one ends it too.
+    #[test_case(vec![0; 32], false ; "a valid last filter")]
+    #[test_case(BlockFilter::new(&[1; 32]).content, true ; "an invalid last filter")]
     #[tokio::test]
-    async fn a_reply_that_leaves_its_batch_incomplete_is_requested_again() {
+    async fn a_reply_that_leaves_its_batch_incomplete_is_requested_again(
+        first_filter: Vec<u8>,
+        invalid: bool,
+    ) {
         let mut manager = create_anchored_test_manager(200_000, 10).await;
         manager.filter_storage.write().await.clear_filters().await.unwrap();
         manager.progress.update_stored_height(0);
@@ -4323,13 +4359,22 @@ mod tests {
             NetworkMessage::CFilter(CFilter {
                 filter_type: 0,
                 block_hash,
-                filter: vec![0; 4],
+                filter: vec![0; 32],
             })
             .into()
         };
         let peer: SocketAddr = "127.0.0.1:19999".parse().unwrap();
 
-        manager.handle_message(peer, last_filter(stop_hash), &requests).await.unwrap();
+        let first = CFilter {
+            filter_type: 0,
+            block_hash: stop_hash,
+            filter: first_filter,
+        };
+        manager
+            .handle_message(peer, NetworkMessage::CFilter(first).into(), &requests)
+            .await
+            .unwrap();
+        assert_eq!(mock.banned_peers().await.contains(&peer), invalid);
         assert_eq!(mock.released_keys().await, vec![RequestKey::CFilters(stop_hash)]);
 
         manager.tick(&requests).await.unwrap();
@@ -4344,7 +4389,8 @@ mod tests {
 
         // A stop hash that no stored header resolves cannot reach the pipeline.
         let unknown = BlockHash::dummy(7);
-        assert!(manager.handle_message(peer, last_filter(unknown), &requests).await.is_err());
+        let events = manager.handle_message(peer, last_filter(unknown), &requests).await.unwrap();
+        assert!(events.is_empty());
         assert_eq!(mock.released_keys().await.last(), Some(&RequestKey::CFilters(unknown)));
     }
 
@@ -4368,7 +4414,7 @@ mod tests {
             NetworkMessage::CFilter(CFilter {
                 filter_type: 0,
                 block_hash: *headers[height - 200_000].hash(),
-                filter: vec![0; 4],
+                filter: vec![0; 32],
             })
             .into()
         };

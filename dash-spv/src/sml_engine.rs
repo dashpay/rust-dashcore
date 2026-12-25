@@ -4,11 +4,10 @@ mod snapshot_codec;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use crate::error::{StorageError, StorageResult, SyncError};
+use crate::error::{StorageError, StorageResult};
 use crate::storage::BlockHeaderStorage;
 use crate::validation::MasternodeListValidator;
 use dashcore::bls_sig_utils::{BLSSignature, BlsScheme};
@@ -108,15 +107,6 @@ impl FeedError<SmlError> {
                 | SmlError::IncompleteSignatureSet
                 | SmlError::CoinbaseCommitmentMismatch(_),
             ) => false,
-        }
-    }
-}
-
-impl<E: Display> FeedError<E> {
-    pub(crate) fn into_sync_error(self) -> SyncError {
-        match self {
-            FeedError::HeaderStorage(e) => SyncError::Storage(e),
-            FeedError::Refused(e) => SyncError::MasternodeSyncFailed(e.to_string()),
         }
     }
 }
@@ -1471,7 +1461,7 @@ mod tests {
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
     use dashcore::consensus::deserialize;
     use dashcore::hash_types::QuorumVVecHash;
-    use dashcore::network::message_qrinfo::QRInfo;
+    use dashcore::network::message_qrinfo::{MNSkipListMode, QRInfo};
     use dashcore::network::message_sml::{MnListDiff, QuorumCLSigObject};
     use dashcore::prelude::CoreBlockHeight;
     use dashcore::sml::error::SmlError;
@@ -2128,10 +2118,10 @@ mod tests {
             [&straggler.llmq_type][&straggler.quorum_hash]
             .verified
             .clone();
-        // The tip diff prunes 376 and 400 before validation; 448 is not served.
+        // The tip diff keeps 376 and 400, but 448 is not served.
         assert_eq!(
             status,
-            LLMQEntryVerificationStatus::Skipped(LLMQEntryVerificationSkipStatus::MissedList(376))
+            LLMQEntryVerificationStatus::Skipped(LLMQEntryVerificationSkipStatus::MissedList(448))
         );
 
         let (mut engine, mut qr_info) = load_qrinfo_597_regtest_fixture();
@@ -2272,6 +2262,53 @@ mod tests {
             !engine.rotated_quorums_per_cycle.contains_key(&cycle_key),
             "rejected QRInfo must not have stored its cycle"
         );
+    }
+
+    /// The oldest quarter's snapshot leaves the quorum with 45 members for 60 bits, or repeats one
+    /// masternode 15 times.
+    #[test_case(
+        MNSkipListMode::SkipAll, vec![], 60, 45,
+        QuorumValidationError::UnresolvedSigners { set: 60, resolved: 45 };
+        "signers beyond the last member"
+    )]
+    #[test_case(
+        MNSkipListMode::SkipAll, vec![], 45, 60,
+        QuorumValidationError::UnresolvedValidMembers { set: 60, resolved: 45 };
+        "valid members beyond the last member"
+    )]
+    #[test_case(
+        MNSkipListMode::SkipExcept, vec![0; 15], 60, 60,
+        QuorumValidationError::UnresolvedSigners { set: 60, resolved: 46 };
+        "one masternode at several signer bits"
+    )]
+    #[test_case(
+        MNSkipListMode::SkipAll, vec![], 45, 45,
+        QuorumValidationError::AllCommitmentAggregatedSignatureNotValid(
+            "BLS verification failed: aggregate did not verify".to_string()
+        );
+        "clear bits beyond the last member"
+    )]
+    #[tokio::test]
+    async fn feed_qr_info_checks_commitment_bits_against_the_members(
+        oldest_quarter_mode: MNSkipListMode,
+        oldest_quarter_skip_list: Vec<i32>,
+        signers: usize,
+        valid_members: usize,
+        expected: QuorumValidationError,
+    ) {
+        let (mut engine, mut qr_info) = load_qrinfo_2240504_fixture().await;
+        let snapshot = &mut qr_info.quorum_snapshot_at_h_minus_3c;
+        snapshot.skip_list_mode = oldest_quarter_mode;
+        snapshot.skip_list = oldest_quarter_skip_list;
+        edit_served_and_listed(&mut qr_info, 0, |quorum| {
+            quorum.signers = (0..60).map(|bit| bit < signers).collect();
+            quorum.valid_members = (0..60).map(|bit| bit < valid_members).collect();
+        });
+
+        match engine.feed_qr_info(qr_info).await {
+            Err(FeedError::Refused(error)) => assert_eq!(error, expected),
+            result => panic!("expected a refusal, got {result:?}"),
+        }
     }
 
     /// A QRInfo refused after its diffs applied, here for a current-cycle

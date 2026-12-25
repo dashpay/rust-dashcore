@@ -40,6 +40,7 @@ mod config_test;
 mod tests {
     use super::{ClientConfig, DashSpvClient};
     use crate::client::config::MempoolStrategy;
+    use crate::error::MasternodeListNotCurrentError::{Disabled, NotRunning, Syncing};
     use crate::test_utils::MockNetworkManager;
     use crate::Network;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -49,7 +50,17 @@ mod tests {
     use std::time::Duration;
     use tempfile::TempDir;
     use tokio::sync::RwLock;
+    use tokio::task;
     use tokio::time::{sleep, timeout};
+
+    type TestClient = DashSpvClient<WalletManager<ManagedWalletInfo>, MockNetworkManager>;
+
+    async fn offline_client(config: ClientConfig) -> TestClient {
+        let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
+        DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![Arc::new(())])
+            .await
+            .expect("client construction must succeed")
+    }
 
     const TEST_MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -120,11 +131,7 @@ mod tests {
             .without_filters()
             .without_masternodes()
             .with_storage_path(temp_dir.path());
-        let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
-        let client =
-            DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![Arc::new(())])
-                .await
-                .expect("client construction must succeed");
+        let client = offline_client(config).await;
 
         client.run().await.expect("client must start");
         client.network.close_network_events().await;
@@ -139,6 +146,36 @@ mod tests {
 
         client.stop().await;
         assert_eq!(Arc::strong_count(&client.storage), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_during_a_clear_starts_on_the_wiped_storage() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet().without_filters().with_storage_path(temp_dir.path());
+        let client = offline_client(config).await;
+        client.run().await.unwrap();
+
+        timeout(Duration::from_secs(30), async {
+            // `clear_storage` cannot return while this is held, so the run below overlaps it.
+            let detached_tasks = client.detached_tasks.lock().await;
+            let clearing = client.clone();
+            let clearing = tokio::spawn(async move { clearing.clear_storage().await });
+            while client.is_running() {
+                assert!(!clearing.is_finished(), "the clear must stop the client");
+                task::yield_now().await;
+            }
+            client.run().await.unwrap();
+            assert!(!clearing.is_finished());
+            drop(detached_tasks);
+            clearing.await.unwrap().unwrap();
+        })
+        .await
+        .expect("neither the clear nor the run may hang");
+
+        assert!(client.is_running());
+        assert!(client.tip_header().await.is_some(), "the running client has its anchor stored");
+        assert!(client.progress().await.masternodes().is_ok());
+        client.stop().await;
     }
 
     #[tokio::test]
@@ -160,5 +197,36 @@ mod tests {
         // Verify the wallet is accessible
         let wallet_ref = client.wallet();
         let _wallet_guard = wallet_ref.read().await;
+    }
+
+    #[tokio::test]
+    async fn no_masternode_list_is_current_without_a_running_synced_client() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet().without_filters();
+        let on = config.clone().with_storage_path(temp_dir.path().join("on"));
+        let off = config.with_storage_path(temp_dir.path().join("off")).without_masternodes();
+
+        let client = offline_client(on.clone()).await;
+        assert_eq!(client.check_masternode_list().await, Err(NotRunning));
+        client.run().await.unwrap();
+        assert_eq!(client.check_masternode_list().await, Err(Syncing));
+        assert_eq!(client.current_masternode_list().await, Err(Syncing));
+        client.update_config(on.without_masternodes()).await.unwrap();
+        assert_eq!(client.check_masternode_list().await, Err(Syncing));
+        client.stop().await;
+        assert_eq!(client.check_masternode_list().await, Err(NotRunning));
+        client.run().await.unwrap();
+        assert_eq!(client.check_masternode_list().await, Err(Disabled));
+        client.stop().await;
+
+        let client = offline_client(off.clone()).await;
+        assert_eq!(client.check_masternode_list().await, Err(Disabled));
+        let mut on_later = off;
+        on_later.enable_masternodes = true;
+        client.update_config(on_later).await.unwrap();
+        client.run().await.unwrap();
+        assert_eq!(client.check_masternode_list().await, Err(Disabled));
+        assert_eq!(client.current_masternode_list().await, Err(Disabled));
+        client.stop().await;
     }
 }
