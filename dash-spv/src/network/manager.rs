@@ -1555,14 +1555,12 @@ mod tests {
     use super::*;
     use crate::client::ClientConfig;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{
-        cfheaders, get_block, get_cfheaders, get_cfilters, test_socket_address,
-    };
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
-    use dashcore::network::message_filter::CFilter;
+    use dashcore::network::message_filter::{CFHeaders, CFilter};
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
     use std::slice;
@@ -1659,15 +1657,16 @@ mod tests {
         };
         assert!(net.send_to(asked.addr(), get_cfheaders(3)).await);
 
+        let reply = NetworkMessage::CFHeaders(CFHeaders::dummy(3));
         // The headers show that what came before them was read.
-        deliver(&net, *other, other_far, &frame(cfheaders(3))).await;
+        deliver(&net, *other, other_far, &frame(reply.clone())).await;
         deliver(&net, *other, other_far, &frame(NetworkMessage::Headers(vec![]))).await;
         let (_, first) = inbound.recv().await.unwrap();
         assert!(matches!(**first, NetworkMessage::Headers(_)), "it was not asked");
 
-        deliver(&net, *asked, asked_far, &frame(cfheaders(3))).await;
+        deliver(&net, *asked, asked_far, &frame(reply.clone())).await;
         let (from, answer) = inbound.recv().await.unwrap();
-        assert_eq!((from, &**answer), (asked.addr(), &cfheaders(3)));
+        assert_eq!((from, &**answer), (asked.addr(), &reply));
     }
 
     /// Advances the clock `secs` seconds in flow controller ticks, nobody receiving.

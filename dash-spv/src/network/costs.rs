@@ -329,9 +329,9 @@ impl Ledger {
 mod tests {
     use super::*;
     use crate::network::broker::request_keys;
-    use crate::test_utils::{cfheaders, get_block, get_cfheaders, get_cfilter_range, get_cfilters};
+    use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
     use dashcore::network::message_blockdata::GetHeadersMessage;
-    use dashcore::network::message_filter::{CFilter, GetCFilters};
+    use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
     use dashcore::{Block, Header};
     use test_case::test_case;
@@ -397,9 +397,9 @@ mod tests {
 
     /// A `cfheaders` counts only from the peer it was asked of, for that batch, and once. A peer
     /// announces headers unasked.
-    #[test_case(None, cfheaders(3), false, false; "without a request")]
-    #[test_case(Some(get_cfheaders(3)), cfheaders(3), true, false; "asked for")]
-    #[test_case(Some(get_cfheaders(3)), cfheaders(4), false, false; "another batch")]
+    #[test_case(None, NetworkMessage::CFHeaders(CFHeaders::dummy(3)), false, false; "without a request")]
+    #[test_case(Some(get_cfheaders(3)), NetworkMessage::CFHeaders(CFHeaders::dummy(3)), true, false; "asked for")]
+    #[test_case(Some(get_cfheaders(3)), NetworkMessage::CFHeaders(CFHeaders::dummy(4)), false, false; "another batch")]
     #[test_case(None, NetworkMessage::Headers(Vec::new()), true, true; "a headers announcement")]
     #[tokio::test]
     async fn cfheaders_must_be_asked_for(
@@ -447,7 +447,7 @@ mod tests {
     /// The peer skipped the first request of a kind it answers in order, so the reply to the second
     /// settles both, sized as if nothing was skipped. A streamed filter counts toward a filter
     /// batch only. Returns whether the skip is reported: not while a later copy is owed.
-    #[test_case(get_cfheaders(1), get_cfheaders(2), None, cfheaders(2), get_cfheaders(3) => true; "filter headers")]
+    #[test_case(get_cfheaders(1), get_cfheaders(2), None, NetworkMessage::CFHeaders(CFHeaders::dummy(2)), get_cfheaders(3) => true; "filter headers")]
     #[test_case(get_cfilters(1), get_cfilter_range(2, 3), Some(cfilter(2)), cfilter(3), get_cfilters(4) => true; "filters")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(3).block_hash()) => true; "blocks")]
     #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), Some(cfilter(0)), block(2), get_cfilters(3) => true; "a filter batch before a block")]

@@ -803,7 +803,7 @@ fn spawn_reader(
                         continue;
                     }
                     if !ledger.is_asked_for(&raw.payload).await {
-                        tracing::debug!(
+                        tracing::warn!(
                             target: "dash_spv::network",
                             "dropping a {} from {} that it was not asked for",
                             raw.payload.cmd(),
