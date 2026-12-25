@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
@@ -87,14 +87,37 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     }
 }
 
-/// Checks `quorum`'s signatures against the `members` that signed it.
+/// Checks that the bitsets of `quorum` match its `members`, then its signatures against the
+/// members that signed it.
 fn validate_signed_by(
     quorum: &QualifiedQuorumEntry,
     members: &[&QualifiedMasternodeListEntry],
 ) -> Result<(), QuorumValidationError> {
-    let signers = members.iter().enumerate().filter_map(|(i, member)| {
-        quorum.quorum_entry.signers.get(i)?.then_some(&member.masternode_list_entry)
-    });
+    // Dash Core requires both bitsets to be clear beyond the last member.
+    let entry = &quorum.quorum_entry;
+    let count = |bits: &[bool]| bits.iter().filter(|&&bit| bit).count() as u64;
+    if entry.valid_members.iter().skip(members.len()).any(|&bit| bit) {
+        return Err(QuorumValidationError::InsufficientValidMembers {
+            required: count(&entry.valid_members),
+            found: count(&entry.valid_members[..members.len()]),
+        });
+    }
+
+    // Each `signers` bit must resolve to a distinct member. A bit beyond the last member
+    // resolves to none.
+    let signers = members
+        .iter()
+        .zip(&entry.signers)
+        .filter_map(|(member, signed)| signed.then_some(&member.masternode_list_entry));
+    let registrations: BTreeSet<_> = signers.clone().map(|mn| mn.pro_reg_tx_hash).collect();
+    let required = count(&entry.signers);
+    let found = registrations.len() as u64;
+    if found < required {
+        return Err(QuorumValidationError::InsufficientSigners {
+            required,
+            found,
+        });
+    }
     quorum.validate(signers, BlsScheme::Modern)
 }
 
@@ -102,12 +125,17 @@ fn validate_signed_by(
 mod tests {
 
     use super::*;
+    use crate::sml_engine::cycle_quarter_work_heights;
     use crate::sml_engine::test_support::{quorum_entry, TestEngine};
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
+    use dashcore::hash_types::ConfirmedHash;
+    use dashcore::network::message_qrinfo::MNSkipListMode;
+    use dashcore::network::message_sml::MnListDiff;
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
     use dashcore::sml::llmq_type::LLMQType;
     use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
     use dashcore::Network;
+    use test_case::test_case;
 
     fn rotating_quorum(
         quorum_hash: QuorumHash,
@@ -124,6 +152,71 @@ mod tests {
             entry.all_commitment_aggregated_signature = BLSSignature::from([1; 96]);
         }
         entry.into()
+    }
+
+    #[test_case(
+        MNSkipListMode::SkipAll, [1, 2, 3, 4], [true; 4], [true, true, true, false],
+        QuorumValidationError::InsufficientSigners { required: 4, found: 3 };
+        "signer beyond the last member"
+    )]
+    #[test_case(
+        MNSkipListMode::SkipAll, [1, 2, 3, 4], [true, true, true, false], [true; 4],
+        QuorumValidationError::InsufficientValidMembers { required: 4, found: 3 };
+        "valid member beyond the last member"
+    )]
+    #[test_case(
+        MNSkipListMode::NoSkipping, [1, 1, 1, 4], [true; 4], [true; 4],
+        QuorumValidationError::InsufficientSigners { required: 4, found: 2 };
+        "repeated signing registration"
+    )]
+    #[test_case(
+        MNSkipListMode::SkipAll, [1, 2, 3, 4], [true, true, true, false], [true, true, true, false],
+        QuorumValidationError::AllCommitmentAggregatedSignatureNotValid(
+            format!("Invalid BLS signature: {}", "01".repeat(96))
+        );
+        "clear bits beyond the last member"
+    )]
+    #[tokio::test]
+    async fn commitment_bits_resolve_to_distinct_members(
+        oldest_quarter_mode: MNSkipListMode,
+        masternode_by_quarter: [u8; 4],
+        signers: [bool; 4],
+        valid_members: [bool; 4],
+        expected: QuorumValidationError,
+    ) {
+        let mut engine = TestEngine::empty(Network::Regtest);
+        let llmq_type = LLMQType::LlmqtypeTestDIP0024;
+        let cycle_base = 10 * llmq_type.dkg_interval();
+        let quorum_hash = BlockHash::dummy(cycle_base);
+        engine.feed_block_height(cycle_base, quorum_hash);
+
+        let heights = cycle_quarter_work_heights(cycle_base, llmq_type).map(Option::unwrap);
+        for (height, id) in heights.into_iter().zip(masternode_by_quarter) {
+            let mut diff = MnListDiff::dummy(0, id);
+            diff.block_hash = BlockHash::dummy(height);
+            diff.new_masternodes[0].confirmed_hash = Some(ConfirmedHash::from_byte_array([id; 32]));
+            engine.feed_block_height(height, diff.block_hash);
+            engine.apply_diff(diff).await.unwrap();
+        }
+        let modes = [oldest_quarter_mode, MNSkipListMode::NoSkipping, MNSkipListMode::NoSkipping];
+        let snapshots = heights
+            .into_iter()
+            .zip(modes)
+            .map(|(height, skip_list_mode)| {
+                let snapshot = QuorumSnapshot {
+                    skip_list_mode,
+                    active_quorum_members: vec![false],
+                    skip_list: vec![],
+                };
+                (BlockHash::dummy(height), snapshot)
+            })
+            .collect();
+
+        let mut entry = rotating_quorum(quorum_hash, 0, true).quorum_entry;
+        entry.signers = signers.to_vec();
+        entry.valid_members = valid_members.to_vec();
+        let statuses = engine.rotated_quorum_statuses(&[&entry.into()], &snapshots).await;
+        assert_eq!(statuses[&quorum_hash], LLMQEntryVerificationStatus::Invalid(expected));
     }
 
     #[tokio::test]
