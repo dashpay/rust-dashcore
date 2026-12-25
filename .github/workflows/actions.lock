@@ -25,7 +25,7 @@ workflows:
         - 'taiki-e/install-action@v2.91.1'
     '.github/workflows/manki.yml':
         - 'actions/setup-node@v7.2.0'
-        - 'manki-review/manki@v7.10.3'
+        - 'manki-review/manki@v7.10.4'
     '.github/workflows/nightly.yml': []
     '.github/workflows/pr-review-policy.yml': []
     '.github/workflows/pr-title.yml':
@@ -105,9 +105,9 @@ dependencies:
         commit: 'sha1-0273be72a0bbd58fcd71d0d6c02c209b50d1e5e1'
         owner_id: 12292047
         repo_id: 248206495
-    'manki-review/manki@v7.10.3':
-        ref: 'v7.10.3'
-        commit: 'sha1-22a592c9b59760c567d996b74d3aa6188e087007'
+    'manki-review/manki@v7.10.4':
+        ref: 'v7.10.4'
+        commit: 'sha1-9e5e147bc0ef6e740b38d7891bc64d5791ffe723'
         owner_id: 270828077
         repo_id: 1190216666
     'peter-evans/create-pull-request@v8.1.4':
