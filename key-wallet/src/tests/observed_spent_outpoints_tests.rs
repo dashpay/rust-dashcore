@@ -195,16 +195,19 @@ fn adding_account_from_xpub_rewinds_sync_checkpoint() {
         "adding an account bumps the account generation so in-flight scans are invalidated"
     );
 
+    // An xpub another account already watches is refused under another index.
+    let second = AccountType::IdentityTopUp {
+        registration_index: ChildIndex::new_const(8),
+    };
+    let reused = ctx.managed_wallet.add_managed_account_from_xpub(second, ctx.xpub);
+    assert!(matches!(reused, Err(Error::InvalidParameter(_))), "got {reused:?}");
+    assert_eq!(ctx.managed_wallet.account_generation(), generation_before + 1);
+
     // A wallet whose sync checkpoint is already below the birth floor is left
     // as-is: the rewind only ever collapses the certificate, never advances it.
     ctx.managed_wallet.metadata.synced_height = 10;
     ctx.managed_wallet
-        .add_managed_account_from_xpub(
-            AccountType::IdentityTopUp {
-                registration_index: ChildIndex::new_const(8),
-            },
-            ctx.xpub,
-        )
+        .add_managed_account_from_xpub(second, TestWalletContext::new_random().xpub)
         .expect("attach second standalone account");
     assert_eq!(
         ctx.managed_wallet.metadata.synced_height, 10,
