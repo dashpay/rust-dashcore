@@ -719,7 +719,7 @@ impl<V: NetworkValidation> Address<V> {
     /// `address_type_internal`.
     ///
     /// # Returns
-    /// None if unknown or non-standard.
+    /// None if unknown.
     fn address_type_internal(&self) -> Option<AddressType> {
         match self.payload() {
             Payload::PubkeyHash(_) => Some(AddressType::P2pkh),
@@ -788,8 +788,11 @@ impl Address {
 
     /// Gets the address type of the address.
     ///
+    /// A type says what the address is, not that it is standard to pay or spend:
+    /// see [`is_spend_standard`](Self::is_spend_standard).
+    ///
     /// # Returns
-    /// None if unknown or non-standard.
+    /// None if unknown.
     #[inline]
     pub fn address_type(&self) -> Option<AddressType> {
         self.address_type_internal()
@@ -805,8 +808,8 @@ impl Address {
     /// can use this method to check whether or not they can spend from this address.
     /// </details>
     ///
-    /// A P2MR address is not standard, and a sender must not pay one yet. No network has
-    /// activated post-quantum outputs, and until one does anyone can spend them.
+    /// P2MR is the exception: it is not standard, and a sender must not pay it yet. No
+    /// network has activated post-quantum outputs, and until one does anyone can spend them.
     pub fn is_spend_standard(&self) -> bool {
         matches!(self.address_type(), Some(AddressType::P2pkh | AddressType::P2sh))
     }
@@ -1454,11 +1457,15 @@ mod tests {
     #[test]
     #[cfg(feature = "bincode")]
     fn address_type_bincode_round_trips() {
-        for address_type in [AddressType::P2pkh, AddressType::P2sh, AddressType::P2mr] {
-            let bytes = bincode::encode_to_vec(address_type, bincode::config::standard()).unwrap();
-            let decoded: AddressType =
-                bincode::decode_from_slice(&bytes, bincode::config::standard()).unwrap().0;
-            assert_eq!(decoded, address_type);
+        let config = bincode::config::standard();
+        for (address_type, byte) in
+            [(AddressType::P2pkh, 0), (AddressType::P2sh, 1), (AddressType::P2mr, 2)]
+        {
+            assert_eq!(bincode::encode_to_vec(address_type, config).unwrap(), [byte]);
+            let owned: AddressType = bincode::decode_from_slice(&[byte], config).unwrap().0;
+            let borrowed: AddressType =
+                bincode::borrow_decode_from_slice(&[byte], config).unwrap().0;
+            assert_eq!((owned, borrowed), (address_type, address_type));
         }
     }
 
