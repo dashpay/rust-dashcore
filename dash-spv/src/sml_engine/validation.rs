@@ -103,8 +103,8 @@ fn validate_signed_by(
         });
     }
 
-    // Each `signers` bit must resolve to a distinct member. A bit beyond the last member
-    // resolves to none.
+    // The DKG in Dash Core gives each masternode one member index, so a commitment sets at most
+    // one `signers` bit per masternode. `CFinalCommitment::Verify` does not check this.
     let signers = members
         .iter()
         .zip(&entry.signers)
