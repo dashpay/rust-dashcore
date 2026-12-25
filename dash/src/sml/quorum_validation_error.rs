@@ -130,6 +130,7 @@ impl From<crate::bls_sig_utils::BlsError> for QuorumValidationError {
             }
             BlsError::InvalidTweak => Self::InvalidBLSPublicKey("invalid tweak".to_string()),
             BlsError::VerificationFailed(s) => Self::ThresholdSignatureNotValid(s),
+            e => Self::CorruptedCodeExecution(e.to_string()),
         }
     }
 }
