@@ -66,6 +66,9 @@ use crate::prelude::*;
 /// The DIP-18 type byte of a P2MR address.
 const P2MR_TYPE_BYTE: u8 = 0x30;
 
+/// The longest Bech32m string, in characters.
+const MAX_BECH32M_LEN: usize = 90;
+
 /// Why a string under a DIP-18 human-readable part is not Bech32m.
 #[derive(Debug, Clone, PartialEq, Eq, ThisError)]
 #[non_exhaustive]
@@ -97,8 +100,9 @@ pub enum Error {
     UnrecognizedScript,
     /// Bech32m encoding error.
     Bech32m(Bech32mError),
-    /// The Bech32m address is of a type that belongs to Dash Platform, so it names no Core script.
-    PlatformAddressType(u8),
+    /// The Bech32m address is of a type outside Dash Core's ranges, such as a Dash Platform
+    /// address, so it names no Core script.
+    NonCoreAddressType(u8),
     /// The Bech32m address is of a type reserved for Dash Core that has no script yet.
     ReservedAddressType(u8),
     /// The Bech32m decoded correctly but the payload was the wrong length.
@@ -127,8 +131,8 @@ impl fmt::Display for Error {
             Error::ExcessiveScriptSize => write!(f, "script size exceed 520 bytes"),
             Error::UnrecognizedScript => write!(f, "script is not a p2pkh, p2sh or p2mr"),
             Error::Bech32m(ref e) => write_err!(f, "bech32m address encoding error"; e),
-            Error::PlatformAddressType(ref t) => {
-                write!(f, "address type {:#04x} is a Dash Platform address, not a Dash Core one", t)
+            Error::NonCoreAddressType(ref t) => {
+                write!(f, "address type {:#04x} is not a Dash Core address type", t)
             }
             Error::ReservedAddressType(ref t) => {
                 write!(f, "address type {:#04x} is reserved for Dash Core and has no script", t)
@@ -164,7 +168,7 @@ impl std::error::Error for Error {
             | InvalidBase58PayloadLength(_)
             | ExcessiveScriptSize
             | UnrecognizedScript
-            | PlatformAddressType(_)
+            | NonCoreAddressType(_)
             | ReservedAddressType(_)
             | InvalidBech32mPayloadLength(_)
             | UnknownAddressType(_)
@@ -325,7 +329,7 @@ impl Payload {
         let mut bytes = checked.byte_iter();
         let type_byte = bytes.next().ok_or(Error::InvalidBech32mPayloadLength(0))?;
         if !matches!(type_byte, 0x30..=0x7f | 0xc0..=0xc7) {
-            return Err(Error::PlatformAddressType(type_byte));
+            return Err(Error::NonCoreAddressType(type_byte));
         }
         // The decoder drops the bits after the last byte, so strings that differ only there
         // would otherwise be one address.
@@ -432,7 +436,12 @@ impl AddressPrefix {
     }
 
     /// Returns the prefix whose Bech32m human-readable part `s` is under, in either case.
+    ///
+    /// A string too long for Bech32m is under none, so its length alone refuses it.
     fn of_bech32m(s: &str) -> Option<Self> {
+        if s.len() > MAX_BECH32M_LEN {
+            return None;
+        }
         let (hrp, _) = s.rsplit_once('1')?;
         Self::ALL
             .into_iter()
@@ -796,8 +805,8 @@ impl Address {
     /// can use this method to check whether or not they can spend from this address.
     /// </details>
     ///
-    /// A P2MR address is not standard. No network has activated post-quantum outputs, and
-    /// until one does anyone can spend them.
+    /// A P2MR address is not standard, and a sender must not pay one yet. No network has
+    /// activated post-quantum outputs, and until one does anyone can spend them.
     pub fn is_spend_standard(&self) -> bool {
         matches!(self.address_type(), Some(AddressType::P2pkh | AddressType::P2sh))
     }
@@ -1349,7 +1358,7 @@ mod tests {
     )]
     #[test_case(
         "dash1kqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p7dq2ayc"
-        => Err(Error::PlatformAddressType(0xb0));
+        => Err(Error::NonCoreAddressType(0xb0));
         "platform type"
     )]
     #[test_case(
@@ -1385,6 +1394,20 @@ mod tests {
     fn bech32m_of_groups(groups: impl Iterator<Item = Fe32>) -> String {
         let hrp = Hrp::parse("dash").unwrap();
         groups.with_checksum::<Bech32m>(&hrp).chars().collect()
+    }
+
+    #[test]
+    fn test_p2mr_address_over_bech32m_length_refused() {
+        let hrp = Hrp::parse("dash").unwrap();
+        let longest = bech32::encode_lower::<Bech32m>(hrp, &[P2MR_TYPE_BYTE; 49]).unwrap();
+        assert_eq!(longest.len(), MAX_BECH32M_LEN);
+        assert_eq!(Address::from_str(&longest), Err(Error::InvalidBech32mPayloadLength(49)));
+
+        let too_long = bech32::encode_lower::<Bech32m>(hrp, &[P2MR_TYPE_BYTE; 50]).unwrap();
+        assert_eq!(
+            Address::from_str(&too_long),
+            Err(Error::InvalidBase58PayloadLength(too_long.len() * 11 / 15))
+        );
     }
 
     #[test]
