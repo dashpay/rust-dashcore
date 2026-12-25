@@ -1535,8 +1535,7 @@ mod tests {
         );
 
         // A reconnect restarts the sync from a fresh QRInfo and drops the diff. It must be
-        // released too, or the broker keeps retrying it and kicks every peer whose answer we
-        // ignore.
+        // released too, or the broker keeps asking for it although we ignore the answers.
         manager.stop_sync();
         manager
             .handle_sync_event(

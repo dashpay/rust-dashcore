@@ -1398,19 +1398,6 @@ fn spawn_pump(
                         broker.arrived(peer, key).await;
                     }
 
-                    // Peers answer in order, so any answer means the peer is working
-                    // through its queue: refresh all its requests, or one waiting behind
-                    // big answers on a slow link would be judged stalled.
-                    if matches!(
-                        *msg,
-                        NetworkMessage::CFilter(_)
-                            | NetworkMessage::CFHeaders(_)
-                            | NetworkMessage::Block(_)
-                            | NetworkMessage::Headers(_)
-                            | NetworkMessage::Headers2(_)
-                    ) {
-                        broker.progress(peer).await;
-                    }
                     if total_recv.is_multiple_of(250_000) {
                         let mut dist: Vec<(SocketAddr, u64)> =
                             recv_by_peer.iter().map(|(a, c)| (*a, *c)).collect();
@@ -1508,7 +1495,12 @@ fn spawn_pump(
                         }
                     }
                 }
-                PeerEvent::Skipped(peer, keys) => broker.refused(peer, &keys).await,
+                PeerEvent::Answered(peer, answer) => {
+                    broker.refused(peer, &answer.skipped).await;
+                    // Without this, a request waiting behind big answers on a slow link would be
+                    // judged stalled.
+                    broker.progress(peer, &answer).await;
+                }
                 PeerEvent::Disconnected(peer) => {
                     addr_answered.remove(&peer);
                     let addr = peer.addr();
@@ -1561,6 +1553,7 @@ mod tests {
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::Inventory;
     use dashcore::network::message_filter::{CFHeaders, CFilter};
+    use dashcore::network::message_sml::{GetMnListDiff, MnListDiff};
     use dashcore::{Block, BlockHash, Header, Network};
     use futures::{poll, FutureExt};
     use std::slice;
@@ -1587,6 +1580,13 @@ mod tests {
     async fn broker() -> PeerNetworkManager {
         let config = ClientConfig::regtest().with_restrict_to_configured_peers(true);
         PeerNetworkManager::new(&config).await
+    }
+
+    fn framed(payload: NetworkMessage) -> Vec<u8> {
+        serialize(&RawNetworkMessage {
+            magic: Network::Regtest.magic(),
+            payload,
+        })
     }
 
     /// Advances the clock `secs` seconds while peer `id` receives a whole `ping` each second
@@ -2737,6 +2737,8 @@ mod tests {
         Streams(u8),
         /// Small complete messages, such as pings, from this peer every second.
         Chatters(u8),
+        /// Headers nobody asked for from this peer every second.
+        Announces(u8),
     }
 
     /// Peer 1 carries a request for `secs` seconds while idle peer 2 keeps receiving.
@@ -2747,6 +2749,7 @@ mod tests {
     #[test_case(Feed::Streams(1), 61, true; "the carrier streaming one answer past the bound stalls")]
     #[test_case(Feed::Streams(2), 12, true; "another peer streaming is not progress")]
     #[test_case(Feed::Chatters(1), 12, true; "the carrier sending only small messages stalls")]
+    #[test_case(Feed::Announces(1), 12, true; "the carrier announcing headers stalls")]
     #[tokio::test(start_paused = true)]
     async fn the_timeout_monitor_requeues_stalled_requests(feed: Feed, secs: u64, stalls: bool) {
         let net = broker().await;
@@ -2755,6 +2758,9 @@ mod tests {
         for n in 1..=2 {
             let (peer, far) = ConnectedPeer::for_test_reading(conn(n, 0), net.state.clone()).await;
             far_ends.push(far);
+            if matches!(feed, Feed::Answers(peer) if peer == n) {
+                peer.handle().send(&get_cfilters(0)).await.expect("loopback send");
+            }
             let admitted = net
                 .state
                 .connected
@@ -2763,18 +2769,18 @@ mod tests {
             assert!(matches!(admitted, Admission::Joined));
         }
         net.state.broker.mark_on_wire(&get_cfilters(0), conn(1, 0)).await;
-        let framed = |payload| {
-            serialize(&RawNetworkMessage {
-                magic: Network::Regtest.magic(),
-                payload,
-            })
-        };
         let long_answer = framed(NetworkMessage::CFilter(CFilter {
             filter_type: 0,
             block_hash: BlockHash::dummy(1),
             filter: vec![0; 100_000],
         }));
         let ping = framed(NetworkMessage::Ping(1));
+        let headers = framed(NetworkMessage::Headers(Vec::new()));
+        let answer = framed(NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: BlockHash::dummy(1),
+            filter: vec![0; 4],
+        }));
 
         for second in 0..secs as usize {
             tokio::time::advance(TIMEOUT_CHECK).await;
@@ -2785,15 +2791,7 @@ mod tests {
             match feed {
                 Feed::Nothing => {}
                 Feed::Answers(peer) => {
-                    let piece = NetworkMessage::CFilter(CFilter {
-                        filter_type: 0,
-                        block_hash: BlockHash::dummy(1),
-                        filter: vec![0u8; 4],
-                    });
-                    net.state
-                        .inbound
-                        .send(PeerEvent::Message(conn(peer, 0), piece.into()))
-                        .expect("the pump is running");
+                    deliver(&net, conn(peer, 0), &mut far_ends[peer as usize - 1], &answer).await;
                 }
                 Feed::Streams(peer) => {
                     let piece = &long_answer[second * 1000..(second + 1) * 1000];
@@ -2801,6 +2799,9 @@ mod tests {
                 }
                 Feed::Chatters(peer) => {
                     deliver(&net, conn(peer, 0), &mut far_ends[peer as usize - 1], &ping).await;
+                }
+                Feed::Announces(peer) => {
+                    deliver(&net, conn(peer, 0), &mut far_ends[peer as usize - 1], &headers).await;
                 }
             }
             settle().await;
@@ -2811,6 +2812,47 @@ mod tests {
         assert_eq!(carrier == Some(conn(1, 0)), !stalls, "carrier {carrier:?}");
         let banned = net.state.bans.banned().await.contains(&conn(1, 0).addr());
         assert_eq!(banned, stalls, "a peer kicked beside a witness is banned");
+    }
+
+    /// The carrier of a request sends one reply while peer 2 proves that our link works.
+    #[test_case(1, false; "usable")]
+    #[test_case(9, true; "from another base")]
+    #[tokio::test(start_paused = true)]
+    async fn only_a_usable_reply_holds_a_request(base: u32, stalls: bool) {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let request = NetworkMessage::GetMnListD(GetMnListDiff {
+            base_block_hash: BlockHash::dummy(1),
+            block_hash: BlockHash::dummy(4),
+        });
+        let mut far_ends = Vec::new();
+        for n in 1..=2 {
+            let (peer, far) = ConnectedPeer::for_test_reading(conn(n, 0), net.state.clone()).await;
+            far_ends.push(far);
+            if n == 1 {
+                peer.handle().send(&request).await.expect("loopback send");
+            }
+            let connected = &net.state.connected;
+            connected.admit(peer, &session, &net.state.bans, net.state.max_peers, None).await;
+        }
+        net.state.broker.mark_on_wire(&request, conn(1, 0)).await;
+        let reply = MnListDiff::dummy_between(base, 4);
+        let reply = framed(NetworkMessage::MnListDiff(Box::new(reply)));
+        let ping = framed(NetworkMessage::Ping(1));
+
+        deliver(&net, conn(1, 0), &mut far_ends[0], &reply).await;
+        for _ in 0..20 {
+            time::advance(TIMEOUT_CHECK).await;
+            deliver(&net, conn(2, 0), &mut far_ends[1], &ping).await;
+            // The carrier is not silent either, which would cost it its place anyway.
+            deliver(&net, conn(1, 0), &mut far_ends[0], &ping).await;
+            settle().await;
+        }
+
+        let key = RequestKey::MnListDiff(BlockHash::dummy(4));
+        let carrier = net.state.broker.carrier_of(&key).await;
+        assert_eq!(carrier == Some(conn(1, 0)), !stalls, "carrier {carrier:?}");
+        assert_eq!(net.state.bans.banned().await.contains(&conn(1, 0).addr()), stalls);
     }
 
     /// A peer kicked beside a witness is banned while still in the set, then closed and
