@@ -892,8 +892,9 @@ mod tests {
         let mut old = Header::dummy_chain(1, *tip.hash())[0];
         old.time = tip.header().time;
 
-        manager.handle_headers_pipeline(peer, &[old.into()], &network).await.unwrap_err();
+        let events = manager.handle_headers_pipeline(peer, &[old.into()], &network).await.unwrap();
 
+        assert!(events.is_empty());
         assert_eq!(mock.banned_peers().await, [peer]);
         assert_eq!(manager.tip().await.unwrap().height(), tip.height());
     }
@@ -1054,7 +1055,7 @@ mod tests {
         )
         .await
         .unwrap();
-        manager.pipeline.init(129, *chain[129].hash());
+        manager.pipeline.init(129, *chain[129].hash(), vec![]);
         manager.floor = Some(30);
         let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
         manager.tick(&network).await.unwrap();
