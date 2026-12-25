@@ -16,6 +16,7 @@
 //! - `ProviderUpdateRevocationPayloadType` — the payload has no key-hash or
 //!   pubkey field for the wallet to match against.
 
+use crate::managed_account::address_pool::DEFAULT_SPECIAL_GAP_LIMIT;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::transaction_checking::transaction_router::AccountTypeToCheck;
 use crate::transaction_checking::wallet_checker::WalletTransactionChecker;
@@ -25,6 +26,7 @@ use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccou
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::wallet::managed_wallet_info::ManagedWalletInfo;
 use crate::wallet::Wallet;
+use crate::AccountType;
 use crate::ChildIndex;
 use crate::Network;
 
@@ -137,55 +139,52 @@ async fn asset_lock_credit_output_to_identity_registration_address_matches() {
     assert_matched_account_type(&result, AccountTypeToCheck::IdentityRegistration);
 }
 
+/// Each top-up pays the next address of its identity's account. The pool must keep growing past
+/// its first window, and a wallet that scans the same transactions later must find every address.
 #[tokio::test]
-async fn asset_lock_regular_output_to_identity_topup_address_matches() {
-    // Note: unlike the other identity / asset-lock variants, the IdentityTopUp
-    // dispatch in `account_checker::check_account_type` calls
-    // `check_transaction_for_match` (regular tx outputs) rather than
-    // `check_asset_lock_transaction_for_match` (credit outputs). That's a
-    // pre-existing dispatch quirk independent of this PR. To exercise the
-    // path the dispatch actually takes, we put the topup address on a
-    // **regular output** of an AssetLock-classified transaction.
+async fn asset_lock_credit_outputs_to_identity_topup_addresses_extend_the_pool() {
     let (mut wallet, mut info) = make_wallet();
-    let registration_index = 0u32;
-    // IdentityTopUp accounts are per-registration-index — not auto-created
-    // by the `Default` options.
-    wallet
-        .add_account(
-            crate::AccountType::IdentityTopUp {
-                registration_index: ChildIndex::new_const(registration_index),
-            },
-            None,
-        )
-        .expect("add IdentityTopUp account");
-    info.add_managed_account(
-        &wallet,
-        crate::AccountType::IdentityTopUp {
-            registration_index: ChildIndex::new_const(registration_index),
-        },
-    )
-    .expect("attach managed IdentityTopUp");
-    let xpub = wallet
-        .accounts
-        .identity_topup
-        .get(&ChildIndex::new_const(registration_index))
-        .expect("identity_topup[0]")
-        .account_xpub;
-    let address = info
-        .topup_managed_account_at_registration_index_mut(ChildIndex::new_const(registration_index))
-        .expect("identity_topup[0] managed")
-        .next_address(Some(&xpub))
-        .expect("derive address");
+    let topup = |index| AccountType::IdentityTopUp {
+        registration_index: ChildIndex::new_const(index),
+    };
+    for index in [0, 1] {
+        wallet.add_account(topup(index), None).expect("add IdentityTopUp account");
+        info.add_managed_account(&wallet, topup(index)).expect("attach managed IdentityTopUp");
+    }
+    let mut restored = ManagedWalletInfo::from_wallet(&wallet, 0);
+    let account_index = ChildIndex::new_const(1);
 
-    let mut tx = asset_lock_to(ScriptBuf::new(), ASSET_LOCK_VALUE);
-    tx.output.push(TxOut {
-        value: ASSET_LOCK_VALUE,
-        script_pubkey: address.script_pubkey(),
-    });
-    let result =
-        info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+    let mut paid = Vec::new();
+    for _ in 0..2 * DEFAULT_SPECIAL_GAP_LIMIT + 1 {
+        let address = info
+            .topup_managed_account_at_registration_index_mut(account_index)
+            .expect("managed IdentityTopUp")
+            .next_address(None)
+            .expect("the previous top-up extended the pool");
+        let tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
+        let result =
+            info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+        assert_eq!(result.affected_accounts.len(), 1);
+        assert_matched_account_type(&result, AccountTypeToCheck::IdentityTopUp);
+        assert_eq!(
+            result.affected_accounts[0].account_type_match.account_index(),
+            Some(account_index)
+        );
+        assert!(!paid.iter().any(|(earlier, _)| *earlier == address), "{address} is reused");
+        paid.push((address, tx));
+    }
 
-    assert_matched_account_type(&result, AccountTypeToCheck::IdentityTopUp);
+    for (_, tx) in &paid {
+        restored.check_core_transaction(tx, test_block_context(), &mut wallet, true, true).await;
+    }
+    let account = restored
+        .topup_managed_account_at_registration_index_mut(account_index)
+        .expect("managed IdentityTopUp");
+    for (address, _) in &paid {
+        assert!(account.get_address_info(address).expect("derived").is_used(), "{address}");
+    }
+    let next = account.next_address(None).expect("the scan extended the pool");
+    assert!(!paid.iter().any(|(earlier, _)| *earlier == next));
 }
 
 #[tokio::test]
