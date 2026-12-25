@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use tokio::time::Instant;
 
 use crate::chain::{Checkpoint, CheckpointManager};
 use crate::error::{SyncError, SyncResult};
@@ -585,6 +585,7 @@ mod tests {
     };
     use crate::sync::block_headers::pipeline::ACTIVE_SEGMENT_WINDOW;
     use crate::sync::block_headers::segment_state::SegmentState;
+    use crate::sync::block_headers::sync_manager::UNSOLICITED_HEADERS_WAIT_TIMEOUT;
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
     use dashcore::network::message::NetworkMessage;
@@ -1536,6 +1537,31 @@ mod tests {
             other => panic!("Expected GetHeaders, got {:?}", other),
         };
         assert_eq!(resumed_locator, synced_hash);
+    }
+
+    /// An announced block that never gets stored expires during the initial sync too,
+    /// so the sync still completes.
+    #[tokio::test(start_paused = true)]
+    async fn an_announcement_never_stored_does_not_block_sync_completion() {
+        let mut manager = create_test_manager().await;
+        let tip = manager.tip().await.unwrap();
+        manager.pipeline.init(tip.height(), *tip.hash(), vec![]);
+        manager.progress.set_state(SyncState::Syncing);
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let peer = test_socket_address(1);
+
+        manager.handle_inventory(&[Inventory::Block(BlockHash::dummy(7))], &network).await.unwrap();
+        manager.tick(&network).await.unwrap();
+        manager.handle_headers_pipeline(peer, &[], &network).await.unwrap();
+        assert_eq!(manager.state(), SyncState::Syncing);
+
+        tokio::time::advance(UNSOLICITED_HEADERS_WAIT_TIMEOUT * 2).await;
+        manager.tick(&network).await.unwrap();
+        let events = manager.handle_headers_pipeline(peer, &[], &network).await.unwrap();
+
+        assert_eq!(manager.state(), SyncState::Synced);
+        assert!(events.iter().any(|e| matches!(e, SyncEvent::BlockHeaderSyncComplete { .. })));
     }
 
     #[tokio::test]
