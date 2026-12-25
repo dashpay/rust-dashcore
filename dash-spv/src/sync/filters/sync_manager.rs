@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::WalletInterface;
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -204,12 +205,27 @@ impl<
 
             // React to BlockProcessed events from the BlocksManager
             SyncEvent::BlockProcessed {
+                scan,
                 block_hash,
                 height,
                 wallets,
                 new_scripts,
                 ..
             } => {
+                // A block applied for a scan before this one can have been applied without the
+                // scripts this scan was started for, or to a wallet that was removed since. What it
+                // brought is matched once the wallet has it, at the latest before a batch commits.
+                if scan.is_some_and(|scan| scan != self.scan) {
+                    return Ok(vec![]);
+                }
+                // A block applied once more on a wallet's wish ends no wait and is not recorded,
+                // which can cost one more pass of it.
+                let none = BTreeSet::new();
+                let wallets = if scan.is_some() {
+                    wallets
+                } else {
+                    &none
+                };
                 // Record per-wallet processing so a future scan can give a
                 // late-added wallet its own pass at this block via the
                 // `tracker.track` residual.

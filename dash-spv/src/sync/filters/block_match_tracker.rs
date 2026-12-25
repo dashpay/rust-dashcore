@@ -186,7 +186,7 @@ impl BlockMatchTracker {
 
     /// Records the pass of the block for the `wallets` it is in flight or already recorded
     /// for, and returns its number with the block's `(height, batch_start)` once no wallet
-    /// waits for it. A pass queued over a rescan reset is neither, and may predate the scan.
+    /// waits for it. A pass that the running scan did not ask for comes without `wallets`.
     pub(super) fn report_pass(
         &mut self,
         height: u32,
@@ -206,8 +206,8 @@ impl BlockMatchTracker {
 
     /// Marks the pass of the in-flight block `hash` for `wallets` as reported.
     /// Returns its `(height, batch_start)` and stops tracking it once no
-    /// requested wallet is still waiting. A pass for only some of them, such as
-    /// a re-application, leaves the block in flight for the others.
+    /// requested wallet is still waiting. A pass for only some of them leaves
+    /// the block in flight for the others.
     pub(super) fn finish_in_flight(
         &mut self,
         hash: &BlockHash,
@@ -357,15 +357,15 @@ mod tests {
         );
 
         // A block queued for A and B stays in flight until both have reported.
-        // A pass for A alone, such as a re-application, leaves it waiting for B.
+        // A pass for A alone leaves it waiting for B.
         let both = BTreeSet::from([wallet_a, wallet_b]);
         let other = hash_n(1);
         tracker.track(&FilterMatchKey::new(200, other), 0, both.clone());
         assert_eq!(tracker.finish_in_flight(&other, &BTreeSet::from([wallet_a])), None);
         assert_eq!(tracker.finish_in_flight(&other, &both), Some((200, 0)));
 
-        // A pass no request waits for, such as one queued over a rescan reset,
-        // is not recorded, so the next scan still requests the block.
+        // A pass no request waits for is not recorded, so the next scan still
+        // requests the block.
         tracker.clear();
         let (_, finished) = tracker.report_pass(100, hash, &BTreeSet::from([wallet_a]));
         assert_eq!(finished, None);
@@ -381,13 +381,16 @@ mod tests {
         );
         assert_eq!(tracker.already_processed_wallets(&key), BTreeSet::from([wallet_a]));
 
-        // A re-application of a recorded block is recorded too, so scripts derived
-        // before it don't queue the block once more.
-        let (reapplied, _) = tracker.report_pass(100, hash, &BTreeSet::from([wallet_a]));
-        assert_eq!(tracker.last_pass(&key, &wallet_a), Some(reapplied));
+        // A re-application comes without wallets and is not recorded. Scripts derived
+        // before it queue the block once more, although that pass already saw them.
+        let recorded = tracker.last_pass(&key, &wallet_a);
+        let (reapplied, _) = tracker.report_pass(100, hash, &BTreeSet::new());
+        assert_eq!(tracker.last_pass(&key, &wallet_a), recorded);
         assert_eq!(
             tracker.track_for_new_scripts(&key, 0, BTreeMap::from([(wallet_a, reapplied - 1)])),
-            BlockTrackResult::AlreadyProcessed
+            BlockTrackResult::NewlyTracked {
+                wallets: BTreeSet::from([wallet_a])
+            }
         );
 
         // A wallet that checks a block against the addresses it derives saw

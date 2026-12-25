@@ -389,6 +389,7 @@ mod tests {
         }
 
         let event = SyncEvent::BlockProcessed {
+            scan: Some(0),
             block_hash: dashcore::BlockHash::all_zeros(),
             height: 1001,
             wallets: BTreeSet::new(),
@@ -776,6 +777,7 @@ mod tests {
         // BlockProcessed does not eagerly rebuild — the tick handles it via
         // the monitor hash check. Verify no FilterLoad is sent from the event handler.
         let event = SyncEvent::BlockProcessed {
+            scan: Some(0),
             block_hash: dashcore::BlockHash::all_zeros(),
             height: 1001,
             wallets: BTreeSet::new(),
@@ -805,6 +807,7 @@ mod tests {
 
         // BlockProcessed with no confirmed txids and no new addresses
         let event = SyncEvent::BlockProcessed {
+            scan: Some(0),
             block_hash: dashcore::BlockHash::all_zeros(),
             height: 1001,
             wallets: BTreeSet::new(),
