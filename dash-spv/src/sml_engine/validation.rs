@@ -21,7 +21,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         &self,
         quorum: &QualifiedQuorumEntry,
     ) -> Result<(), QuorumValidationError> {
-        quorum.quorum_entry.validate_structure()?;
+        quorum.quorum_entry.validate_structure(self.network)?;
         let quorum_hash = quorum.quorum_entry.quorum_hash;
         let height = self.height_if_known(&quorum_hash).await.ok_or_else(|| {
             QuorumValidationError::RequiredBlockNotPresent(quorum_hash, "quorum height".to_string())
@@ -68,7 +68,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             .zip(members)
             .map(|(quorum, members)| {
                 let quorum_hash = quorum.quorum_entry.quorum_hash;
-                let result = quorum.quorum_entry.validate_structure().and_then(|()| {
+                let result = quorum.quorum_entry.validate_structure(self.network).and_then(|()| {
                     if !quorum.quorum_entry.llmq_type.is_rotating_quorum_type() {
                         return Err(QuorumValidationError::ExpectedOnlyRotatedQuorums(
                             quorum_hash,

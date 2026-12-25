@@ -20,6 +20,7 @@
 #[cfg(feature = "bincode")]
 use bincode::{Decode, Encode};
 
+use crate::Network;
 use crate::bls_sig_utils::{BLSPublicKey, BLSSignature};
 use crate::consensus::encode::{
     compact_size_len, fixed_bitset_len, read_compact_size, read_fixed_bitset, write_compact_size,
@@ -65,8 +66,21 @@ impl QuorumEntry {
         size
     }
 
-    pub fn validate_structure(&self) -> Result<(), QuorumValidationError> {
-        let quorum_threshold = self.llmq_type.threshold() as u64;
+    pub fn validate_structure(&self, network: Network) -> Result<(), QuorumValidationError> {
+        // Core's regtest thresholds are configurable and absent from the wire. Even on
+        // multi-node regtest chains we accept one signer and one valid member here.
+        // Verification still checks membership and both signatures.
+        let quorum_threshold = match (network, LLMQType::from(self.llmq_type.index())) {
+            (
+                Network::Regtest,
+                LLMQType::LlmqtypeTest
+                | LLMQType::LlmqtypeTestV17
+                | LLMQType::LlmqtypeTestDIP0024
+                | LLMQType::LlmqtypeTestInstantSend
+                | LLMQType::LlmqtypeTestnetPlatform,
+            ) => 1,
+            _ => u64::from(self.llmq_type.threshold()),
+        };
 
         // Count set bits in signers and valid_members bitvectors
         let signers_bitset_true_bits_count = self.signers.iter().filter(|&&b| b).count() as u64;
@@ -220,11 +234,13 @@ impl Decodable for QuorumCommitmentPayload {
 #[cfg(test)]
 mod tests {
 
+    use crate::Network;
     use crate::bls_sig_utils::{BLSPublicKey, BLSSignature};
     use crate::consensus::{Encodable, deserialize, serialize};
     use crate::hash_types::{QuorumHash, QuorumVVecHash};
     use crate::network::message::{NetworkMessage, RawNetworkMessage};
     use crate::sml::llmq_type::LLMQType;
+    use crate::sml::quorum_validation_error::QuorumValidationError;
     use crate::transaction::special_transaction::quorum_commitment::{
         QuorumCommitmentPayload, QuorumEntry,
     };
@@ -274,6 +290,70 @@ mod tests {
             let actual = payload.consensus_encode(&mut Vec::new()).unwrap();
             assert_eq!(payload.size(), want);
             assert_eq!(actual, want);
+        }
+    }
+
+    #[test]
+    fn commitment_minimum_for_signers_and_valid_members() {
+        // A concurrent test can change the devnet threshold for type 101.
+        let types = (1..=6)
+            .chain([100])
+            .chain(102..=107)
+            .map(LLMQType::from)
+            .chain([LLMQType::LlmqtypeUnknown(100)]);
+        for llmq_type in types {
+            let required = match llmq_type.index() {
+                100 | 102 | 103 | 104 | 106 => 1,
+                _ => u64::from(llmq_type.threshold()),
+            };
+            let mut bits = vec![false; llmq_type.size() as usize];
+            bits[..required as usize].fill(true);
+            let mut entry = QuorumEntry {
+                version: 4,
+                llmq_type,
+                quorum_hash: QuorumHash::all_zeros(),
+                quorum_index: Some(0),
+                signers: bits.clone(),
+                valid_members: bits,
+                quorum_public_key: BLSPublicKey::from([1; 48]),
+                quorum_vvec_hash: QuorumVVecHash::all_zeros(),
+                threshold_sig: BLSSignature::from([1; 96]),
+                all_commitment_aggregated_signature: BLSSignature::from([1; 96]),
+            };
+            assert_eq!(entry.validate_structure(Network::Regtest), Ok(()), "{llmq_type}");
+            if required == 1 {
+                let required = u64::from(llmq_type.threshold());
+                for network in [Network::Mainnet, Network::Testnet, Network::Devnet] {
+                    assert_eq!(
+                        entry.validate_structure(network),
+                        Err(QuorumValidationError::InsufficientSigners {
+                            required,
+                            found: 1,
+                        }),
+                        "{llmq_type} on {network}"
+                    );
+                }
+            }
+            let found = required - 1;
+            entry.signers[0] = false;
+            assert_eq!(
+                entry.validate_structure(Network::Regtest),
+                Err(QuorumValidationError::InsufficientSigners {
+                    required,
+                    found
+                }),
+                "{llmq_type}"
+            );
+            entry.signers[0] = true;
+            entry.valid_members[0] = false;
+            assert_eq!(
+                entry.validate_structure(Network::Regtest),
+                Err(QuorumValidationError::InsufficientValidMembers {
+                    required,
+                    found
+                }),
+                "{llmq_type}"
+            );
         }
     }
 
