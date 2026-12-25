@@ -61,6 +61,7 @@ extern crate alloc;
 
 #[cfg(feature = "base64")]
 pub extern crate base64;
+pub extern crate bech32;
 pub extern crate dashcore_hashes as hashes;
 
 #[cfg(feature = "eddsa")]

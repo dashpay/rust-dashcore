@@ -805,7 +805,12 @@ impl TransactionBuilder {
                             .into(),
                     ));
                 }
-                first_input.address.script_pubkey()
+                let script_pubkey = first_input.address.script_pubkey();
+                // Only now is the input that takes the change known.
+                if script_pubkey.is_p2mr() {
+                    return Err(BuilderError::P2mrOutputsNotActive);
+                }
+                script_pubkey
             } else {
                 let Some(change_addr) = self.change_addr else {
                     return Err(BuilderError::NoChangeAddress);
@@ -1238,7 +1243,7 @@ pub enum BuilderError {
     /// The caller added an OP_RETURN output to an asset lock. Its burn is the only OP_RETURN
     /// output an asset lock may carry.
     OpReturnOnAssetLock,
-    /// A recipient or the change address is a P2MR address, which no network accepts yet.
+    /// A recipient or the change would be paid to a P2MR address, which no network accepts yet.
     P2mrOutputsNotActive,
 }
 
@@ -1832,6 +1837,24 @@ mod tests {
             fee >= signed_size,
             "fee {fee} must cover the routed output at signed size {signed_size}"
         );
+    }
+
+    #[test]
+    fn test_change_to_first_input_rejects_p2mr_input() {
+        let p2mr = Address::p2mr(ScriptMerkleRoot::from_byte_array([1; 32]), Network::Testnet);
+        let mut input = Utxo::dummy(0x01, 100_000, 100, false, true);
+        input.address = p2mr.clone();
+        input.txout.script_pubkey = p2mr.script_pubkey();
+
+        let result = TransactionBuilder::new()
+            .set_current_height(200)
+            .set_selection_strategy(SelectionStrategy::SmallestFirst)
+            .add_inputs([input])
+            .add_output(&Address::dummy(Network::Testnet, 42), 50_000)
+            .change_to_first_input()
+            .build_unsigned_reserved();
+
+        assert_eq!(result.map(|_| ()), Err(BuilderError::P2mrOutputsNotActive));
     }
 
     #[test]

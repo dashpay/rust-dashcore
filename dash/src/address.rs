@@ -352,7 +352,7 @@ pub struct AddressEncoding<'a> {
     /// base58 version byte for p2sh payloads (e.g. 0x05 for "3..." addresses).
     pub p2sh_prefix: u8,
     /// Bech32m human-readable part for p2mr payloads (e.g. "dash" for "dash1x..." addresses).
-    pub bech32_hrp: &'a str,
+    pub bech32_hrp: Hrp,
 }
 
 impl<'a> fmt::Display for AddressEncoding<'a> {
@@ -374,8 +374,7 @@ impl<'a> fmt::Display for AddressEncoding<'a> {
                 let mut prefixed = [0; 33];
                 prefixed[0] = P2MR_TYPE_BYTE;
                 prefixed[1..].copy_from_slice(&root[..]);
-                let hrp = Hrp::parse(self.bech32_hrp).map_err(|_| fmt::Error)?;
-                bech32::encode_lower_to_fmt::<Bech32m, _>(fmt, hrp, &prefixed)
+                bech32::encode_lower_to_fmt::<Bech32m, _>(fmt, self.bech32_hrp, &prefixed)
                     .map_err(|_| fmt::Error)
             }
         }
@@ -727,7 +726,7 @@ impl<V: NetworkValidation> Address<V> {
             payload: self.payload(),
             p2pkh_prefix: addr_params.pubkey_addr,
             p2sh_prefix: addr_params.script_addr,
-            bech32_hrp: addr_params.bech32_hrp,
+            bech32_hrp: Hrp::parse_unchecked(addr_params.bech32_hrp),
         };
 
         use fmt::Display;
@@ -797,14 +796,16 @@ impl Address {
     /// can use this method to check whether or not they can spend from this address.
     /// </details>
     ///
+    /// A P2MR address is not standard. No network has activated post-quantum outputs, and
+    /// until one does anyone can spend them.
     pub fn is_spend_standard(&self) -> bool {
-        self.address_type().is_some()
+        matches!(self.address_type(), Some(AddressType::P2pkh | AddressType::P2sh))
     }
 
     /// Checks whether or not the address is following Dash standardness rules.
     #[deprecated(since = "0.30.0", note = "Use Address::is_spend_standard instead")]
     pub fn is_standard(&self) -> bool {
-        self.address_type().is_some()
+        self.is_spend_standard()
     }
 
     /// Constructs an [`Address`] from an output script (`scriptPubkey`).
@@ -1324,6 +1325,7 @@ mod tests {
             assert_eq!(addr.script_pubkey(), script);
             assert_eq!(addr.to_string(), string);
             assert_eq!(addr.address_type(), Some(AddressType::P2mr));
+            assert!(!addr.is_spend_standard());
             assert_eq!(addr.as_unchecked().payload_to_vec(), root.to_byte_array());
             assert_eq!(Address::from_str(&string.to_uppercase()).unwrap().assume_checked(), addr);
             roundtrips(&addr);
