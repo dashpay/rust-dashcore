@@ -29,3 +29,11 @@ jobs:
             perf
             refactor
             test
+      - name: Check squash commit subject length
+        env:
+          SUBJECT: ${{ github.event.pull_request.title }} (#${{ github.event.pull_request.number }})
+        run: |
+          if [ "${#SUBJECT}" -gt 72 ]; then
+            echo "::error::The squash commit subject \"$SUBJECT\" is ${#SUBJECT} characters, the limit is 72"
+            exit 1
+          fi

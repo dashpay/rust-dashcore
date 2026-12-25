@@ -1,6 +1,7 @@
 # Pre-commit hooks for rust-dashcore
 # See CONTRIBUTING.md for instructions on how to install and use
 # And https://pre-commit.com for more information
+default_install_hook_types: [pre-commit, pre-push, commit-msg]
 repos:
   # ============================================================================
   # FAST CHECKS - Run on every commit.
@@ -61,6 +62,13 @@ repos:
         language: system
         types: [rust]
         pass_filenames: false
+      - id: commit-subject-length
+        name: commit subject length
+        description: Commit subject must not exceed 72 characters
+        entry: '\A[^\n]{73,}'
+        args: [--multiline]
+        language: pygrep
+        stages: [commit-msg]
 
   # ============================================================================
   # SLOW CHECKS - Run on git push only.
