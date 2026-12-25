@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use dashcore::network::message::NetworkMessage;
-use dashcore::network::message_blockdata::Inventory;
+use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
 use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
 use dashcore::BlockHash;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -43,6 +43,14 @@ pub fn get_cfheaders(stop: u32) -> NetworkMessage {
         start_height: 0,
         stop_hash: BlockHash::dummy(stop),
     })
+}
+
+/// Returns a `getheaders` with the single locator `BlockHash::dummy(locator)` and no stop.
+pub fn get_headers(locator: u32) -> NetworkMessage {
+    NetworkMessage::GetHeaders(GetHeadersMessage::new(
+        vec![BlockHash::dummy(locator)],
+        BlockHash::dummy(0),
+    ))
 }
 
 /// Returns a `getdata` for the block `hash`.
