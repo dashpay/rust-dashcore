@@ -12,8 +12,8 @@ pub use chainlock::{ChainLockValidationError, ChainLockValidator};
 pub use filter::{FilterValidationInput, FilterValidator};
 pub use header::BlockHeaderValidator;
 pub use instantlock::{
-    InstantLockCycleValidator, InstantLockStructureValidator, InstantLockValidationError,
-    InstantLockValidator,
+    InstantLockCycleValidator, InstantLockStructureValidationError, InstantLockStructureValidator,
+    InstantLockValidationError, InstantLockValidator,
 };
 pub use masternode_list::MasternodeListValidator;
 
