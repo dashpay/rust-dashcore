@@ -919,13 +919,14 @@ mod tests {
 
     use super::*;
     use crate::blockdata::constants::WITNESS_SCALE_FACTOR;
+    use crate::blockdata::transaction::special_transaction::coinbase::CoinbasePayload;
     use crate::blockdata::transaction::special_transaction::provider_dissolve::ProviderDissolvePayload;
     use crate::blockdata::transaction::special_transaction::provider_update_share::ProviderUpdateSharePayload;
     use crate::blockdata::transaction::special_transaction::provider_update_shared_registrar::ProviderUpdateSharedRegistrarPayload;
     use crate::bls_sig_utils::BLSPublicKey;
     use crate::consensus::encode::{deserialize, serialize};
     use crate::crypto::ecdsa::EcdsaRecSignature;
-    use crate::hash_types::PubkeyHash;
+    use crate::hash_types::{MerkleRootAssetUnlocks, PubkeyHash};
     use crate::internal_macros::hex;
     use crate::network::message::{NetworkMessage, RawNetworkMessage};
     use crate::test_utils::UNASSIGNED_SPECIAL_TX_TYPE;
@@ -1180,6 +1181,39 @@ mod tests {
         bytes
     }
 
+    #[test]
+    fn coinbase_v5_from_core_regtest() {
+        // Dash Core be074308, regtest block 211.
+        let bytes = hex!(include_str!("../../../tests/data/core_v25_regtest_coinbase.hex").trim());
+        let tx: Transaction = deserialize(&bytes).unwrap();
+        let payload = CoinbasePayload::from_coinbase_tx(&tx).expect("typed version 5 coinbase");
+        assert_eq!((payload.version, payload.height, payload.size()), (5, 211, 259));
+        let size = payload.block_size.unwrap();
+        assert_eq!((size.control, size.buffer, size.counted), (256_000_000, 256_000_000, 889));
+        assert_eq!(
+            payload.merkle_root_witnesses.unwrap().to_byte_array().as_slice(),
+            hex!("ca0ae978e0ef5c52857266ea4461a352eaad8af105232b1cba08923f8e99156d")
+        );
+        assert_eq!(tx.size(), bytes.len());
+        assert_eq!(serialize(&tx), bytes);
+        assert_eq!(
+            tx.txid().to_string(),
+            "9a342b5d14d062361747c9f4ded4ed03b55921f5ffe12449b6adebfe89e99366"
+        );
+    }
+
+    pub(super) fn coinbase_v5_payload_bytes() -> Vec<u8> {
+        let mut bytes = serialize(&CoinbasePayload {
+            version: 4,
+            merkle_root_asset_unlocks: Some(MerkleRootAssetUnlocks::from_byte_array([0xab; 32])),
+            ..CoinbasePayload::dummy(1_000)
+        });
+        bytes[..2].copy_from_slice(&5u16.to_le_bytes());
+        bytes.extend(hex!("0807060504030201181716151413121124232221"));
+        bytes.extend([0xcd; 32]);
+        bytes
+    }
+
     fn raw_tx(tx_type: TransactionType, payload: Vec<u8>) -> Transaction {
         Transaction {
             special_transaction_payload: Some(TransactionPayload::RawPayloadType(
@@ -1195,6 +1229,9 @@ mod tests {
     #[test_case(TransactionType::ProviderUpdateRevocation, revocation_bytes()[..100].to_vec(), true ; "truncated")]
     #[test_case(TransactionType::QuorumCommitment, quorum_commitment_bytes(1), false ; "known llmq type")]
     #[test_case(TransactionType::QuorumCommitment, quorum_commitment_bytes(200), false ; "unknown llmq type")]
+    #[test_case(TransactionType::Coinbase, coinbase_v5_payload_bytes(), false ; "coinbase v5")]
+    #[test_case(TransactionType::Coinbase, [coinbase_v5_payload_bytes(), vec![0]].concat(), true ; "coinbase v5 trailing byte")]
+    #[test_case(TransactionType::Coinbase, { let mut bytes = coinbase_v5_payload_bytes(); bytes.pop(); bytes }, true ; "coinbase v5 truncated")]
     fn known_type_payload_decodes_typed_or_stays_raw(
         tx_type: TransactionType,
         payload: Vec<u8>,
@@ -1212,6 +1249,7 @@ mod tests {
             raw
         );
         assert_eq!(serialize(&decoded), bytes);
+        assert_eq!(decoded.txid(), Txid::from_raw_hash(sha256d::Hash::hash(&bytes)));
     }
 
     #[test]
@@ -1237,6 +1275,14 @@ mod tests {
             decoded.special_transaction_payload,
             Some(TransactionPayload::ProviderUpdateRevocationPayloadType(_))
         ));
+
+        let raw_coinbase = raw_tx(TransactionType::Coinbase, coinbase_v5_payload_bytes());
+        let decoded = round_trip(&raw_coinbase);
+        assert!(matches!(
+            decoded.special_transaction_payload,
+            Some(TransactionPayload::CoinbasePayloadType(_))
+        ));
+        assert_eq!(serialize(&decoded), serialize(&raw_coinbase));
     }
 
     #[test]

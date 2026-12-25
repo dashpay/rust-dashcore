@@ -4,12 +4,13 @@ use crate::bls_sig_utils::{BLSPublicKey, BLSSignature};
 use crate::consensus::serialize;
 use crate::hash_types::{
     InputsHash, MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums,
+    MerkleRootWitnesses,
 };
 use crate::sml::masternode_list_entry::MasternodeNetInfo;
 use crate::transaction::special_transaction::asset_unlock::qualified_asset_unlock::AssetUnlockPayload;
 use crate::transaction::special_transaction::asset_unlock::request_info::AssetUnlockRequestInfo;
 use crate::transaction::special_transaction::asset_unlock::unqualified_asset_unlock::AssetUnlockBasePayload;
-use crate::transaction::special_transaction::coinbase::CoinbasePayload;
+use crate::transaction::special_transaction::coinbase::{BlockSizeCommitment, CoinbasePayload};
 use crate::transaction::special_transaction::provider_registration::{
     ProviderMasternodeType, ProviderRegistrationPayload,
 };
@@ -161,8 +162,8 @@ impl Transaction {
     }
 
     /// This coinbase with its version 3 payload written as a version this crate does not decode,
-    /// the way a later Dash Core release that appends fields would write it: the version 4
-    /// fields under version 5, then 8 bytes of a field of its own. The transaction decoder keeps
+    /// the way a later Dash Core release that appends fields would write it: the version 5
+    /// fields under version 6, then 8 bytes of a field of its own. The transaction decoder keeps
     /// such a payload raw.
     pub fn with_newer_coinbase_payload(&self) -> Transaction {
         let Some(TransactionPayload::CoinbasePayloadType(payload)) =
@@ -172,11 +173,17 @@ impl Transaction {
         };
         assert_eq!(payload.version, 3, "a version 3 coinbase payload");
         let mut bytes = serialize(&CoinbasePayload {
-            version: 4,
+            version: 5,
             merkle_root_asset_unlocks: Some(MerkleRootAssetUnlocks::all_zeros()),
+            block_size: Some(BlockSizeCommitment {
+                control: 256_000_000,
+                buffer: 256_000_000,
+                counted: 0,
+            }),
+            merkle_root_witnesses: Some(MerkleRootWitnesses::from_byte_array([0xcd; 32])),
             ..payload.clone()
         });
-        bytes[..2].copy_from_slice(&5u16.to_le_bytes());
+        bytes[..2].copy_from_slice(&6u16.to_le_bytes());
         bytes.extend([0xA5; 8]);
         Transaction {
             special_transaction_payload: Some(TransactionPayload::RawPayloadType(
@@ -200,6 +207,8 @@ impl CoinbasePayload {
             best_cl_signature: Some(BLSSignature::from([0; 96])),
             asset_locked_amount: Some(0),
             merkle_root_asset_unlocks: None,
+            block_size: None,
+            merkle_root_witnesses: None,
         }
     }
 }

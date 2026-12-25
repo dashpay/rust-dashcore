@@ -401,7 +401,7 @@ mod tests {
     use bincode::error::DecodeError;
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::consensus::deserialize;
-    use dashcore::hash_types::{MerkleRootAssetUnlocks, QuorumVVecHash};
+    use dashcore::hash_types::{MerkleRootAssetUnlocks, MerkleRootWitnesses, QuorumVVecHash};
     use dashcore::network::message_qrinfo::QRInfo;
     use dashcore::network::message_sml::MnListDiff;
     use dashcore::prelude::CoreBlockHeight;
@@ -413,13 +413,15 @@ mod tests {
     };
     use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
     use dashcore::sml::quorum_validation_error::QuorumValidationError;
-    use dashcore::transaction::special_transaction::coinbase::CoinbasePayload;
+    use dashcore::transaction::special_transaction::coinbase::{
+        BlockSizeCommitment, CoinbasePayload,
+    };
     use dashcore::Network;
     use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
     use crate::sml_engine::test_support::{fixture_heights, TestEngine};
 
-    use super::{MAGIC, VERSION};
+    use super::{config, MAGIC, VERSION};
 
     /// Allocation identities of every map and entry of `lists`, in a fixed walk order.
     fn allocations(lists: &BTreeMap<CoreBlockHeight, MasternodeList>) -> Vec<usize> {
@@ -566,11 +568,17 @@ mod tests {
     async fn a_snapshot_restores_the_lists_and_their_sharing() {
         let mut with_coinbase = chain_engine();
         with_coinbase.latest_coinbase = Some(CoinbasePayload {
-            version: 4,
+            version: 5,
             best_cl_height: Some(99),
             best_cl_signature: Some(BLSSignature::from([1; 96])),
             asset_locked_amount: Some(5),
             merkle_root_asset_unlocks: Some(MerkleRootAssetUnlocks::all_zeros()),
+            block_size: Some(BlockSizeCommitment {
+                control: 256_000_843,
+                buffer: 256_006_744,
+                counted: 1_500,
+            }),
+            merkle_root_witnesses: Some(MerkleRootWitnesses::from_byte_array([0xcd; 32])),
             ..CoinbasePayload::dummy(100)
         });
 
@@ -587,6 +595,39 @@ mod tests {
             assert!(distinct(&restored.masternode_lists) <= distinct(&engine.masternode_lists));
             assert!(entries_deduplicated(&restored.masternode_lists));
         }
+    }
+
+    #[test]
+    fn a_snapshot_refuses_an_incomplete_v5_coinbase() {
+        let mut engine = TestEngine::empty(Network::Mainnet);
+        let payload = CoinbasePayload {
+            version: 4,
+            merkle_root_asset_unlocks: Some(MerkleRootAssetUnlocks::all_zeros()),
+            ..CoinbasePayload::dummy(100)
+        };
+        let payload_bytes = bincode::encode_to_vec(&payload, config()).expect("encodes");
+        engine.latest_coinbase = Some(payload);
+        let mut bytes = engine.snapshot().expect("encodes");
+        assert!(TestEngine::from_snapshot(Network::Mainnet, engine.headers(), &bytes).is_ok());
+
+        // A persisted prefix can carry the wire version even if the decoder knew fewer fields.
+        let payload_offset = bytes.len() - payload_bytes.len();
+        assert_eq!(&bytes[payload_offset..], payload_bytes);
+        bytes[payload_offset] = 5;
+        let assert_incomplete = |bytes: &[u8]| {
+            assert!(matches!(
+                TestEngine::from_snapshot(Network::Mainnet, engine.headers(), bytes),
+                Err(DecodeError::UnexpectedEnd { .. })
+            ));
+        };
+        assert_incomplete(&bytes);
+        let block_size = Some(BlockSizeCommitment {
+            control: 256_000_000,
+            buffer: 256_000_000,
+            counted: 889,
+        });
+        bytes.extend(bincode::encode_to_vec(block_size, config()).expect("encodes"));
+        assert_incomplete(&bytes);
     }
 
     /// The cycle a `QRInfo` stored comes back with its lists, so IS locks of it
