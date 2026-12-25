@@ -13,6 +13,20 @@ impl MasternodeList {
         Vec<&'a QualifiedMasternodeListEntry>,
         Vec<Vec<&'a QualifiedMasternodeListEntry>>,
     ) {
+        self.usage_info_with_removed(previous_quarters, quorum_count, false)
+    }
+
+    /// Splits members by previous use, retaining removed members for pre-v19 rotation when requested.
+    pub fn usage_info_with_removed<'a>(
+        &'a self,
+        previous_quarters: [&Vec<Vec<&'a QualifiedMasternodeListEntry>>; 3],
+        quorum_count: usize,
+        include_removed: bool,
+    ) -> (
+        Vec<&'a QualifiedMasternodeListEntry>,
+        Vec<&'a QualifiedMasternodeListEntry>,
+        Vec<Vec<&'a QualifiedMasternodeListEntry>>,
+    ) {
         let mut used_masternodes = Vec::<&QualifiedMasternodeListEntry>::new();
         let mut used_indexed_masternodes =
             vec![Vec::<&QualifiedMasternodeListEntry>::new(); quorum_count];
@@ -24,7 +38,11 @@ impl MasternodeList {
                 if let Some(quarter_nodes) = quarter.get(i) {
                     for node in quarter_nodes {
                         let hash = node.masternode_list_entry.pro_reg_tx_hash;
-                        if self.has_valid_masternode(&hash.reverse()) {
+                        if self
+                            .masternodes
+                            .get(&hash.reverse())
+                            .map_or(include_removed, |mn| mn.masternode_list_entry.is_valid)
+                        {
                             if !used_masternodes
                                 .iter()
                                 .any(|m| m.masternode_list_entry.pro_reg_tx_hash == hash)
