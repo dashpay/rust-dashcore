@@ -87,7 +87,7 @@ async fn test_sync_follows_reorg() {
     .await
     .expect("client did not follow the reorg");
     wait_for_wallet_synced(&wallet, &wallet_id, new_tip).await;
-    let tip = client_handle.client.tip_header().await.expect("tip");
+    let tip = client_handle.client.tip_header().await.unwrap().expect("tip");
     assert_eq!(tip.height(), new_tip);
     assert_eq!(*tip.hash(), node.get_best_block_hash());
 
