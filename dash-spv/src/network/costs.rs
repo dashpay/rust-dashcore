@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -242,12 +242,28 @@ impl Ledger {
         let mut awaited = self.awaited.lock().await;
         let i = match msg {
             NetworkMessage::NotFound(inv) => {
+                // Counted so that each entry settles one copy, the oldest, of a repeated request.
+                let mut missing: HashMap<Reply, usize> = HashMap::new();
+
                 for reply in inv.iter().filter_map(Reply::of_item) {
-                    if let Some(i) = awaited.iter().position(|a| a.reply == reply) {
-                        *self.last_answer.lock().await = Instant::now();
-                        self.release(awaited.remove(i).cost);
-                    }
+                    *missing.entry(reply).or_default() += 1;
                 }
+
+                let owed = awaited.len();
+
+                awaited.retain(|a| match missing.get_mut(&a.reply) {
+                    Some(count) if *count > 0 => {
+                        *count -= 1;
+                        self.release(a.cost);
+                        false
+                    }
+                    _ => true,
+                });
+
+                if awaited.len() < owed {
+                    *self.last_answer.lock().await = Instant::now();
+                }
+
                 return Vec::new();
             }
             NetworkMessage::CFilter(filter) => {
@@ -321,10 +337,12 @@ mod tests {
     use crate::network::broker::request_keys;
     use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
     use dashcore::hash_types::FilterHeader;
+    use dashcore::network::message::MAX_INV_SIZE;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
     use dashcore::{Block, Header};
+    use std::ops::Range;
     use test_case::test_case;
     use tokio::time;
 
@@ -460,5 +478,30 @@ mod tests {
             assert_eq!(reported, request_keys(&skipped));
         }
         !reported.is_empty()
+    }
+
+    /// A large `notfound` that names unowed hashes before owed ones settles one copy of each owed
+    /// request, quickly even against a long ledger.
+    #[tokio::test]
+    async fn a_notfound_settles_one_copy_of_each_request_it_names() {
+        let blocks =
+            |heights: Range<u32>| heights.map(|n| Inventory::Block(BlockHash::dummy(n))).collect();
+        let owed = MAX_INV_SIZE as u32;
+        let costs = Arc::new(ResponseCosts::new());
+        let ledger = Ledger::new(costs.clone());
+        let repeated = NetworkMessage::GetData(blocks(0..1));
+
+        ledger.charge(&NetworkMessage::GetData(blocks(0..owed))).await;
+        ledger.charge(&repeated).await;
+
+        let mut missing: Vec<Inventory> = blocks(owed..2 * owed);
+        missing.extend(blocks(0..owed));
+
+        let start = Instant::now();
+
+        ledger.settle(&NetworkMessage::NotFound(missing), 0).await;
+
+        assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
+        assert_eq!(ledger.in_flight_bytes(), costs.cost(&repeated));
     }
 }
