@@ -97,9 +97,9 @@ fn validate_signed_by(
     let entry = &quorum.quorum_entry;
     let count = |bits: &[bool]| bits.iter().filter(|&&bit| bit).count() as u64;
     if entry.valid_members.iter().skip(members.len()).any(|&bit| bit) {
-        return Err(QuorumValidationError::InsufficientValidMembers {
-            required: count(&entry.valid_members),
-            found: count(&entry.valid_members[..members.len()]),
+        return Err(QuorumValidationError::UnresolvedValidMembers {
+            set: count(&entry.valid_members),
+            resolved: count(&entry.valid_members[..members.len()]),
         });
     }
 
@@ -110,12 +110,12 @@ fn validate_signed_by(
         .zip(&entry.signers)
         .filter_map(|(member, signed)| signed.then_some(&member.masternode_list_entry));
     let registrations: BTreeSet<_> = signers.clone().map(|mn| mn.pro_reg_tx_hash).collect();
-    let required = count(&entry.signers);
-    let found = registrations.len() as u64;
-    if found < required {
-        return Err(QuorumValidationError::InsufficientSigners {
-            required,
-            found,
+    let set = count(&entry.signers);
+    let resolved = registrations.len() as u64;
+    if resolved < set {
+        return Err(QuorumValidationError::UnresolvedSigners {
+            set,
+            resolved,
         });
     }
     quorum.validate(signers, BlsScheme::Modern)

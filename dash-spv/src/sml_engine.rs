@@ -2268,17 +2268,17 @@ mod tests {
     /// masternode 15 times.
     #[test_case(
         MNSkipListMode::SkipAll, vec![], 60, 45,
-        QuorumValidationError::InsufficientSigners { required: 60, found: 45 };
+        QuorumValidationError::UnresolvedSigners { set: 60, resolved: 45 };
         "signers beyond the last member"
     )]
     #[test_case(
         MNSkipListMode::SkipAll, vec![], 45, 60,
-        QuorumValidationError::InsufficientValidMembers { required: 60, found: 45 };
+        QuorumValidationError::UnresolvedValidMembers { set: 60, resolved: 45 };
         "valid members beyond the last member"
     )]
     #[test_case(
         MNSkipListMode::SkipExcept, vec![0; 15], 60, 60,
-        QuorumValidationError::InsufficientSigners { required: 60, found: 46 };
+        QuorumValidationError::UnresolvedSigners { set: 60, resolved: 46 };
         "one masternode at several signer bits"
     )]
     #[test_case(
