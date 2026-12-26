@@ -2836,6 +2836,35 @@ mod tests {
         assert_eq!(banned, stalls, "a peer kicked beside a witness is banned");
     }
 
+    /// An InstantLock is requested once per connected announcer, and its arrival settles the
+    /// request.
+    #[tokio::test(start_paused = true)]
+    async fn an_arriving_instant_lock_settles_its_request() {
+        let net = broker().await;
+        let session = net.session.lock().await.clone();
+        let (peer, _far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let admitted = net
+            .state
+            .connected
+            .admit(peer, &session, &net.state.bans, net.state.max_peers, None)
+            .await;
+        assert!(matches!(admitted, Admission::Joined));
+
+        let lock = InstantLock::default();
+        let hash = lock.hash();
+        assert!(net.request_instant_lock(conn(1, 0).addr(), hash).await);
+        assert!(!net.request_instant_lock(conn(1, 0).addr(), hash).await, "already to be asked");
+        assert!(!net.request_instant_lock(conn(2, 0).addr(), hash).await, "not connected");
+
+        net.state
+            .inbound
+            .send(PeerEvent::Message(conn(1, 0), NetworkMessage::ISLock(lock).into()))
+            .expect("the pump is running");
+        settle().await;
+        let key = RequestKey::InstantLock(hash);
+        assert_eq!(net.state.broker.state_of(&key).await, Some("arrived"));
+    }
+
     /// A peer kicked beside a witness is banned while still in the set, then closed and
     /// removed before its work is re-queued, so neither the supervisor nor the router picks it
     /// again. Holding the bans, then the filter queue, stops the monitor at each step.
