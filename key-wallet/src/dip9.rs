@@ -665,6 +665,34 @@ impl HardenedKeyPath {
         )
     }
 
+    /// Returns `m/9'/coin_type'/15'/account'/key_type'/user_identity_id'/friend_identity_id'/index'`
+    /// in the hardened tree, the ids being 256-bit children. The key receives what the friend pays
+    /// the user. The friend gets addresses, as the tree has no extended public key to give.
+    pub fn dashpay_receiving_funds(
+        network: Network,
+        account: ChildIndex,
+        key_type: HardenedKeyType,
+        user_identity_id: [u8; 32],
+        friend_identity_id: [u8; 32],
+        index: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => DASHPAY_ROOT_PATH_MAINNET,
+            _ => DASHPAY_ROOT_PATH_TESTNET,
+        };
+        Self::under(
+            root,
+            key_type,
+            [
+                ChildNumber::Hardened(account),
+                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
+                ChildNumber::Hardened256(user_identity_id),
+                ChildNumber::Hardened256(friend_identity_id),
+                ChildNumber::Hardened(index),
+            ],
+        )
+    }
+
     /// Returns the type of the key at the end of the path.
     pub fn key_type(&self) -> HardenedKeyType {
         self.key_type

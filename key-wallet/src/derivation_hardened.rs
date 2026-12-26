@@ -152,6 +152,7 @@ mod tests {
     const MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const IDENTITY_ID: [u8; 32] = [0x11; 32];
+    const FRIEND_ID: [u8; 32] = [0x22; 32];
     const REQUEST_ID: [u8; 32] = [0x22; 32];
     const CONTRACT_ID: [u8; 32] = [0x33; 32];
 
@@ -463,6 +464,38 @@ mod tests {
         "cd79273adbea172b73ee63e1c44ec50c3f831be26b0bebbefc97cb7cf711d079db805d18ca5b34bd3b2b6ab30d249b20da8935f707fc46a784db2fe17a6e43c785e360bdf41297398181173f9b97bd12383aca44fc057e24af041a389e5daa9dba369a68464edbedd19a9f7a9ac6c5c9",
         "77b5088be5a4ce7594f7cdb928ff81948c600c80e6d63382f4817d62f5b64b79";
         "identity composite KEM key"
+    )]
+    #[test_case(
+        HardenedKeyPath::dashpay_receiving_funds(
+            Network::Mainnet,
+            ChildIndex::ZERO,
+            HardenedKeyType::MlDsa65,
+            IDENTITY_ID,
+            FRIEND_ID,
+            ChildIndex::ZERO,
+        ),
+        "m/9'/5'/15'/0'/5'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x2222222222222222222222222222222222222222222222222222222222222222'/0'",
+        "d48fc906fd6fb609612c86ac3398f5befd85aff316f35a549348906e230e9e57",
+        "7aebcaf93712fe99a4924a3f9a107325cc723f193d5aebec8f58c2b10865536c",
+        "c804e73e50bb239953889490c5108529eb6658ac171ac190ec4417257982c05d",
+        "2a21b1e59b84a89f6b599c30fb3515efdf4cdafd4866913c882c580343e05002";
+        "DashPay receiving key"
+    )]
+    #[test_case(
+        HardenedKeyPath::dashpay_receiving_funds(
+            Network::Testnet,
+            ChildIndex::ZERO,
+            HardenedKeyType::MlDsa65,
+            IDENTITY_ID,
+            FRIEND_ID,
+            ChildIndex::new_const(17),
+        ),
+        "m/9'/1'/15'/0'/5'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x2222222222222222222222222222222222222222222222222222222222222222'/17'",
+        "4e5b5861aaa62684b2ddff14a43dcfd136d35b8068e0f5d73123e40b414a7669",
+        "860ea0ffe49f5f77396a2846af5cbdf08d8bd08f3ed72a0c1f3404767471373f",
+        "a9643af59568faaab511ea98cd594c6b85476b7781d09df7804c14d2e5ff1f9e",
+        "fc85d3f80ad024b0342bab23ac5e5dc8136d51ba51581a14c86fbc71b105ee14";
+        "testnet DashPay receiving key"
     )]
     fn key_path_matches_the_pinned_vector(
         key_path: HardenedKeyPath,

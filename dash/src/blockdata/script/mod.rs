@@ -70,6 +70,7 @@ mod builder;
 mod instruction;
 mod owned;
 mod push_bytes;
+mod script_tree;
 #[cfg(test)]
 mod tests;
 
