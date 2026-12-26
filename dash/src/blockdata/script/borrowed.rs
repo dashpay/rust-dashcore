@@ -230,7 +230,9 @@ impl Script {
         }
     }
 
-    /// Checks whether a script can be proven to have no satisfying input.
+    /// Checks whether an output script can be proven to have no satisfying input.
+    ///
+    /// Not for a P2MR leaf script, where opcodes that fail an output script can succeed.
     #[inline]
     pub fn is_provably_unspendable(&self) -> bool {
         use crate::blockdata::opcodes::Class::{IllegalOp, ReturnOp};

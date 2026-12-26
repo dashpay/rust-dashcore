@@ -263,10 +263,10 @@ all_opcodes! {
     // Every other opcode acts as OP_RETURN
     OP_CHECKSIGADD => 0xba, "Synonym for OP_RETURN.";
     OP_RETURN_187 => 0xbb, "Synonym for OP_RETURN.";
-    OP_CHECKMLDSA65SIG => 0xbc, "Checks an ML-DSA-65 signature in a P2MR leaf script. Fails every other script.";
-    OP_CHECKMLDSA65SIGVERIFY => 0xbd, "OP_CHECKMLDSA65SIG followed by OP_VERIFY. Fails every script but a P2MR leaf script.";
-    OP_CHECKSLHDSA128SSIG => 0xbe, "Checks an SLH-DSA-SHA2-128s signature in a P2MR leaf script. Fails every other script.";
-    OP_CHECKSLHDSA128SSIGVERIFY => 0xbf, "OP_CHECKSLHDSA128SSIG followed by OP_VERIFY. Fails every script but a P2MR leaf script.";
+    OP_CHECKMLDSA65SIG => 0xbc, "Checks an ML-DSA-65 signature in a P2MR leaf script. Fails any other script that executes it.";
+    OP_CHECKMLDSA65SIGVERIFY => 0xbd, "OP_CHECKMLDSA65SIG followed by OP_VERIFY.";
+    OP_CHECKSLHDSA128SSIG => 0xbe, "Checks an SLH-DSA-SHA2-128s signature in a P2MR leaf script. Fails any other script that executes it.";
+    OP_CHECKSLHDSA128SSIGVERIFY => 0xbf, "OP_CHECKSLHDSA128SSIG followed by OP_VERIFY.";
     OP_RETURN_192 => 0xc0, "Synonym for OP_RETURN.";
     OP_RETURN_193 => 0xc1, "Synonym for OP_RETURN.";
     OP_RETURN_194 => 0xc2, "Synonym for OP_RETURN.";
