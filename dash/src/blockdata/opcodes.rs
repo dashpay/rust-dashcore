@@ -263,10 +263,10 @@ all_opcodes! {
     // Every other opcode acts as OP_RETURN
     OP_CHECKSIGADD => 0xba, "Synonym for OP_RETURN.";
     OP_RETURN_187 => 0xbb, "Synonym for OP_RETURN.";
-    OP_RETURN_188 => 0xbc, "Synonym for OP_RETURN.";
-    OP_RETURN_189 => 0xbd, "Synonym for OP_RETURN.";
-    OP_RETURN_190 => 0xbe, "Synonym for OP_RETURN.";
-    OP_RETURN_191 => 0xbf, "Synonym for OP_RETURN.";
+    OP_CHECKMLDSA65SIG => 0xbc, "Checks an ML-DSA-65 signature in a P2MR leaf script. Acts as OP_RETURN elsewhere.";
+    OP_CHECKMLDSA65SIGVERIFY => 0xbd, "OP_CHECKMLDSA65SIG followed by OP_VERIFY. Acts as OP_RETURN outside a P2MR leaf script.";
+    OP_CHECKSLHDSA128SSIG => 0xbe, "Checks an SLH-DSA-SHA2-128s signature in a P2MR leaf script. Acts as OP_RETURN elsewhere.";
+    OP_CHECKSLHDSA128SSIGVERIFY => 0xbf, "OP_CHECKSLHDSA128SSIG followed by OP_VERIFY. Acts as OP_RETURN outside a P2MR leaf script.";
     OP_RETURN_192 => 0xc0, "Synonym for OP_RETURN.";
     OP_RETURN_193 => 0xc1, "Synonym for OP_RETURN.";
     OP_RETURN_194 => 0xc2, "Synonym for OP_RETURN.";
@@ -736,10 +736,10 @@ mod tests {
         roundtrip!(unique, OP_NOP10);
         roundtrip!(unique, OP_CHECKSIGADD);
         roundtrip!(unique, OP_RETURN_187);
-        roundtrip!(unique, OP_RETURN_188);
-        roundtrip!(unique, OP_RETURN_189);
-        roundtrip!(unique, OP_RETURN_190);
-        roundtrip!(unique, OP_RETURN_191);
+        roundtrip!(unique, OP_CHECKMLDSA65SIG);
+        roundtrip!(unique, OP_CHECKMLDSA65SIGVERIFY);
+        roundtrip!(unique, OP_CHECKSLHDSA128SSIG);
+        roundtrip!(unique, OP_CHECKSLHDSA128SSIGVERIFY);
         roundtrip!(unique, OP_RETURN_192);
         roundtrip!(unique, OP_RETURN_193);
         roundtrip!(unique, OP_RETURN_194);

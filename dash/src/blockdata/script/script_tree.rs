@@ -7,19 +7,13 @@
 
 use hashes::{HashEngine, sha256, sha256t};
 
-use crate::blockdata::opcodes;
+use crate::blockdata::opcodes::all::{OP_CHECKMLDSA65SIG, OP_CHECKSLHDSA128SSIG};
 use crate::blockdata::script::{Builder, Script, ScriptBuf};
-use crate::consensus::Encodable;
+use crate::consensus::serialize;
 use crate::hash_types::ScriptMerkleRoot;
 
 /// The leaf version of Dash Core's post-quantum leaf scripts.
 const LEAF_VERSION: u8 = 0xd0;
-
-/// `OP_CHECKMLDSA65SIG`, which acts as `OP_RETURN` outside a leaf script.
-const OP_CHECKMLDSA65SIG: u8 = 0xbc;
-
-/// `OP_CHECKSLHDSA128SSIG`, which acts as `OP_RETURN` outside a leaf script.
-const OP_CHECKSLHDSA128SSIG: u8 = 0xbe;
 
 struct TapLeafTag;
 
@@ -36,18 +30,12 @@ impl sha256t::Tag for TapBranchTag {
 impl ScriptBuf {
     /// Generates the leaf script that an ML-DSA-65 signature of `public_key` satisfies.
     pub fn new_ml_dsa_65_leaf(public_key: &[u8; 1952]) -> Self {
-        Builder::new()
-            .push_slice(public_key)
-            .push_opcode(opcodes::All::from(OP_CHECKMLDSA65SIG))
-            .into_script()
+        Builder::new().push_slice(public_key).push_opcode(OP_CHECKMLDSA65SIG).into_script()
     }
 
     /// Generates the leaf script that an SLH-DSA-SHA2-128s signature of `public_key` satisfies.
     pub fn new_slh_dsa_sha2_128s_leaf(public_key: &[u8; 32]) -> Self {
-        Builder::new()
-            .push_slice(public_key)
-            .push_opcode(opcodes::All::from(OP_CHECKSLHDSA128SSIG))
-            .into_script()
+        Builder::new().push_slice(public_key).push_opcode(OP_CHECKSLHDSA128SSIG).into_script()
     }
 }
 
@@ -56,7 +44,7 @@ impl ScriptMerkleRoot {
     pub fn from_leaf(script: &Script) -> Self {
         let mut engine = sha256t::Hash::<TapLeafTag>::engine();
         engine.input(&[LEAF_VERSION]);
-        script.consensus_encode(&mut engine).expect("engines don't error");
+        engine.input(&serialize(script));
         Self::from_byte_array(sha256t::Hash::from_engine(engine).to_byte_array())
     }
 
@@ -71,6 +59,8 @@ impl ScriptMerkleRoot {
 
 #[cfg(test)]
 mod tests {
+    use std::array;
+
     use hashes::sha256;
 
     use super::*;
@@ -78,13 +68,13 @@ mod tests {
     /// The vectors of the DIP for post-quantum outputs.
     #[test]
     fn roots_match_the_dip_vectors() {
-        let slh_dsa_key = std::array::from_fn(|i| i as u8 + 1);
+        let slh_dsa_key = array::from_fn(|i| i as u8 + 1);
         let slh_dsa_leaf = ScriptBuf::new_slh_dsa_sha2_128s_leaf(&slh_dsa_key);
         assert_eq!(
             slh_dsa_leaf.to_hex_string(),
             "200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20be"
         );
-        let ml_dsa_key = std::array::from_fn(|i| ((i + 1) % 256) as u8);
+        let ml_dsa_key = array::from_fn(|i| ((i + 1) % 256) as u8);
         let ml_dsa_leaf = ScriptBuf::new_ml_dsa_65_leaf(&ml_dsa_key);
         assert_eq!(
             sha256::Hash::hash(ml_dsa_leaf.as_bytes()).to_string(),
