@@ -510,6 +510,13 @@ impl Broker {
                 .await;
             msgs.extend(popped);
         }
+        // Read again, since a request registered after the first snapshot can be popped too, and
+        // must go to its holders.
+        let holders = {
+            let reqs = self.requests.lock().await;
+            msgs.retain(|(_, msg)| still_wanted(&reqs, msg));
+            self::holders(&reqs)
+        };
         let mut sent = 0;
         // Popped but unsent goes back: its key is registered, so a dropped message
         // would stall its pipeline.
@@ -1141,7 +1148,7 @@ mod tests {
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::Txid;
-    use futures::FutureExt;
+    use futures::{join, FutureExt};
     use std::pin::pin;
     use std::slice;
     use test_case::test_case;
@@ -1535,6 +1542,30 @@ mod tests {
         assert_eq!(broker.route(&peers, &costs).await, 2);
         assert_eq!(broker.carrier_of(&refused).await, Some(other.id()));
         assert_eq!(broker.carrier_of(&announced).await, Some(other.id()));
+    }
+
+    /// A lock announced after a routing pass read the registry, but before it popped the queue, is
+    /// asked of its announcer.
+    #[tokio::test]
+    async fn an_instant_lock_announced_as_a_send_pass_starts_goes_to_its_announcer() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let other = ConnectedPeer::for_test(conn(1, 0)).await.handle();
+        let announcer = ConnectedPeer::for_test(conn(2, 0)).await.handle();
+        let peers = [other, announcer.clone()];
+        let request = NetworkMessage::GetData(vec![lock(1)]);
+
+        let queue = broker.hold_queue_of(&request).await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the pass waits for the queue");
+        let mut announce = pin!(broker.enqueue_from(announcer.id(), request.clone()));
+        assert_eq!(announce.as_mut().now_or_never(), None, "registered, but not queued yet");
+        drop(queue);
+        assert_eq!(join!(route, announce), (1, true));
+        assert_eq!(
+            broker.carrier_of(&RequestKey::InstantLock(lock_hash(1))).await,
+            Some(announcer.id())
+        );
     }
 
     /// A lock request dropped as stale while a routing pass holds its message does not return to
