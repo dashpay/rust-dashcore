@@ -282,9 +282,12 @@ mod tests {
         assert!(matches!(result, Err(SyncError::Storage(StorageError::Corruption(_)))));
     }
 
-    /// A needed block whose stored copy cannot be read is downloaded and applied.
+    /// A needed block whose stored copy cannot be read is downloaded and applied, also when the
+    /// copy is readable again before the download arrives.
+    #[test_case(false; "still unreadable")]
+    #[test_case(true; "readable again")]
     #[tokio::test]
-    async fn test_unreadable_stored_block_is_downloaded() {
+    async fn test_unreadable_stored_block_is_downloaded(readable_again: bool) {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         let miner = Address::dummy(Network::Regtest, 0);
         let mut block = Block::dummy(200, vec![Transaction::dummy_coinbase(&miner, 50)]);
@@ -310,11 +313,18 @@ mod tests {
         assert!(events.is_empty());
         assert_eq!(mock.sent_messages().await, vec![get_block(hash)]);
 
-        // The unreadable segment cannot take the block either, but the next tick applies it.
+        if readable_again {
+            storage.make_readable("blocks/segment_000000.dat");
+        }
         let message = NetworkMessage::Block(block).into();
         let result = manager.handle_message(test_socket_address(1), message, &network).await;
-        assert!(result.is_err());
-        let events = manager.tick(&network).await.unwrap();
+        let events = if readable_again {
+            result.unwrap()
+        } else {
+            // The unreadable segment cannot take the block either, but the next tick applies it.
+            assert!(result.is_err());
+            manager.tick(&network).await.unwrap()
+        };
         assert!(
             matches!(&events[..], [SyncEvent::BlockProcessed { block_hash, .. }] if *block_hash == hash),
             "{events:?}"
