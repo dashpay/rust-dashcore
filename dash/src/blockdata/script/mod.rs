@@ -239,6 +239,8 @@ fn opcode_to_verify(opcode: Option<opcodes::All>) -> Option<opcodes::All> {
         OP_NUMEQUAL => Some(OP_NUMEQUALVERIFY),
         OP_CHECKSIG => Some(OP_CHECKSIGVERIFY),
         OP_CHECKMULTISIG => Some(OP_CHECKMULTISIGVERIFY),
+        OP_CHECKMLDSA65SIG => Some(OP_CHECKMLDSA65SIGVERIFY),
+        OP_CHECKSLHDSA128SSIG => Some(OP_CHECKSLHDSA128SSIGVERIFY),
         _ => None,
     })
 }

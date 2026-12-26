@@ -40,7 +40,8 @@ impl ScriptBuf {
 }
 
 impl ScriptMerkleRoot {
-    /// Returns the root of the tree whose only leaf is `script`.
+    /// Returns the root of the tree whose only leaf is `script`, as a leaf of version `0xd0`.
+    /// The script is not checked.
     pub fn from_leaf(script: &Script) -> Self {
         let mut engine = sha256t::Hash::<TapLeafTag>::engine();
         engine.input(&[LEAF_VERSION]);

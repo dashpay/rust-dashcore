@@ -253,6 +253,16 @@ fn script_builder_verify() {
     let checkmultisig2 = Builder::from(vec![0xae]).push_verify().into_script();
     assert_eq!(checkmultisig2.to_hex_string(), "af");
 
+    let ml_dsa = Builder::new().push_opcode(OP_CHECKMLDSA65SIG).push_verify().into_script();
+    assert_eq!(ml_dsa.to_hex_string(), "bd");
+    let ml_dsa2 = Builder::from(vec![0xbc]).push_verify().into_script();
+    assert_eq!(ml_dsa2.to_hex_string(), "bd");
+
+    let slh_dsa = Builder::new().push_opcode(OP_CHECKSLHDSA128SSIG).push_verify().into_script();
+    assert_eq!(slh_dsa.to_hex_string(), "bf");
+    let slh_dsa2 = Builder::from(vec![0xbe]).push_verify().into_script();
+    assert_eq!(slh_dsa2.to_hex_string(), "bf");
+
     let trick_slice = Builder::new()
         .push_slice([0xae]) // OP_CHECKMULTISIG
         .push_verify()
