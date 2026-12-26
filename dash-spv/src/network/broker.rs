@@ -33,6 +33,9 @@ const REFUSAL_HELD: Duration = Duration::from_secs(10);
 /// How long one routing pass may spend writing bound requests. A peer that stops reading holds
 /// each write for up to `WRITE_TIMEOUT`, and the sync requests to every peer wait behind it.
 const BOUND_WRITE_TIME: Duration = Duration::from_millis(100);
+/// A request bound to its holders that is still queued this long after it was registered is
+/// dropped. Each announcing peer's request allowance then bounds the backlog it can build.
+const BOUND_QUEUE_TTL: Duration = Duration::from_secs(60);
 const MIN_IN_FLIGHT_PER_CLASS: usize = 4;
 const MSG_CLASSES: usize = 5;
 const DRAIN_PRIORITY: [MsgClass; MSG_CLASSES] =
@@ -122,6 +125,8 @@ struct Retry {
     /// The peers that announced the reply, the only ones the request is asked of. `None` lets
     /// any peer that did not refuse it be asked.
     holders: Option<Vec<PeerId>>,
+    /// When a request bound to its holders was registered.
+    registered: Option<Instant>,
 }
 
 impl Retry {
@@ -225,6 +230,7 @@ impl Broker {
             for key in keys {
                 let retry = Retry {
                     holders: holder.map(|peer| vec![peer]),
+                    registered: holder.map(|_| Instant::now()),
                     ..Retry::default()
                 };
                 reqs.insert(key, ReqState::Queued(retry));
@@ -378,6 +384,7 @@ impl Broker {
     /// writes count toward [`KICKING_ATTEMPTS`], hedge copies do not. Past it, stalls blame no one.
     pub async fn expire(&self, timeout: impl Fn(&PeerId) -> Duration) -> HashMap<PeerId, Instant> {
         let now = Instant::now();
+        self.drop_stale_bound(now).await;
         let mut culprits: HashMap<PeerId, Instant> = HashMap::new();
         let mut unanswerable = HashSet::new();
         for (key, state) in self.requests.lock().await.iter() {
@@ -419,6 +426,29 @@ impl Broker {
             self.requeue(|k, _| unanswerable.contains(k), Requeue::Refused).await;
         }
         culprits
+    }
+
+    /// Drops the requests bound to their holders that are still queued [`BOUND_QUEUE_TTL`] after
+    /// they were registered. A later announcement registers such a request again.
+    async fn drop_stale_bound(&self, now: Instant) {
+        let mut reqs = self.requests.lock().await;
+        let stale: HashSet<RequestKey> = reqs
+            .iter()
+            .filter_map(|(key, state)| match state {
+                ReqState::Queued(retry)
+                    if retry
+                        .registered
+                        .is_some_and(|at| now.duration_since(at) > BOUND_QUEUE_TTL) =>
+                {
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if !stale.is_empty() {
+            reqs.retain(|key, _| !stale.contains(key));
+            self.drop_queued(|key| stale.contains(key), &reqs).await;
+        }
     }
 
     /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`] picks. A
@@ -1517,6 +1547,29 @@ mod tests {
         assert!(broker.expire(|_| timeout).await.is_empty());
         assert_eq!(broker.route(&peers, &costs).await, 0);
         assert_eq!(broker.state_of(&key).await, None);
+    }
+
+    /// An InstantLock request still queued a minute after it was registered is dropped, and an
+    /// unbound request is not.
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_instant_lock_is_dropped_after_a_minute() {
+        let broker = Broker::new();
+        let key = RequestKey::InstantLock(lock_hash(1));
+        let request = || NetworkMessage::GetData(vec![lock(1)]);
+        broker.enqueue_from(conn(1, 0), request()).await;
+        broker.enqueue(0, get_block(BlockHash::dummy(1))).await;
+
+        time::advance(BOUND_QUEUE_TTL).await;
+        assert!(broker.expire(|_| HEDGE_AFTER).await.is_empty());
+        assert_eq!(broker.state_of(&key).await, Some("queued"), "not stale yet");
+        time::advance(Duration::from_millis(1)).await;
+        assert!(broker.expire(|_| HEDGE_AFTER).await.is_empty());
+        assert_eq!(broker.state_of(&key).await, None);
+        assert_eq!(broker.len(), 1, "the block stays queued");
+
+        broker.enqueue_from(conn(2, 0), request()).await;
+        assert_eq!(broker.state_of(&key).await, Some("queued"), "a later announcement asks again");
+        assert_eq!(broker.len(), 2);
     }
 
     /// Peers at their caps must not stop it: the batch blocks the store, and every bulk
