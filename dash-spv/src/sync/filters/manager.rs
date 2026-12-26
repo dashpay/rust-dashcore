@@ -427,6 +427,13 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             // `extend_target` from a new block queues from here instead of
             // re-requesting every filter from an uninitialized position.
             self.filter_pipeline.init(download_start, download_start.saturating_sub(1));
+            // The next height a wallet needs is the one after the tip, but for a wallet added
+            // before the first scan the committed height is still 0. `tick` finds a wallet that was
+            // set back by comparing it with that height.
+            let tip = self.progress.filter_header_tip_height();
+            if scan_start - 1 == tip && self.progress.committed_height() < tip {
+                self.progress.update_committed_height(tip);
+            }
             // Only emit FiltersSyncComplete if we've also reached the chain tip
             // This prevents premature sync complete while filter headers are still syncing
             if self.progress.committed_height() >= self.progress.target_height() {
@@ -4081,6 +4088,68 @@ mod tests {
         manager.tick(&requests).await.unwrap();
 
         assert_eq!(manager.progress.committed_height(), 101);
+        assert_eq!(manager.state(), SyncState::Synced);
+        assert!(manager.active_batches.is_empty());
+    }
+
+    /// A wallet added at the tip before the first scan is scanned again when it is set back,
+    /// without a new block.
+    #[tokio::test]
+    async fn rewind_of_a_wallet_added_at_the_tip_before_the_first_scan_rescans() {
+        let wallet = Arc::new(RwLock::new(MultiMockWallet::new()));
+        let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
+        manager.sync_floor = 1;
+        seed_anchored_storage(&manager, 1, 99).await;
+        let state = MockWalletState {
+            synced_height: 100,
+            ..Default::default()
+        };
+        wallet.write().await.insert_wallet(MOCK_WALLET_ID, state);
+
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        manager.handle_new_filter_headers(100, &network).await.unwrap();
+
+        wallet.write().await.truncate_above(40).unwrap();
+        for _ in 0..3 {
+            manager.tick(&network).await.unwrap();
+        }
+        assert_eq!(wallet.read().await.wallet_synced_height(&MOCK_WALLET_ID), 100);
+        assert_eq!(manager.progress.committed_height(), 100);
+        assert_eq!(manager.state(), SyncState::Synced);
+    }
+
+    /// A wallet born after the tip and added before the first scan completes the sync, and is not
+    /// taken for one that was set back.
+    #[tokio::test]
+    async fn a_wallet_born_after_the_tip_added_before_the_first_scan_completes_the_sync() {
+        let wallet =
+            Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(Network::Regtest)));
+        let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
+        seed_anchored_storage(&manager, 1, 99).await;
+        {
+            let mut wallet = wallet.write().await;
+            let wallet_id = wallet
+                .create_wallet_from_mnemonic(
+                    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                    101,
+                    WalletAccountCreationOptions::Default,
+                )
+                .unwrap();
+            wallet.get_wallet_info_mut(&wallet_id).unwrap().update_synced_height(0);
+        }
+
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let events = manager.handle_new_filter_headers(100, &network).await.unwrap();
+        assert!(matches!(
+            events[..],
+            [SyncEvent::FiltersSyncComplete {
+                tip_height: 100
+            }]
+        ));
+
+        for _ in 0..3 {
+            assert!(manager.tick(&network).await.unwrap().is_empty());
+        }
         assert_eq!(manager.state(), SyncState::Synced);
         assert!(manager.active_batches.is_empty());
     }
