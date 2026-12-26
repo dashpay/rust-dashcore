@@ -1017,7 +1017,7 @@ mod tests {
     /// A storage corruption met while validating a tip update is reported.
     #[tokio::test]
     async fn a_corrupted_header_storage_on_a_tip_update_is_reported() {
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
         let headers: Vec<_> =
             Header::dummy_batch(0..20_001).iter().map(HashedBlockHeader::from).collect();
         let block_headers = storage.block_headers();
@@ -1028,7 +1028,8 @@ mod tests {
             .insert(TIP, MasternodeList::empty(*headers[TIP as usize].hash(), TIP));
         let (mut manager, _, network, _) =
             manager_after_a_tip_update_request_over(Arc::clone(&block_headers), engine).await;
-        // The request read the tip segment. Reading the two earlier ones evicts it.
+        // The request read the tip segment. Once it is saved, reading the two earlier ones evicts it.
+        storage.stop().await;
         for height in [0, 10_000] {
             block_headers.read().await.get_header(height).await.unwrap();
         }
