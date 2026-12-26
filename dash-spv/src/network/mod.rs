@@ -111,7 +111,8 @@ pub trait NetworkManager: Send + Sync + 'static {
 
     /// Requests the InstantLock `hash` that `peer` announced. It is asked only of `peer` and of
     /// the peers that announce it before it is released.
-    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash);
+    /// Returns `false` if it arrived, `peer` is already to be asked or `peer` is not connected.
+    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) -> bool;
 
     /// Returns `false` if the peer is not connected or the write failed.
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool;

@@ -198,16 +198,19 @@ impl Broker {
     }
 
     /// Queues `msg`, a request `peer` announced it can answer. It is asked only of `peer` and
-    /// of the peers that announce it while it is registered.
-    pub async fn enqueue_from(&self, peer: PeerId, msg: NetworkMessage) {
-        self.register(0, msg, Some(peer)).await;
+    /// of the peers that announce it while it is registered. Returns `false` if it arrived or
+    /// `peer` is already to be asked.
+    pub async fn enqueue_from(&self, peer: PeerId, msg: NetworkMessage) -> bool {
+        self.register(0, msg, Some(peer)).await
     }
 
-    async fn register(&self, height: u32, msg: NetworkMessage, holder: Option<PeerId>) {
+    /// Returns whether `msg` was queued or `holder` newly added to its registered request.
+    async fn register(&self, height: u32, msg: NetworkMessage, holder: Option<PeerId>) -> bool {
         let keys = request_keys(&msg);
         if !keys.is_empty() {
             let mut reqs = self.requests.lock().await;
             let mut registered = false;
+            let mut added = false;
             for key in &keys {
                 let Some(state) = reqs.get_mut(key) else {
                     continue;
@@ -221,11 +224,12 @@ impl Broker {
                 if let (Some(holders), Some(peer)) = (holders, holder) {
                     if !holders.contains(&peer) {
                         holders.push(peer);
+                        added = true;
                     }
                 }
             }
             if registered {
-                return;
+                return added;
             }
             for key in keys {
                 let retry = Retry {
@@ -237,6 +241,7 @@ impl Broker {
             }
         }
         self.queue.push(height, msg).await;
+        true
     }
 
     /// Unregisters `key`. If its request was on the wire, wakes the router to send more.
@@ -1415,14 +1420,15 @@ mod tests {
         for peer in [&idle, &first, &second] {
             peer.set_cap(0);
         }
-        broker.enqueue_from(first.id(), request()).await;
+        assert!(broker.enqueue_from(first.id(), request()).await);
         broker.notified().await;
         assert!(broker.has_routable(&peers).await);
         assert_eq!(broker.route(&peers, &costs).await, 1);
         assert_eq!(broker.carrier_of(&key).await, Some(first.id()), "an announcer at its cap");
         assert!(broker.notified().now_or_never().is_none(), "the router was woken again");
 
-        broker.enqueue_from(second.id(), request()).await;
+        assert!(broker.enqueue_from(second.id(), request()).await);
+        assert!(!broker.enqueue_from(second.id(), request()).await, "a repeat");
         assert_eq!(broker.len(), 0, "a second announcement sends nothing");
         broker.refused(idle.id(), &[RequestKey::InstantLock(lock_hash(1))]).await;
         assert_eq!(broker.carrier_of(&key).await, Some(first.id()));
@@ -1431,7 +1437,7 @@ mod tests {
         assert_eq!(broker.route(&peers, &costs).await, 1);
         assert_eq!(broker.carrier_of(&key).await, Some(second.id()));
 
-        broker.enqueue_from(first.id(), request()).await;
+        assert!(broker.enqueue_from(first.id(), request()).await);
         broker.refused(second.id(), &[RequestKey::InstantLock(lock_hash(1))]).await;
         assert_eq!(broker.route(&peers, &costs).await, 1);
         assert_eq!(broker.carrier_of(&key).await, Some(first.id()), "announced after its refusal");
@@ -1441,8 +1447,10 @@ mod tests {
         assert_eq!(broker.state_of(&key).await, None);
         assert_eq!(broker.len(), 0);
 
-        broker.enqueue_from(second.id(), request()).await;
+        assert!(broker.enqueue_from(second.id(), request()).await);
         assert_eq!(broker.len(), 1, "a later announcement asks again");
+        broker.arrived(second.id(), key).await;
+        assert!(!broker.enqueue_from(first.id(), request()).await, "it arrived");
     }
 
     /// A peer slow to take its InstantLock requests holds up a pass only for `BOUND_WRITE_TIME`.

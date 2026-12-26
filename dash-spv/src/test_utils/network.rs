@@ -60,6 +60,8 @@ pub struct MockNetworkManager {
     sent: Mutex<Vec<NetworkMessage>>,
     sent_to: Mutex<Vec<(SocketAddr, NetworkMessage)>>,
     instant_lock_requests: Mutex<Vec<(SocketAddr, InstantSendLockHash)>>,
+    /// Mirrors the holders the broker keeps per InstantLock request.
+    instant_lock_holders: Mutex<HashSet<(SocketAddr, InstantSendLockHash)>>,
     broadcasts: Mutex<Vec<NetworkMessage>>,
     released: Mutex<Vec<RequestKey>>,
     banned: Mutex<Vec<SocketAddr>>,
@@ -85,6 +87,7 @@ impl MockNetworkManager {
             sent: Mutex::new(Vec::new()),
             sent_to: Mutex::new(Vec::new()),
             instant_lock_requests: Mutex::new(Vec::new()),
+            instant_lock_holders: Mutex::new(HashSet::new()),
             broadcasts: Mutex::new(Vec::new()),
             released: Mutex::new(Vec::new()),
             banned: Mutex::new(Vec::new()),
@@ -110,8 +113,7 @@ impl MockNetworkManager {
         self.sent_to.lock().await.clone()
     }
 
-    /// Returns every [`NetworkManager::request_instant_lock`] call. Adding a holder to a
-    /// registered request is the broker's work, so none is de-duplicated here.
+    /// Returns every [`NetworkManager::request_instant_lock`] call, repeats included.
     pub async fn instant_lock_requests(&self) -> Vec<(SocketAddr, InstantSendLockHash)> {
         self.instant_lock_requests.lock().await.clone()
     }
@@ -128,12 +130,13 @@ impl MockNetworkManager {
         self.banned.lock().await.clone()
     }
 
-    /// Clears the recorders but not the in-play requests, which stay de-duplicated
-    /// until released or [`Self::release_requests_in_play`].
+    /// Clears the recorders and the InstantLock holders but not the in-play requests, which
+    /// stay de-duplicated until released or [`Self::release_requests_in_play`].
     pub async fn clear_sent(&self) {
         self.sent.lock().await.clear();
         self.sent_to.lock().await.clear();
         self.instant_lock_requests.lock().await.clear();
+        self.instant_lock_holders.lock().await.clear();
         self.broadcasts.lock().await.clear();
     }
 
@@ -196,8 +199,9 @@ impl NetworkManager for MockNetworkManager {
         self.sent.lock().await.push(msg);
     }
 
-    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) {
+    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) -> bool {
         self.instant_lock_requests.lock().await.push((peer, hash));
+        self.instant_lock_holders.lock().await.insert((peer, hash))
     }
 
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool {
@@ -219,6 +223,9 @@ impl NetworkManager for MockNetworkManager {
 
     async fn release_request(&self, key: RequestKey) {
         self.in_play.lock().await.remove(&key);
+        if let RequestKey::InstantLock(hash) = &key {
+            self.instant_lock_holders.lock().await.retain(|(_, held)| held != hash);
+        }
         self.released.lock().await.push(key);
     }
 
