@@ -485,17 +485,17 @@ mod tests {
         HardenedKeyPath::dashpay_receiving_funds(
             Network::Testnet,
             ChildIndex::new_const(3),
-            HardenedKeyType::MlDsa65,
+            HardenedKeyType::SlhDsaSha2128s,
             IDENTITY_ID,
             FRIEND_ID,
             ChildIndex::new_const(17),
         ),
-        "m/9'/1'/15'/3'/5'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x2222222222222222222222222222222222222222222222222222222222222222'/17'",
-        "07cfa4d139895ef0b97eaec9cf65edeb2aa0734b83845b682136328dfaeca39e",
-        "464e5ad7bb1abf51bde97228e023e93342935559bbb6bb28dbeb4cabf193eb43",
-        "c59a498fad73a9eb7bf22da673baca80da99e56235741517cc16aaff3abadfc6",
-        "62760efb2d95ae58cb67e4fa849e9fc219b19a72103450643f7961f8f7715fb1";
-        "testnet DashPay receiving key"
+        "m/9'/1'/15'/3'/8'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x2222222222222222222222222222222222222222222222222222222222222222'/17'",
+        "0a250fc33a86391dd89c19516c628f3cf01ea65a315e66bd323f1c76df9c2a4b",
+        "11dc276633ec0ac4176446ef3c5c403baec3a4c54c17f89ff8135f871407e4e4",
+        "586cc129fa6c5b8e064ce135e18fe55ba100a824e5150b7a921c7baaba88c26a",
+        "60f7af39c8717808430a9a1448a6d3c5bf47f48c028dd727e16c05f45c2639ff";
+        "testnet DashPay fallback key"
     )]
     fn key_path_matches_the_pinned_vector(
         key_path: HardenedKeyPath,
