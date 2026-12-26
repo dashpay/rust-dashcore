@@ -325,6 +325,7 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
 
             // Drop locks that have been awaiting quorum data for too long.
             if pending_lock.is_expired_logged(now) {
+                self.received.remove(&pending_lock.hash);
                 self.progress.add_invalid(1);
                 continue;
             }
@@ -463,7 +464,14 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
     /// see [`PendingInstantLock::is_expired`].
     pub(super) fn expire_pending(&mut self, now: Instant) -> usize {
         let before = self.pending_instantlocks.len();
-        self.pending_instantlocks.retain(|pending| !pending.is_expired_logged(now));
+        let received = &mut self.received;
+        self.pending_instantlocks.retain(|pending| {
+            let expired = pending.is_expired_logged(now);
+            if expired {
+                received.remove(&pending.hash);
+            }
+            !expired
+        });
         let expired = before - self.pending_instantlocks.len();
         if expired > 0 {
             self.progress.add_invalid(expired as u32);
@@ -731,11 +739,21 @@ mod tests {
         assert_eq!(manager.locks_to_request(&inv), [oldest]);
     }
 
+    enum Discard {
+        Disconnect,
+        FullQueue,
+        Expiry,
+        /// Expiry found while the pending locks are validated again.
+        ExpiryOnValidation,
+    }
+
     /// A lock dropped while it waits for its quorum is requested again when announced.
-    #[test_case(false; "on disconnect")]
-    #[test_case(true; "by a full pending queue")]
+    #[test_case(Discard::Disconnect; "on disconnect")]
+    #[test_case(Discard::FullQueue; "by a full pending queue")]
+    #[test_case(Discard::Expiry; "by its expiry")]
+    #[test_case(Discard::ExpiryOnValidation; "by its expiry on validation")]
     #[tokio::test]
-    async fn test_discarded_pending_islock_is_requested_again(by_full_queue: bool) {
+    async fn test_discarded_pending_islock_is_requested_again(discard: Discard) {
         let mut manager = create_test_manager();
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
@@ -745,16 +763,21 @@ mod tests {
         manager.handle_message(peer, reply, &network).await.unwrap();
         assert_eq!(manager.pending_count(), 1);
 
-        if by_full_queue {
-            for i in 0..MAX_PENDING_INSTANTLOCKS as u32 {
-                let mut txid = [2; 32];
-                txid[..4].copy_from_slice(&i.to_le_bytes());
-                let other = create_test_instantlock(Txid::from_byte_array(txid));
-                let reply = NetworkMessage::ISLock(other).into();
-                manager.handle_message(peer, reply, &network).await.unwrap();
+        match discard {
+            Discard::Disconnect => manager.on_disconnect(),
+            Discard::FullQueue => {
+                for i in 0..MAX_PENDING_INSTANTLOCKS as u32 {
+                    let mut txid = [2; 32];
+                    txid[..4].copy_from_slice(&i.to_le_bytes());
+                    let other = create_test_instantlock(Txid::from_byte_array(txid));
+                    let reply = NetworkMessage::ISLock(other).into();
+                    manager.handle_message(peer, reply, &network).await.unwrap();
+                }
             }
-        } else {
-            manager.on_disconnect();
+            Discard::Expiry => assert_eq!(manager.expire_pending(past_ttl()), 1),
+            Discard::ExpiryOnValidation => {
+                assert!(manager.validate_pending(past_ttl()).await.unwrap().is_empty());
+            }
         }
         assert!(manager.pending_instantlocks.iter().all(|pending| pending.hash != lock.hash()));
 
