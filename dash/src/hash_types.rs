@@ -120,6 +120,9 @@ mod newtypes {
         /// A hash of Dash Script bytecode.
         pub struct ScriptHash(hash160::Hash);
 
+        /// The Merkle root of the script tree that a P2MR output commits to.
+        pub struct ScriptMerkleRoot(sha256::Hash);
+
         /// A hash of the Merkle tree branch or root for transactions
         pub struct TxMerkleNode(sha256d::Hash);
         /// XpubIdentifier as defined in BIP-32.
@@ -227,7 +230,7 @@ mod newtypes {
     impl_hashencode!(ProTxHash);
     impl_hashencode!(Sha256dHash);
 
-    impl_asref_push_bytes!(PubkeyHash, ScriptHash);
+    impl_asref_push_bytes!(PubkeyHash, ScriptHash, ScriptMerkleRoot);
 
     impl crate::consensus::Encodable for EddsaPkHash {
         fn consensus_encode<W: crate::io::Write + ?Sized>(

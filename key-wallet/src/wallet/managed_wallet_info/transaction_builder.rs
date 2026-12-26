@@ -612,6 +612,14 @@ impl TransactionBuilder {
             self.change_to_first_input = false;
         }
 
+        // Anyone can spend a P2MR output until post-quantum outputs activate, and `dash-params`
+        // has no deployment for them yet.
+        let pays_p2mr = self.outputs.iter().any(|out| out.script_pubkey.is_p2mr())
+            || self.change_addr.as_ref().is_some_and(|addr| addr.script_pubkey().is_p2mr());
+        if pays_p2mr {
+            return Err(BuilderError::P2mrOutputsNotActive);
+        }
+
         // For AssetLock the on-chain spend equals the OP_RETURN burn, which
         // mirrors the sum of the credit_outputs carried in the payload. For
         // every other tx type, it's just the sum of user-provided outputs.
@@ -797,7 +805,12 @@ impl TransactionBuilder {
                             .into(),
                     ));
                 }
-                first_input.address.script_pubkey()
+                let script_pubkey = first_input.address.script_pubkey();
+                // Only now is the input that takes the change known.
+                if script_pubkey.is_p2mr() {
+                    return Err(BuilderError::P2mrOutputsNotActive);
+                }
+                script_pubkey
             } else {
                 let Some(change_addr) = self.change_addr else {
                     return Err(BuilderError::NoChangeAddress);
@@ -1230,6 +1243,8 @@ pub enum BuilderError {
     /// The caller added an OP_RETURN output to an asset lock. Its burn is the only OP_RETURN
     /// output an asset lock may carry.
     OpReturnOnAssetLock,
+    /// A recipient or the change would be paid to a P2MR address, which no network accepts yet.
+    P2mrOutputsNotActive,
 }
 
 impl fmt::Display for BuilderError {
@@ -1282,6 +1297,9 @@ impl fmt::Display for BuilderError {
             Self::OpReturnOnAssetLock => {
                 write!(f, "An asset lock cannot carry an OP_RETURN output besides its burn")
             }
+            Self::P2mrOutputsNotActive => {
+                write!(f, "Post-quantum outputs are not active on this chain")
+            }
         }
     }
 }
@@ -1299,7 +1317,7 @@ mod tests {
     use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::consensus::serialize;
-    use dashcore::{OutPoint, Txid};
+    use dashcore::{OutPoint, ScriptMerkleRoot, Txid};
     use dashcore_hashes::sha256d;
     use std::sync::Mutex;
     use test_case::test_case;
@@ -1819,6 +1837,24 @@ mod tests {
             fee >= signed_size,
             "fee {fee} must cover the routed output at signed size {signed_size}"
         );
+    }
+
+    #[test]
+    fn test_change_to_first_input_rejects_p2mr_input() {
+        let p2mr = Address::p2mr(ScriptMerkleRoot::from_byte_array([1; 32]), Network::Testnet);
+        let mut input = Utxo::dummy(0x01, 100_000, 100, false, true);
+        input.address = p2mr.clone();
+        input.txout.script_pubkey = p2mr.script_pubkey();
+
+        let result = TransactionBuilder::new()
+            .set_current_height(200)
+            .set_selection_strategy(SelectionStrategy::SmallestFirst)
+            .add_inputs([input])
+            .add_output(&Address::dummy(Network::Testnet, 42), 50_000)
+            .change_to_first_input()
+            .build_unsigned_reserved();
+
+        assert_eq!(result.map(|_| ()), Err(BuilderError::P2mrOutputsNotActive));
     }
 
     #[test]
@@ -2785,6 +2821,29 @@ mod tests {
         }
 
         builder.build_unsigned_reserved().expect_err("unrelayable build")
+    }
+
+    #[test_case(true, false; "recipient")]
+    #[test_case(false, true; "change address")]
+    fn test_p2mr_build_refused_before_coin_selection(p2mr_recipient: bool, p2mr_change: bool) {
+        let p2mr = Address::p2mr(ScriptMerkleRoot::from_byte_array([1; 32]), Network::Testnet);
+        let p2pkh = Address::dummy(Network::Testnet, 0);
+        let pick = |is_p2mr| {
+            if is_p2mr {
+                &p2mr
+            } else {
+                &p2pkh
+            }
+        };
+
+        // No inputs, so coin selection would fail: the expected error proves the guard runs first.
+        let result = TransactionBuilder::new()
+            .set_current_height(200)
+            .add_output(pick(p2mr_recipient), 500_000)
+            .set_change_address(pick(p2mr_change).clone())
+            .build_unsigned_reserved();
+
+        assert_eq!(result.map(|_| ()), Err(BuilderError::P2mrOutputsNotActive));
     }
 
     /// Placeholder ProUpServTx payload with every selection-dependent field
