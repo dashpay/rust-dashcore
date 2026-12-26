@@ -263,10 +263,10 @@ all_opcodes! {
     // Every other opcode acts as OP_RETURN
     OP_CHECKSIGADD => 0xba, "Synonym for OP_RETURN.";
     OP_RETURN_187 => 0xbb, "Synonym for OP_RETURN.";
-    OP_RETURN_188 => 0xbc, "Synonym for OP_RETURN.";
-    OP_RETURN_189 => 0xbd, "Synonym for OP_RETURN.";
-    OP_RETURN_190 => 0xbe, "Synonym for OP_RETURN.";
-    OP_RETURN_191 => 0xbf, "Synonym for OP_RETURN.";
+    OP_CHECKMLDSA65SIG => 0xbc, "Checks an ML-DSA-65 signature in a P2MR leaf script. Fails any other script that executes it.";
+    OP_CHECKMLDSA65SIGVERIFY => 0xbd, "OP_CHECKMLDSA65SIG followed by OP_VERIFY.";
+    OP_CHECKSLHDSA128SSIG => 0xbe, "Checks an SLH-DSA-SHA2-128s signature in a P2MR leaf script. Fails any other script that executes it.";
+    OP_CHECKSLHDSA128SSIGVERIFY => 0xbf, "OP_CHECKSLHDSA128SSIG followed by OP_VERIFY.";
     OP_RETURN_192 => 0xc0, "Synonym for OP_RETURN.";
     OP_RETURN_193 => 0xc1, "Synonym for OP_RETURN.";
     OP_RETURN_194 => 0xc2, "Synonym for OP_RETURN.";
@@ -334,7 +334,7 @@ all_opcodes! {
 }
 
 impl All {
-    /// Classifies an Opcode into a broad class.
+    /// Classifies an Opcode into a broad class, by what it does outside a P2MR leaf script.
     #[inline]
     pub fn classify(self) -> Class {
         match self {
@@ -736,10 +736,10 @@ mod tests {
         roundtrip!(unique, OP_NOP10);
         roundtrip!(unique, OP_CHECKSIGADD);
         roundtrip!(unique, OP_RETURN_187);
-        roundtrip!(unique, OP_RETURN_188);
-        roundtrip!(unique, OP_RETURN_189);
-        roundtrip!(unique, OP_RETURN_190);
-        roundtrip!(unique, OP_RETURN_191);
+        roundtrip!(unique, OP_CHECKMLDSA65SIG);
+        roundtrip!(unique, OP_CHECKMLDSA65SIGVERIFY);
+        roundtrip!(unique, OP_CHECKSLHDSA128SSIG);
+        roundtrip!(unique, OP_CHECKSLHDSA128SSIGVERIFY);
         roundtrip!(unique, OP_RETURN_192);
         roundtrip!(unique, OP_RETURN_193);
         roundtrip!(unique, OP_RETURN_194);
