@@ -135,8 +135,21 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
 
             let block_storage = self.block_storage.read().await;
             for (key, wallets) in blocks {
+                let stored = match block_storage.load_block(key.height()).await {
+                    Ok(stored) => stored,
+                    // The client wipes a corrupted storage and syncs again.
+                    Err(e @ StorageError::Corruption(_)) => return Err(e.into()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Cannot read stored block at height {}, downloading it: {}",
+                            key.height(),
+                            e
+                        );
+                        None
+                    }
+                };
                 // Check if block is already stored (from previous sync)
-                if let Some(hashed_block) = block_storage.load_block(key.height()).await? {
+                if let Some(hashed_block) = stored {
                     if hashed_block.hash() != key.hash() {
                         tracing::warn!(
                             "Stored block hash mismatch at height {}. expected: {}, got: {} ",
@@ -156,7 +169,7 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
                     continue;
                 }
 
-                // Block not in storage, queue for download with height + wallets
+                // No readable block in storage, queue for download with height + wallets
                 to_download.push((key.clone(), wallets.clone()));
             }
             drop(block_storage);

@@ -221,11 +221,11 @@ mod tests {
     };
     use crate::sync::{ManagerIdentifier, SyncEvent, SyncManagerProgress};
     use crate::test_utils::{get_block, test_socket_address, MockNetworkManager};
-    use crate::types::HashedBlock;
+    use crate::types::{HashedBlock, HashedBlockHeader};
     use test_case::test_case;
 
     use dashcore::network::message::NetworkMessage;
-    use dashcore::{Address, Block, BlockHash, Network};
+    use dashcore::{Address, Block, BlockHash, Network, Transaction};
     use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
     use key_wallet_manager::FilterMatchKey;
     use std::collections::{BTreeMap, BTreeSet};
@@ -280,6 +280,45 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(SyncError::Storage(StorageError::Corruption(_)))));
+    }
+
+    /// A needed block whose stored copy cannot be read is downloaded and applied.
+    #[tokio::test]
+    async fn test_unreadable_stored_block_is_downloaded() {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let miner = Address::dummy(Network::Regtest, 0);
+        let mut block = Block::dummy(200, vec![Transaction::dummy_coinbase(&miner, 50)]);
+        block.header.merkle_root = block.compute_merkle_root().unwrap();
+        let hash = block.block_hash();
+        let header = HashedBlockHeader::from(&block.header);
+        let headers = storage.block_headers();
+        headers.write().await.store_headers_at_height(&[header], 200).await.unwrap();
+        let blocks = storage.blocks();
+        blocks.write().await.store_block(200, HashedBlock::from(&block)).await.unwrap();
+        // The cache holds two segments, so these evict the one with the needed block.
+        for height in [1_100, 2_100] {
+            let other = HashedBlock::dummy(height, vec![]);
+            blocks.write().await.store_block(height, other).await.unwrap();
+        }
+        storage.make_unreadable("blocks/segment_000000.dat");
+        let wallet = Arc::new(RwLock::new(MockWallet::new()));
+        let mut manager: TestBlocksManager = BlocksManager::new(wallet, headers, blocks).await;
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+
+        let events = manager.handle_sync_event(&blocks_needed(200, hash), &network).await.unwrap();
+        assert!(events.is_empty());
+        assert_eq!(mock.sent_messages().await, vec![get_block(hash)]);
+
+        // The unreadable segment cannot take the block either, but the next tick applies it.
+        let message = NetworkMessage::Block(block).into();
+        let result = manager.handle_message(test_socket_address(1), message, &network).await;
+        assert!(result.is_err());
+        let events = manager.tick(&network).await.unwrap();
+        assert!(
+            matches!(&events[..], [SyncEvent::BlockProcessed { block_hash, .. }] if *block_hash == hash),
+            "{events:?}"
+        );
     }
 
     #[tokio::test]
