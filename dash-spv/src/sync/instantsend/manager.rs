@@ -718,25 +718,29 @@ mod tests {
         assert_eq!(mock.instant_lock_requests().await, requested(&[4], &next));
     }
 
-    /// A full set of received hashes drops the oldest for a new one.
-    #[test]
-    fn test_received_hashes_at_capacity_evict_the_oldest() {
+    /// A full set of received hashes drops the oldest for a new one. The locks are malformed, so
+    /// none waits in the pending queue, which forgets the hashes it drops.
+    #[tokio::test]
+    async fn test_received_hashes_at_capacity_evict_the_oldest() {
         let mut manager = create_test_manager();
-        let start = Instant::now();
-        let hashes: Vec<InstantSendLockHash> = (0..=MAX_CACHE_SIZE as u32)
-            .map(|i| {
-                let mut bytes = [0; 32];
-                bytes[..4].copy_from_slice(&i.to_le_bytes());
-                InstantSendLockHash::from_byte_array(bytes)
-            })
-            .collect();
-        for (i, hash) in hashes.iter().enumerate() {
-            manager.record_received(*hash, start + Duration::from_millis(i as u64));
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let peer = test_socket_address(1);
+        let mut hashes = Vec::new();
+        for i in 0..=MAX_CACHE_SIZE as u32 {
+            let mut txid = [2; 32];
+            txid[..4].copy_from_slice(&i.to_le_bytes());
+            let mut lock = create_test_instantlock(Txid::from_byte_array(txid));
+            lock.signature = BLSSignature::from([0; 96]);
+            hashes.push(lock.hash());
+            let reply = NetworkMessage::ISLock(lock).into();
+            manager.handle_message(peer, reply, &network).await.unwrap();
         }
 
         let (oldest, newest) = (hashes[0], hashes[MAX_CACHE_SIZE]);
-        let inv = [Inventory::InstantSendLock(oldest), Inventory::InstantSendLock(newest)];
-        assert_eq!(manager.locks_to_request(&inv), [oldest]);
+        let inv = vec![Inventory::InstantSendLock(oldest), Inventory::InstantSendLock(newest)];
+        manager.handle_message(peer, NetworkMessage::Inv(inv).into(), &network).await.unwrap();
+        assert_eq!(mock.instant_lock_requests().await, [(peer, oldest)]);
     }
 
     enum Discard {
