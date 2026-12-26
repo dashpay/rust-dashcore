@@ -21,6 +21,8 @@ use async_trait::async_trait;
 use dashcore::hash_types::FilterHeader;
 use dashcore::prelude::CoreBlockHeight;
 use serde::de::DeserializeOwned;
+#[cfg(test)]
+use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -136,6 +138,22 @@ impl DiskStorageManager {
         use crate::test_utils::corrupt_file;
 
         corrupt_file(&self.storage_path.join(path));
+    }
+
+    /// Puts a directory in place of the file at `path`, relative to the storage directory. A read
+    /// of the heights of that segment fails with an I/O error while the cache does not hold it.
+    /// `make_readable` puts the file back.
+    pub(crate) fn make_unreadable(&self, path: &str) {
+        let path = self.storage_path.join(path);
+        fs::rename(&path, path.with_extension("aside")).unwrap();
+        fs::create_dir(&path).unwrap();
+    }
+
+    /// Restores the file that `make_unreadable` moved aside.
+    pub(crate) fn make_readable(&self, path: &str) {
+        let path = self.storage_path.join(path);
+        fs::remove_dir(&path).unwrap();
+        fs::rename(path.with_extension("aside"), &path).unwrap();
     }
 }
 

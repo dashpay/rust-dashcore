@@ -666,11 +666,9 @@ impl<I: Persistable> Segment<I> {
 
         let offset = offset as usize;
 
-        // If, at any moment, we allow the Segment to replace non
-        // sentinel items, feel free to remove this debug assert.
-        // This a bug prevention mechanism based on the assumption that
-        // we are not storing an already valid and stored item.
-        debug_assert!(self.items[offset] == *I::sentinel());
+        // Storing the same item again is fine: a block whose segment could not be read is
+        // downloaded again.
+        debug_assert!(self.items[offset] == *I::sentinel() || self.items[offset] == item);
 
         self.items[offset] = item;
 
