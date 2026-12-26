@@ -48,15 +48,13 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
                 self.process_instantlock(instantlock).await
             }
             NetworkMessage::Inv(inv) => {
-                let islocks_to_request = self.locks_to_request(peer, inv, Instant::now());
+                let islocks_to_request = self.locks_to_request(inv);
                 if !islocks_to_request.is_empty() {
                     tracing::info!(
                         "Received {} InstantSendLock announcements, requesting via getdata",
                         islocks_to_request.len()
                     );
-                }
-                for hash in islocks_to_request {
-                    network.request_instant_lock(peer, hash).await;
+                    self.request_locks(peer, &islocks_to_request, Instant::now(), network).await;
                 }
                 Ok(vec![])
             }

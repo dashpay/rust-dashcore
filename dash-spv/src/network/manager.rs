@@ -341,14 +341,15 @@ impl NetworkManager for PeerNetworkManager {
         self.state.broker.enqueue(height, msg).await;
     }
 
-    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) {
+    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) -> bool {
         let id =
             self.state.connected.read().await.iter().find(|p| p.addr() == peer).map(|p| p.id());
         // A peer gone since its announcement cannot be asked.
-        if let Some(id) = id {
-            let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(hash)]);
-            self.state.broker.enqueue_from(id, request).await;
-        }
+        let Some(id) = id else {
+            return false;
+        };
+        let request = NetworkMessage::GetData(vec![Inventory::InstantSendLock(hash)]);
+        self.state.broker.enqueue_from(id, request).await
     }
 
     /// Send to one specific peer, bypassing the router. Needed for messages that set

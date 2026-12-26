@@ -17,6 +17,7 @@ use dashcore::Txid;
 use tokio::sync::RwLock;
 
 use crate::error::SyncResult;
+use crate::network::NetworkManager;
 use crate::sync::{InstantSendProgress, SyncEvent, SyncState};
 use crate::validation::{
     InstantLockCycleValidator, InstantLockStructureValidator, InstantLockValidationError,
@@ -365,41 +366,47 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         Ok(events)
     }
 
-    /// Returns the InstantLocks `peer` announced that were not received yet, within what is
-    /// left of its [`MAX_REQUESTS_PER_PEER`].
-    pub(super) fn locks_to_request(
-        &mut self,
-        peer: SocketAddr,
-        inv: &[Inventory],
-        now: Instant,
-    ) -> Vec<InstantSendLockHash> {
-        let mut locks: Vec<InstantSendLockHash> = inv
-            .iter()
+    /// Returns the InstantLocks announced in `inv` that were not received yet.
+    pub(super) fn locks_to_request(&self, inv: &[Inventory]) -> Vec<InstantSendLockHash> {
+        inv.iter()
             .filter_map(|item| match item {
                 Inventory::InstantSendLock(hash) if !self.received.contains_key(hash) => {
                     Some(*hash)
                 }
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// Requests `locks`, announced by `peer`, until [`MAX_REQUESTS_PER_PEER`] is used up. A lock
+    /// `peer` is already to be asked for does not count again, since repeating it sends nothing.
+    pub(super) async fn request_locks(
+        &mut self,
+        peer: SocketAddr,
+        locks: &[InstantSendLockHash],
+        now: Instant,
+        network: &Arc<dyn NetworkManager>,
+    ) {
         let (start, requested) = self.requests_by_peer.entry(peer).or_insert((now, 0));
         if now.saturating_duration_since(*start) >= RECEIVED_TTL {
             *start = now;
             *requested = 0;
         }
-        let left = MAX_REQUESTS_PER_PEER - *requested;
-        if locks.len() > left {
-            tracing::warn!(
-                "{} announced more than {} InstantLocks in {}s, ignoring {}",
-                peer,
-                MAX_REQUESTS_PER_PEER,
-                RECEIVED_TTL.as_secs(),
-                locks.len() - left
-            );
-            locks.truncate(left);
+        for (done, hash) in locks.iter().enumerate() {
+            if *requested >= MAX_REQUESTS_PER_PEER {
+                tracing::warn!(
+                    "Requested {} InstantLocks announced by {} within {}s, ignoring {}",
+                    MAX_REQUESTS_PER_PEER,
+                    peer,
+                    RECEIVED_TTL.as_secs(),
+                    locks.len() - done
+                );
+                break;
+            }
+            if network.request_instant_lock(peer, *hash).await {
+                *requested += 1;
+            }
         }
-        *requested += locks.len();
-        locks
     }
 
     /// Records the hash of a received InstantLock, so that its later announcements are not
@@ -633,7 +640,7 @@ mod tests {
 
     /// An announced InstantLock is requested from each peer announcing it, and not again once
     /// received until [`RECEIVED_TTL`] passed. One peer's announcements request at most
-    /// [`MAX_REQUESTS_PER_PEER`] locks per [`RECEIVED_TTL`].
+    /// [`MAX_REQUESTS_PER_PEER`] locks per [`RECEIVED_TTL`], not counting repeated ones.
     #[tokio::test]
     async fn test_islock_announcements_are_requested_until_received_and_bounded() {
         let mut manager = create_test_manager();
@@ -684,9 +691,10 @@ mod tests {
             .collect();
         let (within, beyond) = flood.split_at(MAX_REQUESTS_PER_PEER - 1);
         let flooder = test_socket_address(4);
-        manager.handle_message(flooder, announce(within), &network).await.unwrap();
-        manager.handle_message(flooder, announce(beyond), &network).await.unwrap();
-        let expected = requested(&[4], &flood[..MAX_REQUESTS_PER_PEER]);
+        for hashes in [within, within, beyond] {
+            manager.handle_message(flooder, announce(hashes), &network).await.unwrap();
+        }
+        let expected = requested(&[4], &[within, within, &beyond[..1]].concat());
         assert_eq!(mock.instant_lock_requests().await, expected);
 
         mock.clear_sent().await;
@@ -720,7 +728,7 @@ mod tests {
 
         let (oldest, newest) = (hashes[0], hashes[MAX_CACHE_SIZE]);
         let inv = [Inventory::InstantSendLock(oldest), Inventory::InstantSendLock(newest)];
-        assert_eq!(manager.locks_to_request(test_socket_address(1), &inv, start), [oldest]);
+        assert_eq!(manager.locks_to_request(&inv), [oldest]);
     }
 
     /// A lock dropped while it waits for its quorum is requested again when announced.
