@@ -576,7 +576,12 @@ impl Broker {
                 }
             }
         }
-        self.queue.push_front_all(unsent).await;
+        if !unsent.is_empty() {
+            // Locked until the push is done, so a key dropped meanwhile takes its message along.
+            let reqs = self.requests.lock().await;
+            unsent.retain(|(_, msg)| still_wanted(&reqs, msg));
+            self.queue.push_front_all(unsent).await;
+        }
 
         // Timed from the end of its write and silent from the end of the pass, not from
         // a later write held up behind it.
@@ -871,6 +876,13 @@ fn classify(msg: &NetworkMessage) -> MsgClass {
 /// Whether `peer` is open and below its byte cap.
 fn has_room(peer: &PeerHandle) -> bool {
     !peer.is_closed() && peer.in_flight_bytes() < peer.cap()
+}
+
+/// Whether `msg`, popped from the queue, is still to be sent: it has no keys, or one of them is
+/// still queued. The keys can be released, settled or dropped while a routing pass holds `msg`.
+fn still_wanted(reqs: &HashMap<RequestKey, ReqState>, msg: &NetworkMessage) -> bool {
+    let keys = request_keys(msg);
+    keys.is_empty() || keys.iter().any(|k| matches!(reqs.get(k), Some(ReqState::Queued(_))))
 }
 
 /// Returns, for each queued request some of `peers` refuse, the addresses that refuse it.
@@ -1523,6 +1535,32 @@ mod tests {
         assert_eq!(broker.route(&peers, &costs).await, 2);
         assert_eq!(broker.carrier_of(&refused).await, Some(other.id()));
         assert_eq!(broker.carrier_of(&announced).await, Some(other.id()));
+    }
+
+    /// A lock request dropped as stale while a routing pass holds its message does not return to
+    /// the queue, where a peer that never announced the lock could be asked for it.
+    #[tokio::test(start_paused = true)]
+    async fn an_instant_lock_dropped_during_a_send_pass_is_not_queued_again() {
+        let broker = Broker::new();
+        let costs = ResponseCosts::new();
+        let announcer = ConnectedPeer::for_test(conn(1, 0)).await.handle();
+        let idle = ConnectedPeer::for_test(conn(2, 0)).await.handle();
+        let peers = [announcer.clone(), idle];
+        for n in [1, 2] {
+            broker.enqueue_from(announcer.id(), NetworkMessage::GetData(vec![lock(n)])).await;
+        }
+        time::advance(BOUND_QUEUE_TTL).await;
+
+        let writes = announcer.hold_writes().await;
+        let mut route = pin!(broker.route(&peers, &costs));
+        assert_eq!(route.as_mut().now_or_never(), None, "the first lock write is held");
+        time::advance(BOUND_WRITE_TIME).await;
+        assert!(broker.expire(|_| HEDGE_AFTER).await.is_empty());
+        drop(writes);
+        assert_eq!(route.await, 1);
+        assert_eq!(broker.state_of(&RequestKey::InstantLock(lock_hash(2))).await, None);
+        assert_eq!(broker.len(), 0);
+        assert_eq!(broker.route(&peers, &costs).await, 0);
     }
 
     /// An InstantLock not answered a timeout after its send moves on to the next announcer, also
