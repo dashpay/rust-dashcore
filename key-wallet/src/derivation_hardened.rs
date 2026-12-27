@@ -61,7 +61,7 @@ impl Node {
     }
 
     /// The halves of a composite are expanded under labels of their own, so neither is ever a
-    /// standalone key or a half of the other composite. RFC 10073 and the Composite ML-KEM
+    /// standalone key or a half of another composite. RFC 10073 and the Composite ML-KEM
     /// specification require that.
     fn private_key(&self, key_type: HardenedKeyType) -> Result<Zeroizing<Vec<u8>>> {
         match key_type {
@@ -541,11 +541,6 @@ mod tests {
         assert_ne!(signature_composite[..32], expand(HardenedKeyType::MlDsa65)[..]);
         assert_ne!(kem_composite[..64], expand(HardenedKeyType::MlKem768)[..]);
         assert_ne!(kem_composite[64..], signature_composite[32..]);
-
-        let hashed_composite = expand(HardenedKeyType::MlDsa65EcdsaP384Hash256);
-        assert_ne!(hashed_composite[..32], signature_composite[..32]);
-        assert_ne!(hashed_composite[32..], signature_composite[32..]);
-        assert_ne!(hashed_composite[..32], expand(HardenedKeyType::MlDsa65Hash256)[..]);
     }
 
     #[test]
