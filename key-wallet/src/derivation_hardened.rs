@@ -61,7 +61,7 @@ impl Node {
     }
 
     /// The halves of a composite are expanded under labels of their own, so neither is ever a
-    /// standalone key or a half of the other composite. RFC 10073 and the Composite ML-KEM
+    /// standalone key or a half of another composite. RFC 10073 and the Composite ML-KEM
     /// specification require that.
     fn private_key(&self, key_type: HardenedKeyType) -> Result<Zeroizing<Vec<u8>>> {
         match key_type {
@@ -80,6 +80,11 @@ impl Node {
                 b"Dash hardened ML_KEM_768_ECDH_P384 ML_KEM_768",
                 64,
                 b"Dash hardened ML_KEM_768_ECDH_P384 ECDH_P384",
+            ),
+            HardenedKeyType::MlDsa65EcdsaP384Hash256 => self.composite_private_key(
+                b"Dash hardened ML_DSA_65_ECDSA_P384_HASH256 ML_DSA_65",
+                32,
+                b"Dash hardened ML_DSA_65_ECDSA_P384_HASH256 ECDSA_P384",
             ),
         }
     }
@@ -208,7 +213,7 @@ mod tests {
                     .to_bytes()
                     .to_vec()
             }
-            HardenedKeyType::MlDsa65EcdsaP384 => {
+            HardenedKeyType::MlDsa65EcdsaP384 | HardenedKeyType::MlDsa65EcdsaP384Hash256 => {
                 MlDsa65EcdsaP384SecretKey::from_bytes(private_key.try_into().expect("80 bytes"))
                     .expect("valid scalar")
                     .public_key()
@@ -352,6 +357,15 @@ mod tests {
         "691fe6336c332b8b4e4c15e7e1deb170c0c80a4e3b3adac05f1f612a2ffbb2b9b71ef91d32ae3c6763af3897275b4b701e0d2fdf1c2a88b362ccdf8bacba63efbc458bdf52a09d7d6863cf0bc8216fe9",
         "77e579d9cf70a599ab17567bcee87141a21c60aa641f142d16e2180e8dd6ba82";
         "identity composite key"
+    )]
+    #[test_case(
+        identity_key(Network::Mainnet, HardenedKeyType::MlDsa65EcdsaP384Hash256, 0, 0),
+        "m/9'/5'/5'/0'/14'/0'/0'",
+        "72031d37632d8de6bee2eda78d4bcfc1f7a12db4e180529bcb9e38b23ab89bb3",
+        "ecef0b1464bf181d402f78d71fe9a92f24bea91e8decd5f1ec9615adcbda6a4d",
+        "0cc92ec9e84604cc1e97922895f81490c3a0788045b2f51db80206afa73f7fc693449d68b82f570afc151b81eae9f0eb6defe4b08084368c3e4b2d27cc09d3ea9a6dcad31ce7c825bc26a9c0212522f6",
+        "891a193b50a9cfe5a0593254265d5edca926fbaa91394df1674f3dfdc7b4cf45";
+        "identity hashed composite key"
     )]
     #[test_case(
         HardenedKeyPath::application_encryption(

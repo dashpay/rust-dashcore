@@ -550,6 +550,10 @@ pub enum HardenedKeyType {
     /// draft-ietf-lamps-pq-composite-kem, Platform's `ML_KEM_768_ECDH_P384`. The number is
     /// provisional until Platform adds the key type.
     MlKem768EcdhP384 = 13,
+    /// The composite of [`Self::MlDsa65EcdsaP384`] with the public key stored as its SHA-256,
+    /// Platform's `ML_DSA_65_ECDSA_P384_HASH256`. Its own key type level makes it a different key
+    /// from `MlDsa65EcdsaP384`. The number is provisional until Platform adds the key type.
+    MlDsa65EcdsaP384Hash256 = 14,
 }
 
 impl From<HardenedKeyType> for u32 {
