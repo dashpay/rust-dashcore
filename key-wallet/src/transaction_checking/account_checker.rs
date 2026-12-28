@@ -481,9 +481,13 @@ impl ManagedAccountCollection {
                 .and_then(|account| account.check_asset_lock_transaction_for_match(tx, None))
                 .into_iter()
                 .collect(),
-            AccountTypeToCheck::IdentityTopUp => {
-                Self::check_indexed_keys_accounts(&self.identity_topup, tx)
-            }
+            AccountTypeToCheck::IdentityTopUp => self
+                .identity_topup
+                .iter()
+                .filter_map(|(index, account)| {
+                    account.check_asset_lock_transaction_for_match(tx, Some(*index))
+                })
+                .collect(),
             AccountTypeToCheck::IdentityTopUpNotBound => self
                 .identity_topup_not_bound
                 .as_ref()
@@ -560,20 +564,6 @@ impl ManagedAccountCollection {
     /// Check indexed funds-bearing accounts.
     fn check_indexed_accounts(
         accounts: &BTreeMap<ChildIndex, ManagedCoreFundsAccount>,
-        tx: &Transaction,
-    ) -> Vec<AccountMatch> {
-        let mut matches = Vec::new();
-        for (index, account) in accounts {
-            if let Some(match_info) = account.check_transaction_for_match(tx, Some(*index)) {
-                matches.push(match_info);
-            }
-        }
-        matches
-    }
-
-    /// Check indexed keys-only accounts.
-    fn check_indexed_keys_accounts(
-        accounts: &BTreeMap<ChildIndex, crate::managed_account::ManagedCoreKeysAccount>,
         tx: &Transaction,
     ) -> Vec<AccountMatch> {
         let mut matches = Vec::new();
@@ -1118,120 +1108,6 @@ impl ManagedCoreFundsAccount {
 }
 
 impl crate::managed_account::ManagedCoreKeysAccount {
-    /// Check if a script pubkey is a provider payout that belongs to this account.
-    fn check_provider_payout(&self, script_pubkey: &ScriptBuf) -> Option<AddressInfo> {
-        if self.contains_script_pub_key(script_pubkey) {
-            if let Ok(address) = Address::from_script(script_pubkey, self.network()) {
-                return self.get_address_info(&address);
-            }
-        }
-        None
-    }
-
-    /// Check a single keys account for transaction involvement.
-    ///
-    /// Mirrors [`ManagedCoreFundsAccount::check_transaction_for_match`] but
-    /// skips UTXO-based input matching (`sent` is always 0 for keys accounts).
-    pub fn check_transaction_for_match(
-        &self,
-        tx: &Transaction,
-        index: Option<ChildIndex>,
-    ) -> Option<AccountMatch> {
-        let mut involved_other_addresses = Vec::new();
-        let mut received = 0u64;
-        let mut provider_payout_involved = false;
-
-        // Provider payouts in special transactions
-        for payout_script in provider_payout_scripts(tx) {
-            if let Some(payout_info) = self.check_provider_payout(payout_script) {
-                provider_payout_involved = true;
-                if Address::from_script(payout_script, self.network()).is_ok() {
-                    involved_other_addresses.push(payout_info);
-                }
-            }
-        }
-
-        // Outputs (received) — keys accounts never own change addresses,
-        // so every match goes into `involved_other_addresses`.
-        for output in &tx.output {
-            if self.contains_script_pub_key(&output.script_pubkey) {
-                if let Ok(address) = Address::from_script(&output.script_pubkey, self.network()) {
-                    if let Some(address_info) = self.get_address_info(&address) {
-                        involved_other_addresses.push(address_info);
-                    }
-                }
-                received += output.value;
-            }
-        }
-
-        let has_addresses = !involved_other_addresses.is_empty() || provider_payout_involved;
-        if !has_addresses {
-            return None;
-        }
-
-        let account_type_match = match self.managed_account_type() {
-            ManagedAccountType::IdentityRegistration {
-                ..
-            } => CoreAccountTypeMatch::IdentityRegistration {
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::IdentityTopUp {
-                ..
-            } => CoreAccountTypeMatch::IdentityTopUp {
-                account_index: index.unwrap_or_default(),
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::IdentityTopUpNotBoundToIdentity {
-                ..
-            } => CoreAccountTypeMatch::IdentityTopUpNotBound {
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::IdentityInvitation {
-                ..
-            } => CoreAccountTypeMatch::IdentityInvitation {
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::AssetLockAddressTopUp {
-                ..
-            } => CoreAccountTypeMatch::AssetLockAddressTopUp {
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::AssetLockShieldedAddressTopUp {
-                ..
-            } => CoreAccountTypeMatch::AssetLockShieldedAddressTopUp {
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::ProviderVotingKeys {
-                ..
-            } => CoreAccountTypeMatch::ProviderVotingKeys {
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::ProviderOwnerKeys {
-                ..
-            } => CoreAccountTypeMatch::ProviderOwnerKeys {
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::ProviderOperatorKeys {
-                ..
-            } => CoreAccountTypeMatch::ProviderOperatorKeys {
-                involved_addresses: involved_other_addresses,
-            },
-            ManagedAccountType::ProviderPlatformKeys {
-                ..
-            } => CoreAccountTypeMatch::ProviderPlatformKeys {
-                involved_addresses: involved_other_addresses,
-            },
-            // Funds-bearing variants are not expected on keys accounts.
-            _ => return None,
-        };
-
-        Some(AccountMatch {
-            account_type_match,
-            received,
-            sent: 0,
-        })
-    }
-
     /// Check AssetLock transaction credit_outputs for involvement of this
     /// keys account. Mirrors the funds-account version verbatim — neither
     /// implementation touches UTXO state.

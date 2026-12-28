@@ -32,7 +32,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
 
     /// How far below the newest list the engine still reads a list: the QRInfo
     /// base and quarters, the work block of every active quorum, and Platform's
-    /// walk-back.
+    /// walk-back from up to one active window below the newest list.
     pub(super) fn retention_window(&self) -> CoreBlockHeight {
         let rotation_interval = self.network.isd_llmq_type().dkg_interval();
         let qr_info = (QRINFO_BASE_CYCLES_BEHIND + 1).saturating_mul(rotation_interval);
@@ -40,7 +40,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             .network
             .platform_type()
             .active_window()
-            .saturating_mul(QUORUM_WALK_BACK_ACTIVE_WINDOWS);
+            .saturating_mul(QUORUM_WALK_BACK_ACTIVE_WINDOWS + 1);
         let member_lists = self
             .network
             .enabled_llmq_types()
@@ -172,6 +172,35 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     .map(|quorum| (list.known_height, quorum))
             })
     }
+
+    /// Whether the lists can tell a quorum of `llmq_type` usable at `height` is absent.
+    /// They must reach as far back as `quorum_entry_at_height` reads, with no two lists further
+    /// apart than such a quorum's shortest life, or it can be mined and retired between them unseen.
+    pub(crate) fn lists_cover_height(&self, llmq_type: LLMQType, height: CoreBlockHeight) -> bool {
+        let floor = height.saturating_sub(
+            llmq_type.active_window().saturating_mul(QUORUM_WALK_BACK_ACTIVE_WINDOWS),
+        );
+        let (Some((&first, _)), Some((&last, _))) = (
+            self.masternode_lists.range(..=floor).next_back(),
+            self.masternode_lists.range(height..).next(),
+        ) else {
+            return false;
+        };
+        // A rotating quorum is replaced in the next cycle, a non-rotating one
+        // once each active slot has had a new one. Both can be mined late in
+        // their mining window and replaced early in the next.
+        let active_life = if llmq_type.is_rotating_quorum_type() {
+            llmq_type.dkg_interval()
+        } else {
+            llmq_type.active_window()
+        };
+        let mining = llmq_type.dkg_window_at_cycle(0);
+        let shortest_life =
+            active_life.saturating_sub(mining.mining_end.saturating_sub(mining.mining_start));
+        let heights: Vec<CoreBlockHeight> =
+            self.masternode_lists.range(first..=last).map(|(height, _)| *height).collect();
+        heights.windows(2).all(|pair| pair[1] - pair[0] <= shortest_life)
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +214,7 @@ mod tests {
     use dashcore::sml::quorum_validation_error::QuorumValidationError;
     use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
     use dashcore::{BlockHash, Network};
+    use test_case::test_case;
 
     pub(super) const PLATFORM_TYPE: LLMQType = LLMQType::LlmqtypeDevnetPlatform;
 
@@ -273,6 +303,33 @@ mod tests {
             .quorum_entry_at_height(PLATFORM_TYPE, QuorumHash::from_byte_array([0xEE; 32]), 208)
             .is_none());
         assert!(engine.quorum_entry_at_height(PLATFORM_TYPE, hash, CoreBlockHeight::MAX).is_none());
+    }
+
+    /// Only a height whose walk-back span the lists hold, with no gap longer than a quorum's
+    /// shortest life, proves a quorum absent. A `PLATFORM_TYPE` quorum lives at least 88 blocks
+    /// and is read back 384 blocks. A rotating `LlmqtypeTestDIP0024` one lives at least 16.
+    #[test_case(PLATFORM_TYPE, &[], 1000, false; "no lists")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 984, true; "walk-back down to the oldest list")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 1040, true; "between lists")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 1080, true; "at the newest list")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 1081, false; "above the newest list")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 840, 920, 1000, 1080], 980, false; "walk-back below the oldest list")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 848, 920, 1000], 1000, true; "lists a shortest life apart")]
+    #[test_case(PLATFORM_TYPE, &[600, 680, 760, 849, 920, 1000], 1000, false; "lists further apart in the walk-back")]
+    #[test_case(LLMQType::LlmqtypeTestDIP0024, &(800..=1008).step_by(16).collect::<Vec<_>>(), 1000, true; "rotating lists a shortest life apart")]
+    #[test_case(LLMQType::LlmqtypeTestDIP0024, &(800..=1004).step_by(17).collect::<Vec<_>>(), 1000, false; "rotating lists further apart")]
+    fn an_unknown_quorum_is_proven_absent_only_between_the_lists(
+        llmq_type: LLMQType,
+        heights: &[u32],
+        height: u32,
+        covered: bool,
+    ) {
+        let mut engine = TestEngine::empty(Network::Mainnet);
+        for list_height in heights {
+            engine.masternode_lists.insert(*list_height, list_with_quorums(*list_height, &[]));
+        }
+
+        assert_eq!(engine.lists_cover_height(llmq_type, height), covered);
     }
 
     /// An `Invalid` entry is skipped, even when it is the only list holding the hash.
@@ -442,12 +499,29 @@ mod prune_tests {
         engine.apply_diff(MnListDiff::dummy_between(from, to)).await.unwrap();
     }
 
-    /// 400_85's active window plus 8, beyond Platform's walk-back (2304) and
-    /// the QRInfo reach (1440).
+    /// Platform's walk-back plus one active window, beyond 400_85's active window
+    /// plus 8 (2312) and the QRInfo reach (1440).
     #[test]
-    fn the_mainnet_window_reaches_the_oldest_active_quorums_work_block() {
+    fn the_mainnet_window_reaches_platforms_walk_back_from_a_window_below_the_tip() {
         let engine = TestEngine::empty(Network::Mainnet);
-        assert_eq!(engine.retention_window(), 4 * 576 + 8);
+        assert_eq!(engine.retention_window(), 5 * 576);
+    }
+
+    #[tokio::test]
+    async fn pruning_keeps_platform_lookups_covered_for_a_window_below_the_tip() {
+        let platform_type = Network::Mainnet.platform_type();
+        let mut engine = TestEngine::dummy_with_lists(&[TIP]);
+        let mut tip = TIP;
+        for _ in 0..12 {
+            let next = tip + platform_type.active_window() / 2;
+            extend(&mut engine, tip, next).await;
+            tip = next;
+        }
+
+        assert!(!engine.masternode_lists.contains_key(&TIP), "the oldest list is pruned");
+        for lag in [0, 9, platform_type.active_window()] {
+            assert!(engine.lists_cover_height(platform_type, tip - lag), "{lag} below the tip");
+        }
     }
 
     #[tokio::test]

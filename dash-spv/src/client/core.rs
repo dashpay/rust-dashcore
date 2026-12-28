@@ -3,7 +3,8 @@
 //! This module contains:
 //! - The main `DashSpvClient` struct definition
 //! - Simple getters for wallet and network
-//! - State and header queries (is_running, tip_header, header_at, header_height)
+//! - State, header and filter queries (is_running, tip_header, header_at, header_height,
+//!   stored_filters_start_height)
 //! - clear_storage
 //! - Configuration updates
 
@@ -18,9 +19,9 @@ use super::ClientConfig;
 use crate::error::{Result, SpvError, StorageResult};
 use crate::network::NetworkManager;
 use crate::storage::{
-    BlockHeaderStorage, BlockHeaderTip, DiskStorageManager, PersistentBlockHeaderStorage,
-    PersistentBlockStorage, PersistentFilterHeaderStorage, PersistentFilterStorage,
-    PersistentMetadataStorage, StorageManager,
+    BlockHeaderStorage, BlockHeaderTip, DiskStorageManager, FilterStorage,
+    PersistentBlockHeaderStorage, PersistentBlockStorage, PersistentFilterHeaderStorage,
+    PersistentFilterStorage, PersistentMetadataStorage,
 };
 use crate::sync::{Managers, SyncCoordinator};
 use crate::types::HashedBlockHeader;
@@ -181,18 +182,27 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         self.storage.lock().await.get_header_height_by_hash(hash).await
     }
 
+    /// Returns the height of the lowest stored compact filter, `None` when none is stored.
+    /// A wallet scan stores every filter it matches, so no scan of this storage began below it.
+    pub async fn stored_filters_start_height(&self) -> Option<u32> {
+        self.storage.lock().await.filter_start_height().await
+    }
+
     // ============ Storage Operations ============
 
     /// Stop the client and clear all persisted storage (headers, filters, state, sync state)
     /// and the in-memory state derived from it.
     pub async fn clear_storage(&self) -> Result<()> {
-        self.stop().await;
+        let mut sync_loop = self.sync_loop.lock().await;
+        if let Some(running) = sync_loop.take() {
+            self.stop_locked(running).await;
+        }
+        // A new run must not build managers on the storage we are about to clear.
+        let wiped = self.wipe_locked().await;
+        drop(sync_loop);
 
-        self.storage.lock().await.clear().await?;
-
-        self.sync_coordinator.lock().await.reset_progress();
-
-        Ok(())
+        self.join_detached_tasks().await;
+        wiped
     }
 
     // ============ Configuration ============

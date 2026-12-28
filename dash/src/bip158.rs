@@ -49,7 +49,7 @@ use internals::write_err;
 use crate::blockdata::block::Block;
 use crate::blockdata::script::Script;
 use crate::blockdata::transaction::OutPoint;
-use crate::consensus::encode::VarInt;
+use crate::consensus::encode::{self, VarInt};
 use crate::consensus::{Decodable, Encodable};
 use crate::hash_types::{BlockHash, FilterHash, FilterHeader};
 use crate::io;
@@ -253,6 +253,17 @@ impl BlockFilterReader {
     }
 }
 
+/// Reads the element count a filter starts with. A filter without elements is a single zero byte,
+/// so one of no bytes is refused. So is a count of 2^32 or more, which BIP 158 rules out.
+fn read_element_count<R: io::Read + ?Sized>(reader: &mut R) -> Result<u64, Error> {
+    let VarInt(count) = Decodable::consensus_decode(reader)
+        .map_err(|e: encode::Error| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if count > u64::from(u32::MAX) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "impossible element count").into());
+    }
+    Ok(count)
+}
+
 /// Golomb-Rice encoded filter reader.
 pub struct GcsFilterReader {
     filter: GcsFilter,
@@ -273,29 +284,32 @@ impl GcsFilterReader {
     where
         R: io::Read + ?Sized,
     {
-        let mut decoder = reader;
-        let n_elements: VarInt = Decodable::consensus_decode(&mut decoder).unwrap_or(VarInt(0));
-        let reader = &mut decoder;
         // For an empty query set, "any" should be false (no items to match).
-        if query.is_empty() || n_elements.0 == 0 {
+        if query.is_empty() {
             return Ok(false);
         }
-        let nm = self.hash_range(n_elements.0)?;
+        let mut decoder = reader;
+        let n_elements = read_element_count(&mut decoder)?;
+        let reader = &mut decoder;
+        if n_elements == 0 {
+            return Ok(false);
+        }
+        let nm = self.hash_range(n_elements)?;
         let mut mapped = self.filter.hash_query(query, nm);
 
         let mut reader = BitStreamReader::new(reader);
         // Probing decodes the whole filter but skips the sort. It wins once the query is at
         // least as long as the filter.
-        if n_elements.0 <= mapped.len() as u64 {
-            return self.match_any_probing(&mut reader, n_elements.0, &mapped);
+        if n_elements <= mapped.len() as u64 {
+            return self.match_any_probing(&mut reader, n_elements, &mapped);
         }
         // sort
         mapped.sort_unstable();
-        self.match_any_merging(&mut reader, n_elements.0, &mapped)
+        self.match_any_merging(&mut reader, n_elements, &mapped)
     }
 
-    /// The end of the range `[0, n_elements * m)` hashes are mapped to. A filter whose range does
-    /// not fit in 64 bits is refused, as no block has that many elements.
+    /// The end of the range `[0, n_elements * m)` hashes are mapped to. A range that does not fit
+    /// in 64 bits is refused.
     fn hash_range(&self, n_elements: u64) -> Result<u64, Error> {
         n_elements.checked_mul(self.m).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "impossible element count").into()
@@ -393,25 +407,25 @@ impl GcsFilterReader {
     where
         R: io::Read + ?Sized,
     {
-        let mut decoder = reader;
-        let n_elements: VarInt = Decodable::consensus_decode(&mut decoder).unwrap_or(VarInt(0));
-        let reader = &mut decoder;
         if query.is_empty() {
             return Ok(true);
         }
-        let nm = self.hash_range(n_elements.0)?;
+        let mut decoder = reader;
+        let n_elements = read_element_count(&mut decoder)?;
+        let reader = &mut decoder;
+        let nm = self.hash_range(n_elements)?;
         let mut mapped = self.filter.hash_query(query, nm);
         // sort
         mapped.sort_unstable();
         mapped.dedup();
-        if n_elements.0 == 0 {
+        if n_elements == 0 {
             return Ok(false);
         }
 
         // figure if all mapped are there in one read pass
         let mut reader = BitStreamReader::new(reader);
         let mut data = self.filter.golomb_rice_decode(&mut reader)?;
-        let mut remaining = n_elements.0 - 1;
+        let mut remaining = n_elements - 1;
         for p in mapped {
             loop {
                 match data.cmp(&p) {
@@ -750,6 +764,7 @@ mod test {
     use std::collections::HashMap;
 
     use serde_json::Value;
+    use test_case::test_case;
 
     use super::*;
     use crate::ScriptBuf;
@@ -766,11 +781,15 @@ mod test {
     ) -> Option<bool> {
         let answer = reader.match_any(&mut &content[..], query).ok();
         let mut body = content;
-        let n_elements = VarInt::consensus_decode(&mut body).map_or(0, |n| n.0);
-        if query.is_empty() || n_elements == 0 {
+        let n_elements = VarInt::consensus_decode(&mut body).ok().map(|n| n.0);
+        if query.is_empty() || n_elements == Some(0) {
             assert_eq!(answer, Some(false));
             return answer;
         }
+        let Some(n_elements) = n_elements else {
+            assert_eq!(answer, None);
+            return answer;
+        };
 
         let mapped = reader.filter.hash_query(query, n_elements * reader.m);
         let mut sorted = mapped.clone();
@@ -909,12 +928,13 @@ mod test {
         }
     }
 
-    #[test]
-    fn a_filter_with_an_impossible_element_count_is_refused() {
-        let mut content = Vec::new();
-        VarInt(u64::MAX).consensus_encode(&mut content).unwrap();
-        content.extend([0; 64]);
-        let filter = BlockFilter::new(&content);
+    #[test_case(&[]; "empty")]
+    #[test_case(&[0xfd, 0xff]; "cut off")]
+    #[test_case(&[0xfd, 0x01, 0x00]; "not minimal")]
+    #[test_case(&[0xff, 0, 0, 0, 0, 1, 0, 0, 0]; "2^32")]
+    #[test_case(&[0xff; 9]; "largest")]
+    fn a_filter_without_a_readable_element_count_is_refused(content: &[u8]) {
+        let filter = BlockFilter::new(content);
         let hash = BlockHash::dummy(1);
         let query: FilterQuery = [b"element"].into_iter().collect();
 
@@ -923,6 +943,21 @@ mod test {
                 panic!("{result:?}");
             };
             assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn a_range_past_64_bits_is_refused() {
+        let reader = GcsFilterReader::new(0, 0, u64::MAX, P);
+        let query: FilterQuery = [b"element"].into_iter().collect();
+
+        let content = [2, 0, 0];
+
+        for result in [
+            reader.match_any(&mut content.as_slice(), &query),
+            reader.match_all(&mut content.as_slice(), &query),
+        ] {
+            assert!(matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::InvalidData));
         }
     }
 

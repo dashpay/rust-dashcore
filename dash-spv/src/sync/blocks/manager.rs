@@ -350,9 +350,11 @@ mod tests {
         assert_eq!(mock.sent_messages().await, vec![get_block(hash)]);
 
         let peer = test_socket_address(1);
-        let result =
-            manager.handle_message(peer, NetworkMessage::Block(invalid).into(), &network).await;
-        assert!(result.is_err(), "{result:?}");
+        let events = manager
+            .handle_message(peer, NetworkMessage::Block(invalid).into(), &network)
+            .await
+            .unwrap();
+        assert!(events.is_empty());
         assert_eq!(mock.banned_peers().await, vec![peer]);
         assert_eq!(mock.sent_messages().await, vec![get_block(hash), get_block(hash)]);
     }

@@ -1,24 +1,13 @@
 name: Sanitizer
 
+# A pull request into `dev` runs the sanitizers only when it changes how they run
+
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-      - dev
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - 'dash/**'
-      - 'hashes/**'
-      - 'crypto/**'
-      - 'internals/**'
-      - 'dash-network/**'
-      - 'key-wallet/**'
-      - 'key-wallet-manager/**'
-      - 'dash-spv/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
       - '.github/workflows/sanitizer.yml'
       - 'Justfile'
       - 'mod.just'
@@ -26,8 +15,9 @@ on:
 permissions:
   contents: read
 
+# The prefix keeps the workflows of one run apart, since `github.workflow` names the caller
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: sanitizer-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

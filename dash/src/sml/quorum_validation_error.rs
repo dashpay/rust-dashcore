@@ -109,6 +109,20 @@ pub enum QuorumValidationError {
         expected: LLMQType,
         served: LLMQType,
     },
+
+    /// A commitment whose `signers` bits do not each resolve to a distinct quorum member.
+    #[error("Commitment sets {set} signers bits, but they resolve to {resolved} distinct members")]
+    UnresolvedSigners {
+        set: u64,
+        resolved: u64,
+    },
+
+    /// A commitment that sets `valid_members` bits beyond the last quorum member.
+    #[error("Commitment sets {set} valid members bits, but only {resolved} resolve to a member")]
+    UnresolvedValidMembers {
+        set: u64,
+        resolved: u64,
+    },
 }
 
 impl From<SmlError> for QuorumValidationError {
@@ -130,6 +144,7 @@ impl From<crate::bls_sig_utils::BlsError> for QuorumValidationError {
             }
             BlsError::InvalidTweak => Self::InvalidBLSPublicKey("invalid tweak".to_string()),
             BlsError::VerificationFailed(s) => Self::ThresholdSignatureNotValid(s),
+            e => Self::CorruptedCodeExecution(e.to_string()),
         }
     }
 }

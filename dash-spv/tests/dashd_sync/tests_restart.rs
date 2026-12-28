@@ -283,6 +283,7 @@ async fn test_clear_storage_stops_running_client() {
 #[test_case("filters/segment_000000.dat", corrupt_file; "filters")]
 #[test_case("blocks/segment_000000.dat", corrupt_file; "blocks")]
 #[test_case("block_headers/segment_000001.dat", remove; "block header gap")]
+#[test_case("filters/segment_000001.dat", remove; "filter gap")]
 #[tokio::test]
 async fn test_restart_corruption_resyncs(file: &str, damage: fn(&Path) -> Vec<u8>) {
     let Some(ctx) = TestContext::new(TestChain::Full).await else {

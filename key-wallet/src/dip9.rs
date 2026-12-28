@@ -550,6 +550,10 @@ pub enum HardenedKeyType {
     /// draft-ietf-lamps-pq-composite-kem, Platform's `ML_KEM_768_ECDH_P384`. The number is
     /// provisional until Platform adds the key type.
     MlKem768EcdhP384 = 13,
+    /// The composite of [`Self::MlDsa65EcdsaP384`] with the public key stored as its SHA-256,
+    /// Platform's `ML_DSA_65_ECDSA_P384_HASH256`. Its own key type level makes it a different key
+    /// from `MlDsa65EcdsaP384`. The number is provisional until Platform adds the key type.
+    MlDsa65EcdsaP384Hash256 = 14,
 }
 
 impl From<HardenedKeyType> for u32 {
@@ -660,6 +664,34 @@ impl HardenedKeyPath {
                 ChildNumber::Hardened(account),
                 ChildNumber::Hardened(key_class),
                 ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
+                ChildNumber::Hardened(index),
+            ],
+        )
+    }
+
+    /// Returns `m/9'/coin_type'/15'/account'/key_type'/user_identity_id'/friend_identity_id'/index'`
+    /// in the hardened tree, the ids being 256-bit children. The key receives what the friend pays
+    /// the user. The friend gets addresses, as the tree has no extended public key to give.
+    pub fn dashpay_receiving_funds(
+        network: Network,
+        account: ChildIndex,
+        key_type: HardenedKeyType,
+        user_identity_id: [u8; 32],
+        friend_identity_id: [u8; 32],
+        index: ChildIndex,
+    ) -> Self {
+        let root = match network {
+            Network::Mainnet => DASHPAY_ROOT_PATH_MAINNET,
+            _ => DASHPAY_ROOT_PATH_TESTNET,
+        };
+        Self::under(
+            root,
+            key_type,
+            [
+                ChildNumber::Hardened(account),
+                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
+                ChildNumber::Hardened256(user_identity_id),
+                ChildNumber::Hardened256(friend_identity_id),
                 ChildNumber::Hardened(index),
             ],
         )
