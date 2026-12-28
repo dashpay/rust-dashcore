@@ -55,8 +55,6 @@ impl MetadataStorage for PersistentMetadataStorage {
         let metadata_folder = self.storage_path.join(Self::FOLDER_NAME);
         let path = metadata_folder.join(format!("{key}.dat"));
 
-        tokio::fs::create_dir_all(metadata_folder).await?;
-
         atomic_write(&path, value).await?;
 
         Ok(())

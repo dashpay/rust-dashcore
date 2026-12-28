@@ -279,18 +279,7 @@ impl<I: Persistable> SegmentCache<I> {
         let end_segment = Self::height_to_segment_id(end - 1);
 
         for segment_id in start_segment..=end_segment {
-            let mut uncached;
-            let segment = match self.get_segment_mut(&segment_id).await {
-                Ok(segment) => segment,
-                // The segment to evict couldn't be saved, which a read doesn't need.
-                Err(StorageError::WriteFailed(_)) => {
-                    let path = self.segments_dir.join(I::segment_file_name(segment_id));
-                    let items = ChecksummedFile::new(path).read().await?;
-                    uncached = Segment::new(segment_id, items, SegmentState::Clean);
-                    &mut uncached
-                }
-                Err(e) => return Err(e),
-            };
+            let segment = self.get_segment_mut(&segment_id).await?;
 
             let seg_start = if segment_id == start_segment {
                 Self::height_to_offset(start)
@@ -677,11 +666,8 @@ impl<I: Persistable> Segment<I> {
 
         let offset = offset as usize;
 
-        // If, at any moment, we allow the Segment to replace non
-        // sentinel items, feel free to remove this debug assert.
-        // This a bug prevention mechanism based on the assumption that
-        // we are not storing an already valid and stored item.
-        debug_assert!(self.items[offset] == *I::sentinel());
+        // A batch whose save failed is stored again, so the same item is fine.
+        debug_assert!(self.items[offset] == *I::sentinel() || self.items[offset] == item);
 
         self.items[offset] = item;
 
@@ -1324,25 +1310,6 @@ mod tests {
         cache.get_segment_mut(&2).await.unwrap();
         assert!(cache.segments.contains_key(&0));
         assert!(!cache.segments.contains_key(&1));
-    }
-
-    #[tokio::test]
-    async fn test_range_read_does_not_depend_on_a_save() {
-        const ITEMS_PER_SEGMENT: u32 = FilterHeader::ITEMS_PER_SEGMENT;
-        let tmp_dir = TempDir::new().unwrap();
-        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
-        let items: Vec<_> = (0..=2 * ITEMS_PER_SEGMENT).map(FilterHeader::dummy).collect();
-        cache.store_items_at_height(&items, 0).await.unwrap();
-
-        // Directories at the paths of the two unsaved segments make their writes fail.
-        for id in [1, 2] {
-            fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(id))).unwrap();
-        }
-
-        for height in [0, ITEMS_PER_SEGMENT, 2 * ITEMS_PER_SEGMENT] {
-            let read = cache.get_items(height..height + 1).await.unwrap();
-            assert_eq!(read, [items[height as usize]]);
-        }
     }
 
     #[test]

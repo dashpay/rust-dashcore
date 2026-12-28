@@ -544,9 +544,11 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
             // Store filters, verified as they arrived
             if !batch.verified() {
-                // Store verified filters to disk
+                // Store verified filters to disk, by height, so that a failed write leaves no hole
+                let mut filters: Vec<_> = batch.filters().iter().collect();
+                filters.sort_unstable_by_key(|(key, _)| key.height());
                 let mut filter_storage = self.filter_storage.write().await;
-                for (key, filter) in batch.filters() {
+                for (key, filter) in filters {
                     filter_storage.store_filter(key.height(), &filter.content).await?;
                 }
                 drop(filter_storage);
@@ -1332,6 +1334,7 @@ mod tests {
         test_socket_address, FailingFrom, MockHeaderStorage, MockNetworkManager,
     };
     use crate::types::{HashedBlock, HashedBlockHeader};
+    use crate::ClientConfig;
     use dashcore::bip158::BlockFilter;
     use dashcore::hash_types::FilterHeader;
     use dashcore::network::message::NetworkMessage;
@@ -1345,8 +1348,10 @@ mod tests {
         coinjoin_external_addresses, MockWallet, MockWalletState, MultiMockWallet, MOCK_WALLET_ID,
     };
     use key_wallet_manager::WalletManager;
+    use std::fs;
     use std::net::SocketAddr;
     use std::sync::atomic::AtomicUsize;
+    use tempfile::TempDir;
     use test_case::test_case;
 
     type TestFiltersManager = FiltersManager<
@@ -1369,6 +1374,28 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    /// The next run downloads the filters above the stored tip, so nothing below may be missing.
+    #[tokio::test]
+    async fn a_batch_that_fails_to_store_leaves_no_hole() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
+        let storage = DiskStorageManager::new(&config).await.unwrap();
+        // A file in place of the folder makes every save fail.
+        fs::write(temp_dir.path().join("filters"), []).unwrap();
+        let mut manager = create_test_manager().await;
+        manager.filter_storage = storage.filters();
+        // The batch reaches into a third segment, so one of the two in memory has to be saved.
+        let filters = (0..4_500)
+            .map(|h| (FilterMatchKey::new(h, BlockHash::dummy(h)), BlockFilter::new(&[1])))
+            .collect();
+        manager.pending_batches.insert(FiltersBatch::new(0, 4_499, filters));
+
+        let result = manager.store_and_match_batches().await;
+
+        assert!(matches!(result, Err(SyncError::Storage(StorageError::WriteFailed(_)))));
+        assert_eq!(storage.filters().read().await.filter_tip_height().await.unwrap(), 3_999);
     }
 
     async fn create_multi_test_manager<W: WalletInterface>(
