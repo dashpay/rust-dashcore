@@ -141,7 +141,7 @@ pub enum SyncEvent {
     /// ChainLock received and processed.
     ///
     /// Emitted by: `ChainLockManager`
-    /// Consumed by: External listeners, wallet state updates
+    /// Consumed by: `BlockHeadersManager`, external listeners, wallet state updates
     ChainLockReceived {
         /// The complete ChainLock data
         chain_lock: ChainLock,

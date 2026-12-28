@@ -132,12 +132,18 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
         event: &SyncEvent,
         _network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
-        if let SyncEvent::HeadersBackfillNeeded {
-            height,
-        } = event
-        {
-            self.floor = Some(*height);
-            self.extend_down().await?;
+        match event {
+            SyncEvent::HeadersBackfillNeeded {
+                height,
+            } => {
+                self.floor = Some(*height);
+                self.extend_down().await?;
+            }
+            SyncEvent::ChainLockReceived {
+                chain_lock,
+                validated: true,
+            } => self.chain_locked = self.chain_locked.max(chain_lock.block_height),
+            _ => {}
         }
         Ok(vec![])
     }
