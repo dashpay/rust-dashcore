@@ -366,30 +366,43 @@ impl<I: Persistable> SegmentCache<I> {
             return Ok(());
         }
 
-        let mut height = start_height;
-
         tracing::trace!(
             "SegmentsCache: storing {} items starting at height {}",
             items.len(),
-            height,
+            start_height,
         );
 
-        for item in items {
+        let below = self.start_height.is_some_and(|start| start_height < start);
+
+        for index in 0..items.len() {
+            let index = if below {
+                items.len() - 1 - index
+            } else {
+                index
+            };
+            let height = start_height + index as u32;
             let segment_id = Self::height_to_segment_id(height);
             let offset = Self::height_to_offset(height);
 
+            // Filling downwards enters a new segment here. The one above is saved first, so that
+            // no save leaves a gap on disk.
+            if below && offset == I::ITEMS_PER_SEGMENT - 1 {
+                if let Some(above) = self.segments.get_mut(&(segment_id + 1)) {
+                    above.persist(&self.segments_dir).await?;
+                }
+            }
+
             // Update segment
             let segment = self.get_segment_mut(&segment_id).await?;
-            segment.insert(item.clone(), offset);
-
-            height += 1;
+            segment.insert(items[index].clone(), offset);
         }
 
         // Update cached tip height and start height
         // if needed
+        let last_height = start_height + items.len() as u32 - 1;
         self.tip_height = match self.tip_height {
-            Some(current) => Some(current.max(height - 1)),
-            None => Some(height - 1),
+            Some(current) => Some(current.max(last_height)),
+            None => Some(last_height),
         };
 
         self.start_height = match self.start_height {
@@ -666,11 +679,8 @@ impl<I: Persistable> Segment<I> {
 
         let offset = offset as usize;
 
-        // If, at any moment, we allow the Segment to replace non
-        // sentinel items, feel free to remove this debug assert.
-        // This a bug prevention mechanism based on the assumption that
-        // we are not storing an already valid and stored item.
-        debug_assert!(self.items[offset] == *I::sentinel());
+        // A batch whose save failed is stored again, so the same item is fine.
+        debug_assert!(self.items[offset] == *I::sentinel() || self.items[offset] == item);
 
         self.items[offset] = item;
 
