@@ -777,6 +777,37 @@ mod tests {
         assert_eq!(mgr.get_header_height_by_hash(&kept_hash).await.unwrap(), Some(3));
     }
 
+    /// A kill after storing into the segment below the lowest header keeps the stored headers, if
+    /// that header was read first, as the sync does.
+    #[tokio::test]
+    async fn test_kill_after_storing_below_keeps_stored_headers() -> StorageResult<()> {
+        let temp_dir = TempDir::new()?;
+        let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
+        let mut storage = DiskStorageManager::new(&config).await?;
+
+        // The segments of the lowest headers are saved, the ones of the tips are not.
+        let headers = hashed_batch(9_990..20_002);
+        let filter_headers: Vec<_> = (49_990..100_002).map(FilterHeader::dummy).collect();
+        storage.store_headers_at_height(&headers[20..10_011], 10_010).await?;
+        storage.store_filter_headers_at_height(&filter_headers[20..50_011], 50_010).await?;
+        storage.persist().await;
+        storage.store_headers_at_height(&headers[10_011..], 20_001).await?;
+        storage.store_filter_headers_at_height(&filter_headers[50_011..], 100_001).await?;
+
+        assert_eq!(storage.get_header(10_010).await?, Some(headers[20].clone()));
+        storage.store_headers_at_height(&headers[..20], 9_990).await?;
+        assert_eq!(storage.get_filter_header(50_010).await?, Some(filter_headers[20]));
+        storage.store_filter_headers_at_height(&filter_headers[..20], 49_990).await?;
+        drop(storage);
+
+        let storage = DiskStorageManager::new(&config).await?;
+        assert_eq!(storage.get_start_height().await, Some(10_010));
+        assert_eq!(storage.get_tip_height().await, Some(20_001));
+        assert_eq!(storage.get_filter_start_height().await, Some(50_010));
+        assert_eq!(storage.get_filter_tip_height().await?, Some(100_001));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_lock_lifecycle() {
         let temp_dir = TempDir::new().expect("Failed to create temp directory");

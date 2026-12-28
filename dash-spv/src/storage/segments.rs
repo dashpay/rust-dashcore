@@ -210,12 +210,8 @@ impl<I: Persistable> SegmentCache<I> {
         }
 
         if self.segments.len() >= Self::MAX_ACTIVE_SEGMENTS {
-            // Saved segments first, so that a read doesn't depend on a save.
-            let key_to_evict = self
-                .segments
-                .iter()
-                .min_by_key(|(_, s)| (s.state == SegmentState::Dirty, s.last_accessed))
-                .map(|(k, _)| *k);
+            let key_to_evict =
+                self.segments.iter().min_by_key(|(_, s)| s.last_accessed).map(|(k, _)| *k);
 
             if let Some(key) = key_to_evict {
                 if self.segments.get(&key).is_some_and(|s| s.state == SegmentState::Dirty) {
@@ -283,7 +279,18 @@ impl<I: Persistable> SegmentCache<I> {
         let end_segment = Self::height_to_segment_id(end - 1);
 
         for segment_id in start_segment..=end_segment {
-            let segment = self.get_segment_mut(&segment_id).await?;
+            let mut uncached;
+            let segment = match self.get_segment_mut(&segment_id).await {
+                Ok(segment) => segment,
+                // The segment to evict couldn't be saved, which a read doesn't need.
+                Err(StorageError::WriteFailed(_)) => {
+                    let path = self.segments_dir.join(I::segment_file_name(segment_id));
+                    let items = ChecksummedFile::new(path).read().await?;
+                    uncached = Segment::new(segment_id, items, SegmentState::Clean);
+                    &mut uncached
+                }
+                Err(e) => return Err(e),
+            };
 
             let seg_start = if segment_id == start_segment {
                 Self::height_to_offset(start)
@@ -764,9 +771,6 @@ mod tests {
         }
 
         assert!(tmp_dir.path().join(FilterHeader::segment_file_name(0)).exists());
-
-        // An unsaved segment would stay in the cache.
-        cache.persist(tmp_dir.path()).await;
 
         for i in 0..=MAX_SEGMENTS {
             assert_eq!(cache.segments.len(), MAX_SEGMENTS as usize);
@@ -1316,11 +1320,29 @@ mod tests {
         // A directory at the segment 0 path makes its write fail.
         fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(0))).unwrap();
 
-        // Segment 1 is clean, so loading segment 2 evicts it although it was used last.
-        cache.get_segment_mut(&1).await.unwrap().get_single(0);
+        // Segment 1 is clean and the least recently used, so loading segment 2 evicts it.
         cache.get_segment_mut(&2).await.unwrap();
         assert!(cache.segments.contains_key(&0));
         assert!(!cache.segments.contains_key(&1));
+    }
+
+    #[tokio::test]
+    async fn test_range_read_does_not_depend_on_a_save() {
+        const ITEMS_PER_SEGMENT: u32 = FilterHeader::ITEMS_PER_SEGMENT;
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        let items: Vec<_> = (0..=2 * ITEMS_PER_SEGMENT).map(FilterHeader::dummy).collect();
+        cache.store_items_at_height(&items, 0).await.unwrap();
+
+        // Directories at the paths of the two unsaved segments make their writes fail.
+        for id in [1, 2] {
+            fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(id))).unwrap();
+        }
+
+        for height in [0, ITEMS_PER_SEGMENT, 2 * ITEMS_PER_SEGMENT] {
+            let read = cache.get_items(height..height + 1).await.unwrap();
+            assert_eq!(read, [items[height as usize]]);
+        }
     }
 
     #[test]
