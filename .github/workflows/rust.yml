@@ -59,7 +59,8 @@ jobs:
             crates=$(just gha::tested-crates)
           fi
           echo "crates=$(jq -cR 'split(" ") | map(select(. != ""))' <<< "$crates")" >> "$GITHUB_OUTPUT"
-          wasm32=$(comm -12 <(tr ' ' '\n' <<< "$crates" | sort) <(just --evaluate wasm32_crates | tr ' ' '\n' | sort) | xargs)
+          all_wasm32=$(just --evaluate wasm32_crates)
+          wasm32=$(comm -12 <(tr ' ' '\n' <<< "$crates" | sort) <(tr ' ' '\n' <<< "$all_wasm32" | sort) | xargs)
           echo "wasm32=$wasm32" >> "$GITHUB_OUTPUT"
       # dash-spv takes about as long as every other crate together, so it gets a job of its own
       - id: matrix
