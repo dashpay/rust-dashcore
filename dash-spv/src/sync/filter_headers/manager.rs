@@ -9,7 +9,7 @@ use dashcore::network::message_filter::CFHeaders;
 use tokio::sync::RwLock;
 
 use super::pipeline::FilterHeadersPipeline;
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filter_headers::util::compute_filter_headers;
@@ -107,34 +107,33 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
     /// Process a CFHeaders response - store headers and update state.
     ///
-    /// Returns `SyncError::Validation` without storing anything if the batch does
-    /// not cover exactly `start_height..=height(stop_hash)` or does not connect to
-    /// the filter header stored at `start_height - 1`.
+    /// Returns the number of stored filter headers, or `None` without storing anything if
+    /// the batch does not cover exactly `start_height..=height(stop_hash)` or does not
+    /// connect to the filter header stored at `start_height - 1`.
     pub(super) async fn process_cfheaders(
         &mut self,
         cfheaders: &CFHeaders,
         start_height: u32,
-    ) -> SyncResult<u32> {
+    ) -> SyncResult<Option<u32>> {
         let stop_height = self
             .header_storage
             .read()
             .await
             .get_header_height_by_hash(&cfheaders.stop_hash)
-            .await?
-            .ok_or_else(|| {
-                SyncError::Validation(format!(
-                    "CFHeaders stop hash {} is not in header storage",
-                    cfheaders.stop_hash
-                ))
-            })?;
+            .await?;
+        let Some(stop_height) = stop_height else {
+            tracing::warn!("CFHeaders stop hash {} is not in header storage", cfheaders.stop_hash);
+            return Ok(None);
+        };
         let expected = stop_height.checked_sub(start_height).map(|n| n as usize + 1);
         if expected != Some(cfheaders.filter_hashes.len()) {
-            return Err(SyncError::Validation(format!(
+            tracing::warn!(
                 "CFHeaders batch {}..={} has {} filter hashes",
                 start_height,
                 stop_height,
                 cfheaders.filter_hashes.len()
-            )));
+            );
+            return Ok(None);
         }
 
         let is_first_checkpoint_batch =
@@ -146,13 +145,14 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         if start_height > 0 && !is_first_checkpoint_batch {
             let stored_prev = storage.get_filter_header(start_height - 1).await?;
             if stored_prev != Some(cfheaders.previous_filter_header) {
-                return Err(SyncError::Validation(format!(
+                tracing::warn!(
                     "CFHeaders batch at {} has previous filter header {}, stored header at {} is {:?}",
                     start_height,
                     cfheaders.previous_filter_header,
                     start_height - 1,
                     stored_prev
-                )));
+                );
+                return Ok(None);
             }
         }
 
@@ -182,7 +182,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
         self.progress.add_processed(count);
 
-        Ok(count)
+        Ok(Some(count))
     }
 
     /// Queue the batches below the lowest stored filter header while block headers
@@ -210,8 +210,11 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
     /// Store the received batches below, from the one ending at the lowest stored
     /// filter header down. A batch that does not match the header it ends at is
-    /// requested again.
-    pub(super) async fn store_lower_batches(&mut self) -> SyncResult<Vec<SyncEvent>> {
+    /// requested again and its sender banned.
+    pub(super) async fn store_lower_batches(
+        &mut self,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
         let mut events = Vec::new();
         loop {
             let Some(end) = self.filter_header_storage.read().await.get_filter_start_height().await
@@ -221,7 +224,11 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
             let Some((start, cfheaders)) = self.pipeline.take_below(end) else {
                 break;
             };
+            let sender = self.pipeline.take_sender(&cfheaders.stop_hash);
             let Some(stored) = self.store_lower_batch(start, end, &cfheaders).await? else {
+                if let Some(sender) = sender {
+                    network.ban_peer(sender).await;
+                }
                 self.pipeline.want_below(cfheaders.stop_hash, start, end);
                 break;
             };
@@ -399,12 +406,13 @@ mod tests {
         StorageManager,
     };
     use crate::sync::{ManagerIdentifier, SyncManagerProgress};
-    use crate::test_utils::MockNetworkManager;
+    use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::types::HashedBlockHeader;
     use dashcore::hash_types::{FilterHash, FilterHeader};
     use dashcore::network::message::NetworkMessage;
     use dashcore::{block::Version, BlockHash, CompactTarget, Header as BlockHeader};
     use dashcore_hashes::sha256d;
+    use std::net::SocketAddr;
     use test_case::test_case;
 
     type TestFilterHeadersManager =
@@ -697,9 +705,17 @@ mod tests {
         mock: &Arc<MockNetworkManager>,
         msg: CFHeaders,
     ) -> (Vec<(u32, u32)>, Vec<(u32, BlockHash)>) {
+        deliver_from(manager, mock, test_socket_address(1), msg).await
+    }
+
+    async fn deliver_from(
+        manager: &mut TestFilterHeadersManager,
+        mock: &Arc<MockNetworkManager>,
+        peer: SocketAddr,
+        msg: CFHeaders,
+    ) -> (Vec<(u32, u32)>, Vec<(u32, BlockHash)>) {
         mock.clear_sent().await;
         let network: Arc<dyn NetworkManager> = mock.clone();
-        let peer = "127.0.0.1:19999".parse().unwrap();
         let manager: &mut TestSyncManager = manager;
         let events = manager
             .handle_message(peer, NetworkMessage::CFHeaders(msg).into(), &network)
@@ -779,13 +795,17 @@ mod tests {
             FilterHeadersManager::new(storage.block_headers(), filter_headers.clone())
                 .await
                 .unwrap();
+        manager.extend_down().await.unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
 
         let batch =
             cfheaders(FilterHeader::from_raw_hash(sha256d::Hash::hash(previous)), stop_hash, count);
-        let stored = manager.store_lower_batch(1, 2000, &batch).await.unwrap();
+        let peer = test_socket_address(2);
+        let (stored, _) = deliver_from(&mut manager, &mock, peer, batch).await;
 
-        assert!(stored.is_none());
+        assert!(stored.is_empty());
         assert_eq!(filter_headers.read().await.get_filter_start_height().await, Some(2000));
+        assert_eq!(mock.banned_peers().await, vec![peer]);
     }
 
     #[tokio::test]
@@ -810,6 +830,7 @@ mod tests {
         assert_eq!(requests, vec![(2000, hashes[3999])]);
         assert_eq!(filter_tip(&storage).await, Some(1999));
         assert_eq!(manager.pipeline.next_expected(), 2000);
+        assert_eq!(network.banned_peers().await, vec![test_socket_address(1)]);
 
         // A connecting response is stored.
         let right = cfheaders(stored_prev, hashes[3999], 2000);
@@ -852,15 +873,18 @@ mod tests {
             hashes[3999],
             2000,
         );
-        assert_eq!(deliver(&mut manager, &network, wrong).await, (vec![], vec![]));
+        let bad_peer = test_socket_address(2);
+        assert_eq!(deliver_from(&mut manager, &network, bad_peer, wrong).await, (vec![], vec![]));
 
-        // The first batch is stored; the buffered one is rejected and requested again.
+        // The first batch is stored; the buffered one is rejected, its sender banned
+        // and the batch requested again.
         let first = cfheaders(FilterHeader::all_zeros(), hashes[1999], 2000);
         let (stored, requests) = deliver(&mut manager, &network, first).await;
         assert_eq!(stored, vec![(0, 1999)]);
         assert_eq!(requests, vec![(2000, hashes[3999])]);
         assert_eq!(filter_tip(&storage).await, Some(1999));
         assert_eq!(manager.pipeline.next_expected(), 2000);
+        assert_eq!(network.banned_peers().await, vec![bad_peer]);
     }
 
     #[tokio::test]
@@ -873,6 +897,7 @@ mod tests {
         let (stored, requests) = deliver(&mut manager, &network, short).await;
         assert!(stored.is_empty());
         assert_eq!(requests, vec![(0, hashes[1999])]);
+        assert_eq!(network.banned_peers().await, vec![test_socket_address(1)]);
         assert_eq!(filter_tip(&storage).await, None);
         assert_eq!(manager.pipeline.next_expected(), 0);
 

@@ -153,7 +153,7 @@ impl DashCoreConfig {
 /// How long a launched dashd has at most to open its P2P port and answer RPC.
 const READY_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a launched dashd may write nothing to its debug.log before its start counts as hung.
-/// On a loaded Windows runner, replaying the test chain's LevelDB logs alone has taken 25 s.
+/// Generous, because a loaded CI runner can stall a healthy start with nothing logged.
 const READY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often startup checks whether dashd is ready or has exited.
 const READY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
@@ -552,7 +552,8 @@ impl DashCoreNode {
         Some(self.rpc.base.get_or_init(|| client))
     }
 
-    /// Load a wallet by name, creating it only if dashd reports it doesn't exist.
+    /// Load a wallet by name, creating it only if dashd reports it doesn't exist. A created
+    /// wallet is a legacy wallet, which the legacy-only RPCs such as `dumpprivkey` need.
     pub fn ensure_wallet(&self, wallet_name: &str) {
         let client = self.rpc_client();
         match client.load_wallet(wallet_name) {
@@ -562,7 +563,7 @@ impl DashCoreNode {
             }
             Err(e) if rpc_error_code(&e) == Some(RPC_WALLET_NOT_FOUND) => {
                 client
-                    .create_wallet(wallet_name, None, None, None, None)
+                    .create_wallet(wallet_name, None, None, None, None, Some(false), Some(true))
                     .unwrap_or_else(|e| panic!("failed to create wallet '{}': {}", wallet_name, e));
                 tracing::info!("Created wallet: {}", wallet_name);
             }

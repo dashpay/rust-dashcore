@@ -31,10 +31,10 @@ indicatif = "0.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pprof = { version = "0.15", features = ["flamegraph"], optional = true }
-tikv-jemallocator = { version = "0.7", features = [
+tikv-jemallocator = { version = "0.8", features = [
     "profiling",
 ], optional = true }
-jemalloc_pprof = { version = "0.9", features = [
+jemalloc_pprof = { version = "0.10", features = [
     "flamegraph",
     "symbolize",
 ], optional = true }

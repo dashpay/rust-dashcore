@@ -42,7 +42,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
 
     async fn handle_message(
         &mut self,
-        _peer: SocketAddr,
+        peer: SocketAddr,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
@@ -51,7 +51,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
         if let NetworkMessage::CFHeaders(cfheaders) = &*msg {
             network.release_request(RequestKey::CfHeaders(cfheaders.stop_hash)).await;
             if self.pipeline.receive_below(cfheaders) {
-                return self.store_lower_batches().await;
+                self.pipeline.record_sender(cfheaders.stop_hash, peer);
+                return self.store_lower_batches(network).await;
             }
         }
 
@@ -64,6 +65,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             }
             return Ok(vec![]);
         };
+        self.pipeline.record_sender(cfheaders.stop_hash, peer);
 
         let mut events = Vec::new();
 
@@ -72,18 +74,18 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             // In order - process it, then any buffered batches that become ready
             let mut ready_batches = vec![(start_height, data)];
             while let Some((height, data)) = ready_batches.pop() {
-                let count = match self.process_cfheaders(&data, height).await {
-                    Ok(count) => count,
-                    Err(SyncError::Validation(reason)) => {
-                        tracing::warn!(
-                            "Rejected CFHeaders batch at {}, requesting it again: {}",
-                            height,
-                            reason
-                        );
-                        self.pipeline.requeue_rejected(height, data.stop_hash);
-                        break;
+                let sender = self.pipeline.take_sender(&data.stop_hash);
+                let Some(count) = self.process_cfheaders(&data, height).await? else {
+                    tracing::warn!(
+                        "Rejected CFHeaders batch at {} from {:?}, requesting it again",
+                        height,
+                        sender
+                    );
+                    if let Some(sender) = sender {
+                        network.ban_peer(sender).await;
                     }
-                    Err(e) => return Err(e),
+                    self.pipeline.requeue_rejected(height, data.stop_hash);
+                    break;
                 };
                 if count == 0 {
                     return Err(SyncError::Network(

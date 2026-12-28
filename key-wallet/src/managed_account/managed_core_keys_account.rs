@@ -58,7 +58,7 @@ pub struct ManagedCoreKeysAccount {
     /// `finalized_txids` and, on funds accounts, their summaries in
     /// `finalized_summaries` — except provider-payload records on
     /// provider-key accounts, which are always retained (see
-    /// [`Self::drop_finalized_transaction`]).
+    /// `Self::drop_finalized_transaction`).
     transactions: BTreeMap<Txid, TransactionRecord>,
     /// Txids of transactions that have been finalized in a chainlocked
     /// block and whose full records have been dropped from
@@ -205,7 +205,7 @@ impl ManagedCoreKeysAccount {
     ///
     /// Under the default `keep-finalized-transactions=OFF` feature
     /// configuration the promoted records are immediately dropped via
-    /// [`Self::drop_finalized_transaction`], with their txids retained
+    /// `Self::drop_finalized_transaction`, with their txids retained
     /// only in `finalized_txids`. With the feature on the records stay
     /// in `transactions` with the updated context.
     ///
@@ -289,8 +289,8 @@ impl ManagedCoreKeysAccount {
     /// Record a new transaction for this keys account.
     ///
     /// The keys-account record is intentionally a thin marker: it captures
-    /// "this tx involved this keys account" plus the `net_amount` flowing
-    /// to our addresses, and no more. The wallet-level details
+    /// "this tx involved this keys account" and no more. No keys-account
+    /// match carries an amount, so `net_amount` is 0. The wallet-level details
     /// (per-input UTXO origins, per-output roles) live on the **funding
     /// account's** record — keys-account flows (identity registration,
     /// asset lock, provider-key registration / update) are typically
@@ -462,7 +462,7 @@ impl ManagedAccountTrait for ManagedCoreKeysAccount {
     /// With the feature OFF, chainlocked records are dropped from
     /// `transactions` and their txids are retained in `finalized_txids`.
     /// The txid set is authoritative: even the provider-payload records
-    /// that [`Self::drop_finalized_transaction`] keeps alive in
+    /// that `Self::drop_finalized_transaction` keeps alive in
     /// `transactions` have their txid added to the set at finalization.
     #[cfg(not(feature = "keep-finalized-transactions"))]
     fn transaction_is_finalized(&self, txid: &Txid) -> bool {
