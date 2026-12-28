@@ -339,6 +339,14 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
                 "Headers not matched by pipeline (prev_hash: {}), may be post-sync update",
                 headers[0].header().prev_blockhash
             );
+            // A reply to an older locator can end past our tip, so ask for the rest from the tip.
+            if self.state() == SyncState::Synced
+                && !self.pipeline.tip_segment_has_pending_request()
+                && !self.is_stored(&headers[headers.len() - 1]).await?
+            {
+                self.pipeline.reset_tip_segment();
+                self.pipeline.send_pending(network).await?;
+            }
         }
 
         // Process ready-to-store segments
@@ -375,6 +383,12 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             self.progress.bump_last_activity();
         }
         Ok(events)
+    }
+
+    /// Whether `header` is in storage.
+    async fn is_stored(&self, header: &HashedBlockHeader) -> SyncResult<bool> {
+        let storage = self.header_storage.read().await;
+        Ok(storage.get_header_height_by_hash(header.hash()).await?.is_some())
     }
 
     /// Height where `headers` branch off the stored chain below its tip, if they
@@ -1475,6 +1489,33 @@ mod tests {
         mock.release_requests_in_play().await;
         manager.handle_network_event(&peers(3), &network).await.unwrap();
         assert_eq!(sent_locator(&mock).await, vec![second, first, genesis]);
+    }
+
+    /// A reply to an older locator that ends past the tip, after another peer stored its start,
+    /// makes the client ask for the rest from the tip.
+    #[tokio::test]
+    async fn a_reply_past_the_tip_to_an_older_locator_asks_from_the_tip() {
+        let mut manager = create_test_manager().await;
+        let genesis = *manager.tip().await.unwrap().hash();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let peer = test_socket_address(1);
+        let peers = NetworkEvent::PeersUpdated(vec![PeerInfo {
+            addr: peer,
+            start_height: 1,
+        }]);
+        manager.handle_network_event(&peers, &network).await.unwrap();
+        let chain: Vec<HashedBlockHeader> =
+            Header::dummy_chain(3, genesis).into_iter().map(Into::into).collect();
+        manager.handle_headers_pipeline(peer, &chain[..1], &network).await.unwrap();
+        mock.release_requests_in_play().await;
+        manager.handle_headers_pipeline(peer, &[], &network).await.unwrap();
+        assert_eq!(manager.state(), SyncState::Synced);
+        mock.clear_sent().await;
+
+        manager.handle_headers_pipeline(peer, &chain, &network).await.unwrap();
+
+        assert_eq!(sent_locator(&mock).await[0], *chain[0].hash());
     }
 
     #[tokio::test]
