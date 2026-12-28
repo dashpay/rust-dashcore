@@ -646,7 +646,7 @@ impl Wallet {
     /// so accounts identified by more than an index — the Dashpay contact
     /// chains, keyed by the friendship's two identity ids — resolve as well.
     /// ECDSA accounts yield [`crate::KeySource::Public`], while the BLS
-    /// provider operator account yields [`crate::KeySource::BLSPublic`]
+    /// provider operator account yields `KeySource::BLSPublic`
     /// (legacy-scheme non-hardened derivation) so gap-limit maintenance can
     /// extend the operator key pool just like the owner/voting pools.
     ///

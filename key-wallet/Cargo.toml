@@ -101,5 +101,9 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 name = "address_generation"
 harness = false
 
+[[bench]]
+name = "wallet_operations"
+harness = false
+
 [lints]
 workspace = true

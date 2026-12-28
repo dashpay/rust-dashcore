@@ -664,21 +664,27 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         result
     }
 
-    /// Create an account in a specific wallet
-    /// Note: The index parameter is kept for convenience, even though AccountType contains it
+    /// Adds an account to a wallet and registers it with the wallet's info.
+    /// Registering a core account rewinds the sync checkpoint, so its history gets scanned.
     pub fn create_account(
         &mut self,
         wallet_id: &WalletId,
         account_type: AccountType,
         account_xpub: Option<ExtendedPubKey>,
     ) -> Result<(), WalletError> {
-        let wallet =
-            self.wallets.get_mut(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
+        let (wallet, info) = self
+            .get_wallet_mut_and_info_mut(wallet_id)
+            .ok_or(WalletError::WalletNotFound(*wallet_id))?;
 
-        wallet
+        // `Wallet` cannot remove an account, so add it to a copy and keep the copy only
+        // once the info has registered it.
+        let mut updated = wallet.clone();
+        updated
             .add_account(account_type, account_xpub)
             .map_err(|e| WalletError::AccountCreation(e.to_string()))?;
-
+        info.add_managed_account(&updated, account_type)
+            .map_err(|e| WalletError::AccountCreation(e.to_string()))?;
+        *wallet = updated;
         Ok(())
     }
 }

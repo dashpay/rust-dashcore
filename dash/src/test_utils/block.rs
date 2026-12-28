@@ -60,8 +60,17 @@ impl Header {
 
     /// Create a chain of headers where each header's `prev_blockhash` is the
     /// actual `block_hash()` of the previous one. Uses an easy PoW target so
-    /// headers pass validation.
+    /// headers pass validation. Times count up from 1, one second apart.
     pub fn dummy_chain(count: usize, prev_blockhash: BlockHash) -> Vec<Self> {
+        Self::dummy_chain_from(count, prev_blockhash, 1)
+    }
+
+    /// Like [`Self::dummy_chain`], extending `parent` with times after its own.
+    pub fn dummy_chain_after(count: usize, parent: &Self) -> Vec<Self> {
+        Self::dummy_chain_from(count, parent.block_hash(), parent.time + 1)
+    }
+
+    fn dummy_chain_from(count: usize, prev_blockhash: BlockHash, first_time: u32) -> Vec<Self> {
         let mut headers = Vec::with_capacity(count);
         let mut prev = prev_blockhash;
         for i in 0..count {
@@ -69,7 +78,7 @@ impl Header {
                 version: Version::ONE,
                 prev_blockhash: prev,
                 merkle_root: TxMerkleNode::from_byte_array([0u8; 32]),
-                time: i as u32,
+                time: first_time + i as u32,
                 bits: CompactTarget::from_consensus(0x2100ffff),
                 nonce: i as u32,
             };

@@ -1095,6 +1095,7 @@ impl DerivationPath {
     ///
     /// assert_eq!(deriv_1, deriv_2);
     /// ```
+    #[must_use = "`extend` returns a new path and leaves `self` unchanged"]
     pub fn extend<T: AsRef<[ChildNumber]>>(&self, path: T) -> DerivationPath {
         let mut new_path = self.clone();
         new_path.0.extend_from_slice(path.as_ref());
@@ -1492,6 +1493,17 @@ impl ExtendedPubKey {
     /// Compute the scalar tweak added to this key to get a child key
     /// Compute the scalar tweak added to this key to get a child key
     pub fn ckd_pub_tweak(&self, i: ChildNumber) -> Result<(EcdsaSecretKey, ChainCode), Error> {
+        let (tweak, chain_code) = self.ckd_pub_tweak_bytes(i)?;
+        // IL must be less than n (order of the curve)
+        Ok((EcdsaSecretKey::from_bytes(&tweak)?, chain_code))
+    }
+
+    /// Returns the unchecked tweak and the chain code of a child key. The tweak stays bytes because
+    /// an `EcdsaSecretKey` computes its public key, which costs more than the derivation.
+    fn ckd_pub_tweak_bytes(
+        &self,
+        i: ChildNumber,
+    ) -> Result<([u8; ECDSA_SK_LEN], ChainCode), Error> {
         match i {
             ChildNumber::Hardened(_) | ChildNumber::Hardened256(_) => {
                 Err(Error::CannotDeriveFromHardenedKey)
@@ -1504,9 +1516,9 @@ impl ExtendedPubKey {
 
                 let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
 
-                let private_key = EcdsaSecretKey::from_bytes(&hmac_secret_half(&hmac_result))?;
+                let tweak = hmac_secret_half(&hmac_result);
                 let chain_code = ChainCode::from_hmac(hmac_result);
-                Ok((private_key, chain_code))
+                Ok((tweak, chain_code))
             }
             ChildNumber::Normal256(idx) => {
                 // UInt256 mode (index >= 2^32)
@@ -1519,19 +1531,18 @@ impl ExtendedPubKey {
 
                 let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
 
-                // IL must be less than n (order of the curve)
-                let private_key = EcdsaSecretKey::from_bytes(&hmac_secret_half(&hmac_result))?;
+                let tweak = hmac_secret_half(&hmac_result);
                 let chain_code = ChainCode::from_hmac(hmac_result);
 
-                Ok((private_key, chain_code))
+                Ok((tweak, chain_code))
             }
         }
     }
 
     /// Public->Public child key derivation
     pub fn ckd_pub(&self, i: ChildNumber) -> Result<ExtendedPubKey, Error> {
-        let (sk, chain_code) = self.ckd_pub_tweak(i)?;
-        let tweaked = self.public_key.add_tweak(&sk.to_bytes())?;
+        let (tweak, chain_code) = self.ckd_pub_tweak_bytes(i)?;
+        let tweaked = self.public_key.add_tweak(&tweak)?;
 
         Ok(ExtendedPubKey {
             network: self.network,
@@ -1740,6 +1751,10 @@ mod tests {
 
     use super::ChildNumber::{Hardened, Normal};
     use super::*;
+    use crate::dip9::{
+        DerivationPathReference, DerivationPathType, IndexConstPath,
+        IDENTITY_REGISTRATION_PATH_MAINNET,
+    };
     use dashcore::Network::{self, Mainnet};
     use hex_conservative::DisplayHex;
     use test_case::{test_case, test_matrix};
@@ -2450,6 +2465,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_key_exchange_sender_recovery_path() {
+        let path =
+            DerivationPath::key_exchange_sender_recovery_path(Network::Mainnet, ChildIndex::ZERO);
+        assert_eq!(path.to_string(), "m/9'/5'/5'/8'/0'");
+
+        let path = DerivationPath::key_exchange_sender_recovery_path(
+            Network::Testnet,
+            ChildIndex::new_const(3),
+        );
+        assert_eq!(path.to_string(), "m/9'/1'/5'/8'/3'");
+    }
+
     /// Pinned public keys for the all-zero-entropy test mnemonic. A change here orphans registered
     /// encryption keys, which wallets re-derive from seed. The uniform ids match the vectors
     /// dashpay/platform pins; the non-uniform ones catch a byte-order or argument-order change.
@@ -2624,6 +2652,44 @@ mod tests {
             "xpub6ChXFWe26zthufCJbdF6uY3qHqfDj5C2TuBrNNxMBXuRedLp1YjWYqdXWMnn9eLzbWWZCqbi4Cdnes1SNgK9GRaBUcZPLyLEpPRi3dU3syV"
         );
         // Add correct expected value
+    }
+
+    #[test]
+    fn test_index_const_path_derives_at_the_appended_path() {
+        let seed = hex_conservative::decode_to_vec(HEX_SEED).unwrap();
+        let index = ChildIndex::new_const(7);
+        let child = Hardened(index);
+        let full = DerivationPath::identity_registration_path(Mainnet, index);
+        let root = IDENTITY_REGISTRATION_PATH_MAINNET;
+
+        assert_eq!(root.append(child), full);
+        assert_eq!(root.append_path(vec![child].into()), full);
+        assert_eq!(
+            root.derive_priv_ecdsa_for_master_seed(&seed, vec![child].into(), Mainnet).unwrap(),
+            full.derive_priv_ecdsa_for_master_seed(&seed, Mainnet).unwrap()
+        );
+        assert_eq!(
+            root.derive_pub_ecdsa_for_master_seed(&seed, vec![child].into(), Mainnet).unwrap(),
+            full.derive_pub_ecdsa_for_master_seed(&seed, Mainnet).unwrap()
+        );
+
+        // Public derivation from the master public key needs a root without hardened levels.
+        let normal_root = IndexConstPath {
+            indexes: [Normal(ChildIndex::new_const(1))],
+            reference: DerivationPathReference::Unknown,
+            path_type: DerivationPathType::UNKNOWN,
+        };
+        let master =
+            ExtendedPubKey::from_priv(&ExtendedPrivKey::new_master(Mainnet, &seed).unwrap());
+        assert_eq!(
+            normal_root
+                .derive_pub_for_master_extended_public_key(
+                    master,
+                    vec![Normal(ChildIndex::new_const(2))].into(),
+                )
+                .unwrap(),
+            master.derive_pub(&DerivationPath::from_str("m/1/2").unwrap()).unwrap()
+        );
     }
 
     #[test]

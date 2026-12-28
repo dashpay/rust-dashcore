@@ -45,17 +45,20 @@ const USED_ADDRESSES: [u32; 3] = [500, 2_000, 6_000];
 
 type Manager = WalletManager<ManagedWalletInfo>;
 
+/// The BIP-39 test vector mnemonic: fixed key material for a reproducible query set.
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
 /// Build a wallet whose CoinJoin account carries `used` spent single-use
 /// addresses, [`LIVE_UTXOS`] still-funded ones, and the default gap-limit
 /// lookahead of unused addresses above them.
 ///
-/// The wallet is created from a fresh random mnemonic each run: the
-/// workload is defined entirely by the pool/UTXO counts, so the timings
-/// are stable across runs without pinning key material.
+/// The wallet comes from a fixed mnemonic, so every run derives the same
+/// scripts and the filter matching does the same work.
 fn wallet_with_mixing_history(used: u32) -> (Manager, [u8; 32]) {
     let mut manager = Manager::new(Network::Regtest);
     let wallet_id = manager
-        .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::Default)
+        .create_wallet_from_mnemonic(MNEMONIC, 0, WalletAccountCreationOptions::Default)
         .expect("create wallet");
 
     let key_source = KeySource::Public(

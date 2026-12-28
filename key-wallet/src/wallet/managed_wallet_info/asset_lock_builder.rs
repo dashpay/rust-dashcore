@@ -809,25 +809,32 @@ mod tests {
     }
 
     /// An asset lock Dash Core would not relay fails before anything is reserved.
-    #[test_case(MAX_STANDARD_ASSET_LOCK_INPUTS as u8 + 1, 10_000, &[0], true
+    #[test_case(MAX_STANDARD_ASSET_LOCK_INPUTS as u8 + 1, 10_000, 0, &[0], true
         => matches AssetLockError::Builder(BuilderError::TooManyInputs { max: MAX_STANDARD_ASSET_LOCK_INPUTS, .. })
         ; "drain over the input cap")]
-    #[test_case(150, 10_000, &[1_000_000], false
+    #[test_case(150, 10_000, 0, &[1_000_000], false
         => matches AssetLockError::Builder(BuilderError::TooManyInputs { max: MAX_STANDARD_ASSET_LOCK_INPUTS, .. })
         ; "exact amount over the input cap")]
-    #[test_case(1, 10_000_000, &[1_000; 700], false
+    #[test_case(1, 10_000_000, 0, &[1_000; 700], false
         => matches AssetLockError::Builder(BuilderError::TransactionTooLarge { max: MAX_STANDARD_ASSET_LOCK_SIZE, .. })
         ; "too large")]
+    #[test_case(90, 10_000, 1_000_000, &[2_500; 300], false
+        => matches AssetLockError::Builder(BuilderError::FundsAwaitingFinality { waiting: 1_000_000 })
+        ; "too large on final coins that a waiting coin funds")]
     #[tokio::test]
     async fn unrelayable_asset_lock_is_refused(
         coins: u8,
         value: u64,
+        waiting: u64,
         credits: &[u64],
         drain: bool,
     ) -> AssetLockError {
         let (wallet, mut info) = test_wallet_and_info();
         for txid_byte in 0..coins {
             insert_funded_utxo(&mut info, &wallet, txid_byte, value, true);
+        }
+        if waiting > 0 {
+            insert_funded_utxo(&mut info, &wallet, coins, waiting, false);
         }
         info.update_last_processed_height(1100);
 

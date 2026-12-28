@@ -39,13 +39,13 @@ pub(super) fn build_wallet_bloom_filter(
     let element_count = addresses.len() + outpoints.len();
     if element_count == 0 {
         let filter = BloomFilter::new(1, false_positive_rate, tweak, BloomFlags::All)
-            .map_err(|e| SyncError::Validation(e.to_string()))?;
+            .map_err(|e| SyncError::InvalidState(e.to_string()))?;
         return Ok(FilterLoad::from_bloom_filter(&filter));
     }
 
     let mut filter =
         BloomFilter::new(element_count as u32, false_positive_rate, tweak, BloomFlags::All)
-            .map_err(|e| SyncError::Validation(e.to_string()))?;
+            .map_err(|e| SyncError::InvalidState(e.to_string()))?;
 
     for addr in addresses {
         if let Some(payload) = address_payload_bytes(addr) {
@@ -55,7 +55,7 @@ pub(super) fn build_wallet_bloom_filter(
 
     for outpoint in outpoints {
         let mut buf = Vec::new();
-        outpoint.consensus_encode(&mut buf).map_err(|e| SyncError::Validation(e.to_string()))?;
+        outpoint.consensus_encode(&mut buf).map_err(|e| SyncError::InvalidState(e.to_string()))?;
         filter.insert(&buf);
     }
 

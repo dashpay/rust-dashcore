@@ -769,6 +769,12 @@ impl ManagedCoreFundsAccount {
         if !(context.confirmed() || matches!(context, TransactionContext::InstantSend(_))) {
             return ConflictSweep::default();
         }
+        let mut unconfirmed =
+            self.keys.transactions().iter().filter(|(_, record)| !record.is_confirmed()).peekable();
+        // Each account is asked, so the hash of a large transaction is worth avoiding.
+        if unconfirmed.peek().is_none() {
+            return ConflictSweep::default();
+        }
 
         let winner = tx.txid();
         let spent: BTreeSet<OutPoint> =
@@ -776,10 +782,7 @@ impl ManagedCoreFundsAccount {
 
         // A finalized transaction keeps only its txid, so a chainlocked record
         // can never be a loser here — and must not be, since it is settled.
-        let mut losers: BTreeSet<Txid> = self
-            .keys
-            .transactions()
-            .iter()
+        let mut losers: BTreeSet<Txid> = unconfirmed
             .filter(|(txid, record)| {
                 // Precedence, per DIP-10: a chainlock is final over
                 // everything, an InstantSend lock is final against a double
@@ -790,7 +793,6 @@ impl ManagedCoreFundsAccount {
                 // it arrived in can still reorg away.
                 let loser_is_locked = record.context.is_instant_send();
                 **txid != winner
-                    && !record.is_confirmed()
                     && (!loser_is_locked || context.is_chain_locked())
                     && record
                         .transaction
@@ -1311,7 +1313,12 @@ impl ManagedCoreFundsAccount {
         promoted
     }
 
-    /// Update the account balance.
+    /// Recomputes `balance` with [`Self::computed_balance`].
+    pub fn update_balance(&mut self, last_processed_height: u32) {
+        self.balance = self.computed_balance(last_processed_height);
+    }
+
+    /// Returns the account balance at `last_processed_height` without storing it.
     ///
     /// Mature, non-locked UTXOs land in either the `confirmed` bucket
     /// (in a block, InstantSend-locked, or trusted mempool change) or
@@ -1320,7 +1327,7 @@ impl ManagedCoreFundsAccount {
     /// previously-tracked funds returning, see [`Utxo::is_trusted`].
     /// Both buckets are spendable per [`Utxo::is_spendable`]. The split
     /// is only for display.
-    pub fn update_balance(&mut self, last_processed_height: u32) {
+    pub fn computed_balance(&self, last_processed_height: u32) -> WalletCoreBalance {
         let mut confirmed = 0;
         let mut unconfirmed = 0;
         let mut immature = 0;
@@ -1337,7 +1344,7 @@ impl ManagedCoreFundsAccount {
                 unconfirmed += value;
             }
         }
-        self.balance = WalletCoreBalance::new(confirmed, unconfirmed, immature, locked);
+        WalletCoreBalance::new(confirmed, unconfirmed, immature, locked)
     }
 
     /// Generate the next receive address using the optionally provided extended public key

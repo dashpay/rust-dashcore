@@ -131,11 +131,13 @@ pub struct ManagedWalletInfo {
     /// each load.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) spent_claims: BTreeMap<OutPoint, Option<Txid>>,
-    /// Generation counter for the wallet's account set, bumped every time an
-    /// account is added to a live wallet (see
+    /// Generation counter for the wallet's account set, bumped every time a
+    /// core account is added to a live wallet (see
     /// [`Self::rewind_sync_checkpoint_for_new_account`]) and every time
     /// `synced_height` moves down. A scan before a rewind skipped the heights
-    /// the rewind reopened, so it must not certify them either.
+    /// the rewind reopened, so it must not certify them either. A Platform
+    /// payment account does not bump it, because its addresses are not part of
+    /// the core block scan.
     ///
     /// Filter-sync layers snapshot this when they scan a range for the wallet
     /// and compare at commit time: a batch scanned under an older generation
@@ -607,8 +609,8 @@ impl ManagedWalletInfo {
     }
 
     /// Current generation of the wallet's account set; see the
-    /// [`Self::account_generation`] field doc. Bumped on every account add and
-    /// every rewind of `synced_height`.
+    /// [`Self::account_generation`] field doc. Bumped on every core account add
+    /// and every rewind of `synced_height`.
     pub fn account_generation(&self) -> u64 {
         self.account_generation
     }
