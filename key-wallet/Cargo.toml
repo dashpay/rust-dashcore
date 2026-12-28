@@ -76,7 +76,6 @@ async-trait = { workspace = true }
 
 [dev-dependencies]
 bincode = { workspace = true, features = ["serde"] }
-criterion = { workspace = true }
 dashcore = { workspace = true, features = ["test-utils"] }
 dashcore-crypto = { workspace = true, features = [
     "ml-dsa",
@@ -96,6 +95,9 @@ rand = { workspace = true, features = ["std", "std_rng", "thread_rng"] }
 serde_test = { workspace = true }
 test-case = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+criterion = { workspace = true }
 
 [[bench]]
 name = "address_generation"

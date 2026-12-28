@@ -108,7 +108,7 @@ tsan *crates:
     {{ error(unix_only) }}
 
 # Dash Platform builds these crates for wasm32
-wasm32_crates := "dashcore dashcore-crypto dashcore_hashes dash-network dash-network-seeds dashcore-rpc-json"
+wasm32_crates := "dashcore dashcore-crypto dashcore_hashes dashcore-private dash-network dash-network-seeds dashcore-rpc-json key-wallet"
 
 # Debian's clang adds the host's libc headers to wasm32 builds of the C dependencies
 # The tests read fixtures by their absolute path, so wasmtime shares the repository at that path
