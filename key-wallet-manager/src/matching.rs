@@ -27,7 +27,8 @@ impl FilterMatchKey {
 }
 
 /// Check compact filters against a set of scriptPubKeys plus any bare
-/// filter elements, returning the keys that matched.
+/// filter elements, returning the keys that matched and those whose filter
+/// fails to decode before that is settled.
 ///
 /// `extra_elements` carries arbitrary-length elements a peer inserts into the
 /// compact filter that are not scriptPubKeys, notably the provider owner/voting
@@ -67,15 +68,15 @@ pub fn check_compact_filters_shard(
             return None;
         }
         match filter.match_any(key.hash(), &query) {
-            Ok(true) => Some(key.clone()),
-            Ok(false) => None,
+            Ok(matched) => matched.then(|| key.clone()),
+            // Its block tells what the filter cannot.
             Err(e) => {
-                tracing::warn!(
-                    "filter match_any error at height {}: {}; treating as non-match",
+                tracing::debug!(
+                    "filter match_any error at height {}: {}; treating as a match",
                     key.height(),
                     e
                 );
-                None
+                Some(key.clone())
             }
         }
     };
@@ -147,6 +148,21 @@ mod tests {
 
         let scripts = scripts_for(&[address]);
         let output = check_compact_filters_for_elements(&input, &scripts, &[], 0);
+        assert!(output.contains(&key));
+    }
+
+    /// Nothing tells whether a block pays the wallet when its filter cannot be decoded.
+    #[test]
+    fn a_filter_that_cannot_be_decoded_matches() {
+        let address = Address::dummy(Network::Regtest, 1);
+        let other = Address::dummy(Network::Regtest, 2);
+        let block = Block::dummy(100, vec![Transaction::dummy(&other, 0..0, &[1])]);
+        let key = FilterMatchKey::new(100, block.block_hash());
+        let mut filter = BlockFilter::dummy(&block);
+        filter.content.pop();
+        let input = HashMap::from([(key.clone(), filter)]);
+
+        let output = check_compact_filters_for_elements(&input, &scripts_for(&[address]), &[], 0);
         assert!(output.contains(&key));
     }
 

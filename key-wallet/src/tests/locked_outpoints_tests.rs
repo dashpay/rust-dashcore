@@ -9,6 +9,7 @@ use dashcore::blockdata::transaction::special_transaction::provider_update_revoc
 use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::bls_sig_utils::BLSSignature;
+use dashcore::constants::MAX_MONEY;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::hash_types::InputsHash;
 use dashcore::{
@@ -239,6 +240,25 @@ async fn a_registration_in_a_block_locks_a_collateral_the_wallet_holds() {
     assert!(ctx.bip44_account().utxos[&collateral].is_locked);
     assert_eq!(ctx.managed_wallet.balance().locked(), COLLATERAL);
     assert!(is_out_of_coins(send(&mut ctx, DASH, SelectionStrategy::LargestFirst)));
+}
+
+/// A registration paying more than `MAX_MONEY` is invalid, so it locks
+/// nothing, not even a collateral of the wallet's.
+#[tokio::test]
+async fn a_registration_beyond_max_money_locks_nothing() {
+    let mut ctx = TestWalletContext::new_random();
+    let collateral = receive(&mut ctx, COLLATERAL, 0x01, 100).await;
+    let oversized = TxOut {
+        value: MAX_MONEY + 1,
+        script_pubkey: elsewhere().assume_checked().script_pubkey(),
+    };
+
+    let registration = registration(collateral, vec![oversized], 0xEE);
+    let result = ctx.check_transaction(&registration, block(101)).await;
+
+    assert!(result.locked_outpoints.is_empty());
+    assert!(ctx.managed_wallet.locked_outpoints().is_empty());
+    assert!(!ctx.bip44_account().utxos[&collateral].is_locked);
 }
 
 /// The registration of a masternode that is not this wallet's leaves no
@@ -907,6 +927,24 @@ async fn reservation_only_funding_drops_a_collateral_seeded_after_it() {
         .build_unsigned_reserved();
 
     assert!(matches!(result, Err(BuilderError::CoinSelection(SelectionError::NoUtxosAvailable))));
+}
+
+/// Naming a coin the account holds locked is an error rather than a silent drop.
+#[tokio::test]
+async fn funding_outpoints_refuses_a_locked_collateral() {
+    let (mut ctx, collateral, _) = registered_wallet(None).await;
+    let account =
+        ctx.wallet.accounts.standard_bip44_accounts.get(&ChildIndex::ZERO).expect("BIP44").clone();
+    let funds = ctx
+        .managed_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .expect("BIP44");
+
+    let result = TransactionBuilder::new().add_funding_outpoints(funds, &account, [collateral]);
+
+    assert!(matches!(result, Err(BuilderError::InvalidData(msg)) if msg.contains("locked")));
 }
 
 /// A build that takes only final coins says when coins awaiting finality

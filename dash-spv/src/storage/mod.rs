@@ -12,7 +12,8 @@ mod metadata;
 mod migrator;
 mod segments;
 
-use crate::error::StorageResult;
+use crate::error::{StorageError, StorageResult};
+use crate::storage::io::atomic_write;
 use crate::storage::lockfile::LockFile;
 use crate::storage::migrator::StorageMigrator;
 use crate::types::{HashedBlock, HashedBlockHeader};
@@ -25,6 +26,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::fs;
 use tokio::sync::RwLock;
 
 pub use crate::storage::block_headers::{
@@ -161,6 +163,32 @@ fn lock_file_path(storage_path: &Path) -> PathBuf {
     }
 }
 
+/// File that marks a storage whose wipe has not finished.
+const CLEAR_MARKER: &str = "clear_in_progress";
+
+/// Deletes everything in `storage_path` but the logs. The marker is written first and deleted
+/// last, so if the wipe is cut off, the next start finishes it.
+async fn wipe(storage_path: &Path) -> StorageResult<()> {
+    let marker_path = storage_path.join(CLEAR_MARKER);
+    atomic_write(&marker_path, &[]).await?;
+
+    let mut entries = fs::read_dir(storage_path).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let file_type = entry.file_type().await?;
+
+        // Skip logs directory, first storage versions persist logs
+        // in the storage directory, but they are independent of our
+        // storage system
+        if file_type.is_dir() && entry.file_name() != "logs" {
+            fs::remove_dir_all(entry.path()).await?;
+        } else if file_type.is_file() && entry.file_name() != CLEAR_MARKER {
+            fs::remove_file(entry.path()).await?;
+        }
+    }
+
+    Ok(fs::remove_file(&marker_path).await?)
+}
+
 impl DiskStorageManager {
     pub async fn new(config: &ClientConfig) -> StorageResult<Self> {
         use std::fs;
@@ -171,6 +199,10 @@ impl DiskStorageManager {
         fs::create_dir_all(&storage_path)?;
 
         let lock_file = LockFile::new(lock_file)?;
+
+        if storage_path.join(CLEAR_MARKER).exists() {
+            wipe(&storage_path).await?;
+        }
 
         StorageMigrator::migrate(&storage_path).await?;
 
@@ -294,16 +326,16 @@ impl StorageManager for DiskStorageManager {
         // Remove all files and directories under storage_path
         if self.storage_path.exists() {
             // Best-effort removal; if concurrent files appear, retry once
-            match tokio::fs::remove_dir_all(&self.storage_path).await {
+            match wipe(&self.storage_path).await {
                 Ok(_) => {}
-                Err(e)
+                Err(StorageError::Io(e))
                     if e.kind() == std::io::ErrorKind::Other
                         || e.kind() == std::io::ErrorKind::DirectoryNotEmpty =>
                 {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    tokio::fs::remove_dir_all(&self.storage_path).await?;
+                    wipe(&self.storage_path).await?;
                 }
-                Err(e) => return Err(crate::error::StorageError::Io(e)),
+                Err(e) => return Err(e),
             }
             tokio::fs::create_dir_all(&self.storage_path).await?;
         }
@@ -418,8 +450,8 @@ impl FilterHeaderStorage for DiskStorageManager {
         self.filter_headers.write().await.store_filter_headers_at_height(headers, height).await
     }
 
-    async fn load_filter_headers(&self, range: Range<u32>) -> StorageResult<Vec<FilterHeader>> {
-        self.filter_headers.read().await.load_filter_headers(range).await
+    async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>> {
+        self.filter_headers.read().await.get_filter_header(height).await
     }
 
     async fn get_filter_tip_height(&self) -> StorageResult<Option<u32>> {

@@ -1,6 +1,6 @@
 //! Tests for spent_outpoints deserialization and tracking.
 
-use crate::ChildIndex;
+use crate::{ChildIndex, Seed};
 use dashcore::blockdata::transaction::{OutPoint, Transaction};
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
@@ -34,8 +34,8 @@ fn receive_address(
 
 /// A wallet with `count` BIP44 accounts, and a receive address of each.
 fn context_with_accounts(count: u32) -> (TestWalletContext, Vec<dashcore::Address>) {
-    let wallet = Wallet::from_seed_bytes(
-        [42; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([42; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::BIP44AccountsOnly(
             (0..count).map(ChildIndex::new_const).collect(),

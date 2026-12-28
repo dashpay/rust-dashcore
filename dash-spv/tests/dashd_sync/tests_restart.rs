@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
 
+use dash_spv::network::PeerNetworkManager;
+use dash_spv::DashSpvClient;
 use dash_spv::Network;
 use dash_spv::{SyncEvent, SyncProgress};
 
@@ -277,12 +279,34 @@ async fn test_clear_storage_stops_running_client() {
     ctx.assert_synced(&client_handle.client.progress().await).await;
 }
 
+/// Verify the next start finishes a storage clear that was cut off, as its marker shows.
+#[tokio::test]
+async fn test_restart_finishes_interrupted_clear() {
+    let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
+        return;
+    };
+    let mut client_handle = ctx.spawn_new_client().await;
+    wait_for_sync_complete(&mut client_handle.sync_event_receiver, ctx.dashd.initial_height).await;
+    client_handle.stop().await;
+    drop(client_handle);
+
+    fs::write(ctx.client_config.storage_path.join("clear_in_progress"), []).unwrap();
+
+    let network = PeerNetworkManager::new(&ctx.client_config).await;
+    let client =
+        DashSpvClient::new(ctx.client_config.clone(), network, Arc::clone(&ctx.wallet), vec![])
+            .await
+            .unwrap();
+    assert_eq!(client.tip_header().await.unwrap().map(|tip| tip.height()), Some(0));
+}
+
 /// Verify a storage file corrupted or lost while the client is stopped is wiped and synced again.
 #[test_case("block_headers/segment_000000.dat", corrupt_file; "block headers")]
 #[test_case("filter_headers/segment_000000.dat", corrupt_file; "filter headers")]
 #[test_case("filters/segment_000000.dat", corrupt_file; "filters")]
 #[test_case("blocks/segment_000000.dat", corrupt_file; "blocks")]
 #[test_case("block_headers/segment_000001.dat", remove; "block header gap")]
+#[test_case("filters/segment_000001.dat", remove; "filter gap")]
 #[tokio::test]
 async fn test_restart_corruption_resyncs(file: &str, damage: fn(&Path) -> Vec<u8>) {
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
