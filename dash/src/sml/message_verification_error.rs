@@ -81,6 +81,7 @@ impl From<crate::bls_sig_utils::BlsError> for MessageVerificationError {
             }
             BlsError::InvalidTweak => Self::InvalidBLSPublicKey("invalid tweak".to_string()),
             BlsError::VerificationFailed(s) => Self::InvalidBLSSignature(s),
+            e => Self::Generic(e.to_string()),
         }
     }
 }
