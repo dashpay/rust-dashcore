@@ -249,10 +249,17 @@ impl InstantLockValidator {
             cycle
                 .validate(instant_lock)
                 .map_err(|e| InstantLockValidationError::Malformed(e.to_string()))?;
-            if engine.rotated_quorums_of_cycle(&instant_lock.cyclehash).is_none()
-                && engine.oldest_fetched_cycle_height().is_some_and(|oldest| height < oldest)
-            {
-                return Err(InstantLockValidationError::QuorumsUnavailable);
+            // The engine no longer fetches an older cycle, so a quorum it lacks stays missing.
+            if engine.oldest_fetched_cycle_height().is_some_and(|oldest| height < oldest) {
+                let validator = Self::from_engine(engine, instant_lock)
+                    .map_err(|_| InstantLockValidationError::QuorumsUnavailable)?;
+                if matches!(
+                    validator.signing_quorum(instant_lock),
+                    Err(MessageVerificationError::QuorumIndexNotFound(..))
+                ) {
+                    return Err(InstantLockValidationError::QuorumsUnavailable);
+                }
+                return Ok(validator);
             }
         }
 
@@ -325,6 +332,7 @@ mod tests {
     use crate::test_utils::{FailingFrom, MockHeaderStorage};
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::sml::llmq_type::LLMQType;
+    use dashcore::sml::masternode_list::MasternodeList;
     use dashcore::{BlockHash, OutPoint, QuorumHash};
     use hex_conservative::DisplayHex;
     use std::sync::atomic::AtomicUsize;
@@ -459,7 +467,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_lock_without_its_quorum_is_not_refuted() {
-        let (engine, cycle_hash) = partial_mainnet_cycle().await;
+        let (mut engine, cycle_hash) = partial_mainnet_cycle().await;
         let mut lock = mainnet_fixture_is_lock();
         lock.cyclehash = cycle_hash;
         lock.inputs[0].vout = 3;
@@ -474,6 +482,19 @@ mod tests {
             validator.validate(&lock),
             Err(InstantLockValidationError::MissingQuorumData)
         ));
+
+        // A list two cycles newer leaves the cycle below the ones the engine fetches.
+        let newer = 2518848 + 2 * Network::Mainnet.isd_llmq_type().dkg_interval();
+        engine
+            .masternode_lists
+            .insert(newer, MasternodeList::empty(BlockHash::dummy(newer), newer));
+        assert!(matches!(
+            InstantLockValidator::from_checked_cycle(Some(&engine), &lock).await,
+            Err(InstantLockValidationError::QuorumsUnavailable)
+        ));
+        let mut held = mainnet_fixture_is_lock();
+        held.cyclehash = cycle_hash;
+        assert!(InstantLockValidator::from_checked_cycle(Some(&engine), &held).await.is_ok());
     }
 
     #[test_case(false; "partial cycle")]
