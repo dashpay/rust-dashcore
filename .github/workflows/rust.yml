@@ -184,7 +184,9 @@ jobs:
       - name: Run the tests on wasm32
         env:
           CRATES: ${{ needs.changes.outputs.wasm32 }}
-        run: just test-wasm32 $CRATES
+        run: |
+          read -ra wasm32_crates <<< "$CRATES"
+          just test-wasm32 "${wasm32_crates[@]}"
 
   test-ubuntu:
     name: Ubuntu
