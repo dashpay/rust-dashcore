@@ -164,7 +164,8 @@ pub struct TransactionRecord {
     /// The context in which this transaction was last seen
     pub context: TransactionContext,
     /// The InstantSend lock seen for this transaction. It is kept once the transaction is mined.
-    #[cfg_attr(feature = "serde", serde(default))]
+    /// It is not serialized, so data stored before this field still decodes.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub instant_lock: Option<InstantLock>,
     /// Classification of the transaction type
     pub transaction_type: TransactionType,
@@ -431,6 +432,25 @@ mod tests {
         assert_eq!(record.net_amount, 50000);
         assert_eq!(record.direction, TransactionDirection::Incoming);
         assert!(!record.is_confirmed());
+    }
+
+    /// The lock is left out of the serialized record, so its encoding matches data stored before.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn the_instant_lock_is_not_serialized() {
+        let tx = Transaction::dummy_empty();
+        let without = simple_record(tx.clone(), test_block_context(95), 50000);
+        let mut with =
+            simple_record(tx, TransactionContext::InstantSend(InstantLock::dummy(0..1)), 50000);
+        with.update_context(test_block_context(95));
+        assert!(with.instant_lock.is_some());
+
+        let bytes = encode_to_vec(&with, config::standard()).unwrap();
+
+        assert_eq!(bytes, encode_to_vec(&without, config::standard()).unwrap());
+        let (decoded, _) =
+            decode_from_slice::<TransactionRecord, _>(&bytes, config::standard()).unwrap();
+        assert!(decoded.instant_lock.is_none());
     }
 
     #[test]
