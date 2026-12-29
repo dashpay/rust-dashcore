@@ -74,6 +74,7 @@ use key_wallet_manager::test_utils::{coinjoin_external_addresses, external_addre
 use key_wallet_manager::WalletManager;
 use std::ops::Range;
 use test_case::test_case;
+use tokio::time::{advance, pause};
 
 /// Deterministic test wallet seed (standard BIP-39 test vector mnemonic).
 const TEST_MNEMONIC: &str =
@@ -698,6 +699,12 @@ enum Meanwhile {
     Reconnected,
     /// The client is stopped and started.
     Restarted,
+    /// A read error loses the report of a block, with the script it derived.
+    ReportLost,
+    /// It loses the requests for all of them.
+    RequestsLost,
+    /// Nothing is lost, the blocks only take long.
+    Slow,
 }
 
 /// The wait ends whatever happens meanwhile, and no payment is missing then. The scan that goes on
@@ -710,6 +717,9 @@ enum Meanwhile {
 #[test_case(Meanwhile::FallsBehind)]
 #[test_case(Meanwhile::Reconnected)]
 #[test_case(Meanwhile::Restarted)]
+#[test_case(Meanwhile::ReportLost)]
+#[test_case(Meanwhile::RequestsLost)]
+#[test_case(Meanwhile::Slow)]
 #[tokio::test]
 async fn a_scan_that_waits_to_start_over_does(meanwhile: Meanwhile) {
     let (mut filters, wallet, first) = new_manager().await;
@@ -751,7 +761,7 @@ async fn a_scan_that_waits_to_start_over_does(meanwhile: Meanwhile) {
     };
     fall_behind(4_500).await;
     settle(&mut filters, &mut blocks, &network, vec![]).await;
-    assert!(filters.is_restarting);
+    assert!(filters.restart_waits_since.is_some());
     let events = filters.handle_sync_event(&complete(10_999), &network).await.unwrap();
     assert!(events.is_empty(), "no batch up to the new tip");
 
@@ -808,11 +818,30 @@ async fn a_scan_that_waits_to_start_over_does(meanwhile: Meanwhile) {
             (filters, blocks) = reopened(&filters, &storage.blocks()).await;
             settle(&mut filters, &mut blocks, &network, vec![complete(10_999)]).await;
         }
+        Meanwhile::ReportLost => {
+            pause();
+            assert_eq!(apply(&mut blocks, &paying[3], &network).await.len(), 1);
+            advance(ASK_AGAIN_AFTER / 2).await;
+            let reports = apply(&mut blocks, &paying[4], &network).await;
+            settle(&mut filters, &mut blocks, &network, reports).await;
+            advance(ASK_AGAIN_AFTER / 2).await;
+            assert!(filters.tick(&network).await.unwrap().is_empty(), "a block was just reported");
+            advance(ASK_AGAIN_AFTER / 2).await;
+            settle(&mut filters, &mut blocks, &network, vec![]).await;
+        }
+        Meanwhile::RequestsLost | Meanwhile::Slow => {
+            pause();
+            if matches!(meanwhile, Meanwhile::RequestsLost) {
+                (_, blocks) = reopened(&filters, &storage.blocks()).await;
+            }
+            advance(ASK_AGAIN_AFTER).await;
+            settle(&mut filters, &mut blocks, &network, vec![]).await;
+        }
     }
     // A block can be asked for only after a higher one was applied, so each is offered twice.
     for block in paying[3..].iter().chain(&paying[3..]) {
         for report in apply(&mut blocks, block, &network).await {
-            let is_restarting = filters.is_restarting;
+            let is_restarting = filters.restart_waits_since.is_some();
             let events = filters.handle_sync_event(&report, &network).await.unwrap();
             assert!(!is_restarting || events.is_empty(), "{events:?}");
             settle(&mut filters, &mut blocks, &network, events).await;

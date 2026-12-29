@@ -1,6 +1,7 @@
 use crate::error::SyncResult;
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
+use crate::sync::filters::manager::ASK_AGAIN_AFTER;
 use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::sync_manager::ensure_not_started;
 use crate::sync::{
@@ -12,9 +13,9 @@ use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::WalletInterface;
 use std::collections::BTreeMap;
-use std::mem;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use tokio::time::Instant;
 
 #[async_trait]
 impl<
@@ -228,6 +229,9 @@ impl<
                         );
                     }
                 }
+                if let Some(since) = &mut self.restart_waits_since {
+                    *since = Instant::now();
+                }
                 let mut events = self.defer_new_scripts(new_scripts, pass).await?;
                 if tracked.is_some() {
                     events.extend(self.try_process_batch().await?);
@@ -248,7 +252,7 @@ impl<
         // wallets are not re-scanned from scratch.
         if matches!(self.state(), SyncState::Syncing | SyncState::Synced | SyncState::WaitForEvents)
         {
-            let was_restarting = mem::take(&mut self.is_restarting);
+            let waits_since = self.restart_waits_since.take();
             let committed = self.progress.committed_height();
             let wallet_read = self.wallet.read().await;
             let behind = wallet_read.wallets_behind(committed);
@@ -269,19 +273,34 @@ impl<
                 if restart_at <= committed {
                     // A late report for a block of this scan would end a wait of the next one.
                     if self.tracker.has_in_flight() {
-                        if !was_restarting {
-                            tracing::info!(
-                                "Restarting the scan at {} once the requested blocks are applied",
-                                restart_at
-                            );
-                            // These batches must certify no wallet: one that is removed and added
-                            // again during the wait lacks the blocks that were applied before.
-                            for batch in self.active_batches.values_mut() {
-                                batch.set_scanned_wallets(BTreeMap::new());
+                        let mut events = vec![];
+                        let since = match waits_since {
+                            Some(since) if since.elapsed() < ASK_AGAIN_AFTER => since,
+                            Some(_) => {
+                                // A read error can lose a request or a report. The next scan looks
+                                // for the scripts of a lost report too.
+                                tracing::warn!("Asking again for the requested blocks");
+                                events.push(SyncEvent::BlocksNeeded {
+                                    blocks: self.tracker.in_flight(),
+                                });
+                                Instant::now()
                             }
-                        }
-                        self.is_restarting = true;
-                        return Ok(vec![]);
+                            None => {
+                                tracing::info!(
+                                    "Restarting the scan at {} once the requested blocks are applied",
+                                    restart_at
+                                );
+                                // These batches must certify no wallet: one that is removed and
+                                // added again during the wait lacks the blocks that were applied
+                                // before.
+                                for batch in self.active_batches.values_mut() {
+                                    batch.set_scanned_wallets(BTreeMap::new());
+                                }
+                                Instant::now()
+                            }
+                        };
+                        self.restart_waits_since = Some(since);
+                        return Ok(events);
                     }
                     tracing::info!(
                         "Wallet synced_height {} fell below filter committed_height {}, restarting scan at {}",
