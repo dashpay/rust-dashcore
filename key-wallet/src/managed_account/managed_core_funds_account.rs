@@ -95,8 +95,7 @@ pub(crate) struct AbandonRemoval {
     pub records: usize,
 }
 
-/// What [`ManagedCoreFundsAccount::drop_conflicted_transactions`] removed
-/// from one account.
+/// What [`ManagedCoreFundsAccount::drop_losers`] removed from one account.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ConflictSweep {
     /// Loser txids removed from this account.
@@ -718,8 +717,8 @@ impl ManagedCoreFundsAccount {
         }
     }
 
-    /// Drop the outputs of any recorded unconfirmed transaction that `tx`
-    /// provably beat to one of its inputs.
+    /// Returns the recorded unconfirmed transactions that `tx` provably beat to one of its
+    /// inputs.
     ///
     /// When `tx` arrives with a final context — in a block, or InstantSend
     /// locked — every input it spends is settled under Dash consensus. Any
@@ -738,42 +737,19 @@ impl ManagedCoreFundsAccount {
     /// transaction that merely went quiet may still be alive in a miner's
     /// mempool, and un-applying it would re-expose its inputs to coin
     /// selection and invite a double-spend.
-    ///
-    /// Only the loser's *outputs* are reverted. Where the winner spends every
-    /// input the loser did — the ordinary resend — that is complete: those
-    /// inputs are correctly accounted for by `tx`, the transaction that
-    /// actually spent them.
-    ///
-    /// A loser may also spend inputs the winner does not. Those coins are freed from
-    /// `spent_outpoints` below and returned in `taken`, as the loser took them, for the wallet
-    /// to credit again.
-    ///
-    /// Scope: account-local. A loser recorded here has its outputs dropped
-    /// here; a loser whose change landed in a *different* account is not
-    /// reached, because both the transaction records and the UTXO set are
-    /// per-account. That covers the ordinary shape — a resend keeps the same
-    /// funding account and so the same change account — but not every one.
-    ///
-    /// Returns the txids it removed and the coins they had taken, together with the outpoints that
-    /// removal released from `spent_outpoints` (see
-    /// [`Self::release_spent_marks`]). The latter is not derivable by a
-    /// caller from the txids alone: the winner that triggers this sweep does
-    /// not have to be wallet-relevant, so it may hold none of the loser's
-    /// inputs anywhere the caller can see, and the loser's own record is
-    /// already gone by the time this returns.
-    pub(crate) fn drop_conflicted_transactions(
-        &mut self,
+    pub(crate) fn transactions_beaten_by(
+        &self,
         tx: &Transaction,
         context: &TransactionContext,
-    ) -> ConflictSweep {
-        if !(context.confirmed() || matches!(context, TransactionContext::InstantSend(_))) {
-            return ConflictSweep::default();
+    ) -> BTreeSet<Txid> {
+        if !(context.confirmed() || context.is_instant_send()) {
+            return BTreeSet::new();
         }
         let mut unconfirmed =
             self.keys.transactions().iter().filter(|(_, record)| !record.is_confirmed()).peekable();
         // Each account is asked, so the hash of a large transaction is worth avoiding.
         if unconfirmed.peek().is_none() {
-            return ConflictSweep::default();
+            return BTreeSet::new();
         }
 
         let winner = tx.txid();
@@ -782,7 +758,7 @@ impl ManagedCoreFundsAccount {
 
         // A finalized transaction keeps only its txid, so a chainlocked record
         // can never be a loser here — and must not be, since it is settled.
-        let mut losers: BTreeSet<Txid> = unconfirmed
+        unconfirmed
             .filter(|(txid, record)| {
                 // Precedence, per DIP-10: a chainlock is final over
                 // everything, an InstantSend lock is final against a double
@@ -801,52 +777,47 @@ impl ManagedCoreFundsAccount {
                         .any(|input| spent.contains(&input.previous_output))
             })
             .map(|(txid, _)| *txid)
+            .collect()
+    }
+
+    /// Drop the outputs and the unconfirmed records of `losers`: transactions that `winner` beat,
+    /// and their descendants. The coins in `spent` stay spent, because a final transaction took
+    /// them.
+    ///
+    /// Only the loser's *outputs* are reverted. Where the winner spends every
+    /// input the loser did — the ordinary resend — that is complete: those
+    /// inputs are correctly accounted for by `winner`, the transaction that
+    /// actually spent them.
+    ///
+    /// A loser may also spend inputs the winner does not. Those coins are freed from
+    /// `spent_outpoints` below and returned in `taken`, as the loser took them, for the wallet
+    /// to credit again.
+    ///
+    /// Returns the txids it removed and the coins they had taken, together with the outpoints that
+    /// removal released from `spent_outpoints` (see
+    /// [`Self::release_spent_marks`]). The latter is not derivable by a
+    /// caller from the txids alone: the winner that triggers this sweep does
+    /// not have to be wallet-relevant, so it may hold none of the loser's
+    /// inputs anywhere the caller can see, and the loser's own record is
+    /// already gone by the time this returns.
+    pub(crate) fn drop_losers(
+        &mut self,
+        losers: &BTreeSet<Txid>,
+        winner: Txid,
+        spent: &BTreeSet<OutPoint>,
+    ) -> ConflictSweep {
+        let recorded: Vec<Txid> = losers
+            .iter()
+            .copied()
+            .filter(|txid| self.transactions().get(txid).is_some_and(|r| !r.is_confirmed()))
             .collect();
-
-        if losers.is_empty() {
+        if recorded.is_empty() {
             return ConflictSweep::default();
-        }
-
-        // A loser's change may already have funded further unconfirmed
-        // transactions. Those can never exist either — their parent cannot —
-        // so leaving their outputs credited would preserve the very
-        // phantom-balance class this sweep exists to remove. Walk the
-        // unconfirmed descendant closure; confirmed records are never
-        // followed, since a transaction in a block spent something real,
-        // and neither are InstantSend-locked ones, whose lock the network
-        // already signed.
-        //
-        // The walk builds a parent→children index in one pass and then
-        // follows a queue, so each record is looked at once. Rescanning the
-        // whole history per generation instead is O(depth × history): a peer
-        // that feeds the wallet a deep chain of unconfirmed wallet-relevant
-        // transactions and then finalizes a replacement for the root's input
-        // would make the sweep quadratic in everything the wallet retained,
-        // while the account is held mutably and before the sweep can reach
-        // persistence.
-        let mut children: HashMap<Txid, Vec<Txid>> = HashMap::new();
-        for (txid, record) in self.keys.transactions() {
-            note_descendant_walk_visit();
-            if record.is_confirmed() || record.context.is_instant_send() || *txid == winner {
-                continue;
-            }
-            for input in &record.transaction.input {
-                children.entry(input.previous_output.txid).or_default().push(*txid);
-            }
-        }
-        let mut queue: VecDeque<Txid> = losers.iter().copied().collect();
-        while let Some(parent) = queue.pop_front() {
-            for child in children.get(&parent).map(Vec::as_slice).unwrap_or_default() {
-                note_descendant_walk_visit();
-                if losers.insert(*child) {
-                    queue.push_back(*child);
-                }
-            }
         }
 
         let mut freed: HashSet<OutPoint> = HashSet::new();
         let mut taken = Vec::new();
-        for loser in &losers {
+        for loser in &recorded {
             let removed: Vec<OutPoint> =
                 self.utxos.keys().filter(|outpoint| outpoint.txid == *loser).copied().collect();
             for outpoint in removed {
@@ -875,8 +846,8 @@ impl ManagedCoreFundsAccount {
         freed.retain(|outpoint| !spent.contains(outpoint));
         let released = self.release_spent_marks(&freed);
 
-        // Report only coins that outlive this sweep. The descendant closure
-        // above removes transactions that spent a loser's *own* change, so
+        // Report only coins that outlive this sweep. The descendants in
+        // `losers` spent a loser's *own* change, so
         // `freed` holds outpoints belonging to the losers themselves — and
         // those are not coins becoming spendable, they are outputs of
         // transactions being deleted for never being able to confirm.
@@ -890,7 +861,7 @@ impl ManagedCoreFundsAccount {
             released.into_iter().filter(|outpoint| !losers.contains(&outpoint.txid)).collect();
         released_outpoints.sort_unstable();
         ConflictSweep {
-            txids: losers.into_iter().collect(),
+            txids: recorded,
             released_outpoints,
             taken,
         }
@@ -1611,8 +1582,52 @@ fn adopt_owned_outputs(
     adopted
 }
 
-/// Test-only visit counter for the descendant walk in
-/// [`ManagedCoreFundsAccount::drop_conflicted_transactions`].
+/// Adds to `losers` every unconfirmed, unlocked transaction in `records` that is built on one of
+/// them, except `winner`.
+pub(crate) fn add_descendants<'a>(
+    records: impl Iterator<Item = &'a TransactionRecord>,
+    losers: &mut BTreeSet<Txid>,
+    winner: Txid,
+) {
+    // A loser's change may already have funded further unconfirmed
+    // transactions. Those can never exist either — their parent cannot —
+    // so leaving their outputs credited would preserve the very
+    // phantom-balance class this sweep exists to remove. Walk the
+    // unconfirmed descendant closure; confirmed records are never
+    // followed, since a transaction in a block spent something real,
+    // and neither are InstantSend-locked ones, whose lock the network
+    // already signed.
+    //
+    // The walk builds a parent→children index in one pass and then
+    // follows a queue, so each record is looked at once. Rescanning the
+    // whole history per generation instead is O(depth × history): a peer
+    // that feeds the wallet a deep chain of unconfirmed wallet-relevant
+    // transactions and then finalizes a replacement for the root's input
+    // would make the sweep quadratic in everything the wallet retained,
+    // while the account is held mutably and before the sweep can reach
+    // persistence.
+    let mut children: HashMap<Txid, Vec<Txid>> = HashMap::new();
+    for record in records {
+        note_descendant_walk_visit();
+        if record.is_confirmed() || record.context.is_instant_send() || record.txid == winner {
+            continue;
+        }
+        for input in &record.transaction.input {
+            children.entry(input.previous_output.txid).or_default().push(record.txid);
+        }
+    }
+    let mut queue: VecDeque<Txid> = losers.iter().copied().collect();
+    while let Some(parent) = queue.pop_front() {
+        for child in children.get(&parent).map(Vec::as_slice).unwrap_or_default() {
+            note_descendant_walk_visit();
+            if losers.insert(*child) {
+                queue.push_back(*child);
+            }
+        }
+    }
+}
+
+/// Test-only visit counter for the descendant walk in [`add_descendants`].
 ///
 /// Exists so a regression test can pin the walk to a linear number of record
 /// visits deterministically, instead of betting on wall-clock time. Compiled
@@ -1648,6 +1663,7 @@ mod conflict_sweep_walk_tests {
     use crate::account::StandardAccountType;
     use crate::managed_account::transaction_record::TransactionDirection;
     use crate::test_utils::in_block;
+    use crate::wallet::ManagedWalletInfo;
     use crate::ChildIndex;
     use dashcore::ephemerealdata::instant_lock::InstantLock;
     use dashcore::ScriptBuf;
@@ -1711,6 +1727,16 @@ mod conflict_sweep_walk_tests {
             0,
         );
         account.keys.transactions_mut().insert(record.txid, record);
+    }
+
+    fn wallet_with(account: ManagedCoreFundsAccount) -> ManagedWalletInfo {
+        let mut wallet = ManagedWalletInfo::new(Network::Testnet, [0; 32]);
+        wallet.accounts.insert_funds_bearing_account(account).unwrap();
+        wallet
+    }
+
+    fn is_recorded(wallet: &ManagedWalletInfo, txid: &Txid) -> bool {
+        wallet.accounts.all_accounts().into_iter().any(|account| account.has_transaction(txid))
     }
 
     /// The descendant closure sweeps a loser's whole unconfirmed chain —
@@ -1784,7 +1810,8 @@ mod conflict_sweep_walk_tests {
 
         // The winner takes the contested coin in a block.
         let winner = spend(vec![contested, outpoint(1, 0)]);
-        let sweep = account.drop_conflicted_transactions(&winner, &in_block(100));
+        let mut wallet = wallet_with(account);
+        let sweep = wallet.sweep_conflicts(&winner, &in_block(100));
 
         let mut expected: Vec<Txid> = chain.iter().map(Transaction::txid).collect();
         expected.push(diamond.txid());
@@ -1801,12 +1828,12 @@ mod conflict_sweep_walk_tests {
             [&confirmed_branch, &confirmed_child, &locked_branch, &locked_child, &unrelated]
         {
             assert!(
-                account.transactions().contains_key(&survivor.txid()),
+                is_recorded(&wallet, &survivor.txid()),
                 "a record behind a carve-out must survive the sweep"
             );
         }
         for loser in &expected {
-            assert!(!account.transactions().contains_key(loser), "a swept record must be gone");
+            assert!(!is_recorded(&wallet, loser), "a swept record must be gone");
         }
     }
 
@@ -1846,7 +1873,11 @@ mod conflict_sweep_walk_tests {
 
         let winner = spend(vec![contested, outpoint(1, 0)]);
         descendant_walk_instrumentation::reset();
-        let sweep = account.drop_conflicted_transactions(&winner, &in_block(100));
+        let mut wallet = wallet_with(account);
+        let without_loser = spend(vec![outpoint(2, 0)]);
+        wallet.sweep_conflicts(&without_loser, &in_block(100));
+        assert_eq!(descendant_walk_instrumentation::count(), 0, "nothing to walk from");
+        let sweep = wallet.sweep_conflicts(&winner, &in_block(100));
 
         assert_eq!(sweep.txids.len(), DEPTH, "every link of the chain is swept");
         let visits = descendant_walk_instrumentation::count();

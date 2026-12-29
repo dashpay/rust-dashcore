@@ -6,6 +6,7 @@ use crate::account::ManagedCoreFundsAccount;
 use crate::account::TransactionRecord;
 use crate::managed_account::managed_account_ref::ManagedAccountRefMut;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
+use crate::managed_account::managed_core_funds_account::add_descendants;
 use crate::managed_account::managed_platform_account::ManagedPlatformAccount;
 use crate::managed_account::ManagedCoreKeysAccount;
 use crate::transaction_checking::TransactionContext;
@@ -115,7 +116,7 @@ impl WalletConflictSweep {
     ///
     /// Re-checking against every account's surviving records is the only
     /// view that can settle it. Note this does not need to cover the winner
-    /// that triggered the sweep: `drop_conflicted_transactions` already
+    /// that triggered the sweep: `drop_losers` already
     /// withholds the inputs it spends, which it must, since on the checker
     /// path the sweep runs before the winner is recorded anywhere.
     ///
@@ -193,7 +194,15 @@ impl ManagedWalletInfo {
         let mut taken = Vec::new();
         for account in self.accounts.all_accounts_mut() {
             if let ManagedAccountRefMut::Funds(funds) = account {
-                let swept = funds.drop_conflicted_transactions(tx, context);
+                let mut losers = funds.transactions_beaten_by(tx, context);
+                if losers.is_empty() {
+                    taken.push(Vec::new());
+                    continue;
+                }
+                let winner = tx.txid();
+                let spent = tx.input.iter().map(|input| input.previous_output).collect();
+                add_descendants(funds.transactions().values(), &mut losers, winner);
+                let swept = funds.drop_losers(&losers, winner, &spent);
                 result.txids.extend(swept.txids);
                 result.released_outpoints.extend(swept.released_outpoints);
                 taken.push(swept.taken);

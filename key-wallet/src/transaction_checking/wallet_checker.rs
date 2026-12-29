@@ -3298,7 +3298,7 @@ mod tests {
 
     /// A loser's change may already have funded further unconfirmed
     /// transactions, and the sweep removes those too — that is the descendant
-    /// closure `drop_conflicted_transactions` walks. Their inputs land in
+    /// closure `sweep_conflicts` walks. Their inputs land in
     /// `freed` like any other, including the ones pointing at a removed
     /// loser's own output.
     ///
