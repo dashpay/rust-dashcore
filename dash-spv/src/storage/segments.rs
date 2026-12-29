@@ -227,6 +227,19 @@ impl<I: Persistable> SegmentCache<I> {
                 "SegmentCache<{}>: segment {segment_id} cache miss",
                 any::type_name::<I>()
             );
+        } else if I::CONTIGUOUS
+            && self.start_height.zip(self.tip_height).is_some_and(|(start, tip)| {
+                (Self::height_to_segment_id(start)..=Self::height_to_segment_id(tip))
+                    .contains(segment_id)
+            })
+        {
+            // Its items were stored and are not in memory. They are gone, unless an error hides the
+            // file.
+            self.segments_dir.join(I::segment_file_name(*segment_id)).try_exists()?;
+            return Err(StorageError::Corruption(format!(
+                "{} is missing",
+                I::segment_file_name(*segment_id)
+            )));
         }
 
         let segment = self.segments.entry(*segment_id).or_insert(segment);
@@ -344,10 +357,9 @@ impl<I: Persistable> SegmentCache<I> {
 
         // A fixed-size item of a segment that is not resident is read on its
         // own, without loading the segment.
+        let path = self.segments_dir.join(I::segment_file_name(segment_id));
         let item = match I::ENCODED_SIZE {
-            Some(size) if !self.segments.contains_key(&segment_id) => {
-                let path = self.segments_dir.join(I::segment_file_name(segment_id));
-
+            Some(size) if !self.segments.contains_key(&segment_id) && path.exists() => {
                 ChecksummedFile::new(path).read_unverified_at(offset as u64 * size)?
             }
             _ => self.get_segment_mut(&segment_id).await?.get_single(offset).clone(),
@@ -742,6 +754,37 @@ mod tests {
 
     use super::*;
     use crate::test_utils::corrupt_file;
+
+    /// Headers are read one by one or as a range. Stored blocks have gaps, and one that is gone is
+    /// downloaded again.
+    #[tokio::test]
+    async fn test_missing_segment_is_corruption_unless_items_may_be_missing() {
+        let tmp_dir = TempDir::new().unwrap();
+        let [headers_dir, blocks_dir] = ["headers", "blocks"].map(|name| tmp_dir.path().join(name));
+        let mut headers = SegmentCache::load_or_new(&headers_dir).await.unwrap();
+        let chain: Vec<_> =
+            BlockHeader::dummy_batch(0..20_001).iter().map(HashedBlockHeader::from).collect();
+        headers.store_items_at_height(&chain, 0).await.unwrap();
+        fs::remove_file(headers_dir.join(HashedBlockHeader::segment_file_name(0))).unwrap();
+        let mut blocks = SegmentCache::load_or_new(&blocks_dir).await.unwrap();
+        for height in [0, 1_000, 2_000] {
+            let block = HashedBlock::dummy(height, vec![]);
+            blocks.store_items_at_height(&[block], height).await.unwrap();
+        }
+        fs::remove_file(blocks_dir.join(HashedBlock::segment_file_name(0))).unwrap();
+
+        assert!(matches!(headers.get_item(5).await, Err(StorageError::Corruption(_))));
+        assert!(matches!(headers.get_items(5..6).await, Err(StorageError::Corruption(_))));
+        assert_eq!(blocks.get_item(0).await.unwrap(), None);
+
+        // A file that can't be looked up may still be there.
+        #[cfg(unix)]
+        {
+            fs::remove_dir_all(&headers_dir).unwrap();
+            fs::write(&headers_dir, []).unwrap();
+            assert!(matches!(headers.get_item(5).await, Err(StorageError::Io(_))));
+        }
+    }
 
     #[tokio::test]
     async fn test_segment_cache_eviction() {
