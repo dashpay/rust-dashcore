@@ -605,23 +605,29 @@ impl ManagedWalletInfo {
                     .filter(|spender| **spender == txid || context.is_chain_locked()),
             );
         }
-        if !settled.is_empty() {
-            self.instant_locked_spends.retain(|_, spender| !settled.contains(spender));
+        self.forget_instant_locked_spends(&settled);
+    }
+
+    /// Forget the locked spends of `spenders`.
+    fn forget_instant_locked_spends(&mut self, spenders: &BTreeSet<Txid>) {
+        if !spenders.is_empty() {
+            self.instant_locked_spends.retain(|_, spender| !spenders.contains(spender));
         }
     }
 
     /// Returns the InstantSend-locked transaction, other than `tx` itself, that spends an
-    /// input of `tx`.
-    pub(crate) fn instant_locked_conflict(&self, tx: &Transaction) -> Option<Txid> {
+    /// input of `tx`. The caller passes the `txid` of `tx`, because computing it hashes `tx`.
+    pub(crate) fn instant_locked_conflict(&self, tx: &Transaction, txid: Txid) -> Option<Txid> {
         tx.input
             .iter()
             .filter_map(|input| self.instant_locked_spends.get(&input.previous_output))
-            .find(|spender| **spender != tx.txid())
+            .find(|spender| **spender != txid)
             .copied()
     }
 
     /// Evict [`Self::observed_spent_outpoints`] entries at or below the finality
     /// boundary: `synced_height`, capped by the highest chainlock applied or noted.
+    /// Forgets the InstantSend-locked spends those entries overturn.
     ///
     /// An entry `(outpoint, height)` with `height <= boundary` is safe to
     /// forget: the spend at that height is chain-locked (never reorged out) and
@@ -641,6 +647,17 @@ impl ManagedWalletInfo {
             return;
         };
         let boundary = final_height.min(self.metadata.synced_height);
+        // A mined transaction's own locked spends are gone, so one left on an outpoint spent
+        // at a final height lost to the block that spent it.
+        let overturned = self
+            .instant_locked_spends
+            .iter()
+            .filter(|(outpoint, _)| {
+                self.observed_spent_outpoints.get(outpoint).is_some_and(|spent| *spent <= boundary)
+            })
+            .map(|(_, spender)| *spender)
+            .collect();
+        self.forget_instant_locked_spends(&overturned);
         self.observed_spent_outpoints.retain(|_, height| *height > boundary);
     }
 

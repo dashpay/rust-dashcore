@@ -416,7 +416,7 @@ impl ManagedWalletInfo {
         }
 
         if context == TransactionContext::Mempool {
-            if let Some(winner) = self.instant_locked_conflict(tx) {
+            if let Some(winner) = self.instant_locked_conflict(tx, txid) {
                 tracing::info!(
                     %txid,
                     locked_txid = %winner,

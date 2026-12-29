@@ -1,5 +1,6 @@
 //! An unlocked transaction spending an input an InstantSend-locked one spends is refused.
 
+use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::{Address, OutPoint, Transaction, TxIn, TxOut, Txid};
 use test_case::test_case;
@@ -153,10 +154,15 @@ async fn a_swept_spend_is_refused_when_it_is_delivered_again() {
 }
 
 /// The ChainLocked transaction takes the locked one's other input, so the coin is free again.
-#[test_case(true; "recorded winner")]
-#[test_case(false; "winner that only swept")]
+#[test_case(true, false; "recorded winner")]
+#[test_case(false, false; "winner that only swept")]
+#[test_case(true, true; "recorded winner and a late ChainLock")]
+#[test_case(false, true; "winner that only swept and a late ChainLock")]
 #[tokio::test]
-async fn a_spend_is_taken_once_a_chain_lock_overturned_the_lock(recorded: bool) {
+async fn a_spend_is_taken_once_a_chain_lock_overturned_the_lock(
+    recorded: bool,
+    late_chain_lock: bool,
+) {
     let (mut ctx, coin) = funded().await;
     let change = change_address(&mut ctx);
     let payee = if recorded {
@@ -171,10 +177,18 @@ async fn a_spend_is_taken_once_a_chain_lock_overturned_the_lock(recorded: bool) 
     assert_eq!(result.is_relevant, recorded);
 
     let block_winner = spend(&[foreign_coin(7)], &[&elsewhere()], 1_000);
-    ctx.check_transaction(&block_winner, chain_locked(101)).await;
-
     let change = change_address(&mut ctx);
     let spend = spend(&[coin], &[&change], 700_000);
+    if late_chain_lock {
+        ctx.check_transaction(&block_winner, in_block(101)).await;
+        ctx.managed_wallet.update_synced_height(101);
+        let result = ctx.check_transaction(&spend, TransactionContext::Mempool).await;
+        assert_eq!(result.conflicts_with, Some(overturned.txid()), "a plain block is not final");
+        ctx.managed_wallet.apply_chain_lock(ChainLock::dummy(101));
+    } else {
+        ctx.check_transaction(&block_winner, chain_locked(101)).await;
+    }
+
     let result = ctx.check_transaction(&spend, TransactionContext::Mempool).await;
     assert_eq!(result.conflicts_with, None);
     assert!(ctx.bip44_account().transactions().contains_key(&spend.txid()));
