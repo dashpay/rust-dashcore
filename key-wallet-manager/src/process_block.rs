@@ -447,7 +447,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
     }
 
     fn wallet_account_generation(&self, wallet_id: &WalletId) -> u64 {
-        self.wallet_infos.get(wallet_id).map(|info| info.account_generation()).unwrap_or(0)
+        let past = self.past_generations.get(wallet_id).copied().unwrap_or(0);
+        past + self.wallet_infos.get(wallet_id).map(|info| info.account_generation()).unwrap_or(0)
     }
 
     fn update_wallet_synced_height(&mut self, wallet_id: &WalletId, height: CoreBlockHeight) {
