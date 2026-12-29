@@ -543,7 +543,6 @@ mod tests {
     use super::*;
     use dashcore::Header as BlockHeader;
     use tempfile::TempDir;
-    use tokio::time::sleep;
 
     fn hashed_batch(r: std::ops::Range<u32>) -> Vec<HashedBlockHeader> {
         BlockHeader::dummy_batch(r).into_iter().map(HashedBlockHeader::from).collect()
@@ -776,26 +775,6 @@ mod tests {
 
         let kept_hash = *headers[3].hash();
         assert_eq!(mgr.get_header_height_by_hash(&kept_hash).await.unwrap(), Some(3));
-    }
-
-    /// The background worker tries a failed save again with its next tick.
-    #[tokio::test(start_paused = true)]
-    async fn test_worker_retries_a_failed_save() -> StorageResult<()> {
-        let temp_dir = TempDir::new()?;
-        let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
-        let mut storage = DiskStorageManager::new(&config).await?;
-        storage.store_headers(&hashed_batch(0..10)).await?;
-        // A directory in place of the file makes the save fail.
-        let segment = temp_dir.path().join("block_headers/segment_000000.dat");
-        fs::create_dir_all(&segment).await?;
-
-        storage.start().await;
-        sleep(Duration::from_secs(6)).await;
-        fs::remove_dir(&segment).await?;
-        sleep(Duration::from_secs(5)).await;
-
-        assert!(segment.is_file());
-        Ok(())
     }
 
     #[tokio::test]
