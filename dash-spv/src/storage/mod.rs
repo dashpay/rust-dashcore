@@ -540,11 +540,9 @@ impl masternode::MasternodeStorage for DiskStorageManager {
 
 #[cfg(test)]
 mod tests {
-    use super::segments::FAILING_SAVES;
     use super::*;
     use dashcore::Header as BlockHeader;
     use tempfile::TempDir;
-    use test_case::test_case;
 
     fn hashed_batch(r: std::ops::Range<u32>) -> Vec<HashedBlockHeader> {
         BlockHeader::dummy_batch(r).into_iter().map(HashedBlockHeader::from).collect()
@@ -779,47 +777,27 @@ mod tests {
         assert_eq!(mgr.get_header_height_by_hash(&kept_hash).await.unwrap(), Some(3));
     }
 
-    /// Whichever save fails while headers are stored below the lowest ones, the disk holds no gap,
-    /// and the same headers can be stored again.
-    #[test_case(15, 19_990, 3; "tip in the lowest segment")]
-    #[test_case(30, 19_990, 4; "tip in the next segment")]
-    #[test_case(15, 40_020, 6; "batch reaches above the tip too")]
+    /// A kill while headers are stored below the lowest ones leaves no gap, so the next start
+    /// keeps the storage.
     #[tokio::test]
-    async fn test_failed_save_below_leaves_no_gap(
-        count: usize,
-        batch: usize,
-        highest_segment: u32,
-    ) -> StorageResult<()> {
-        let headers = hashed_batch(19_990..60_010);
-        let stored = &headers[19_990..];
-        let below = &headers[..batch];
+    async fn test_kill_while_storing_below_keeps_the_storage() -> StorageResult<()> {
+        let temp_dir = TempDir::new()?;
+        let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
+        let mut storage = DiskStorageManager::new(&config).await?;
+        let headers = hashed_batch(9_990..40_000);
+        storage.store_headers_at_height(&headers[29_990..], 39_980).await?;
+        storage.persist().await;
 
-        for failing in 1..=highest_segment {
-            let temp_dir = TempDir::new()?;
-            let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
-            let mut storage = DiskStorageManager::new(&config).await?;
-            storage.store_headers_at_height(&stored[..10], 39_980).await?;
-            storage.persist().await;
-            storage.store_headers_at_height(&stored[10..count], 39_990).await?;
+        storage.store_headers_at_height(&headers[..29_990], 9_990).await?;
+        drop(storage);
 
-            FAILING_SAVES.set(Some((failing, 0)));
-            let _ = storage.store_headers_at_height(below, 19_990).await;
-            storage.persist().await;
-            assert!(FAILING_SAVES.take().is_some_and(|(_, failed)| failed > 0), "{failing}");
-
-            // This clears the storage if it finds a gap.
-            StorageMigrator::migrate(temp_dir.path()).await?;
-            let segment = temp_dir.path().join("block_headers/segment_000003.dat");
-            assert!(segment.exists(), "segment {failing}");
-
-            storage.store_headers_at_height(below, 19_990).await?;
-            storage.persist().await;
-            drop(storage);
-            let storage = DiskStorageManager::new(&config).await?;
-            assert_eq!(storage.get_start_height().await, Some(19_990));
-            let tip = 19_990 + batch.max(19_990 + count) as u32 - 1;
-            assert_eq!(storage.get_tip_height().await, Some(tip));
-        }
+        let storage = DiskStorageManager::new(&config).await?;
+        assert_eq!(storage.get_tip_height().await, Some(39_999));
+        assert_eq!(
+            storage.get_start_height().await,
+            Some(10_000),
+            "only the lowest segment is unsaved"
+        );
         Ok(())
     }
 

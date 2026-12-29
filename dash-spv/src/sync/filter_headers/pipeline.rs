@@ -4,9 +4,6 @@ use std::collections::HashMap;
 use std::mem;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
-
-use tokio::time::Instant;
 
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_filter::{CFHeaders, GetCFHeaders};
@@ -18,9 +15,6 @@ use crate::storage::BlockHeaderStorage;
 
 /// Batch size for filter header requests.
 pub(super) const FILTER_HEADERS_BATCH_SIZE: u32 = 2000;
-
-/// How long a received batch below that could not be stored waits for the next try.
-pub(super) const RETRY_BELOW_AFTER: Duration = Duration::from_secs(5);
 
 /// Pipeline for downloading compact block filter headers.
 #[derive(Debug)]
@@ -40,8 +34,6 @@ pub(super) struct FilterHeadersPipeline {
     /// Received batches below (end_height -> (start_height, data)), kept until the stored
     /// filter headers reach down to their end.
     below_buffered: HashMap<u32, (u32, CFHeaders)>,
-    /// When to try again to store a received batch below.
-    retry_below_at: Option<Instant>,
     /// End height of the next batch to queue below.
     below_end: Option<u32>,
     /// Peer that sent each received batch not yet stored or rejected, by stop hash.
@@ -65,7 +57,6 @@ impl FilterHeadersPipeline {
             target_height: 0,
             below_batches: HashMap::new(),
             below_buffered: HashMap::new(),
-            retry_below_at: None,
             below_end: None,
             senders: HashMap::new(),
         }
@@ -102,19 +93,9 @@ impl FilterHeadersPipeline {
         true
     }
 
-    /// Start height and data of the received batch below that ends at `end`. None while one
-    /// that could not be stored waits, as the others go below it.
+    /// Start height and data of the received batch below that ends at `end`.
     pub(super) fn take_below(&mut self, end: u32) -> Option<(u32, CFHeaders)> {
-        if self.retry_below_at.is_some_and(|at| at > Instant::now()) {
-            return None;
-        }
         self.below_buffered.remove(&end)
-    }
-
-    /// Keep the batch `start..=end` below, which could not be stored, for another try.
-    pub(super) fn retry_below(&mut self, start: u32, end: u32, data: CFHeaders) {
-        self.below_buffered.insert(end, (start, data));
-        self.retry_below_at = Some(Instant::now() + RETRY_BELOW_AFTER);
     }
 
     /// Want the batch `start..=end` below the stored filter headers, whose block at `end` is `stop_hash`.

@@ -178,7 +178,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             }
         }
 
-        self.store_lower_batches(network).await
+        Ok(vec![])
     }
 
     fn progress(&self) -> SyncManagerProgress {

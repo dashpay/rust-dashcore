@@ -210,8 +210,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
     /// Store the received batches below, from the one ending at the lowest stored
     /// filter header down. A batch that does not match the header it ends at is
-    /// requested again and its sender banned. One that could not be stored is kept and
-    /// tried again later.
+    /// requested again and its sender banned.
     pub(super) async fn store_lower_batches(
         &mut self,
         network: &Arc<dyn NetworkManager>,
@@ -225,15 +224,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
             let Some((start, cfheaders)) = self.pipeline.take_below(end) else {
                 break;
             };
-            let stored = match self.store_lower_batch(start, end, &cfheaders).await {
-                Ok(stored) => stored,
-                Err(e) => {
-                    self.pipeline.retry_below(start, end, cfheaders);
-                    return Err(e);
-                }
-            };
             let sender = self.pipeline.take_sender(&cfheaders.stop_hash);
-            let Some(stored) = stored else {
+            let Some(stored) = self.store_lower_batch(start, end, &cfheaders).await? else {
                 if let Some(sender) = sender {
                     network.ban_peer(sender).await;
                 }
@@ -325,7 +317,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
         // Track checkpoint start height for storing prev header on first batch.
         // Only needed on fresh checkpoint sync (no existing filter headers).
-        // On resume, the one at start_height - 1 is stored and the first batch chains from it.
+        // On resume, start_height-1 is already stored so re-inserting would panic in debug builds.
         if start_height > 0 && filter_headers_tip.is_none() {
             self.checkpoint_start_height = Some(start_height);
         }
@@ -408,13 +400,11 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> std::fmt::Debug
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::ClientConfig;
     use crate::network::{MessageType, RequestKey};
     use crate::storage::{
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentFilterHeaderStorage,
         StorageManager,
     };
-    use crate::sync::filter_headers::pipeline::RETRY_BELOW_AFTER;
     use crate::sync::{ManagerIdentifier, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::types::HashedBlockHeader;
@@ -422,9 +412,7 @@ mod tests {
     use dashcore::network::message::NetworkMessage;
     use dashcore::{block::Version, BlockHash, CompactTarget, Header as BlockHeader};
     use dashcore_hashes::sha256d;
-    use std::fs;
     use std::net::SocketAddr;
-    use tempfile::TempDir;
     use test_case::test_case;
 
     type TestFilterHeadersManager =
@@ -818,51 +806,6 @@ mod tests {
         assert!(stored.is_empty());
         assert_eq!(filter_headers.read().await.get_filter_start_height().await, Some(2000));
         assert_eq!(mock.banned_peers().await, vec![peer]);
-    }
-
-    /// A batch below whose save fails is stored later, without another request. The next one
-    /// below waits for it and does not start another try.
-    #[tokio::test(start_paused = true)]
-    async fn test_lower_batch_that_failed_to_store_is_tried_again() {
-        let temp_dir = TempDir::new().unwrap();
-        let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
-        let storage = DiskStorageManager::new(&config).await.unwrap();
-        let hashes = store_block_headers(&storage, 46_001, 4000).await;
-        let previous = FilterHeader::from_raw_hash(sha256d::Hash::hash(b"prev"));
-        let next = cfheaders(previous, hashes[1999], 2000);
-        let batch = cfheaders(compute_filter_headers(&next)[1999], hashes[3999], 2000);
-        let filter_headers = storage.filter_headers();
-        filter_headers
-            .write()
-            .await
-            .store_filter_headers_at_height(&compute_filter_headers(&batch)[1999..], 50_000)
-            .await
-            .unwrap();
-        let mut manager =
-            FilterHeadersManager::new(storage.block_headers(), filter_headers.clone())
-                .await
-                .unwrap();
-        manager.extend_down().await.unwrap();
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-
-        // A directory in place of the file makes the save fail.
-        let path = temp_dir.path().join("filter_headers/segment_000001.dat");
-        fs::create_dir_all(&path).unwrap();
-        let message = NetworkMessage::CFHeaders(batch).into();
-        let peer = test_socket_address(1);
-        assert!(manager.handle_message(peer, message, &network).await.is_err());
-        let (stored, _) = deliver(&mut manager, &mock, next).await;
-        assert!(stored.is_empty());
-        assert!(manager.tick(&network).await.unwrap().is_empty(), "not at once");
-        tokio::time::advance(RETRY_BELOW_AFTER).await;
-        assert!(manager.tick(&network).await.is_err());
-
-        fs::remove_dir(&path).unwrap();
-        tokio::time::advance(RETRY_BELOW_AFTER).await;
-        let events = manager.tick(&network).await.unwrap();
-        assert_eq!(stored_ranges(&events), [(48_000, 49_999), (46_000, 47_999)]);
-        assert!(mock.sent_messages().await.is_empty());
     }
 
     #[tokio::test]
