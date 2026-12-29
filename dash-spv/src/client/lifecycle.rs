@@ -477,12 +477,92 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::MockNetworkManager;
+    use crate::network::NetworkEvent;
+    use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use crate::types::HashedBlockHeader;
+    use crate::EventHandler;
+    use dashcore::network::message::NetworkMessage;
     use dashcore::sml::masternode_list::MasternodeList;
-    use dashcore::BlockHash;
+    use dashcore::{BlockHash, Header};
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet_manager::WalletManager;
+    use std::fs;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
     use tempfile::TempDir;
+    use tokio::time::{sleep, timeout};
+
+    struct CountErrors(AtomicUsize);
+
+    impl EventHandler for CountErrors {
+        fn on_error(&self, _error: &str) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A manager that can't store stops the client, which reports it once and keeps the storage.
+    /// Run again when the storage can be written, it stores the rest of the batch.
+    #[tokio::test]
+    async fn a_failed_write_stops_the_client() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::regtest()
+            .without_filters()
+            .without_masternodes()
+            .with_storage_path(temp_dir.path());
+        let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
+        let errors = Arc::new(CountErrors(AtomicUsize::new(0)));
+        let client =
+            DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![errors.clone()])
+                .await
+                .expect("client construction must succeed");
+
+        // The new headers reach into a third segment, so one of the two in memory has to be saved.
+        let genesis = client.tip_header().await.expect("the genesis block is stored");
+        let chain = Header::dummy_chain(20_005, *genesis.hash());
+        let stored: Vec<_> = chain[..19_990].iter().map(HashedBlockHeader::from).collect();
+        client.storage.lock().await.store_headers(&stored).await.unwrap();
+        // A file in place of the folder makes every save fail.
+        let folder = temp_dir.path().join("block_headers");
+        fs::write(&folder, []).unwrap();
+
+        for writable in [false, true] {
+            if writable {
+                fs::remove_file(&folder).unwrap();
+                client.network.clear_sent().await;
+                client.network.release_requests_in_play().await;
+            }
+            client.run().await.unwrap();
+            let peers = NetworkEvent::PeersUpdated {
+                addresses: vec![test_socket_address(1)],
+                best_height: 20_005,
+            };
+            client.network.emit_event(peers).await;
+            let synced = async {
+                while client.network.sent_messages().await.is_empty() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                let headers = NetworkMessage::Headers(chain[19_990..].to_vec());
+                client.network.inject(test_socket_address(1), headers).await;
+                while client.is_running()
+                    && client.tip_header().await.map(|tip| tip.height()) != Some(20_005)
+                {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            };
+            timeout(Duration::from_secs(20), synced).await.expect("stored or stopped");
+
+            assert_eq!(client.is_running(), writable);
+            let expected = if writable {
+                20_005
+            } else {
+                19_990
+            };
+            let tip = client.tip_header().await.expect("the storage is kept").height();
+            assert_eq!(tip, expected);
+        }
+        client.stop().await;
+        assert_eq!(errors.0.load(Ordering::SeqCst), 1);
+    }
 
     /// Following a fork drops the masternode lists built above it, so they stop
     /// answering for blocks that left the chain.

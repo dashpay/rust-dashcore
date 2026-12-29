@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::chain::{Checkpoint, CheckpointManager};
-use crate::error::{SyncError, SyncResult};
+use crate::error::{StorageError, SyncError, SyncResult};
 use crate::network::{NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, BlockHeaderTip, MetadataStorage};
 use crate::sync::block_headers::HeadersPipeline;
@@ -476,10 +476,12 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             self.refresh_tip_ancestors().await;
         }
 
-        // Last, and without failing, as the batches above already left the pipeline
-        // and their events would otherwise be dropped.
-        if let Err(e) = self.store_completed_below().await {
-            tracing::warn!("Failed to store the headers synced below: {}", e);
+        // Last, as the batches above already left the pipeline and an error drops their events.
+        // Only a failed write is returned, it stops the client.
+        match self.store_completed_below().await {
+            Err(e @ SyncError::Storage(StorageError::WriteFailed(_))) => return Err(e),
+            Err(e) => tracing::warn!("Failed to store the headers synced below: {}", e),
+            Ok(()) => {}
         }
 
         Ok(events)
@@ -587,8 +589,11 @@ mod tests {
     use crate::sync::block_headers::segment_state::SegmentState;
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
+    use crate::ClientConfig;
     use dashcore::network::message::NetworkMessage;
+    use std::fs;
     use std::iter;
+    use tempfile::TempDir;
     use test_case::test_case;
 
     type TestBlockHeadersManager =
@@ -1033,6 +1038,43 @@ mod tests {
 
         assert!(!manager.pipeline.is_syncing_below());
         assert_eq!(manager.tip().await.unwrap().height(), tip.height() + 2);
+    }
+
+    /// Headers below that can't be written would be downloaded over and over, so the error is
+    /// returned.
+    #[tokio::test]
+    async fn test_failed_write_below_is_returned() {
+        let chain: Vec<HashedBlockHeader> = Header::dummy_chain(20_010, BlockHash::dummy(1))
+            .iter()
+            .map(HashedBlockHeader::from)
+            .collect();
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
+        let storage = DiskStorageManager::new(&config).await.unwrap();
+        // A file in place of the folder makes every save fail.
+        fs::write(temp_dir.path().join("block_headers"), []).unwrap();
+        let headers = storage.block_headers();
+        headers.write().await.store_headers_at_height(&chain[10_010..], 10_010).await.unwrap();
+        let mut manager = BlockHeadersManager::new(
+            headers,
+            storage.metadata(),
+            Box::leak(Box::new(CheckpointManager::dummy(&chain))),
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        manager.start_sync(&network).await.unwrap();
+        let event = SyncEvent::HeadersBackfillNeeded {
+            height: 9_990,
+        };
+        manager.handle_sync_event(&event, &network).await.unwrap();
+
+        let below = chain[10_000..10_010].iter().map(|header| *header.header()).collect();
+        let message = NetworkMessage::Headers(below).into();
+        let result = manager.handle_message(test_socket_address(1), message, &network).await;
+
+        assert!(matches!(result, Err(SyncError::Storage(StorageError::WriteFailed(_)))));
     }
 
     /// Headers below that fail validation are dropped without an error, and the segments
