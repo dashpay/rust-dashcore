@@ -22,14 +22,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ML-DSA-44 keys and their derivation (#1620) @QuantumExplorer
 - The ML-KEM-768 and ECDH P-384 hybrid KEM in `dashcore-crypto` (#1635) @QuantumExplorer
 - `key-wallet` derives ML-DSA-65, SLH-DSA, ML-KEM, composite, P-384 and hashed composite identity keys from the seed (#1615, #1618, #1636, #1742) @QuantumExplorer
-- `key-wallet` derives hardened DashPay receiving keys and the key exchange sender recovery sub-feature (#1664, #1740) @QuantumExplorer
+- **Breaking:** `key-wallet` derives hardened DashPay receiving keys and the key exchange sender recovery sub-feature. `DerivationPathReference` gains `KeyExchangeSenderRecovery` (#1664, #1740) @QuantumExplorer
 - **Breaking:** P2MR addresses. `AddressEncoding` gains `bech32_hrp` and `BuilderError` gains a variant (#1736) @QuantumExplorer
 - **Breaking:** build P2MR leaf scripts and tree roots. `OP_RETURN_188` to `OP_RETURN_191` become `OP_CHECKMLDSA65SIG`, `OP_CHECKMLDSA65SIGVERIFY`, `OP_CHECKSLHDSA128SSIG` and `OP_CHECKSLHDSA128SSIGVERIFY` (#1739) @QuantumExplorer
 - **Breaking:** lock masternode collateral out of coin selection. `TransactionCheckResult`, `CheckTransactionsResult`, `WalletEvent::BlockProcessed`, `WalletEvent::TransactionDetected` and the serialized `ManagedWalletInfo` carry the locked outpoints (#1391) @llbartekll
 - `masternode_collateral` and `holds_coin` in `key-wallet` (#1400) @llbartekll
 - **Breaking:** check that the masternode list is current. `SpvError` gains `MasternodeListNotCurrent` (#1722) @shumkov
+- **Breaking:** sync the headers and filters below the stored ones for a wallet with an earlier birth height. `SyncEvent` gains `HeadersBackfillNeeded` (#921) @ZocoLini
+- **Breaking:** verify `dash-spv` storage with checksums, and resync when it is damaged. `SyncEvent` gains `StorageCorrupted`, and `SyncError::Storage` holds a `StorageError` instead of a `String` (#1407) @ZocoLini
 - Ask `dash-spv` where the stored filters begin and what the sync floor is (#1737) @QuantumExplorer
-- Opt in to mempool relay while filters are still syncing (#1512) @PastaPastaPasta
+- **Breaking:** opt in to mempool relay while filters are still syncing, with the new `ClientConfig::mempool_during_sync` (#1512) @PastaPastaPasta
 - Log whether each broadcast transaction gets an InstantSend lock (#1611) @romchornyi
 - `Signer::approve_inputs`, so a signer can see the coins a build spends (#1509) @PastaPastaPasta
 - `Mnemonic::from_phrase_in` parses a phrase against one named wordlist (#1674) @PastaPastaPasta
