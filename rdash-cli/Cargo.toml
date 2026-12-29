@@ -1,0 +1,42 @@
+[package]
+name = "rdash-cli"
+description = "rdash-cli: a byte-compatible port of Dash Core v24's dash-cli (JSON-RPC client, -getinfo, -netinfo, -addrinfo, -generate)"
+publish = false
+license = "MIT"
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+name = "rdash_cli"
+
+[[bin]]
+name = "rdash-cli"
+path = "src/main.rs"
+
+[dependencies]
+dash-args = { path = "../dash-args" }
+dash-rpc-spec = { path = "../dash-rpc-spec" }
+# `tx` and `util` (dash-tx, dash-util): the transaction codec, script names and X11; amounts;
+# chain parameters; and the node's signer, address codec and transaction JSON.
+dash-consensus = { path = "../dash-consensus" }
+dash-cxx-compat = { path = "../dash-cxx-compat" }
+dash-governance = { path = "../dash-governance" }
+dash-num = { workspace = true, features = ["std"] }
+dash-params = { workspace = true, features = ["std"] }
+dash-types = { workspace = true, features = ["codec", "std"] }
+dashd-mining = { path = "../dashd-mining" }
+dashd-rpc = { path = "../dashd-rpc" }
+secp256k1 = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+# Core's test/util/data (`bitcoin-util-test.json`).
+dash-core-vectors = { path = "../test-vectors" }
+# Free ports for the nodes the xcli tests start, and ports nobody listens on (BL-221).
+node-test-ports = { path = "../node-test-ports" }
+tempfile = "3"

@@ -1,0 +1,52 @@
+[package]
+name = "dashd-coinjoin"
+description = "The Rust Dash node's CoinJoin runtime: server, DSTX and queue services over the pure CoinJoin rules."
+authors.workspace = true
+edition.workspace = true
+# Ports Dash Core code (MIT); see LICENSE and DEC-07.
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+name = "dashd_coinjoin"
+path = "src/lib.rs"
+
+[features]
+# In-memory environment fakes for this crate and dependent runtime tests.
+testing = []
+# The mixing client over the node wallet's interface.
+wallet = ["dep:dash-consensus", "dep:dashd-wallet-api"]
+
+[dependencies]
+dash-coinjoin = { path = "../dash-coinjoin" }
+dash-consensus = { path = "../dash-consensus", optional = true }
+dash-dml = { path = "../dash-dml" }
+dash-netaddr = { path = "../dash-netaddr" }
+dash-num = { workspace = true, features = ["std"] }
+dash-p2p = { path = "../dash-p2p" }
+dash-p2p-core = { workspace = true, features = ["std"] }
+dash-params = { workspace = true, features = ["std"] }
+dash-pkc = { workspace = true, features = ["bls"] }
+dash-primitives = { workspace = true, features = ["std"] }
+dash-types = { workspace = true, features = ["std"] }
+dashd-masternode = { path = "../dashd-masternode", default-features = false }
+dashd-p2p = { path = "../dashd-p2p" }
+dashd-wallet-api = { path = "../dashd-wallet-api", optional = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+dash-args = { path = "../dash-args" }
+dash-clock = { path = "../dash-clock" }
+dash-consensus = { path = "../dash-consensus" }
+dash-dml = { path = "../dash-dml", features = ["test-utils"] }
+dash-pkc = { workspace = true, features = ["bls"] }
+dashd-coinjoin = { path = ".", features = ["testing", "wallet"] }
+dashd-p2p = { path = "../dashd-p2p", features = ["sim"] }
+dashd-wallet-api = { path = "../dashd-wallet-api", features = ["fake"] }
+proptest = "1.11"
+secp256k1 = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"

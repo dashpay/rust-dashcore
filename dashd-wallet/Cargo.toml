@@ -1,0 +1,62 @@
+[package]
+name = "dashd-wallet"
+description = "The Rust Dash node's wallet: its files, the service that loads them and the handle to one of them"
+authors.workspace = true
+edition.workspace = true
+# Ports Dash Core code (MIT); see LICENSE and DEC-07.
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+name = "dashd_wallet"
+path = "src/lib.rs"
+
+[features]
+# `damage`: the check of the `wallet_db_rows` fuzz target, whose own wallets have a weak key
+# derivation. No program turns it on.
+damage = ["dashd-wallet-api/fake", "dep:tempfile", "key-wallet/insecure-test-kdf"]
+
+[dependencies]
+bitcoin_hashes = { workspace = true, features = ["std"] }
+# `UniValue`.
+dash-args = { path = "../dash-args" }
+# Denominations, rounds and the BIP69 order.
+dash-coinjoin = { path = "../dash-coinjoin" }
+dash-clock = { path = "../dash-clock" }
+dash-consensus = { path = "../dash-consensus" }
+# `FastRandomContext`.
+dash-p2p = { path = "../dash-p2p" }
+dash-params = { workspace = true, features = ["std"] }
+dash-primitives = { workspace = true, features = ["std"] }
+# Addresses, descriptors and the size of a signature.
+dash-signing = { path = "../dash-signing" }
+dash-types = { workspace = true, features = ["codec", "std"] }
+dashd-lockedpool = { path = "../dashd-lockedpool" }
+dashd-random = { path = "../dashd-random" }
+dashd-wallet-api = { path = "../dashd-wallet-api" }
+key-wallet = { workspace = true, features = ["bincode", "encryption"] }
+# The version dash-kv-sqlite pins, so that the node links one SQLite.
+rusqlite = { version = "=0.41.1", features = ["backup", "bundled", "serialize"] }
+tempfile = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# What a file is on its system.
+dashd-store = { path = "../dashd-store", default-features = false }
+
+[dev-dependencies]
+dash-sqlite-crash = { path = "../dash-sqlite-crash" }
+dashd-wallet-api = { path = "../dashd-wallet-api", features = ["fake"] }
+key-wallet = { workspace = true, features = ["insecure-test-kdf"] }
+proptest = "1.11"
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }

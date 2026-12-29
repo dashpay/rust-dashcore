@@ -10,16 +10,77 @@ members = [
     "rpc-json",
     "key-wallet",
     "key-wallet-manager",
+    "key-wallet-ffi",
     "dash-spv",
+    "dash-spv-ffi",
+    "dash-spv-cli",
     "git-state",
     "dash-network-seeds",
     "masternode-seeds-fetcher",
     "dash-spv-bench",
+    "test-vectors",
+    "dash-sha256",
+    "dash-x11",
+    "dash-oracle-sys",
+    "conformance",
+    "dash-kv",
+    "dash-kv-sqlite",
+    "dashd-store",
+    "dashd-chainstate",
+    "dashd-quorums",
+    "dashd-mempool",
+    "dashd-indexes",
+    "dash-coreimport",
+    "dash-consensus",
+    "dash-cxx-compat",
+    "dash-evo",
+    "dash-dml",
+    "dash-governance",
+    "dash-llmq",
+    "dash-coinjoin",
+    "dash-signing",
+    "dashd-coinjoin",
+    "dash-clock",
+    "dash-chain",
+    "dash-chainparams",
+    "node-sink",
+    "node-test-ports",
+    "dash-sqlite-crash",
+    "node-amb",
+    "node-l1",
+    "dash-args",
+    "dash-rpc-spec",
+    "dash-p2p-transport",
+    "dash-filters",
+    "rdash-cli",
+    "dash-p2p",
+    "dash-netaddr",
+    "dash-statedigest",
+    "dashd-node",
+    "dashd-rpc",
+    "rdashd",
+    "rdash-wallet",
+    "dashd-p2p",
+    "dashd-locks",
+    "dash-testkit",
+    "dashd-net",
+    "dashd-masternode",
+    "dash-mnlist",
+    "dashd-mining",
+    "dashd-lockedpool",
+    "dashd-random",
+    "dashd-governance",
+    "dashd-wallet",
+    "dashd-wallet-api",
 ]
+# The bake-off harness builds LevelDB and MDBX from C/C++ sources; it is a standalone tool with
+# its own lockfile and target/ (build it from its directory).
+exclude = ["dashd-store-bakeoff"]
 resolver = "3"
 
 [workspace.dependencies]
 # Crates of this workspace
+dashd-mempool = { path = "dashd-mempool" }
 dash-network = { path = "dash-network" }
 dash-network-seeds = { path = "dash-network-seeds" }
 dash-spv = { path = "dash-spv" }
@@ -28,6 +89,7 @@ dashcore-crypto = { path = "crypto" }
 dashcore-rpc = { path = "rpc-client" }
 dashcore-rpc-json = { path = "rpc-json" }
 dashcore_hashes = { path = "hashes" }
+dashd-locks = { path = "dashd-locks" }
 git-state = { path = "git-state" }
 internals = { path = "internals", package = "dashcore-private" }
 key-wallet = { path = "key-wallet" }
@@ -39,10 +101,16 @@ bincode_derive = { package = "grovedb-bincode-derive", version = "=2.1.0" }
 blake3 = "1.8.1"
 futures = "0.3"
 rayon = "1.11"
+# Must match the version used in `bitcoin-crypto` and `dash-pkc`. dash-consensus pins it exactly
+# (`=0.33.1`, with `secp256k1-sys =0.14.1`): the vendored libsecp256k1 verifies every script
+# signature, so a bump fails to resolve until that pin moves with it (see dash-consensus/Cargo.toml).
+# Not pinned here, so the published crates keep a caret requirement.
+secp256k1 = "0.33.1"
 serde = { version = "1.0.219", default-features = false }
 zeroize = { version = "1.8", features = ["derive"] }
 anyhow = "1.0"
 async-trait = "0.1"
+cbindgen = "0.29"
 clap = { version = "4.0", features = ["derive", "env"] }
 criterion = "0.8.1"
 rand = "0.9"
@@ -57,20 +125,41 @@ tokio-util = { version = "0.7", default-features = false }
 tracing = "0.1"
 tracing-subscriber = "0.3.20"
 
-# Packages from `dashpay/base-sdk`
-dash-num = { version = "0.3.1-beta", default-features = false }
-dash-params = { version = "0.1.1-beta", default-features = false }
-dash-pkc = { version = "0.4.0-beta", default-features = false }
-dash-pow = { version = "0.1.1-beta", default-features = false }
-dash-types = { version = "0.3.0-beta", default-features = false }
+# Packages from `dashpay/base-sdk`, MUST share same version ACROSS crates
+# (enforced by `crypto/tests/base_sdk_pin.rs` and `contrib/node/check-base-sdk-pins.sh`).
+# `rev` is the upstream commit the fork is based on; builds take the fork through
+# the `[patch]` below. Members use `workspace = true`, never a git or path dep of
+# their own. Move both tables with `contrib/node/bump-base-sdk.sh`.
+dash-num = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", default-features = false }
+dash-p2p-core = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", default-features = false }
+# The node's chain parameters under the path name `dash_params`, kept on purpose so every
+# `use dash_params::…` stays as it is (DEC-1043); base-sdk's crate is `bsdk-params` below.
+dash-params = { package = "dash-chainparams", path = "dash-chainparams", default-features = false }
+# base-sdk's `dash-params` under another key. dash-chainparams depends on it and re-exports it
+# (POL-3, DEC-1043); the W crates dashcore and dash-network depend on it directly (POL-3c).
+bsdk-params = { package = "dash-params", git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", default-features = false }
+dash-pkc = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", default-features = false }
+dash-pow = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", default-features = false }
+dash-primitives = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", default-features = false }
+dash-script = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", default-features = false }
+dash-types = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", default-features = false }
 
-# Packages from `rust-bitcoin/rust-bitcoin`
-base58ck = { version = "0.5.0" }
+# Packages from `rust-bitcoin/rust-bitcoin`, from crates.io. base-sdk takes its rust-bitcoin crates
+# from crates.io and has their types in its public API (`Amount`, `SignedAmount`, `ScriptPubKeyBuf`,
+# `BlockHeight`, the hash types), so these must resolve to the same copies its lockfile holds:
+# bitcoin_hashes 1.2.0, base58ck 0.5.0, bitcoin-primitives 0.104.0 and bitcoin-units 0.7.0.
+# `bitcoin-crypto` follows them: its 0.4.0 requires base58ck ^0.5.0, bitcoin-internals ^0.8.2,
+# bitcoin-primitives ^0.104.0, bitcoin_hashes ^1.1.0 and secp256k1 ^0.33.0, which resolve to
+# base-sdk's copies. Move all five together with base-sdk's pin; a git source on any one of them
+# pulls a second copy of each.
 bip324 = "0.11.1"
 bitcoin-crypto = { version = "0.4.0", default-features = false }
+# dashd-rpc's Base58Check: the `base58ck` `bitcoin-crypto` and base-sdk use (#1224).
+base58ck = { version = "0.5.0", default-features = false }
 bitcoin_hashes = { version = "1.2.0", default-features = false }
+bitcoin-primitives = { version = "0.104.0", default-features = false }
 bitcoin-units = { version = "0.7.0", default-features = false }
-hex-conservative = { version = "1.3.0" }
+hex-conservative = { version = "1.3.0", default-features = false }
 
 [workspace.lints.rust]
 unnameable_types = "deny"
@@ -91,14 +180,174 @@ version = "0.47.0"
 [patch.crates-io]
 dashcore_hashes = { path = "hashes" }
 
+# Every base SDK package resolves to one revision of the public fork's branch
+# `node/base-sdk` (docs/node-program/BASE-SDK-FORK.md). Lists exactly the
+# packages declared above, at one `rev` that `node/base-sdk` contains.
+[patch."https://github.com/dashpay/base-sdk"]
+dash-num = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-p2p-core = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-params = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-pkc = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-pow = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-primitives = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-script = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-types = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+
 [profile.release.package.dash-fuzz]
 # Disable LTO and keep debuginfo for honggfuzz to avoid link GC issues
 codegen-units = 16
 debug = 1
 
-[profile.dev.package.dash-pow]
-# Unoptimized X11 is slow enough to stall header sync
+# The mobile products (dash-spv-ffi, key-wallet-ffi; SB0 §2.3, SB2): size first, speed on the
+# header-sync path. Build with `--profile mobile`; check-mobile.sh (L7) does once this table exists.
+[profile.mobile]
+inherits = "release"
+# No LTO (SB2 D2): with fat LTO the overrides below were not enough (the late optimisation passes
+# run at the linking crate's opt-level, `s`), and it saved 6 KB.
+lto = false
+codegen-units = 1
+opt-level = "s"
+
+# The hashing crates a header sync runs (SB2 D1), at the speed `release` gives them. `dash-pow`
+# hashes dash-spv's headers on iOS (BL-1374).
+[profile.mobile.package.dash-pow]
 opt-level = 3
+
+[profile.mobile.package.dash-x11]
+opt-level = 3
+
+[profile.mobile.package.dash-sha256]
+opt-level = 3
+
+[profile.mobile.package.dashcore_hashes]
+opt-level = 3
+
+# The C backends: cargo hands a package's opt-level to its build script as OPT_LEVEL, which `cc`
+# turns into -O3. blst's own build.rs pins -O2 (SB2 D3).
+[profile.mobile.package.blst]
+opt-level = 3
+
+[profile.mobile.package.blake3]
+opt-level = 3
+
+# The header path that PF0's `spv-headers-*` rows run (SB2 D4); at opt-level s two of the three
+# rows were above `release` on QEMU aarch64.
+[profile.mobile.package.dash-spv]
+opt-level = 3
+
+[profile.mobile.package.dash-consensus]
+opt-level = 3
+
+[profile.mobile.package.dashcore]
+opt-level = 3
+
+[profile.mobile.package.dash-primitives]
+opt-level = 3
+
+[profile.mobile.package.dash-types]
+opt-level = 3
+
+[profile.mobile.package.dash-chain]
+opt-level = 3
+
+[profile.mobile.package.dash-num]
+opt-level = 3
+
+[profile.mobile.package.dash-params]
+opt-level = 3
+
+[profile.mobile.package.dash-chainparams]
+opt-level = 3
+
+[profile.mobile.package.bitcoin_hashes]
+opt-level = 3
+
+[profile.mobile.package.dash-p2p-core]
+opt-level = 3
+
+# Build scripts, proc macros and their dependencies. Left unset, cargo gives such a dependency the
+# normal profile's debug info only when the same crate is also built in full in that run, so
+# `cargo test` and `cargo clippy`/`cargo doc` build librocksdb-sys's build script differently and
+# compile RocksDB once each. `false` is cargo's usual default here; keep it rather than matching
+# `[profile.dev] debug`, or the two kinds of build split again.
+[profile.dev.build-override]
+debug = false
+
+[profile.dev.package.dash-pow]
+# X11 (eleven chained hashes) is two orders of magnitude slower unoptimised. Its users:
+# `dash-consensus` without its `dash-x11` feature (SB12a D23) or on Apple's ARM, and base-sdk's
+# `dash-primitives` (`BlockHeader::hash`, which `Headers2::decode` calls per header, as in
+# dash-spv's bridge round trips over 8,000-header replies); unoptimised, the debug tests
+# that hash many headers would take seconds.
+opt-level = 3
+
+[profile.dev.package.dash-x11]
+# Unoptimised, one X11 hash takes about 0.9 ms (5 microseconds optimised), 2.6x the C library
+# built at -O0; that makes every debug test that hashes many headers slow.
+opt-level = 3
+
+[profile.dev.package.dashd-chainstate]
+# The coins cache's tests run millions of layer operations (Core's two 40,000-step simulations,
+# DEC-108's churn test); hashbrown's generic code is compiled here, and unoptimised it makes
+# them take minutes.
+opt-level = 1
+
+[profile.dev.package.dashd-store]
+# ST3a's power-loss model explores thousands of crash images per test run; unoptimised it does
+# not fit the PR gate's budget (DEC-63 Q11).
+opt-level = 2
+
+[profile.dev.package.dash-kv]
+# The same model, which moved here with the engine contract (SB10): the explorer, the engines
+# and the checks are this crate's code.
+opt-level = 2
+
+[profile.dev.package.bitcoin_hashes]
+# The power-loss checks hash every recovered block and digest (DEC-63 Q11).
+opt-level = 2
+
+[profile.dev.package.dash-sha256]
+# Unoptimised, the AVX2 eight-way SHA256D64 transform (the merkle path, and the self-test
+# dash-sha256 runs on first use) has a stack frame of about 300 KB, enough to overflow a
+# 2 MB test thread that is already deep (node-l1's oracle tests). Optimised: under 3 KB.
+opt-level = 3
+
+[profile.dev.package.dash-p2p-transport]
+# BIP324: Core's packet vectors encrypt and decrypt megabyte packets several times, and the
+# interop and fuzz tests run whole sessions. ChaCha20 and Poly1305 are generic, so they are
+# compiled into this crate (and the two below): unoptimised, the vectors take minutes.
+opt-level = 3
+
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3
+
+[profile.dev.package.dash-cxx-compat]
+# Its tests replay 1.4 million sorts and 4 million map operations; unoptimised they take minutes.
+opt-level = 3
+
+[profile.dev.package.dashd-random]
+# The process RNG's concurrency test (BL-502 test 6) makes 1.6 million SHA-512 draws through
+# digest's generic buffering, compiled here; unoptimised they take minutes.
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.argon2]
+# Unoptimised, a debug rdashd takes more than 30 s to encrypt or unlock a wallet, which Core's
+# tests time.
+opt-level = 3
+
+[profile.dev.package.librocksdb-sys]
+# Unoptimised, RocksDB's C++ is most of a debug rdashd restart, which Core's tests time (BL-1090).
+opt-level = 3
+debug = 0
 
 [profile.dev.package.dashcore]
 # Unoptimized hashing through `dashcore_hashes` slows down filter matching

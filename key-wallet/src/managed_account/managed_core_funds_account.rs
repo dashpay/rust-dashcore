@@ -63,8 +63,9 @@ pub struct ManagedCoreFundsAccount {
     /// Rebuilt from `transactions` during deserialization.
     #[cfg_attr(feature = "serde", serde(skip_serializing))]
     spent_outpoints: HashSet<OutPoint>,
-    /// Ours, but spent before the funding arrived, so never in `utxos` (#649).
-    /// Input matching falls back to these.
+    /// Ours, but spent before the funding arrived, so never in `utxos` (#649),
+    /// or held by a pending spend that a spend in a block swept. Input
+    /// matching falls back to these.
     pub(crate) spent_before_funded: BTreeMap<OutPoint, Utxo>,
     /// Ours, but kept out of `utxos` by a wallet-level spent-output claim
     /// alone (`ManagedWalletInfo::spent_claims`). Input matching falls back to
@@ -265,6 +266,17 @@ impl ManagedCoreFundsAccount {
             .map(|record| record.txid)
     }
 
+    /// Hold `coin` under the unsettled record spending it, once, so a fork
+    /// dropping that spend gives it back once.
+    fn hold_under_unsettled_spender(&mut self, coin: Utxo) {
+        if let Some(spender) = self.unsettled_spender_of(&coin.outpoint) {
+            let held = self.unsettled_spends.entry(spender).or_default();
+            if !held.iter().any(|utxo| utxo.outpoint == coin.outpoint) {
+                held.push(coin);
+            }
+        }
+    }
+
     /// Collect the outpoints among `tx`'s inputs that this account holds as a
     /// final UTXO — confirmed, InstantSend-locked, or trusted.
     ///
@@ -320,11 +332,7 @@ impl ManagedCoreFundsAccount {
                 outpoint = %outpoint,
                 "Skipping UTXO already spent by previously processed transaction"
             );
-            // Held under its spend, so a fork dropping the spend
-            // gives it back.
-            if let Some(spender) = self.unsettled_spender_of(&outpoint) {
-                self.unsettled_spends.entry(spender).or_default().push(output);
-            }
+            self.hold_under_unsettled_spender(output);
             return false;
         }
 
@@ -648,7 +656,12 @@ impl ManagedCoreFundsAccount {
     /// coins it spent stay spent.
     ///
     /// A coin named in `spent_claims`, the wallet-level claims, is not put back
-    /// but kept aside for input matching, as at restore.
+    /// but kept aside for input matching, as at restore. A coin a surviving
+    /// record still spends is held under that spend instead. Only a record of
+    /// this account counts: a conflict recorded in another account alone is
+    /// outside this account-local scope, as in the conflict sweep.
+    ///
+    /// The spends in `dropped_spends` no longer mark a coin no record spends.
     pub(crate) fn truncate_above(
         &mut self,
         height: CoreBlockHeight,
@@ -678,6 +691,7 @@ impl ManagedCoreFundsAccount {
             .flatten()
             .collect();
         self.apply_abandon(&dropped);
+        self.release_spent_marks(&dropped_spends.iter().copied().collect());
         spent.extend(
             dropped_spends.iter().filter_map(|outpoint| self.spent_before_funded.remove(outpoint)),
         );
@@ -685,11 +699,15 @@ impl ManagedCoreFundsAccount {
         let mut restored = Vec::new();
         for mut utxo in spent {
             let outpoint = utxo.outpoint;
+            if dropped.contains(&outpoint.txid) {
+                continue;
+            }
+            if self.spent_outpoints.contains(&outpoint) {
+                self.hold_under_unsettled_spender(utxo);
+                continue;
+            }
             // A fork changes no claim, so a claimed coin is not given back.
-            if dropped.contains(&outpoint.txid)
-                || self.spent_outpoints.contains(&outpoint)
-                || spent_claims.contains_key(&outpoint)
-            {
+            if spent_claims.contains_key(&outpoint) {
                 continue;
             }
             if unconfirmed.contains(&outpoint.txid) {
@@ -748,6 +766,13 @@ impl ManagedCoreFundsAccount {
     /// `spent_outpoints` below and returned in `taken`, as the loser took them, for the wallet
     /// to credit again.
     ///
+    /// A coin a loser held for a fork that `tx` spends in a block not yet
+    /// chainlocked is kept in `spent_before_funded`, so a fork dropping that
+    /// block gives it back, unless `instant_locked` says the wallet holds an
+    /// InstantSend lock for `tx`, which is final. The mark `tx` leaves on such a
+    /// coin is released by a fork that drops its block: the wallet keeps no
+    /// inputs for a winner it never recorded.
+    ///
     /// Scope: account-local. A loser recorded here has its outputs dropped
     /// here; a loser whose change landed in a *different* account is not
     /// reached, because both the transaction records and the UTXO set are
@@ -765,6 +790,7 @@ impl ManagedCoreFundsAccount {
         &mut self,
         tx: &Transaction,
         context: &TransactionContext,
+        instant_locked: bool,
     ) -> ConflictSweep {
         if !(context.confirmed() || matches!(context, TransactionContext::InstantSend(_))) {
             return ConflictSweep::default();
@@ -854,7 +880,13 @@ impl ManagedCoreFundsAccount {
             }
             self.spent_before_funded.retain(|outpoint, _| outpoint.txid != *loser);
             self.claim_guarded_outputs.retain(|outpoint, _| outpoint.txid != *loser);
-            taken.extend(self.unsettled_spends.remove(loser).unwrap_or_default());
+            let mut held = self.unsettled_spends.remove(loser).unwrap_or_default();
+            if matches!(context, TransactionContext::InBlock(_)) && !instant_locked {
+                for coin in held.extract_if(.., |coin| spent.contains(&coin.outpoint)) {
+                    self.spent_before_funded.insert(coin.outpoint, coin);
+                }
+            }
+            taken.append(&mut held);
             if let Some(record) = self.keys.transactions_mut().remove(loser) {
                 freed.extend(record.transaction.input.iter().map(|input| input.previous_output));
             }
@@ -1213,6 +1245,7 @@ impl ManagedCoreFundsAccount {
         // holds for this txid, which exist only once this account has recorded
         // the transaction, so a new record never needs them.
         let has_inputs = !input_details.is_empty() || account_match.sent > 0;
+        let resolved: u64 = input_details.iter().map(|input| input.value).sum();
 
         let output_details = TransactionRecord::output_details_for(
             tx,
@@ -1224,7 +1257,7 @@ impl ManagedCoreFundsAccount {
         let direction =
             TransactionRecord::direction_for(transaction_type, has_inputs, &output_details);
 
-        let tx_record = TransactionRecord::new(
+        let mut tx_record = TransactionRecord::new(
             tx.clone(),
             self.keys.managed_account_type().to_account_type(),
             context.clone(),
@@ -1234,6 +1267,10 @@ impl ManagedCoreFundsAccount {
             output_details,
             net_amount,
         );
+        // A coin a conflict sweep kept after the match was computed.
+        if resolved > account_match.sent {
+            tx_record.recompute_net_and_direction();
+        }
 
         let record = tx_record.clone();
         let txid = tx.txid();
@@ -1283,6 +1320,22 @@ impl ManagedCoreFundsAccount {
         self.utxos.values().filter(|utxo| utxo.is_spendable(last_processed_height)).collect()
     }
 
+    /// Drop what finality left behind, for a reset to birth after
+    /// [`Self::truncate_above`] below birth dropped every mined record: the
+    /// finalized txids, the coins and claim outputs of records no longer
+    /// held, the coins kept aside for mined spends, and the spent marks no
+    /// held record makes. Returns the finalized txids dropped.
+    pub(crate) fn drop_finalized_state(&mut self) -> Vec<Txid> {
+        let finalized = self.keys.clear_finalized();
+        let held = self.keys.transactions();
+        self.utxos.retain(|outpoint, _| held.contains_key(&outpoint.txid));
+        self.claim_guarded_outputs.retain(|outpoint, _| held.contains_key(&outpoint.txid));
+        self.unsettled_spends.retain(|txid, _| held.contains_key(txid));
+        self.spent_before_funded.clear();
+        self.spent_outpoints = rebuild_spent_outpoints(&self.keys);
+        finalized
+    }
+
     /// Forget the UTXOs `txid` spent: a chainlocked spend is final, so no fork
     /// gives them back.
     pub(crate) fn settle_spend(&mut self, txid: &Txid) {
@@ -1328,21 +1381,21 @@ impl ManagedCoreFundsAccount {
     /// Both buckets are spendable per [`Utxo::is_spendable`]. The split
     /// is only for display.
     pub fn computed_balance(&self, last_processed_height: u32) -> WalletCoreBalance {
-        let mut confirmed = 0;
-        let mut unconfirmed = 0;
-        let mut immature = 0;
-        let mut locked = 0;
+        let mut confirmed = 0u64;
+        let mut unconfirmed = 0u64;
+        let mut immature = 0u64;
+        let mut locked = 0u64;
         for utxo in self.utxos.values() {
-            let value = utxo.txout.value;
-            if utxo.is_locked {
-                locked += value;
+            let bucket = if utxo.is_locked {
+                &mut locked
             } else if !utxo.is_mature(last_processed_height) {
-                immature += value;
+                &mut immature
             } else if utxo.is_confirmed || utxo.is_instantlocked || utxo.is_trusted {
-                confirmed += value;
+                &mut confirmed
             } else {
-                unconfirmed += value;
-            }
+                &mut unconfirmed
+            };
+            *bucket = bucket.saturating_add(utxo.txout.value);
         }
         WalletCoreBalance::new(confirmed, unconfirmed, immature, locked)
     }
@@ -1784,7 +1837,7 @@ mod conflict_sweep_walk_tests {
 
         // The winner takes the contested coin in a block.
         let winner = spend(vec![contested, outpoint(1, 0)]);
-        let sweep = account.drop_conflicted_transactions(&winner, &in_block(100));
+        let sweep = account.drop_conflicted_transactions(&winner, &in_block(100), false);
 
         let mut expected: Vec<Txid> = chain.iter().map(Transaction::txid).collect();
         expected.push(diamond.txid());
@@ -1846,7 +1899,7 @@ mod conflict_sweep_walk_tests {
 
         let winner = spend(vec![contested, outpoint(1, 0)]);
         descendant_walk_instrumentation::reset();
-        let sweep = account.drop_conflicted_transactions(&winner, &in_block(100));
+        let sweep = account.drop_conflicted_transactions(&winner, &in_block(100), false);
 
         assert_eq!(sweep.txids.len(), DEPTH, "every link of the chain is swept");
         let visits = descendant_walk_instrumentation::count();

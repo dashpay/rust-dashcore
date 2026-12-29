@@ -1,0 +1,7 @@
+# S3: two session masternodes registered, then the protx_upserv_dup_netinfo_block operator's block (both
+# write one new service), refused with bad-protx-dup-netinfo-entry; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo protx_two_reg_one_block
+extend main 1 tx=spends
+mutate_evo protx_upserv_dup_netinfo_block
+extend main 1

@@ -1,0 +1,8 @@
+# S3 (DEC-3195 B-r1-1): a block of spends (plain coins for the operator) and a plain block, then a valid asset lock on a side branch below the tip
+# (stored), which the next block on that branch connects in a reorg both sides take; then the chain goes on.
+extend main 1 tx=spends
+extend main 1
+mutate_evo credit_lock
+fork 1 1
+extend b1 1
+extend main 1

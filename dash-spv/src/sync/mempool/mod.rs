@@ -5,7 +5,7 @@ mod progress;
 mod sync_manager;
 
 pub use broadcast::{BroadcastConfig, BroadcastHoldout, BroadcastResult};
-pub(crate) use manager::MempoolManager;
+pub(crate) use manager::{check_output_values, MempoolManager};
 pub use progress::MempoolProgress;
 
 /// Bloom filter false positive rate for BIP37 mempool filtering.

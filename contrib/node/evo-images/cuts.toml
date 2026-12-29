@@ -1,0 +1,111 @@
+# BL-875 evo-images schedule (plan §3.3, final heights from §11). The recorder, its checks and the
+# Rust integrity test read every height, index and window from this file.
+format = "bl875-cuts/1"
+recording = "rec-1"
+# seed = SHA-256(key_seed_label); the seed itself is never written into source.
+key_seed_label = "bl875/evo-images/rec-1/v1"
+
+[core]
+version = "v24.0.0"
+tag_commit = "938fba502824b9d850b7c710601456dc3d71603e"
+dashd_sha256 = "2ad05ccb0951bc127d1048bf0bfea0956a968482644ed130f8f59fbfcd732223"
+regtest_magic = "fcc1b7dc"  # chainparams.cpp CRegTestParams pchMessageStart
+
+[args]
+# Every start of every node carries exactly these chain args (R1, A3-1, DEC-1666 (a)).
+image_args = [
+    "-sporkaddr=yj949n1UH6fDhw6HtVE5VMj2iSTaSWBMcW",
+    "-vbparams=testdummy:-2:9223372036854775807",
+]
+# Session-only args every cut adds (O2b-5 R1: the schedules' -checklevel).
+session_only_args = ["-checklevel=4"]
+# R9: -blockversion is read base 10 (util/strencodings.h); 536870912 = 0x20000000, no bits.
+nonsignal_blockversion = 536870912
+refused_prefixes = ["-testactivationheight", "-prune", "-llmq", "-dip3params"]
+
+[params]
+superblock_start = 1500      # chainparams.cpp nSuperblockStartBlock (R2)
+input_cap = 64               # O2b §6.3 fork-block input cap (R2: T + 64 < superblock start)
+credit_pool_period = 100     # chainparams.cpp nCreditPoolPeriodBlocks (R8)
+tip_margin = 111             # §11: S3/S3is/S4 tip >= max(era heights) + 111
+testdummy_bit = 28
+evo_shares_bit = 14
+dip3_floor = 500             # DEC-1666 (d): >= 1 valid MN at every height from here to T
+
+[v24]
+bit = 13
+window = 250                 # chainparams.cpp DEPLOYMENT_V24 nWindowSize
+threshold = 200              # nThresholdStart = 250 / 5 * 4
+signal_height = 650          # DEC-1666 (b)
+started_from = 750
+locked_in_from = 1000
+active_from = 1250
+nonsignal = [750, 795]       # S5a: blocks mined with -blockversion=536870912
+
+[schedule]
+pool_height = 420
+register_height = 433
+upserv_height = 434
+driver_enable_height = 441
+lock_heights = [605, 606, 607]
+lock_amount = 1000000000     # 10 DASH per asset lock (satoshis)
+unlock_amount = 100000000    # 1 DASH per asset unlock
+end = 1396
+
+# R8 asset unlocks: index = the unlock's credit-pool index.
+unlocks = [
+    { height = 700, index = 1 },
+    { height = 1205, index = 2 },
+    { height = 1206, index = 3 },
+    { height = 1207, index = 4 },
+    { height = 1301, index = 5 },
+    { height = 1302, index = 6 },
+    { height = 1303, index = 7 },
+]
+
+[pool]
+large = { count = 16, value = 1000 }
+xlarge = { count = 4, value = 4000 }
+small = { count = 64, value = 10 }
+min_small_mature = 50
+maturity = 100
+
+[masternodes]
+# MN i runs on node i + 1, except the banned one, which is registered but never started.
+internal = [0, 1, 2, 3]
+external = [4, 5, 6, 7]
+evo = [8, 9, 10, 11]
+banned = [12]
+operator_reward = { index = 1, reward = 2500 }
+
+# Cuts: T, the R2 window, V24's state at T, and the image's sporks. S3is is S3's prefix plus SPORK_2.
+[cuts.S5a]
+T = 990
+window = [980, 998]
+v24 = "started"
+m = 5
+sporks = { SPORK_19_CHAINLOCKS_ENABLED = 0 }
+
+[cuts.S5]
+T = 1240
+window = [1230, 1249]
+v24 = "locked_in"
+sporks = { SPORK_19_CHAINLOCKS_ENABLED = 0 }
+
+[cuts.S4]
+T = 1362
+window = [1250, 1435]
+v24 = "active"
+sporks = { SPORK_19_CHAINLOCKS_ENABLED = 0 }
+
+[cuts.S3]
+T = 1396
+window = [1250, 1435]
+v24 = "active"
+sporks = { SPORK_19_CHAINLOCKS_ENABLED = 0 }
+
+[cuts.S3is]
+T = 1396
+window = [1250, 1435]
+v24 = "active"
+sporks = { SPORK_19_CHAINLOCKS_ENABLED = 0, SPORK_2_INSTANTSEND_ENABLED = 0 }

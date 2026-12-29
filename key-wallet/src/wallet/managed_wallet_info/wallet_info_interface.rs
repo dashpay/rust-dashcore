@@ -21,6 +21,7 @@ use dashcore::address::Payload;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::prelude::CoreBlockHeight;
+use dashcore::BlockHash;
 use dashcore::{Address as DashAddress, OutPoint, ScriptBuf, Transaction, Txid};
 
 /// Outcome of [`WalletInfoInterface::apply_chain_lock`].
@@ -209,6 +210,45 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     /// Return the durable wallet sync checkpoint height.
     fn synced_height(&self) -> CoreBlockHeight;
 
+    /// Return the block locator stored with the synced checkpoint: the
+    /// checkpoint block's hash first, then hashes below it, as Core's
+    /// `LocatorEntries` builds them. Empty until a checkpoint with a locator
+    /// is written. The default stores none.
+    fn synced_locator(&self) -> &[BlockHash] {
+        &[]
+    }
+
+    /// Record that the synced checkpoint is now `height`, and store `locator`
+    /// with it as one value.
+    ///
+    /// The caller advances the checkpoint only past blocks the wallet has
+    /// applied. The locator's first entry is the checkpoint block's hash, as
+    /// Core's `LocatorEntries` builds it. The default ignores the locator.
+    fn update_synced_checkpoint(&mut self, height: CoreBlockHeight, locator: Vec<BlockHash>) {
+        let _ = locator;
+        self.update_synced_height(height);
+    }
+
+    /// Return the refusal floor: the highest height any finality step has
+    /// made final in this wallet, a settled spend, an applied ChainLock, or
+    /// an observed-spend prune. Below it the wallet no longer holds what
+    /// [`Self::truncate_above`] needs to undo a block, so a reorg below it is
+    /// refused. Every applied ChainLock is at or below it. A record written
+    /// before the floor existed counts its applied ChainLock's height (0 with
+    /// none). The default is `synced_height`.
+    fn finality_floor(&self) -> CoreBlockHeight {
+        self.synced_height()
+    }
+
+    /// Return the open reset floor: below it, a rewind at client start uses
+    /// [`Self::rewind_to_birth`]. It is at or above [`Self::finality_floor`].
+    /// A record written before the floor existed also counts the
+    /// `synced_height` it had then, since what it pruned up to there was
+    /// never recorded. The default is [`Self::finality_floor`].
+    fn open_reset_floor(&self) -> CoreBlockHeight {
+        self.finality_floor()
+    }
+
     /// Return the current generation of the wallet's account set — a counter
     /// bumped on every core account addition and every rewind of `synced_height`.
     /// A Platform payment account does not bump it, because its addresses are
@@ -270,7 +310,8 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     /// This should be called when the chain tip advances to a new height
     fn update_last_processed_height(&mut self, current_height: u32);
 
-    /// Record that the durable wallet sync checkpoint has advanced to `current_height`.
+    /// Record that the durable wallet sync checkpoint has advanced to
+    /// `current_height`. A stored locator is cleared: it names a lower block.
     fn update_synced_height(&mut self, current_height: u32);
 
     /// Drop what the wallet recorded from blocks above `height`, as if they were
@@ -280,8 +321,32 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     /// above `height`.
     ///
     /// Fails with [`Error::TruncateBelowChainLock`] and changes nothing when
-    /// `height` is below the applied ChainLock, whose blocks are final.
+    /// `height` is below [`Self::finality_floor`], the refusal floor, which is
+    /// at or above the applied ChainLock: blocks up to it are final, and a
+    /// truncation could not undo them.
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<Truncation, Error>;
+
+    /// Drop the wallet's mined state and scan again from birth. For a rewind
+    /// at client start below [`Self::open_reset_floor`], which
+    /// [`Self::truncate_above`] may not be able to undo.
+    ///
+    /// Every record with a height goes, with what it created, and so do the
+    /// finalized txids, the observed spends, the applied ChainLock, the stored
+    /// locator and the finality floor, and any output kept for a claim whose
+    /// funding record is gone. Records with no height stay, as a truncation
+    /// keeps them: their contexts, UTXOs, the spent marks on their inputs,
+    /// their unsettled spends and claim state, and their InstantSend locks. An
+    /// InstantSend-locked record from a block stays as unconfirmed.
+    /// `synced_height` and `last_processed_height` go back to
+    /// `birth_height - 1`. Accounts, keys, address pools and spent-output
+    /// claims stay.
+    ///
+    /// The returned [`Truncation`] names every dropped txid, finalized ones
+    /// included, the kept records moved back to the mempool, and the coins
+    /// unspent again. The default refuses with [`Error::InvalidState`].
+    fn rewind_to_birth(&mut self) -> Result<Truncation, Error> {
+        Err(Error::InvalidState("rewind to birth is not supported".into()))
+    }
 
     /// Records whose coinbase maturity threshold lies in
     /// `(old_height, new_height]`, i.e. coinbase records that just matured
@@ -357,6 +422,21 @@ impl WalletInfoInterface for ManagedWalletInfo {
         self.metadata.synced_height
     }
 
+    fn synced_locator(&self) -> &[BlockHash] {
+        &self.metadata.synced_locator
+    }
+
+    fn finality_floor(&self) -> CoreBlockHeight {
+        self.metadata.finality_floor.unwrap_or_else(|| self.applied_chain_lock_height())
+    }
+
+    fn open_reset_floor(&self) -> CoreBlockHeight {
+        match self.metadata.finality_floor {
+            Some(floor) => floor.max(self.metadata.inherited_synced_height.unwrap_or(0)),
+            None => self.metadata.synced_height.max(self.applied_chain_lock_height()),
+        }
+    }
+
     fn account_generation(&self) -> u64 {
         self.account_generation
     }
@@ -400,6 +480,9 @@ impl WalletInfoInterface for ManagedWalletInfo {
         if advance {
             self.metadata.last_applied_chain_lock = Some(chain_lock);
         }
+        // The promotion above settled spends and dropped finalized records
+        // up to the lock.
+        self.raise_finality_floor(cl_height);
 
         // Evict observed-spent entries the promotion above just made final.
         // Must run after both the per-account promotion and the metadata
@@ -565,79 +648,73 @@ impl WalletInfoInterface for ManagedWalletInfo {
     }
 
     fn update_synced_height(&mut self, current_height: u32) {
+        self.keep_unstored_finality_floor();
         if current_height < self.metadata.synced_height {
             self.account_generation += 1;
         }
         self.metadata.synced_height = current_height;
+        self.metadata.synced_locator.clear();
         // A newly committed checkpoint can lift the finality boundary when the
         // chainlock was already ahead of the old synced_height.
         self.prune_finalized_observed_spends();
     }
 
+    fn update_synced_checkpoint(&mut self, current_height: u32, locator: Vec<BlockHash>) {
+        self.keep_unstored_finality_floor();
+        if current_height < self.metadata.synced_height {
+            self.account_generation += 1;
+        }
+        self.metadata.synced_height = current_height;
+        self.metadata.synced_locator = locator;
+        self.prune_finalized_observed_spends();
+    }
+
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<Truncation, Error> {
-        if let Some(chain_lock) =
-            self.last_applied_chain_lock().filter(|chain_lock| height < chain_lock.block_height)
-        {
+        let floor = self.finality_floor();
+        if height < floor {
             return Err(Error::TruncateBelowChainLock {
                 height,
-                chain_locked: chain_lock.block_height,
+                chain_locked: floor,
             });
         }
+        Ok(self.truncate_records_above(height))
+    }
 
-        let dropped_spends: BTreeSet<OutPoint> = self
-            .observed_spent_outpoints
-            .iter()
-            .filter(|(_, spent_at)| **spent_at > height)
-            .map(|(outpoint, _)| *outpoint)
-            .collect();
-        self.observed_spent_outpoints.retain(|outpoint, _| !dropped_spends.contains(outpoint));
+    fn rewind_to_birth(&mut self) -> Result<Truncation, Error> {
+        let initial_height = self.metadata.birth_height.saturating_sub(1);
+        let mut truncation = self.truncate_records_above(initial_height);
 
-        let mut txids = BTreeSet::new();
-        let mut unconfirmed_txids = BTreeSet::new();
-        let mut restored_outpoints = Vec::new();
+        let mut txids: BTreeSet<Txid> = truncation.txids.drain(..).collect();
         for account in self.accounts.all_accounts_mut() {
             match account {
-                ManagedAccountRefMut::Funds(funds) => {
-                    let truncation = funds.truncate_above(
-                        height,
-                        &dropped_spends,
-                        &self.instant_send_locks,
-                        &self.spent_claims,
-                    );
-                    txids.extend(truncation.txids);
-                    unconfirmed_txids.extend(truncation.unconfirmed_txids);
-                    restored_outpoints.extend(truncation.restored_outpoints);
-                }
-                ManagedAccountRefMut::Keys(keys) => {
-                    keys.transactions_mut().retain(|txid, record| {
-                        if record.height().is_none_or(|block| block <= height) {
-                            return true;
-                        }
-                        if self.instant_send_locks.contains(txid) {
-                            record.update_context(TransactionContext::Mempool);
-                            unconfirmed_txids.insert(*txid);
-                            return true;
-                        }
-                        txids.insert(*txid);
-                        false
-                    });
-                }
+                ManagedAccountRefMut::Funds(funds) => txids.extend(funds.drop_finalized_state()),
+                ManagedAccountRefMut::Keys(keys) => txids.extend(keys.clear_finalized()),
             }
         }
+        let held: BTreeSet<Txid> = self
+            .accounts
+            .all_accounts()
+            .into_iter()
+            .flat_map(|account| account.transactions().keys().copied())
+            .collect();
+        self.instant_send_locks.retain(|txid| held.contains(txid));
+        self.observed_spent_outpoints.clear();
+        self.noted_chain_lock_height = None;
 
-        if height < self.metadata.synced_height {
-            self.account_generation += 1;
-            self.metadata.synced_height = height;
-        }
-        self.metadata.last_processed_height = self.metadata.last_processed_height.min(height);
+        self.metadata.synced_height = initial_height;
+        self.metadata.last_processed_height = initial_height;
+        self.metadata.last_applied_chain_lock = None;
+        self.metadata.synced_locator.clear();
+        self.metadata.finality_floor = Some(0);
+        self.metadata.inherited_synced_height = None;
         self.update_balance();
 
-        restored_outpoints.sort_unstable();
-        Ok(Truncation {
-            txids: txids.into_iter().collect(),
-            unconfirmed_txids: unconfirmed_txids.into_iter().collect(),
-            restored_outpoints,
-        })
+        let funding_accounts = self.accounts.all_funding_accounts();
+        truncation.restored_outpoints.retain(|outpoint| {
+            funding_accounts.iter().any(|funds| funds.utxos.contains_key(outpoint))
+        });
+        truncation.txids = txids.into_iter().collect();
+        Ok(truncation)
     }
 
     fn matured_coinbase_records(
@@ -715,6 +792,68 @@ impl WalletInfoInterface for ManagedWalletInfo {
             })
             .filter_map(|outpoint| self.observed_spent_outpoints.get(&outpoint).copied())
             .collect()
+    }
+}
+
+impl ManagedWalletInfo {
+    /// [`WalletInfoInterface::truncate_above`] without its finality floor check.
+    fn truncate_records_above(&mut self, height: CoreBlockHeight) -> Truncation {
+        let dropped_spends: BTreeSet<OutPoint> = self
+            .observed_spent_outpoints
+            .iter()
+            .filter(|(_, spent_at)| **spent_at > height)
+            .map(|(outpoint, _)| *outpoint)
+            .collect();
+        self.observed_spent_outpoints.retain(|outpoint, _| !dropped_spends.contains(outpoint));
+
+        let mut txids = BTreeSet::new();
+        let mut unconfirmed_txids = BTreeSet::new();
+        let mut restored_outpoints = Vec::new();
+        for account in self.accounts.all_accounts_mut() {
+            match account {
+                ManagedAccountRefMut::Funds(funds) => {
+                    let truncation = funds.truncate_above(
+                        height,
+                        &dropped_spends,
+                        &self.instant_send_locks,
+                        &self.spent_claims,
+                    );
+                    txids.extend(truncation.txids);
+                    unconfirmed_txids.extend(truncation.unconfirmed_txids);
+                    restored_outpoints.extend(truncation.restored_outpoints);
+                }
+                ManagedAccountRefMut::Keys(keys) => {
+                    keys.transactions_mut().retain(|txid, record| {
+                        if record.height().is_none_or(|block| block <= height) {
+                            return true;
+                        }
+                        if self.instant_send_locks.contains(txid) {
+                            record.update_context(TransactionContext::Mempool);
+                            unconfirmed_txids.insert(*txid);
+                            return true;
+                        }
+                        txids.insert(*txid);
+                        false
+                    });
+                }
+            }
+        }
+
+        self.keep_unstored_finality_floor();
+        if height < self.metadata.synced_height {
+            self.account_generation += 1;
+            self.metadata.synced_height = height;
+        }
+        self.metadata.last_processed_height = self.metadata.last_processed_height.min(height);
+        self.update_balance();
+
+        restored_outpoints.sort_unstable();
+        restored_outpoints.dedup();
+        Truncation {
+            txids: txids.into_iter().collect(),
+            unconfirmed_txids: unconfirmed_txids.into_iter().collect(),
+            restored_outpoints,
+        }
     }
 }
 

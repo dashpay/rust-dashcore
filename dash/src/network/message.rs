@@ -40,12 +40,21 @@ use crate::{ChainLock, InstantLock};
 /// This limit is not currently enforced by this implementation.
 pub const MAX_INV_SIZE: usize = 50_000;
 
-/// Maximum size, in bytes, of a message payload: Dash Core's `MAX_PROTOCOL_MESSAGE_LENGTH`,
-/// 3 MiB. A header announcing a longer payload is refused before the payload is read.
-pub const MAX_MSG_SIZE: usize = 3 * 1024 * 1024;
+/// The largest payload, in bytes, of a message: Dash Core's `MAX_PROTOCOL_MESSAGE_LENGTH`
+/// (`net.h`), 3 MiB. Core drops a peer whose header announces more, before it reads the payload
+/// (`V1Transport::Read`, `net.cpp:738`), and the v2 transport bounds a packet by the same value
+/// (`net.cpp:1299`). Both take the smaller of this and [`MAX_COMPACT_SIZE`], which is 32 MiB, so
+/// this is the one that applies; `MAX_COMPACT_SIZE` is what a CompactSize length may announce
+/// inside a payload.
+///
+/// [`MAX_COMPACT_SIZE`]: crate::consensus::encode::MAX_COMPACT_SIZE
+pub const MAX_PROTOCOL_MESSAGE_LENGTH: usize = 3 * 1024 * 1024;
+
+/// Maximum size, in bytes, of the payload of a message ([`MAX_PROTOCOL_MESSAGE_LENGTH`]).
+pub const MAX_MSG_SIZE: usize = MAX_PROTOCOL_MESSAGE_LENGTH;
 
 /// Size of a message header: magic, command, payload length and checksum.
-const MESSAGE_HEADER_SIZE: usize = 24;
+pub const MESSAGE_HEADER_SIZE: usize = 24;
 
 /// Serializer for command string
 #[derive(PartialEq, Eq, Clone, Debug)]
@@ -997,6 +1006,64 @@ mod codec_tests {
         }
     }
 
+    /// The v24 messages frame and decode unchanged through the codec: the version message at
+    /// `PROTOCOL_VERSION`, and Core's `GetDataMsg` types in `inv` and `getdata`, an unknown
+    /// number included.
+    #[test]
+    fn v24_messages_roundtrip_through_the_codec() {
+        use crate::Txid;
+        use crate::network::address::Address;
+        use crate::network::constants::{PROTOCOL_VERSION, ServiceFlags};
+        use crate::network::message_blockdata::Inventory;
+        use crate::network::message_network::VersionMessage;
+        use hashes::sha256d;
+
+        let addr = Address::new(&"127.0.0.1:9999".parse().unwrap(), ServiceFlags::NETWORK);
+        let version = VersionMessage::new(
+            ServiceFlags::NETWORK,
+            0,
+            addr.clone(),
+            addr,
+            1,
+            "/test/".into(),
+            0,
+            false,
+            [7; 32],
+        );
+        assert_eq!(version.version, PROTOCOL_VERSION);
+        let inv = vec![
+            Inventory::Dsq(sha256d::Hash::hash(b"dsq")),
+            Inventory::PlatformBan(sha256d::Hash::hash(b"ban")),
+            Inventory::AssetUnlock(Txid::all_zeros()),
+            Inventory::Unknown {
+                inv_type: 99,
+                hash: [3; 32],
+            },
+        ];
+        let payloads = [
+            NetworkMessage::Version(version),
+            NetworkMessage::Inv(inv.clone()),
+            NetworkMessage::GetData(inv),
+        ];
+
+        let mut codec = RawNetworkMessageCodec;
+        let mut buf = BytesMut::new();
+        for payload in &payloads {
+            let msg = RawNetworkMessage {
+                magic: 0xBD6B_0CBF,
+                payload: payload.clone(),
+            };
+            codec.encode(&msg, &mut buf).unwrap();
+        }
+        for payload in payloads {
+            assert_eq!(
+                codec.decode(&mut buf).unwrap().expect("full frame decodes").payload,
+                payload
+            );
+        }
+        assert!(buf.is_empty());
+    }
+
     #[test]
     fn a_payload_over_the_protocol_limit_is_refused_at_the_header() {
         let header = |len| BytesMut::from(&message_bytes("inv", len, &[])[..]);
@@ -1015,7 +1082,6 @@ mod codec_tests {
 mod test {
     use std::net::Ipv4Addr;
 
-    #[cfg(feature = "core-block-hash-use-x11")]
     use hashes::hash_x11::Hash as X11Hash;
     use hashes::sha256d::Hash;
 
@@ -1038,32 +1104,22 @@ mod test {
     use crate::{BlockHash, Network};
     use test_case::test_case;
 
-    #[cfg(feature = "core-block-hash-use-x11")]
     use crate::bls_sig_utils::BLSSignature;
-    #[cfg(feature = "core-block-hash-use-x11")]
     use crate::hash_types::CycleHash;
     use crate::network::message_filter::{
         CFCheckpt, CFHeaders, CFilter, GetCFCheckpt, GetCFHeaders, GetCFilters,
     };
-    #[cfg(feature = "core-block-hash-use-x11")]
     use crate::pow::CompactTarget;
 
     fn hash(slice: [u8; 32]) -> Hash {
         Hash::from_byte_array(slice)
     }
 
-    #[cfg(feature = "core-block-hash-use-x11")]
     fn hash_x11(slice: [u8; 32]) -> X11Hash {
         X11Hash::from_slice(&slice).unwrap()
     }
 
-    #[cfg(not(feature = "core-block-hash-use-x11"))]
-    fn hash_x11(slice: [u8; 32]) -> Hash {
-        Hash::from_byte_array(slice)
-    }
-
     #[test]
-    #[cfg(feature = "core-block-hash-use-x11")]
     fn full_round_ser_der_raw_network_message_test() {
         // TODO: Impl Rand traits here to easily generate random values.
         let version_msg: VersionMessage = deserialize(&hex!("721101000100000000000000e6e0845300000000010000000000000000000000000000000000ffff0000000000000100000000000000fd87d87eeb4364f22cf54dca59412db7208d47d920cffce83ee8102f5361746f7368693a302e392e39392f2c9f040001")).unwrap();
@@ -1073,8 +1129,16 @@ mod test {
         let script: ScriptBuf =
             deserialize(&hex!("1976a91431a420903c05a0a7de2de40c9f02ebedbacdc17288ac")).unwrap();
         let merkle_block: MerkleBlock = deserialize(&hex!("0100000079cda856b143d9db2c1caff01d1aecc8630d30625d10e8b4b8b0000000000000b50cc069d6a3e33e3ff84a5c41d9d3febe7c770fdcc96b2c3ff60abe184f196367291b4d4c86041b8fa45d630100000001b50cc069d6a3e33e3ff84a5c41d9d3febe7c770fdcc96b2c3ff60abe184f19630101")).unwrap();
-        let cmptblock = deserialize(&hex!("00000030d923ad36ff2d955abab07f8a0a6e813bc6e066b973e780c5e36674cad5d1cd1f6e265f2a17a0d35cbe701fe9d06e2c6324cfe135f6233e8b767bfa3fb4479b71115dc562ffff7f2006000000000000000000000000010002000000010000000000000000000000000000000000000000000000000000000000000000ffffffff0302ee00ffffffff0100f9029500000000015100000000")).unwrap();
-        let blocktxn = deserialize(&hex!("2e93c0cff39ff605020072d96bc3a8d20b8447e294d08092351c8583e08d9b5a01020000000001010000000000000000000000000000000000000000000000000000000000000000ffffffff0402dc0000ffffffff0200f90295000000001976a9142b4569203694fc997e13f2c0a1383b9e16c77a0d88ac0000000000000000266a24aa21a9ede2f61c3f71d1defd3fa999dfa36953755c690689799962b48bebd836974e8cf90120000000000000000000000000000000000000000000000000000000000000000000000000")).unwrap();
+        let cmptblock = crate::network::message_compact_blocks::CmpctBlock {
+            compact_block: crate::bip152::HeaderAndShortIds::from_block(&block, 7, 1, &[1])
+                .unwrap(),
+        };
+        let blocktxn = crate::network::message_compact_blocks::BlockTxn {
+            transactions: crate::bip152::BlockTransactions {
+                block_hash: block.block_hash(),
+                transactions: block.txdata[1..3].to_vec(),
+            },
+        };
 
         let msgs = vec![
             NetworkMessage::Version(version_msg),
@@ -1085,7 +1149,10 @@ mod test {
             )]),
             NetworkMessage::Inv(vec![Inventory::Block(hash_x11([8u8; 32]).into())]),
             NetworkMessage::GetData(vec![Inventory::Transaction(hash([45u8; 32]).into())]),
-            NetworkMessage::NotFound(vec![Inventory::Error]),
+            NetworkMessage::NotFound(vec![Inventory::Unknown {
+                inv_type: 0,
+                hash: [0; 32],
+            }]),
             NetworkMessage::GetBlocks(GetBlocksMessage::new(
                 vec![hash_x11([1u8; 32]).into(), hash_x11([4u8; 32]).into()],
                 hash_x11([5u8; 32]).into(),
@@ -1538,7 +1605,6 @@ mod test {
     }
 
     #[test]
-    #[cfg(feature = "core-block-hash-use-x11")]
     fn test_headers_payload_has_trailing_tx_counts() {
         let header = block::Header {
             version: block::Version::from_consensus(1),

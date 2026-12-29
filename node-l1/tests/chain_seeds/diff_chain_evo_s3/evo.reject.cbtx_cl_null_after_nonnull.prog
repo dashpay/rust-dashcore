@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then a coinbase with a null best ChainLock after the parent's non-null one, refused with bad-cbtx-null-clsig; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo cbtx_cl_null_after_nonnull
+extend main 1
+extend main 1

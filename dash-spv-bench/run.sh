@@ -7,6 +7,7 @@
 #
 #   --flame             CPU flamegraph sampled by the client       -> flamegraph.svg
 #   --memory-snapshot   live-heap flamegraph at the RSS peak        -> heap-peak.svg
+#                       (not with --flame: one profiler per build)
 #   --wallets <file>    one BIP39 mnemonic per line (default: wallets.txt)
 #
 # An argument that is not a file is a glob, tried against the current directory
@@ -44,6 +45,9 @@ while [ $# -gt 0 ]; do
     *) SCN_ARGS+=("$1"); shift ;;
   esac
 done
+# One profiler per build: jemalloc's heap profiling and pprof's CPU sampling
+# are registered as separate products (contrib/node/layers.toml, DEC-188).
+case "${FEATURES}" in *cpu-profile*heap-profile* | *heap-profile*cpu-profile*) echo "--flame and --memory-snapshot are separate runs" >&2; exit 1 ;; esac
 [ "${#SCN_ARGS[@]}" -gt 0 ] || { echo "usage: $0 <scenario.yml|pattern>... [--flame] [--memory-snapshot] [--wallets <file>]" >&2; exit 1; }
 
 SCN_FILES=()

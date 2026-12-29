@@ -1,0 +1,186 @@
+[package]
+name = "rdashd"
+description = "The Rust Dash node daemon: Dash Core's dashd main over dashd-node"
+publish = false
+# Ports Dash Core code (MIT): bitcoind.cpp, util/tokenpipe.cpp.
+license = "MIT"
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "rdashd"
+path = "src/main.rs"
+
+[features]
+# Local StateDigest differential tests need an O8-patched Core binary.
+oracle = []
+# The fault injection `tests/hooks.rs` drives (`src/test_hooks.rs`); tests only.
+test-hooks = ["dashd-node/test-hooks", "dash-spv/__fault-hooks", "dep:dashd-random"]
+# ST3b's plant build (`RDASHD_ST3B_PLANT`, dashd-node's `planted-bugs`); test builds only.
+planted-bugs = ["dashd-node/planted-bugs"]
+# dashd-node's default features are off (`default-features = false` below), so this `default` is
+# the product build's, and `--no-default-features` builds rdashd without the DKG runtime or ZMQ.
+default = ["dkg-runtime", "zmq"]
+# DK1's DKG runtime on a masternode or an observer (dashd-node's `dkg-runtime`, BL-895), on by
+# default since DK1-L4; still nameable for G2 builds' `--features rdashd/dkg-runtime`.
+dkg-runtime = ["dashd-node/dkg-runtime"]
+# Core's ZMQ notifications (dashd-node's `zmq`, ZQ1), on by default since ZQ1-10.
+zmq = ["dashd-node/zmq"]
+
+[[test]]
+name = "statedigestlog"
+required-features = ["oracle"]
+
+# dashmate's dash.conf sets ZMQ topics.
+[[test]]
+name = "platform_calls"
+required-features = ["zmq"]
+
+[[test]]
+name = "hooks"
+required-features = ["test-hooks"]
+
+# SB18 S2b's fatal paths of `-spv` (`RDASHD_TEST_HOOK=spv-…`) against the pinned dashd.
+[[test]]
+name = "spv_hooks"
+required-features = ["test-hooks"]
+
+# F01 at node level (CH3b D223): a kill between a block's accept and its connect, against dashd v24.
+[[test]]
+name = "f01_restart"
+required-features = ["test-hooks"]
+
+# CH5-5's live-copy contract: the reopen oracle's self-tests (phase 4) and the process tests.
+[[test]]
+name = "live_copy"
+required-features = ["test-hooks"]
+
+# CH5-2a's `-dbcrashratio` replay round, its crash height held per node (BL-723's salt seam).
+[[test]]
+name = "reindex_chainstate_dbcrash"
+required-features = ["test-hooks"]
+
+# CH5-4b's regtest import killed after each of its writes (`RDASHD_TEST_HOOK=core-import-exit`).
+[[test]]
+name = "core_import_kill"
+required-features = ["test-hooks"]
+
+# CH6a's `-importcoredatadir` killed, held or aborted at its hooks (`RDASHD_TEST_HOOK=datadir-import`).
+[[test]]
+name = "datadir_import_hooks"
+required-features = ["test-hooks"]
+
+# RL1: a data directory upgraded two schema versions, and refused by the release before.
+[[test]]
+name = "upgrade"
+required-features = ["test-hooks"]
+
+# CH6b's `-importmode=fast` killed, stopped or refused in its transcoding, against the pinned dashd.
+[[test]]
+name = "fast_import_hooks"
+required-features = ["test-hooks"]
+
+# CH6a-4: `-importcoredatadir` against the pinned dashd, with its hooks.
+[[test]]
+name = "datadir_import"
+required-features = ["test-hooks"]
+
+# CH6a-4's O8 leg: an import's StateDigest against dash-conformance's golden from a dashd copy.
+[[test]]
+name = "datadir_import_digest"
+required-features = ["oracle"]
+
+# O15-4's forced divergence (US-NODE-22): the height plants on the recorded ChainLock run.
+[[test]]
+name = "tripwire"
+required-features = ["planted-bugs"]
+
+[dependencies]
+dash-args = { path = "../dash-args" }
+dashd-node = { path = "../dashd-node", default-features = false }
+# `-spv`'s client on the dash-p2p router, its wallets and its runtime (`src/spv`, SB18).
+dash-clock = { path = "../dash-clock" }
+dash-consensus = { path = "../dash-consensus" }
+dash-evo = { path = "../dash-evo" }
+dash-netaddr = { path = "../dash-netaddr" }
+dash-params = { workspace = true, features = ["std"] }
+dash-primitives = { workspace = true, features = ["std"] }
+dash-rpc-spec = { path = "../dash-rpc-spec" }
+dash-spv = { path = "../dash-spv" }
+async-trait = { workspace = true }
+dashcore = { workspace = true }
+dashd-wallet-api = { path = "../dashd-wallet-api" }
+dashd-p2p = { path = "../dashd-p2p" }
+dashd-rpc = { path = "../dashd-rpc" }
+key-wallet-manager = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+# test-hooks' `rng-order`: whether the process RNG's state exists before the daemon step.
+dashd-random = { path = "../dashd-random", optional = true }
+tracing = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+# fork, pipes and signal handlers (`daemon`, `signals`).
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The console control handler (`signals`).
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+# The wallets of `src/spv`'s unit tests: in memory, and the real ones.
+dashd-wallet-api = { path = "../dashd-wallet-api", features = ["fake"] }
+# The mock Tor control port's SAFECOOKIE hashes (`tests/tor_diff.rs`, P8b).
+bitcoin_hashes = { workspace = true, features = ["std"] }
+# The WIF keys that `tests/wallet_rpc_diff.rs` imports.
+base58ck = { workspace = true }
+# The account key that `tests/spv_rpc.rs` watches.
+key-wallet = { workspace = true }
+# Free ports for the nodes the tests start, re-exported by tests/common (BL-221).
+node-test-ports = { path = "../node-test-ports" }
+# The block export's round trip through dashd v24 (`tests/export_blocks.rs`, IM2).
+rdash-wallet = { path = "../rdash-wallet" }
+socket2 = "0.6"
+tempfile = "3"
+# DIFF-RPC getblockstats replays Core's own `rpc_getblockstats.json` chain (RP1a-2c-2).
+dash-core-vectors = { path = "../test-vectors" }
+# F01's test decodes the block index record the hook read back (`tests/f01_restart.rs`).
+dash-chain = { path = "../dash-chain" }
+# P3's proofs of silence (`tests/p2p_silence.rs`, DEC-280): the scripted peer's transport and
+# messages, and the regtest blocks it serves; and DIFF-RPC's `submitblock` blocks (X11).
+# DIFF-RPC's signed PSBTs (WL4).
+dash-signing = { path = "../dash-signing" }
+# RP1c's DIFF of the process-flag BLS fields: one signature's basic and legacy encodings.
+dash-pkc = { workspace = true, features = ["bls"] }
+dash-num = { workspace = true, features = ["std"] }
+dash-p2p-core = { workspace = true, features = ["std"] }
+dash-p2p-transport = { path = "../dash-p2p-transport" }
+dash-types = { workspace = true }
+# DIFF-RPC's stored-but-unconnected getblock block reads dashd-rpc's txtouniv fixtures (RP1a-2c).
+flate2 = "1"
+# CH5-1a's L3 fixture on rdashd (`tests/verifychain.rs`): a coin rewritten in the stopped node's
+# coins column family.
+dashd-chainstate = { path = "../dashd-chainstate" }
+dashd-store = { path = "../dashd-store" }
+# CH6b's source report (`tests/fast_import.rs`).
+dash-coreimport = { path = "../dash-coreimport", default-features = false, features = ["keys"] }
+# CH5-5's reopen oracle (`tests/live_copy.rs`): the row reader over C0's inspector, the evo
+# rows' decoders, and the RPC replies' JSON.
+dash-testkit = { path = "../dash-testkit", features = ["crash"] }
+dash-dml = { path = "../dash-dml", features = ["test-utils"] }
+serde_json = "1.0"
+# O15-4's forced divergence (`tests/tripwire.rs`): the signed spork 19 and the `clsig` inventory
+# hash.
+secp256k1 = { workspace = true }
+# The O8 recorder's zstd `blocks.dat` under `test-vectors`: DIFF-RPC getcreditpoolinfo replays it
+# (RP1a-5), and CH7b-3 C8's restart (`tests/cl_restart.rs`) submits it.
+zstd = { version = "0.14", default-features = false }
+
+[target.'cfg(unix)'.dev-dependencies]
+# O15-4's forced divergence, step 5 (`tests/tripwire.rs`): the O15 shadow
+# (`dash_conformance::shadow`, Unix-only) over Core's StateDigest recording and the run's log,
+# offline.
+dash-conformance = { path = "../conformance" }
+dash-statedigest = { path = "../dash-statedigest" }

@@ -59,7 +59,8 @@ impl SyncProgress {
     /// Get the overall sync state.
     ///
     /// Returns the most progressed state among all managers,
-    /// or WaitForEvents if no managers have started.
+    /// or WaitForEvents if no managers have started. With every manager synced but the filter
+    /// headers below the headers' height or the filters below the filter headers', it is `Syncing`.
     pub fn state(&self) -> SyncState {
         let states = self.manager_states();
 
@@ -79,13 +80,19 @@ impl SyncProgress {
             return SyncState::WaitingForConnections;
         }
         if states.iter().all(|s| *s == SyncState::Synced) {
-            return SyncState::Synced;
+            return if self.filter_sync_caught_up() {
+                SyncState::Synced
+            } else {
+                SyncState::Syncing
+            };
         }
         SyncState::WaitForEvents
     }
 
-    /// Whether all enabled header, filter, block and masternode managers report `Synced`.
-    /// The masternode list can still lag the tip because a failed update keeps `Synced`. Use
+    /// Check if all managers are idle (sync complete): every manager synced and, with filters
+    /// on, the filter headers up to the headers' height and the filters up to the filter headers'.
+    /// The masternode list can still lag the tip, since the masternodes stay `Synced` while they
+    /// fetch a newer one. Use
     /// [`check_masternode_list`](crate::DashSpvClient::check_masternode_list) to check the list.
     pub fn is_synced(&self) -> bool {
         let states = self.manager_states();
@@ -95,7 +102,7 @@ impl SyncProgress {
             return false;
         }
 
-        states.iter().all(|state| *state == SyncState::Synced)
+        states.iter().all(|state| *state == SyncState::Synced) && self.filter_sync_caught_up()
     }
 
     /// Checks sync state and list lag. Devnet and regtest mine on demand, so neither
@@ -141,6 +148,18 @@ impl SyncProgress {
             });
         }
         Ok(())
+    }
+
+    /// Whether the filter headers reach the headers' height and the filters the filter headers'.
+    /// Each reaches a new tip after the one before it, so all can read synced with one behind. A
+    /// pair with either absent counts as reached.
+    fn filter_sync_caught_up(&self) -> bool {
+        let reached =
+            |low: Option<u32>, high: Option<u32>| low.zip(high).is_none_or(|(l, h)| l >= h);
+        let headers = self.headers.as_ref().map(|p| p.current_height());
+        let filter_headers = self.filter_headers.as_ref().map(|p| p.current_height());
+        let filters = self.filters.as_ref().map(|p| p.committed_height());
+        reached(filter_headers, headers) && reached(filters, filter_headers)
     }
 
     /// Returns the states of the managers that reported, in a fixed manager order.

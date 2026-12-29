@@ -28,12 +28,20 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     ///
     /// With mempool tracking disabled there is no acceptance tracking and the
     /// transaction is simply sent to all connected peers.
+    ///
+    /// Returns [`SpvError::Network`] wrapping [`NetworkError::ProtocolError`]
+    /// (`bad-txns-vout-toolarge` or `bad-txns-txouttotal-toolarge`) before checking
+    /// peer connectivity if any output or the sum of outputs exceeds `MAX_MONEY`.
     pub async fn broadcast_transaction(&self, tx: &dashcore::Transaction) -> Result<()> {
+        crate::sync::check_output_values(tx)
+            .map_err(|reason| SpvError::Network(NetworkError::ProtocolError(reason.to_string())))?;
+
         if self.network.connected_count().await == 0 {
             return Err(SpvError::Network(NetworkError::NotConnected));
         }
 
-        if !self.config.read().await.enable_mempool_tracking {
+        let untracked = !self.config.read().await.enable_mempool_tracking;
+        if untracked {
             // Legacy untracked path: fan out to every peer.
             self.network.broadcast(NetworkMessage::Tx(Box::new(tx.clone()))).await?;
         }
@@ -41,7 +49,13 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         // Inject locally so the mempool manager picks it up through handle_tx.
         // With tracking enabled the manager performs the actual (targeted)
         // network send when it processes this message.
-        self.network.dispatch_local(NetworkMessage::Tx(Box::new(tx.clone()))).await;
+        if !self.network.dispatch_local(NetworkMessage::Tx(Box::new(tx.clone()))) {
+            if untracked {
+                tracing::warn!("Local dispatch refused transaction {} after broadcast", tx.txid());
+                return Ok(());
+            }
+            return Err(SpvError::Network(NetworkError::Backpressure));
+        }
 
         Ok(())
     }
@@ -107,5 +121,143 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                 Ok(Err(RecvError::Closed)) | Err(_) => return Ok(BroadcastResult::Uncertain),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dashcore::network::message::NetworkMessage;
+    use dashcore::Transaction;
+    use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+    use key_wallet_manager::WalletManager;
+    use tempfile::TempDir;
+    use tokio::sync::RwLock;
+
+    use crate::client::{ClientConfig, DashSpvClient};
+    use crate::error::{NetworkError, SpvError};
+    use crate::test_utils::MockNetworkManager;
+
+    /// A full local queue fails the broadcast instead of dropping the transaction.
+    #[tokio::test]
+    async fn broadcast_reports_a_full_local_queue() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::regtest()
+            .without_filters()
+            .without_masternodes()
+            .with_storage_path(temp_dir.path());
+        let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
+        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
+            .await
+            .expect("client construction must succeed");
+        let tx = Transaction {
+            version: 1,
+            lock_time: 0,
+            input: Vec::new(),
+            output: Vec::new(),
+            special_transaction_payload: None,
+        };
+        client.broadcast_transaction(&tx).await.expect("the local queue has room");
+
+        client.network.refuse_local(true);
+        let refused = client.broadcast_transaction(&tx).await;
+        assert!(matches!(refused, Err(SpvError::Network(NetworkError::Backpressure))));
+    }
+
+    /// Untracked, the transaction goes to every peer before the local queue is asked, so a
+    /// full local queue no longer fails a broadcast that already happened.
+    #[tokio::test]
+    async fn untracked_broadcast_succeeds_with_a_full_local_queue() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut config = ClientConfig::regtest()
+            .without_filters()
+            .without_masternodes()
+            .with_storage_path(temp_dir.path());
+        config.enable_mempool_tracking = false;
+        let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
+        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
+            .await
+            .expect("client construction must succeed");
+        let tx = Transaction {
+            version: 1,
+            lock_time: 0,
+            input: Vec::new(),
+            output: Vec::new(),
+            special_transaction_payload: None,
+        };
+
+        client.network.refuse_local(true);
+        client.broadcast_transaction(&tx).await.expect("the broadcast happened");
+        let sent = client.network.broadcast_messages().await;
+        assert!(matches!(&sent[..], [NetworkMessage::Tx(sent)] if **sent == tx));
+    }
+
+    async fn assert_broadcast_rejects_oversupply(enable_mempool_tracking: bool) {
+        use dashcore::blockdata::constants::MAX_MONEY;
+        use dashcore::{ScriptBuf, TxOut};
+        use futures::FutureExt as _;
+
+        use crate::network::{MessageType, NetworkManager as _, SubCap};
+
+        let temp_dir = TempDir::new().unwrap();
+        let mut config = ClientConfig::regtest()
+            .without_filters()
+            .without_masternodes()
+            .with_storage_path(temp_dir.path());
+        config.enable_mempool_tracking = enable_mempool_tracking;
+        let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
+        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
+            .await
+            .expect("client construction must succeed");
+        let mut sub =
+            client.network.subscribe(&[MessageType::Tx], SubCap::for_kind(MessageType::Tx)).await;
+
+        let make_tx = |values: &[u64]| Transaction {
+            version: 2,
+            lock_time: 0,
+            input: Vec::new(),
+            output: values
+                .iter()
+                .map(|&value| TxOut {
+                    value,
+                    script_pubkey: ScriptBuf::new(),
+                })
+                .collect(),
+            special_transaction_payload: None,
+        };
+
+        for (values, want) in [
+            (&[MAX_MONEY + 1][..], "bad-txns-vout-toolarge"),
+            (&[MAX_MONEY / 2 + 1, MAX_MONEY / 2 + 1][..], "bad-txns-txouttotal-toolarge"),
+        ] {
+            let tx = make_tx(values);
+            let err = client.broadcast_transaction(&tx).await.unwrap_err();
+            assert!(
+                matches!(&err, SpvError::Network(NetworkError::ProtocolError(msg)) if msg == want),
+                "tracking={enable_mempool_tracking} values={values:?}: {err:?}"
+            );
+            assert!(client.network.broadcast_messages().await.is_empty());
+            assert!(client.network.sent_messages().await.is_empty());
+            assert!(sub.recv().now_or_never().is_none(), "dispatched locally");
+        }
+
+        // The supply check runs before the peer count check.
+        client.network.set_connected(0);
+        let err = client.broadcast_transaction(&make_tx(&[MAX_MONEY + 1])).await.unwrap_err();
+        assert!(
+            matches!(&err, SpvError::Network(NetworkError::ProtocolError(msg)) if msg == "bad-txns-vout-toolarge"),
+            "tracking={enable_mempool_tracking} disconnected: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn broadcast_rejects_oversupply_with_tracking_on() {
+        assert_broadcast_rejects_oversupply(true).await;
+    }
+
+    #[tokio::test]
+    async fn broadcast_rejects_oversupply_with_tracking_off() {
+        assert_broadcast_rejects_oversupply(false).await;
     }
 }

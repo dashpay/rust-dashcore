@@ -1,18 +1,18 @@
+use crate::client::chain::{LockInput, LockSeam, LockWake, OwnerLink, OwnerLinkRx, OwnerSeam};
 use crate::error::SyncResult;
+use crate::network::PeerRef;
 use crate::network::{InboundMessage, MessageType, NetworkManager};
-use crate::storage::BlockHeaderStorage;
 use crate::sync::{
     InstantSendManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
 use async_trait::async_trait;
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::Inventory;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
 #[async_trait]
-impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
+impl SyncManager for InstantSendManager {
     fn identifier(&self) -> ManagerIdentifier {
         ManagerIdentifier::InstantSend
     }
@@ -30,20 +30,21 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
     }
 
     fn on_disconnect(&mut self) {
+        // Drop unvalidated cache entries with no retry entry, so a lock re-announced after
+        // reconnect is checked again; retry entries survive.
         self.clear_unvalidated_on_disconnect();
-        // Nothing is queued anymore, so the height at which we last validated is
-        // meaningless; reset it so re-validation runs again after reconnect.
-        self.last_validated_engine_height = None;
     }
 
     async fn handle_message(
         &mut self,
-        peer: SocketAddr,
+        peer: PeerRef,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         match &*msg {
-            NetworkMessage::ISLock(instantlock) => self.process_instantlock(instantlock).await,
+            NetworkMessage::ISLock(instantlock) => {
+                self.instantlock_by_seam(instantlock, msg.sender()).await
+            }
             NetworkMessage::Inv(inv) => {
                 // Check for InstantSendLock inventory items
                 let islocks_to_request: Vec<Inventory> = inv
@@ -57,7 +58,7 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
                         "Received {} InstantSendLock announcements, requesting via getdata",
                         islocks_to_request.len()
                     );
-                    network.send_to(peer, NetworkMessage::GetData(islocks_to_request)).await;
+                    network.send_to(&peer, NetworkMessage::GetData(islocks_to_request)).await;
                 }
                 Ok(vec![])
             }
@@ -71,33 +72,18 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
         _network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         // Drop buffered events that arrive between `stop_sync` and the next
-        // `start_sync`. `pending_instantlocks` is cleared on disconnect, and
-        // `MasternodesManager` re-emits `MasternodeStateUpdated` once it
-        // completes a sync cycle after reconnect.
+        // `start_sync`; `MasternodesManager` re-emits `MasternodeStateUpdated` once the owner
+        // reads synced after reconnect.
         if self.state() == SyncState::WaitingForConnections {
             return Ok(vec![]);
         }
 
-        // Validate pending InstantLocks when masternode state is updated
+        // Transition to Synced when no pending validations after masternode sync.
         if let SyncEvent::MasternodeStateUpdated {
             ..
         } = event
         {
-            let pending = self.pending_count();
-            let events = if pending > 0 {
-                tracing::info!(
-                    "Masternode state updated, validating {} pending InstantLocks",
-                    pending
-                );
-                self.validate_pending(Instant::now()).await?
-            } else {
-                vec![]
-            };
-
-            // Transition to Synced when no pending validations after masternode sync.
             self.transition_synced_if_idle();
-
-            return Ok(events);
         }
 
         Ok(vec![])
@@ -110,9 +96,33 @@ impl<H: BlockHeaderStorage> SyncManager for InstantSendManager<H> {
     fn progress(&self) -> SyncManagerProgress {
         SyncManagerProgress::InstantSend(self.progress.clone())
     }
+
+    fn take_lock_link(&mut self) -> Option<OwnerLinkRx> {
+        self.seam.take_link()
+    }
+
+    fn bind_lock_owner(&mut self, link: &OwnerLink, _: &Arc<dyn NetworkManager>) {
+        self.seam = LockSeam::Owner(OwnerSeam::new(&link.handle, link.probe.clone()));
+    }
+
+    fn take_lock_input(&mut self) -> Option<LockInput> {
+        self.owner_lock_input()
+    }
+
+    fn lock_retry_from(&self) -> Option<u64> {
+        self.owner_retry_from()
+    }
+
+    async fn handle_lock_wake(
+        &mut self,
+        wake: LockWake,
+        _network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        self.lock_wake(wake).await
+    }
 }
 
-impl<H: BlockHeaderStorage> InstantSendManager<H> {
+impl InstantSendManager {
     /// `tick` with the current time injected, so tests can drive TTL expiry with
     /// a future instant instead of back-dating `first_seen` (an `Instant` cannot
     /// portably be back-dated by subtraction — `PendingInstantLock::is_expired`
@@ -130,40 +140,16 @@ impl<H: BlockHeaderStorage> InstantSendManager<H> {
         // in `WaitForEvents` isn't marked `Synced` without ever having done work.
         let had_pending = !self.pending_instantlocks.is_empty();
 
-        // Expire pending locks that have outlived their TTL. This runs on every
-        // tick, independent of engine advancement — otherwise, with a static
-        // engine height, `validate_pending` (the only other place expiry runs)
-        // would never be reached and a lock could stay pending forever.
+        // Expire pending locks that have outlived their TTL, on every tick.
         self.expire_pending(now);
 
-        // Re-validate queued InstantLocks once the masternode engine has advanced
-        // past the height at which they were last checked. A lock received before
-        // quorum sync completed (e.g. right after a fresh SPV start, for a
-        // transaction the wallet just broadcast) is then verified as soon as the
-        // needed quorum data lands, rather than waiting for the next
-        // `MasternodeStateUpdated` event — which, for a just-broadcast
-        // transaction, may not arrive until the block that mines it.
-        let mut events = Vec::new();
-        if !self.pending_instantlocks.is_empty() {
-            let engine_height = self.engine_height().await;
-            let advanced = match (engine_height, self.last_validated_engine_height) {
-                (Some(current), Some(last)) => current > last,
-                (Some(_), None) => true,
-                (None, _) => false,
-            };
-            if advanced {
-                events = self.validate_pending(now).await?;
-            }
-        }
-
-        // If this tick started with pending work that has now fully drained (via
-        // expiry or validation), mirror `handle_sync_event` and resolve the
-        // manager's state — otherwise a final lock resolved by tick rather than a
-        // `MasternodeStateUpdated` event would leave it stuck in `Syncing`.
+        // If this tick started with pending work that has now fully drained by expiry, mirror
+        // `handle_sync_event` and resolve the manager's state — otherwise a final lock resolved
+        // by tick rather than a `MasternodeStateUpdated` event would leave it stuck in `Syncing`.
         if had_pending {
             self.transition_synced_if_idle();
         }
 
-        Ok(events)
+        Ok(vec![])
     }
 }

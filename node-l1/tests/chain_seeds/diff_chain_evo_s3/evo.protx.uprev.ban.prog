@@ -1,0 +1,6 @@
+# S3: a session masternode registered, then its ProUpRevTx, which bans it, both sides accept; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo protx_reg_internal
+extend main 1 tx=spends
+mutate_evo protx_uprev_ban
+extend main 1

@@ -2,14 +2,24 @@
 //!
 //! This module contains methods for creating and managing accounts within wallets.
 
-use super::Wallet;
+#[cfg(feature = "bincode")]
+use super::account_check::given_accounts;
+use super::encrypted::SecretKind;
+use super::{Wallet, WalletType};
 #[cfg(feature = "bls")]
 use crate::account::BLSAccount;
 #[cfg(feature = "eddsa")]
 use crate::account::EdDSAAccount;
-use crate::account::{Account, AccountType};
+use crate::account::{Account, AccountCollection, AccountType};
 use crate::bip32::ExtendedPubKey;
+use crate::crypto::SecretUse;
+#[cfg(all(feature = "bincode", not(feature = "encryption")))]
+use crate::crypto::{CryptoError, SealedRecord};
 use crate::error::{Error, Result};
+#[cfg(any(feature = "bls", feature = "eddsa"))]
+use subtle::ConstantTimeEq;
+
+const NOT_DERIVED: &str = "account key does not match the wallet's derivation";
 
 impl Wallet {
     /// Add a new account to the wallet
@@ -26,6 +36,9 @@ impl Wallet {
     /// Returns [`Error::KeylessWalletRequiresAccountKey`] when `account_xpub` is
     /// `None` on a keyless wallet (watch-only / external-signable): such wallets
     /// hold no in-wallet private key, so pass the account's xpub via `Some(..)`.
+    /// An encrypted wallet has to be fully unlocked ([`Error::InvalidState`]) for every
+    /// account but a contact's, and refuses an `account_xpub` it does not derive, unless it
+    /// is seedless.
     pub fn add_account(
         &mut self,
         account_type: AccountType,
@@ -36,22 +49,11 @@ impl Wallet {
 
         // Create the account based on whether we have an xpub or need to derive
         let account = if let Some(xpub) = account_xpub {
+            self.check_given_account(account_type, &xpub)?;
             // Use the provided extended public key
             Account::new(Some(wallet_id), account_type, xpub, self.network)?
         } else {
-            // Derive from wallet's private key
-            let derivation_path = account_type.derivation_path(self.network);
-
-            let root_key = self.root_extended_priv_key().map_err(|_| {
-                Error::KeylessWalletRequiresAccountKey {
-                    account_type,
-                    required_key: "extended public key (xpub)",
-                }
-            })?;
-            let master_key = root_key.to_extended_priv_key(self.network);
-            let account_xpriv = master_key.derive_priv(&derivation_path).map_err(Error::Bip32)?;
-
-            Account::from_xpriv(Some(wallet_id), account_type, account_xpriv, self.network)?
+            self.derive_account(account_type)?
         };
 
         // Check if account already exists
@@ -77,7 +79,97 @@ impl Wallet {
         }
 
         // Insert into the collection
-        self.accounts.insert(account).map_err(|e| Error::InvalidParameter(e.to_string()))
+        self.change_accounts(|accounts| accounts.insert(account))
+    }
+
+    /// Derives an account from the wallet's secret key.
+    fn derive_account(&self, account_type: AccountType) -> Result<Account> {
+        let derivation_path = account_type.derivation_path(self.network);
+        let root_key = self.root_extended_priv_key().map_err(|e| match e {
+            Error::InvalidState(_) => e,
+            _ => Error::KeylessWalletRequiresAccountKey {
+                account_type,
+                required_key: "extended public key (xpub)",
+            },
+        })?;
+        let master_key = root_key.to_extended_priv_key(self.network);
+        let account_xpriv = master_key.derive_priv(&derivation_path).map_err(Error::Bip32)?;
+        Account::from_xpriv(Some(self.wallet_id), account_type, account_xpriv, self.network)
+    }
+
+    /// Removes the account of a type, and returns whether there was one. Its managed state and
+    /// addresses are the caller's to drop.
+    ///
+    /// # Errors
+    /// An encrypted wallet has to be fully unlocked ([`Error::InvalidState`]) for an account that
+    /// was given to it and that it cannot derive. Nothing changes then.
+    pub fn remove_account(&mut self, account_type: &AccountType) -> Result<bool> {
+        self.change_accounts(|accounts| Ok(accounts.remove(account_type)))
+    }
+
+    /// Changes the accounts. The secret of an encrypted wallet names those it cannot derive, so
+    /// it is sealed again when they change. Nothing changes on an error.
+    fn change_accounts<T>(
+        &mut self,
+        change: impl FnOnce(&mut AccountCollection) -> core::result::Result<T, &'static str>,
+    ) -> Result<T> {
+        let refused = |e: &str| Error::InvalidParameter(e.to_string());
+        #[cfg(feature = "bincode")]
+        if let WalletType::Encrypted(encrypted) = &self.wallet_type {
+            let kind = encrypted.kind;
+            let mut accounts = self.accounts.clone();
+            let result = change(&mut accounts).map_err(refused)?;
+            let given =
+                |accounts| given_accounts(accounts, kind != SecretKind::Seedless, kind.has_seed());
+            if given(&accounts) != given(&self.accounts) {
+                let secret = self.reseal_accounts(&accounts).map_err(Self::secret_access_error)?;
+                self.store_wallet_secret(Some(secret));
+            }
+            self.accounts = accounts;
+            return Ok(result);
+        }
+        change(&mut self.accounts).map_err(refused)
+    }
+
+    /// Without the `encryption` feature an encrypted wallet is always locked.
+    #[cfg(all(feature = "bincode", not(feature = "encryption")))]
+    fn reseal_accounts(
+        &self,
+        _: &AccountCollection,
+    ) -> core::result::Result<SealedRecord, CryptoError> {
+        Err(CryptoError::Locked)
+    }
+
+    /// An encrypted wallet checks its accounts against its root key on unlock, so one with a
+    /// root key takes only an account it derives itself, or a contact's.
+    fn check_given_account(&self, account_type: AccountType, xpub: &ExtendedPubKey) -> Result<()> {
+        let WalletType::Encrypted(encrypted) = &self.wallet_type else {
+            return Ok(());
+        };
+        if account_type.is_contact_owned() {
+            return Ok(());
+        }
+        if encrypted.kind == SecretKind::Seedless {
+            return self.require(SecretUse::General).map_err(Self::secret_access_error);
+        }
+        let own = self.derive_account(account_type)?.account_xpub;
+        if (own.public_key, own.chain_code) != (xpub.public_key, xpub.chain_code) {
+            return Err(Error::InvalidParameter(NOT_DERIVED.into()));
+        }
+        Ok(())
+    }
+
+    /// The same for an account made from a given seed.
+    #[cfg(any(feature = "bls", feature = "eddsa"))]
+    fn check_given_seed(&self, seed: &[u8]) -> Result<()> {
+        if !matches!(self.wallet_type, WalletType::Encrypted(_)) {
+            return Ok(());
+        }
+        let own = self.seed_for(SecretUse::General).map_err(Self::secret_access_error)?;
+        if own.is_some_and(|own| !bool::from(own[..].ct_eq(seed))) {
+            return Err(Error::InvalidParameter(NOT_DERIVED.into()));
+        }
+        Ok(())
     }
 
     /// Add a new BLS account to the wallet
@@ -121,12 +213,16 @@ impl Wallet {
         // scheme (dashbls ExtendedPrivateKey::FromSeed) — they cannot be
         // derived from a secp256k1 extended private key.
         let bls_account = if let Some(seed) = bls_seed {
+            self.check_given_seed(seed)?;
             BLSAccount::from_seed(Some(wallet_id.to_vec()), account_type, seed, self.network)?
         } else {
-            let seed = self.wallet_seed_bytes().ok_or(Error::KeylessWalletRequiresAccountKey {
-                account_type,
-                required_key: "wallet seed (e.g. 64-byte BIP39 seed)",
-            })?;
+            let seed = self
+                .seed_for(SecretUse::General)
+                .map_err(Self::secret_access_error)?
+                .ok_or(Error::KeylessWalletRequiresAccountKey {
+                    account_type,
+                    required_key: "wallet seed (e.g. 64-byte BIP39 seed)",
+                })?;
             BLSAccount::from_seed(Some(wallet_id.to_vec()), account_type, &seed[..], self.network)?
         };
 
@@ -139,9 +235,7 @@ impl Wallet {
         }
 
         // Insert into the collection
-        self.accounts
-            .insert_bls_account(bls_account)
-            .map_err(|e| Error::InvalidParameter(e.to_string()))
+        self.change_accounts(|accounts| accounts.insert_bls_account(bls_account))
     }
 
     /// Add a new EdDSA account to the wallet
@@ -185,12 +279,16 @@ impl Wallet {
         // Platform node keys must be derived from the raw seed via SLIP-0010 —
         // they cannot be derived from a secp256k1 extended private key.
         let eddsa_account = if let Some(seed) = ed25519_seed {
+            self.check_given_seed(seed)?;
             EdDSAAccount::from_seed(Some(wallet_id.to_vec()), account_type, seed, self.network)?
         } else {
-            let seed = self.wallet_seed_bytes().ok_or(Error::KeylessWalletRequiresAccountKey {
-                account_type,
-                required_key: "wallet seed (e.g. 64-byte BIP39 seed)",
-            })?;
+            let seed = self
+                .seed_for(SecretUse::General)
+                .map_err(Self::secret_access_error)?
+                .ok_or(Error::KeylessWalletRequiresAccountKey {
+                    account_type,
+                    required_key: "wallet seed (e.g. 64-byte BIP39 seed)",
+                })?;
             EdDSAAccount::from_seed(
                 Some(wallet_id.to_vec()),
                 account_type,
@@ -208,9 +306,7 @@ impl Wallet {
         }
 
         // Insert into the collection
-        self.accounts
-            .insert_eddsa_account(eddsa_account)
-            .map_err(|e| Error::InvalidParameter(e.to_string()))
+        self.change_accounts(|accounts| accounts.insert_eddsa_account(eddsa_account))
     }
 
     /// Get the wallet ID for this wallet

@@ -723,6 +723,65 @@ mod tests {
         assert_eq!(target.to_work(), Work(Arith256::ZERO));
     }
 
+    /// Parses the big-endian hex without leading zeros used by `pow_vectors.json`.
+    fn vector_arith(hex: &str) -> Arith256 {
+        let be = hex_conservative::decode_to_array::<32>(&format!("{:0>64}", hex)).unwrap();
+        Arith256::from_bendian(be)
+    }
+
+    fn vector_bits(hex: &str) -> u32 {
+        u32::from_str_radix(hex, 16).unwrap()
+    }
+
+    // Vectors generated from Dash Core's `arith_uint256`, see `contrib/vectors/README.md`.
+    #[test]
+    fn core_vectors() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/data/pow_vectors.json")).unwrap();
+
+        let compact = vectors["compact"].as_array().unwrap();
+        assert!(compact.len() > 2000);
+        for row in compact {
+            let n_bits = vector_bits(row[0].as_str().unwrap());
+            let value = vector_arith(row[1].as_str().unwrap());
+            let negative = row[2].as_bool().unwrap();
+            let overflow = row[3].as_bool().unwrap();
+            let work = vector_arith(row[4].as_str().unwrap());
+            let recompacted = vector_bits(row[5].as_str().unwrap());
+
+            let ctx = format!("nBits {:08x}", n_bits);
+            let decoded = dash_num::CompactTarget::new(n_bits).expand();
+            assert_eq!(decoded.value, value, "value for {}", ctx);
+            assert_eq!(decoded.negative, negative, "negative for {}", ctx);
+            assert_eq!(decoded.overflow, overflow, "overflow for {}", ctx);
+            assert_eq!(decoded.value.compact(false).to_base(), recompacted, "compact for {}", ctx);
+
+            // A negative or overflowing target is rejected, so it is zero with no work.
+            let target = Target::from_compact(CompactTarget::from_consensus(n_bits));
+            let want_target = if negative || overflow {
+                Arith256::ZERO
+            } else {
+                value
+            };
+            assert_eq!(target, Target(want_target), "target for {}", ctx);
+            assert_eq!(target.to_work(), Work(work), "work for {}", ctx);
+        }
+
+        let targets = vectors["target"].as_array().unwrap();
+        assert!(targets.len() > 800);
+        for row in targets {
+            let hex = row[0].as_str().unwrap();
+            let target = Target(vector_arith(hex));
+            let compact = vector_bits(row[1].as_str().unwrap());
+
+            assert_eq!(target.to_compact_lossy().to_consensus(), compact, "compact for {}", hex);
+            // Core divides by zero for the all-ones target.
+            if let Some(work) = row[2].as_str() {
+                assert_eq!(target.to_work(), Work(vector_arith(work)), "work for {}", hex);
+            }
+        }
+    }
+
     #[cfg(feature = "serde")]
     #[test_case("0000000000000000000000000000000000000000000000000000000000000000"; "zero")]
     #[test_case("00000000000000000000000000000000000000000000000000000000deadbeef"; "low word")]

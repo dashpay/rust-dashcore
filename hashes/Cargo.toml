@@ -17,6 +17,11 @@ default = []
 serde = ["dep:serde", "bitcoin_hashes/serde"]
 serde-std = ["serde", "serde/std"]
 x11 = ["dep:dash-pow"]
+# Internal, test-only (the leading `__`): `hash_x11::x11_calls`, a per-thread count of X11
+# computations, so a consumer's tests can show a header is hashed once (dash-spv's bridge,
+# SB12a). It compiles only with debug assertions, so a release build emits nothing for it even
+# with every feature on.
+__x11-count = ["x11"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -25,7 +30,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 bincode = { workspace = true, optional = true }
 bitcoin_hashes = { workspace = true, features = ["std", "hex"] }
-hex-conservative = { workspace = true }
+hex-conservative = { workspace = true, features = ["std"] }
 serde = { workspace = true, optional = true }
 
 # `dash-pow` supports hardware acceleration on platforms that meet system requirements. All other platforms must use `portable`.
@@ -47,6 +52,8 @@ dash-pow = { workspace = true, optional = true, features = ["portable"] }
 serde_test = { workspace = true }
 criterion = { workspace = true }
 test-case = { workspace = true }
+# Cross-checks `hash_x11` against the Core port in `dash-x11` (tests/x11_chain.rs and the unit tests).
+dash-x11 = { path = "../dash-x11" }
 
 [target.wasm32-unknown-unknown.dev-dependencies]
 wasm-bindgen-test = "0.3"

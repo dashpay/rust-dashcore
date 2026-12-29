@@ -5,28 +5,13 @@ fn do_test(data: &[u8]) {
         dashcore::consensus::encode::deserialize(data);
     match tx_result {
         Err(_) => {}
-        Ok(mut tx) => {
+        Ok(tx) => {
             let ser = dashcore::consensus::encode::serialize(&tx);
-            // Core sign-extends a negative version over the type, which re-encodes as `ffff`.
-            let mut expected = data.to_vec();
-            if expected[1] & 0x80 != 0 {
-                expected[2..4].copy_from_slice(&[0xff, 0xff]);
-            }
-            assert_eq!(ser, expected);
-            let len = ser.len();
-            let calculated_weight = tx.weight().to_wu() as usize;
-            for input in &mut tx.input {
-                input.witness = dashcore::blockdata::witness::Witness::default();
-            }
-            let no_witness_len = dashcore::consensus::encode::serialize(&tx).len();
-            // For 0-input transactions, `no_witness_len` will be incorrect because
-            // we serialize as segwit even after "stripping the witnesses". We need
-            // to drop two bytes (i.e. eight weight)
-            if tx.input.is_empty() {
-                assert_eq!(no_witness_len * 3 + len - 8, calculated_weight);
-            } else {
-                assert_eq!(no_witness_len * 3 + len, calculated_weight);
-            }
+            assert_eq!(&ser[..], data);
+            // Dash serializes no witnesses (no BIP144), with or without inputs: the size is the
+            // serialized length and the weight is four times that.
+            assert_eq!(tx.size(), ser.len());
+            assert_eq!(tx.weight().to_wu() as usize, 4 * ser.len());
         }
     }
 }
@@ -56,6 +41,14 @@ mod tests {
                 b = 0;
             }
         }
+    }
+
+    #[test]
+    fn zero_input_transaction_has_no_marker_or_flag() {
+        // Version 1, no inputs, no outputs, lock time 0: ten bytes, weight forty.
+        let mut a = Vec::new();
+        extend_vec_from_hex("01000000000000000000", &mut a);
+        super::do_test(&a);
     }
 
     #[test]

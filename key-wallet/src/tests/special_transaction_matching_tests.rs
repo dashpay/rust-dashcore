@@ -38,6 +38,7 @@ use dashcore::blockdata::transaction::special_transaction::provider_registration
 use dashcore::blockdata::transaction::special_transaction::provider_update_registrar::ProviderUpdateRegistrarPayload;
 use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
 use dashcore::blockdata::transaction::special_transaction::provider_update_share::ProviderUpdateSharePayload;
+use dashcore::blockdata::transaction::special_transaction::provider_update_shared_registrar::ProviderUpdateSharedRegistrarPayload;
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::blockdata::transaction::txin::TxIn;
 use dashcore::blockdata::transaction::txout::TxOut;
@@ -739,6 +740,69 @@ async fn keys_account_record_is_thin_marker_internal_with_no_details() {
 }
 
 // ---------------------------------------------------------------------------
+// Version 3 (Dash Core v24) owner payouts → funds accounts
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn provider_update_registrar_v3_second_payout_to_bip44_address_matches() {
+    let (mut wallet, mut info) = make_wallet();
+    let xpub = wallet
+        .accounts
+        .standard_bip44_accounts
+        .get(&ChildIndex::ZERO)
+        .expect("bip44 account")
+        .account_xpub;
+    let payout = info
+        .first_bip44_managed_account_mut()
+        .expect("bip44 managed")
+        .next_receive_address(Some(&xpub))
+        .expect("derive receive address");
+
+    let mut payload = ProviderUpdateRegistrarPayload::new(
+        Txid::from_byte_array([2u8; 32]),
+        0,
+        dashcore::bls_sig_utils::BLSPublicKey::from([3u8; 48]),
+        dashcore::PubkeyHash::from_byte_array([4u8; 20]),
+        ScriptBuf::new(),
+        dashcore::hash_types::InputsHash::from_byte_array([5u8; 32]),
+        vec![6u8; 65],
+    );
+    payload.version = 3;
+    // The wallet's script is the second DIP-0026 payout, not a legacy `script_payout`.
+    payload.payouts = Some(vec![
+        MasternodePayoutShare {
+            script_payout: ScriptBuf::from_bytes(vec![0x51]),
+            reward: 4000,
+        },
+        MasternodePayoutShare {
+            script_payout: payout.script_pubkey(),
+            reward: 6000,
+        },
+    ]);
+    let tx = Transaction {
+        version: 3,
+        lock_time: 0,
+        input: vec![TxIn {
+            previous_output: OutPoint {
+                txid: Txid::from_byte_array([1u8; 32]),
+                vout: 0,
+            },
+            script_sig: ScriptBuf::new(),
+            sequence: 0xffffffff,
+            witness: Witness::default(),
+        }],
+        output: Vec::new(),
+        special_transaction_payload: Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(
+            payload,
+        )),
+    };
+    let result =
+        info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+
+    assert_matched_account_type(&result, AccountTypeToCheck::StandardBIP44);
+}
+
+// ---------------------------------------------------------------------------
 // Version 3 (DIP-0026) and shared-collateral reward scripts → funds accounts
 // ---------------------------------------------------------------------------
 
@@ -927,4 +991,142 @@ async fn provider_update_service_payout_to_bip44_change_address_matches() {
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
     assert_matched_account_type(&result, AccountTypeToCheck::StandardBIP44);
+}
+
+/// A wallet can own several shares of one masternode: each of its owner keys is involved.
+#[tokio::test]
+async fn shared_registration_matches_every_share_owner_key() {
+    let (mut wallet, mut info) = make_wallet();
+    let owners = info.provider_owner_keys_managed_account_mut().expect("provider_owner_keys");
+    let ours = [0, 1].map(|_| {
+        let address = owners.next_address(None).expect("derive owner");
+        owners.mark_address_used(&address);
+        address
+    });
+
+    let mut tx = prov_reg_tx(
+        ProviderMasternodeType::Regular,
+        dashcore::PubkeyHash::from_byte_array([0u8; 20]),
+        dashcore::PubkeyHash::from_byte_array([3u8; 20]),
+        dashcore::bls_sig_utils::BLSPublicKey::from([4u8; 48]),
+        ScriptBuf::new(),
+        None,
+    );
+    let Some(TransactionPayload::ProviderRegistrationPayloadType(reg)) =
+        &mut tx.special_transaction_payload
+    else {
+        unreachable!()
+    };
+    reg.version = 3;
+    reg.service_address = MasternodeNetInfo::Extended(ExtNetInfo {
+        version: 1,
+        purposes: Vec::new(),
+    });
+    reg.payouts = Some(vec![]);
+    let share = |owner_key_hash| CollateralShare {
+        amount: 33_000_000_000,
+        script_refund: ScriptBuf::from_bytes(vec![0x51]),
+        script_reward: ScriptBuf::new(),
+        owner_key_hash,
+    };
+    reg.shared_collateral = Some(SharedCollateral {
+        shares: vec![
+            share(derive_pubkey_hash(&ours[0])),
+            share(dashcore::PubkeyHash::from_byte_array([5u8; 20])),
+            share(derive_pubkey_hash(&ours[1])),
+        ],
+        join_sigs: vec![EcdsaRecSignature::from([7u8; 65]); 3],
+        ..SharedCollateral::default()
+    });
+
+    let result =
+        info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+
+    assert_matched_account_type(&result, AccountTypeToCheck::ProviderOwnerKeys);
+    let involved = result
+        .affected_accounts
+        .iter()
+        .flat_map(|account| account.account_type_match.all_involved_addresses())
+        .map(|info| info.address)
+        .collect::<Vec<_>>();
+    assert_eq!(involved.len(), 2);
+    assert!(ours.iter().all(|address| involved.contains(address)));
+}
+
+fn shared_registrar_update(
+    voting_key_hash: dashcore::PubkeyHash,
+    operator_public_key: dashcore::bls_sig_utils::BLSPublicKey,
+) -> Transaction {
+    with_payload(TransactionPayload::ProviderUpdateSharedRegistrarPayloadType(
+        ProviderUpdateSharedRegistrarPayload {
+            version: 1,
+            pro_tx_hash: Txid::from_byte_array([2u8; 32]),
+            operator_public_key,
+            voting_key_hash,
+            inputs_hash: dashcore::hash_types::InputsHash::from_byte_array([5u8; 32]),
+            signatures: vec![EcdsaRecSignature::from([7u8; 65]); 2],
+        },
+    ))
+}
+
+#[tokio::test]
+async fn shared_registrar_update_matches_the_voting_key() {
+    let (mut wallet, mut info) = make_wallet();
+    let voting = info
+        .provider_voting_keys_managed_account_mut()
+        .expect("provider_voting_keys managed")
+        .next_address(None)
+        .expect("derive voting");
+    let operator = dashcore::bls_sig_utils::BLSPublicKey::from([3u8; 48]);
+
+    let tx = shared_registrar_update(derive_pubkey_hash(&voting), operator);
+    let result =
+        info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+    assert_matched_account_type(&result, AccountTypeToCheck::ProviderVotingKeys);
+
+    let other = dashcore::PubkeyHash::from_byte_array([4u8; 20]);
+    let tx = shared_registrar_update(other, operator);
+    let result =
+        info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+    assert!(!result.is_relevant);
+}
+
+#[cfg(feature = "bls")]
+#[tokio::test]
+async fn shared_registrar_update_matches_the_operator_key() {
+    let (mut wallet, mut info) = make_wallet();
+    let operator = info
+        .provider_operator_keys_managed_account_mut()
+        .expect("provider_operator_keys managed")
+        .next_bls_operator_key(None)
+        .expect("derive operator");
+
+    let other = dashcore::PubkeyHash::from_byte_array([4u8; 20]);
+    let tx = shared_registrar_update(other, operator);
+    let result =
+        info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+    assert_matched_account_type(&result, AccountTypeToCheck::ProviderOperatorKeys);
+}
+
+/// The provider account keeps the update's payload once its block is chainlocked.
+#[tokio::test]
+async fn a_chainlocked_shared_registrar_update_keeps_its_record() {
+    let (mut wallet, mut info) = make_wallet();
+    let voting = info
+        .provider_voting_keys_managed_account_mut()
+        .expect("provider_voting_keys managed")
+        .next_address(None)
+        .expect("derive voting");
+    let operator = dashcore::bls_sig_utils::BLSPublicKey::from([3u8; 48]);
+    let tx = shared_registrar_update(derive_pubkey_hash(&voting), operator);
+
+    let TransactionContext::InBlock(block) = test_block_context() else {
+        unreachable!()
+    };
+    let context = TransactionContext::InChainLockedBlock(block);
+    info.check_core_transaction(&tx, context, &mut wallet, true, true).await;
+
+    let account = info.provider_voting_keys_managed_account().expect("provider_voting_keys");
+    let record = account.transactions().get(&tx.txid()).expect("the record is kept");
+    assert!(record.transaction.special_transaction_payload.is_some());
 }

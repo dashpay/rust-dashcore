@@ -55,6 +55,10 @@ pub struct V2Migrator;
 
 #[async_trait]
 impl Migrator for V2Migrator {
+    fn target(&self) -> u32 {
+        2
+    }
+
     async fn apply_migration(&self, storage_path: &Path) -> Result<(), MigratorError> {
         let tmp = storage_path.join(TMP_DIR);
         remove_dir_if_exists(&tmp).await?;

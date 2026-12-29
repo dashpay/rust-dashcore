@@ -40,6 +40,9 @@ pub struct PlatformPaymentAccountKey {
 }
 
 /// Collection of accounts organized by type
+///
+/// The `serde` and `bincode` encodings depend on the `bls` and `eddsa` features, as those of
+/// [`Wallet`](crate::Wallet) do.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "bincode", derive(Encode, Decode))]
@@ -215,6 +218,84 @@ impl AccountCollection {
         }
         self.provider_platform_keys = Some(account);
         Ok(())
+    }
+
+    /// Removes the account of a type, whichever kind of key it has, and returns whether there was
+    /// one. For a wallet's accounts use
+    /// [`Wallet::remove_account`](crate::wallet::Wallet::remove_account): an encrypted wallet may
+    /// not unlock after a change made here.
+    pub fn remove(&mut self, account_type: &AccountType) -> bool {
+        use crate::account::{AccountType, StandardAccountType};
+
+        match *account_type {
+            AccountType::Standard {
+                index,
+                standard_account_type: StandardAccountType::BIP44Account,
+            } => self.standard_bip44_accounts.remove(&index).is_some(),
+            AccountType::Standard {
+                index,
+                standard_account_type: StandardAccountType::BIP32Account,
+            } => self.standard_bip32_accounts.remove(&index).is_some(),
+            AccountType::CoinJoin {
+                index,
+            } => self.coinjoin_accounts.remove(&index).is_some(),
+            AccountType::IdentityRegistration => self.identity_registration.take().is_some(),
+            AccountType::IdentityTopUp {
+                registration_index,
+            } => self.identity_topup.remove(&registration_index).is_some(),
+            AccountType::IdentityTopUpNotBoundToIdentity => {
+                self.identity_topup_not_bound.take().is_some()
+            }
+            AccountType::IdentityInvitation => self.identity_invitation.take().is_some(),
+            AccountType::AssetLockAddressTopUp => self.asset_lock_address_topup.take().is_some(),
+            AccountType::AssetLockShieldedAddressTopUp => {
+                self.asset_lock_shielded_address_topup.take().is_some()
+            }
+            AccountType::ProviderVotingKeys => self.provider_voting_keys.take().is_some(),
+            AccountType::ProviderOwnerKeys => self.provider_owner_keys.take().is_some(),
+            #[cfg(feature = "bls")]
+            AccountType::ProviderOperatorKeys => self.provider_operator_keys.take().is_some(),
+            #[cfg(not(feature = "bls"))]
+            AccountType::ProviderOperatorKeys => false,
+            #[cfg(feature = "eddsa")]
+            AccountType::ProviderPlatformKeys => self.provider_platform_keys.take().is_some(),
+            #[cfg(not(feature = "eddsa"))]
+            AccountType::ProviderPlatformKeys => false,
+            AccountType::DashpayReceivingFunds {
+                index,
+                user_identity_id,
+                friend_identity_id,
+            } => {
+                let key = DashpayAccountKey {
+                    index,
+                    user_identity_id,
+                    friend_identity_id,
+                };
+                self.dashpay_receival_accounts.remove(&key).is_some()
+            }
+            AccountType::DashpayExternalAccount {
+                index,
+                user_identity_id,
+                friend_identity_id,
+            } => {
+                let key = DashpayAccountKey {
+                    index,
+                    user_identity_id,
+                    friend_identity_id,
+                };
+                self.dashpay_external_accounts.remove(&key).is_some()
+            }
+            AccountType::PlatformPayment {
+                account,
+                key_class,
+            } => {
+                let key = PlatformPaymentAccountKey {
+                    account,
+                    key_class,
+                };
+                self.platform_payment_accounts.remove(&key).is_some()
+            }
+        }
     }
 
     /// Check if a specific account type already exists in the collection

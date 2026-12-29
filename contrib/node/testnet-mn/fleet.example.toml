@@ -1,0 +1,30 @@
+# /etc/mn-fleet.toml: the masternodes of one machine, for fleet.py. No key belongs in this file.
+network = "testnet"
+address = "203.0.113.10"      # the machine's public IPv4 address
+# pushversion = 70243         # once `soak.py versions` says so
+# options = ["dbcache=300"]   # further lines for every dash.conf
+
+[[masternode]]
+name = "mn1"
+port = 19999                  # any but mainnet's 9999, and another one for each masternode
+pro_tx_hash = ""              # once it is registered
+
+[[masternode]]
+name = "mn2"
+port = 20001
+pro_tx_hash = ""
+
+# The masternode of the hot-swap drill: it has dashd too, and only it is left out of the 30 days.
+[[masternode]]
+name = "mn5"
+port = 20007
+pro_tx_hash = ""
+drill = true
+
+# An evonode under dashmate: only `sample` and `check` look at it.
+# [[masternode]]
+# name = "evo1"
+# pro_tx_hash = "..."
+# evonode = true
+# cli = ["docker", "exec", "CONTAINER", "rdash-cli"]
+# log = "/home/USER/.dashmate/core.log"   # the file on the host that dashmate's core.log.filePath names

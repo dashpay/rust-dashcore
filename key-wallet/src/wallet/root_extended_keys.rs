@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use crate::bip32::{ChainCode, ChildNumber, ExtendedPrivKey, ExtendedPubKey};
+use crate::crypto::SecretUse;
 #[cfg(feature = "bls")]
 use crate::derivation_bls_bip32::ExtendedBLSPrivKey;
 use crate::wallet::WalletType;
@@ -157,7 +158,8 @@ impl<C> Decode<C> for RootExtendedPrivKey {
         decoder: &mut D,
     ) -> Result<Self, bincode::error::DecodeError> {
         // Decode the private key bytes
-        let private_key_bytes: [u8; 32] = bincode::Decode::decode(decoder)?;
+        let private_key_bytes: zeroize::Zeroizing<[u8; 32]> =
+            zeroize::Zeroizing::new(bincode::Decode::decode(decoder)?);
         let root_private_key = EcdsaSecretKey::from_bytes(&private_key_bytes).map_err(|e| {
             bincode::error::DecodeError::OtherString(format!("Invalid private key: {}", e))
         })?;
@@ -215,7 +217,7 @@ impl FromOnNetwork<RootExtendedPrivKey> for ExtendedPrivKey {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct RootExtendedPubKey {
     pub root_public_key: EcdsaPublicKey,
@@ -336,6 +338,9 @@ impl FromOnNetwork<RootExtendedPubKey> for ExtendedPubKey {
     }
 }
 
+pub(super) const SEEDLESS: &str =
+    "A seedless wallet has no root key; use wallet.wallet_id for identity";
+
 impl Wallet {
     /// Get the root extended public key from the wallet type.
     ///
@@ -353,13 +358,21 @@ impl Wallet {
                 root_extended_private_key,
                 ..
             } => Ok(root_extended_private_key.to_root_extended_pub_key()),
-            WalletType::ExtendedPrivKey(key) => Ok(key.to_root_extended_pub_key()),
+            WalletType::ExtendedPrivKey(key)
+            | WalletType::MnemonicWithPassphrase {
+                root_extended_private_key: key,
+                ..
+            } => Ok(key.to_root_extended_pub_key()),
             WalletType::ExternalSignable | WalletType::WatchOnly => Err(Error::InvalidParameter(
                 "Root extended public key is not available for watch-only or \
                      external-signable wallets; use wallet.wallet_id for identity and \
                      per-account xpubs for derivation"
                     .into(),
             )),
+            WalletType::Seedless => Err(Error::InvalidParameter(SEEDLESS.into())),
+            WalletType::Encrypted(encrypted) => {
+                encrypted.root_xpub.clone().ok_or_else(|| Error::InvalidParameter(SEEDLESS.into()))
+            }
         }
     }
 
@@ -376,21 +389,37 @@ impl Wallet {
                 root_extended_private_key,
                 ..
             } => Ok(Cow::Owned(root_extended_private_key.to_root_extended_pub_key())),
-            WalletType::ExtendedPrivKey(root_extended_priv_key) => {
-                Ok(Cow::Owned(root_extended_priv_key.to_root_extended_pub_key()))
-            }
+            WalletType::ExtendedPrivKey(root_extended_priv_key)
+            | WalletType::MnemonicWithPassphrase {
+                root_extended_private_key: root_extended_priv_key,
+                ..
+            } => Ok(Cow::Owned(root_extended_priv_key.to_root_extended_pub_key())),
             WalletType::ExternalSignable | WalletType::WatchOnly => Err(Error::InvalidParameter(
                 "Root extended public key is not available for watch-only or \
                      external-signable wallets; use wallet.wallet_id for identity and \
                      per-account xpubs for derivation"
                     .into(),
             )),
+            WalletType::Seedless => Err(Error::InvalidParameter(SEEDLESS.into())),
+            WalletType::Encrypted(encrypted) => encrypted
+                .root_xpub
+                .as_ref()
+                .map(Cow::Borrowed)
+                .ok_or_else(|| Error::InvalidParameter(SEEDLESS.into())),
         }
     }
 
-    /// Get the root extended private key from the wallet type
+    /// The extended secret key at the root of the wallet type. `InvalidState` while an
+    /// encrypted wallet is not fully unlocked.
     pub(crate) fn root_extended_priv_key(&self) -> crate::Result<&RootExtendedPrivKey> {
-        match &self.wallet_type {
+        self.wallet_type.root_key()
+    }
+}
+
+impl WalletType {
+    /// [`Wallet::root_extended_priv_key`]
+    pub(super) fn root_key(&self) -> crate::Result<&RootExtendedPrivKey> {
+        match self {
             WalletType::Mnemonic {
                 root_extended_private_key,
                 ..
@@ -399,12 +428,20 @@ impl Wallet {
                 root_extended_private_key,
                 ..
             } => Ok(root_extended_private_key),
-            WalletType::ExtendedPrivKey(key) => Ok(key),
+            WalletType::ExtendedPrivKey(key)
+            | WalletType::MnemonicWithPassphrase {
+                root_extended_private_key: key,
+                ..
+            } => Ok(key),
             WalletType::ExternalSignable => {
                 Err(Error::InvalidParameter("External signable wallet has no private key".into()))
             }
             WalletType::WatchOnly => {
                 Err(Error::InvalidParameter("Watch-only wallet has no private key".into()))
+            }
+            WalletType::Seedless => Err(Error::InvalidParameter(SEEDLESS.into())),
+            WalletType::Encrypted(encrypted) => {
+                encrypted.open(SecretUse::General).map_err(Wallet::secret_access_error)?.root_key()
             }
         }
     }

@@ -1,0 +1,2 @@
+# S3is: a lock with one input over the limit: class oversized.
+islock is_lock_oversized 0

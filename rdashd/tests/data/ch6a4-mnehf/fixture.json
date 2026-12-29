@@ -1,0 +1,18 @@
+{
+  "tip": "09b6a590c37a5c73c878a0859460b47bbb98d53010611f5bbdc04f9aaee12baf",
+  "height": 256,
+  "consensus": [
+    "-dip3params=2:2",
+    "-testactivationheight=v20@100",
+    "-testactivationheight=mn_rr@100",
+    "-llmqtestinstantsendparams=1:1",
+    "-llmqtestparams=1:1",
+    "-llmqtestplatformparams=1:1",
+    "-vbparams=testdummy:1418923582:1419923582:0:4:4:4:5:1"
+  ],
+  "core_only": [
+    "-tinyblk=1",
+    "-persistmempool=0"
+  ],
+  "both": []
+}

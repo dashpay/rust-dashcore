@@ -33,7 +33,7 @@ changes to this document in a pull request.
 
 ## General
 
-We welcome contributions of all kinds: bug fixes, features, tests, docs, and reviews. This codebase powers Dash protocol libraries (networking, SPV, wallet). Changes must be reviewed with security and backward‑compatibility in mind.
+We welcome contributions of all kinds: bug fixes, features, tests, docs, and reviews. This codebase powers Dash protocol libraries (networking, SPV, wallet, FFI). Changes must be reviewed with security and backward‑compatibility in mind.
 
 
 ## Communication
@@ -110,6 +110,8 @@ That's it! Hooks run automatically from now on.
 
 **On git push** (~30-90 seconds additional):
 - `cargo clippy` — Strict linting on the entire workspace in three profiles
+- `verify-ffi-headers` — Ensures FFI C headers are up to date
+- `verify-ffi-docs` — Ensures FFI API documentation is current
 
 `just check` runs all of them on every file, the push stage included.
 
@@ -179,7 +181,7 @@ Use Rust standards: `UpperCamelCase` for types/traits, `snake_case` for modules/
 
 ### Unsafe code
 
-Minimize `unsafe`. When required, encapsulate it, document invariants, add tests, and consider Miri/sanitizers.
+Minimize `unsafe`. When required (especially across FFI boundaries), encapsulate it, document invariants, add tests, and consider Miri/sanitizers.
 
 
 ## Security
@@ -189,12 +191,12 @@ This library is NOT suitable for consensus‑critical validation. Always validat
 
 ## Testing
 
-Testing is a priority. Keep unit tests close to code and use `tests/` for integration. Add fuzz targets under `fuzz/` when appropriate. Use deterministic test vectors and avoid network dependencies unless explicitly required (mark such tests `#[ignore]`). A change that can affect sync, networking, storage or wallet behavior must also pass the `dash-spv` `dashd` integration tests: `just dash-spv::test` downloads a regtest `dashd` and runs them.
+Testing is a priority. Keep unit tests close to code and use `tests/` for integration. Add fuzz targets under `fuzz/` when appropriate. Use deterministic test vectors and avoid network dependencies unless explicitly required (mark such tests `#[ignore]`). A change that can affect sync, networking, storage or wallet behavior must also pass the `dash-spv` `dashd` integration tests: `just dash-spv::test` downloads a regtest `dashd` and runs them, and `cargo test -p dash-spv-ffi --test dashd_sync` runs the `dash-spv-ffi` ones.
 
 
 ## References
 
 - See README for workspace overview and MSRV.
-- See [AGENTS.md](AGENTS.md) for repo‑specific commands and conventions.
+- See [AGENTS.md](AGENTS.md) and CLAUDE.md for repo‑specific commands and conventions.
 
 Overall, have fun and build safely.

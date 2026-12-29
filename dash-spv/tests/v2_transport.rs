@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bip324::futures::{handshake as bip324_handshake, ProtocolSessionReader};
 use bip324::{InboundCipher, OutboundCipher, PacketType, Role, NUM_HEADER_BYTES, NUM_LENGTH_BYTES};
 use dash_spv::client::ClientConfig;
-use dash_spv::network::{MessageType, NetworkManager, PeerNetworkManager, TransportPreference};
+use dash_spv::network::{
+    Inbound, MessageType, NetworkManager, PeerNetworkManager, SubCap, TransportPreference,
+};
 use dashcore::consensus::encode::serialize;
 use dashcore::network::address::Address;
 use dashcore::network::constants::{ServiceFlags, PROTOCOL_VERSION};
@@ -282,17 +284,21 @@ async fn v2_only_loopback_round_trips_short_extended_and_unknown_messages() {
 
     let storage = TempDir::new().unwrap();
     let manager = manager(addr, network, TransportPreference::V2Only, &storage).await;
-    let mut inv = manager.subscribe(&[MessageType::Inv]).await;
+    let mut inv = manager.subscribe(&[MessageType::Inv], SubCap::for_kind(MessageType::Inv)).await;
     manager.start().await;
     wait_for_peers(&manager, 1).await;
 
-    assert!(manager.send_to(addr, NetworkMessage::GetMnListD(mn_list_request)).await);
-    assert!(manager.send_to(addr, unknown).await);
+    let peer = manager.connected_peer_refs().await.into_iter().find(|p| p.addr() == addr).unwrap();
+    assert!(manager.send_to(&peer, NetworkMessage::GetMnListD(mn_list_request)).await);
+    assert!(manager.send_to(&peer, unknown).await);
 
-    let (_, message) = timeout(TEST_TIMEOUT, inv.recv())
-        .await
-        .expect("inv never arrived")
-        .expect("subscription closed");
+    let Some(Inbound::Message {
+        msg: message,
+        ..
+    }) = timeout(TEST_TIMEOUT, inv.recv()).await.expect("inv never arrived")
+    else {
+        panic!("subscription closed");
+    };
     assert_eq!(**message, NetworkMessage::Inv(vec![]));
     assert_eq!(manager.connected_count().await, 1);
 

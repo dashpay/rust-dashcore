@@ -4,14 +4,13 @@ use std::{fmt, io};
 #[cfg(feature = "bincode")]
 use bincode::{Decode, Encode};
 
-use crate::BlockHash;
 use crate::consensus::encode::{
     read_compact_size, read_fixed_bitset, write_compact_size, write_fixed_bitset,
 };
 use crate::consensus::{Decodable, Encodable, encode};
-use crate::internal_macros::impl_consensus_encoding;
 use crate::network::message_sml::MnListDiff;
 use crate::transaction::special_transaction::quorum_commitment::QuorumEntry;
+use crate::{BlockHash, VarInt};
 
 /// The `getqrinfo` message requests a `qrinfo` message that provides the information
 /// required to verify quorum details for quorums formed using the quorum rotation process.
@@ -27,7 +26,34 @@ pub struct GetQRInfo {
     pub extra_share: bool,
 }
 
-impl_consensus_encoding!(GetQRInfo, base_block_hashes, block_request_hash, extra_share);
+/// Most base block hashes a `getqrinfo` request may carry (Core's `MAX_BASE_BLOCK_HASHES`, Dash
+/// Core v24). A request is answered from at most ~101 bases; Core rejects longer lists on decode.
+pub const MAX_BASE_BLOCK_HASHES: usize = 4096;
+
+impl Encodable for GetQRInfo {
+    fn consensus_encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<usize, io::Error> {
+        let mut len = self.base_block_hashes.consensus_encode(w)?;
+        len += self.block_request_hash.consensus_encode(w)?;
+        len += self.extra_share.consensus_encode(w)?;
+        Ok(len)
+    }
+}
+
+impl Decodable for GetQRInfo {
+    fn consensus_decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, encode::Error> {
+        let count = VarInt::consensus_decode(r)?.0;
+        if count > MAX_BASE_BLOCK_HASHES as u64 {
+            return Err(encode::Error::ParseFailed("too many getqrinfo base block hashes"));
+        }
+        let base_block_hashes =
+            (0..count).map(|_| BlockHash::consensus_decode(r)).collect::<Result<_, _>>()?;
+        Ok(GetQRInfo {
+            base_block_hashes,
+            block_request_hash: BlockHash::consensus_decode(r)?,
+            extra_share: bool::consensus_decode(r)?,
+        })
+    }
+}
 
 /// The `qrinfo` message sends quorum rotation information for a given block height.
 ///
@@ -304,10 +330,24 @@ impl Decodable for MNSkipListMode {
 mod tests {
     use hashes::sha256;
 
-    use super::{MNSkipListMode, QRInfo, QuorumSnapshot};
+    use super::{GetQRInfo, MAX_BASE_BLOCK_HASHES, MNSkipListMode, QRInfo, QuorumSnapshot};
+    use crate::BlockHash;
     use crate::consensus::{deserialize, serialize};
     use crate::network::message::{NetworkMessage, RawNetworkMessage};
     use crate::sml::masternode_list_entry::{EntryMasternodeType, MasternodeNetInfo};
+
+    #[test]
+    fn getqrinfo_base_block_hashes_are_capped_on_decode() {
+        let request = |count| GetQRInfo {
+            base_block_hashes: vec![BlockHash::all_zeros(); count],
+            block_request_hash: BlockHash::all_zeros(),
+            extra_share: true,
+        };
+        let at_limit = request(MAX_BASE_BLOCK_HASHES);
+        assert_eq!(deserialize::<GetQRInfo>(&serialize(&at_limit)).unwrap(), at_limit);
+        // Like Core, the cap only applies when reading.
+        assert!(deserialize::<GetQRInfo>(&serialize(&request(MAX_BASE_BLOCK_HASHES + 1))).is_err());
+    }
 
     #[test]
     fn quorum_snapshot_encode_decode_roundtrip() {

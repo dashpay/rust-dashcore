@@ -11,6 +11,7 @@ The key-wallet crate is a core component of the rust-dashcore ecosystem, offerin
 - Multiple cryptographic schemes (ECDSA, BLS, EdDSA)
 - Advanced account and address management with gap limit tracking
 - Transaction checking and UTXO management
+- FFI bindings for cross-platform integration
 - No-std support for embedded systems
 
 ## Architecture
@@ -49,7 +50,8 @@ The library is organized into several key modules:
 - **Standard Accounts**: BIP44-compliant accounts for regular transactions
 - **CoinJoin Accounts**: Privacy-enhanced mixing accounts
 - **Identity Keys**: Platform identity authentication and encryption keys
-- **Masternode Keys**: Provider and voting keys for masternode operations
+- **Masternode Keys**: Owner, voting, operator (BLS) and Platform node (Ed25519) keys by index, with
+  the exports the mobile wallets show (`Wallet::masternode_owner_key` and its siblings)
 - **Blockchain User Keys**: Keys for Platform blockchain users
 
 ### Account Types
@@ -175,13 +177,17 @@ if result.is_relevant {
 
 ## Feature Flags
 
-- `default`: Enables `std` feature
-- `std`: Standard library support (enabled by default)
-- `serde`: Serialization/deserialization support
-- `bincode`: Binary serialization support
-- `eddsa`: Ed25519 support for Platform identities
-- `bls`: BLS signature support for masternodes
-- `test-utils`: Testing helpers and fixtures (for use in dev-dependencies)
+- `getrandom` (default): new mnemonics, wallets and wallet IDs from the system's random numbers
+- `serde`: serde support
+- `bincode`: wallet files, backups and binary serialization; turns on `serde`
+- `encryption`: wallets encrypted under a passphrase, with Argon2id and XChaCha20-Poly1305; turns
+  on `bincode` and `getrandom`
+- `eddsa`: Ed25519 accounts for Platform node keys
+- `bls`: BLS accounts for masternode operator keys
+- `keep-finalized-transactions`: keep the full record of transactions in chainlocked blocks
+- `test-utils`: helpers for the tests of other crates
+- `insecure-test-kdf`: lets the tests of other crates write encrypted wallets quickly, with key
+  derivation that protects nothing. Never turn it on in a program
 
 ## API Overview
 
@@ -230,6 +236,51 @@ if result.is_relevant {
 - Supports watch-only wallets for cold storage scenarios
 - Compatible with hardware wallet integration
 - Memory-safe Rust implementation
+
+### Handling secrets
+
+What the library does:
+
+- A wallet, and the types for phrases, passphrases, secret keys and the master key, wipe their
+  memory when dropped. No `Debug` output shows a secret.
+- An encrypted wallet keeps its phrase, seed and imported keys sealed. While it is locked, it holds
+  no secret in clear. While it is unlocked, it holds the master key and its phrase or seed; an
+  imported key is opened for each signature and wiped after it.
+- `Wallet::to_bytes`, and `Wallet::backup` with it, of an encrypted wallet has no secret in clear.
+  That of any other wallet has all of them in clear.
+
+What it cannot do: copies in registers, in moved stack frames and inside dependencies are not
+wiped, among them the hash states of PBKDF2. Dash Core phrases are looked up in constant time;
+`Mnemonic` leaves that to the `bip39` crate and makes no such claim.
+
+What is left to the caller:
+
+- Save a wallet's core part and its imported entries in one transaction. When an imported secret
+  key came or went between two saves, halves of both do not unlock. `Wallet::recover_secrets` still
+  gets the seed out, the keys that are there and your own sealed records, and names what it could
+  not open.
+- Call `Wallet::wrong_keys` after loading an unencrypted wallet, and after the first full unlock
+  of an encrypted one. A file with a damaged account loads, and unlocking does not open the
+  imported keys; this names both. An account of another wallet that you put in one of the wallet's
+  own places is named too.
+- State the use of a secret truthfully: a wallet unlocked for mixing only trusts the caller's
+  `SecretUse`.
+- Wipe a `Seed` of your own, which is `Copy`, and what an accessor hands out as a `String` or a
+  `Vec`. `Zeroizing` values wipe themselves.
+
+A program that keeps wallets for its users can let clippy refuse the calls that hand out secrets
+in clear or write them to disk, and allow them one by one where they are meant:
+
+```toml
+# clippy.toml
+disallowed-methods = [
+    { path = "key_wallet::wallet::Wallet::backup", reason = "secrets in clear unless the wallet is encrypted" },
+    { path = "key_wallet::wallet::Wallet::derive_private_key_as_wif", reason = "the String is not wiped" },
+    { path = "key_wallet::wallet::Wallet::recover_secrets", reason = "gives an unencrypted wallet" },
+    { path = "key_wallet::wallet::Wallet::wallet_seed_bytes", reason = "the seed in clear" },
+    { path = "key_wallet::wallet::Wallet::try_wallet_seed_bytes", reason = "the seed in clear" },
+]
+```
 
 ## Dependencies
 

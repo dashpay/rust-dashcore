@@ -6,19 +6,37 @@ Downloads the Dash Core binary and regtest test data for integration tests.
 Prints DASHD_PATH, DASHD_TEST_DATA and DASHD_MN_DATADIR for GITHUB_ENV or a
 shell `eval`, or with `-- <command>...`, runs the command with them set.
 
+The dashd release archive is checked against the SHA256 of its entry in the release's
+SHA256SUMS.asc before it is extracted; a mismatch, a missing entry or an unreadable list stops
+the script (nothing is extracted and the archive is deleted). The list comes from the same
+release as the archive, so this catches corrupt and swapped downloads, not a compromised release.
+Extraction is staged in a hidden directory of the cache and renamed into place. A dashcore-<v> directory
+that an older version of this script half-extracted and that already holds bin/dashd is still trusted
+(the cache test is unchanged): delete it once to have it fetched and checked.
+
 Environment variables:
     DASHVERSION        - Dash Core version (default: 23.1.0)
+                         (dash-spv's masternode DKG tests do not run on v24 yet; the node's own
+                         dashd tests take a v24 binary through ST2_DASHD, with DASHVERSION=24.0.7)
     TEST_DATA_VERSION  - Test data release version (default: v0.0.5)
     TEST_DATA_REPO     - GitHub repo for test data (default: dashpay/regtest-blockchain)
     CACHE_DIR          - Cache directory (default: ~/.rust-dashcore-test)
+    GH_TOKEN / GITHUB_TOKEN - Optional; sent only to api.github.com (see download())
 """
 
+import hashlib
+import http.client
+import json
 import os
 import platform
+import re
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -26,6 +44,8 @@ import zipfile
 DASHVERSION = os.environ.get("DASHVERSION", "23.1.0")
 TEST_DATA_VERSION = os.environ.get("TEST_DATA_VERSION", "v0.0.5")
 TEST_DATA_REPO = os.environ.get("TEST_DATA_REPO", "dashpay/regtest-blockchain")
+GITHUB = "https://github.com"
+GITHUB_API = "https://api.github.com"
 
 
 def get_cache_dir():
@@ -66,20 +86,147 @@ def log(msg):
     print(msg, file=sys.stderr)
 
 
-def download(url, dest, timeout=300, retries=3):
-    for attempt in range(1, retries + 1):
+# GitHub's /releases/download/ path has gone through hours of 502/504s and timeouts while the API's
+# asset endpoint for the same file kept working, so a failed attempt is retried on the other one. The
+# token (raises the API's 60/h anonymous limit) goes only to api.github.com: an unredirected header,
+# because urllib copies ordinary headers onto the redirect to the asset's storage host.
+RELEASE_URL = re.compile(r"^(?P<host>.+)/(?P<repo>[^/]+/[^/]+)/releases/download/(?P<tag>[^/]+)/(?P<file>[^/]+)$")
+RETRY_GAPS = (10, 20, 40, 60, 60)
+MAX_RETRY_AFTER = 60
+# A token header http.client would refuse (a trailing CR from a CRLF file, say) puts the whole header
+# line, token included, into its error message, so only a token of visible ASCII is sent.
+TOKEN = re.compile(r"[\x21-\x7e]+")
+
+
+class Fatal(Exception):
+    """The release has no such asset: asking the API again would not change that."""
+
+
+class Garbled(Exception):
+    """A reply that was cut short or unreadable; another attempt may fix it."""
+
+
+def api_token():
+    token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if token and not TOKEN.fullmatch(token):
+        log("GH_TOKEN/GITHUB_TOKEN is not a plain ASCII token; the API is asked without it")
+        return None
+    return token or None
+
+
+def api_request(url, accept):
+    req = urllib.request.Request(url, headers={"Accept": accept, "X-GitHub-Api-Version": "2022-11-28"})
+    token = api_token()
+    if token:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    return req
+
+
+def api_asset_url(release, timeout):
+    """The API URL of the asset that `release` (a RELEASE_URL match) names."""
+    tag_url = f"{GITHUB_API}/repos/{release['repo']}/releases/tags/{release['tag']}"
+    with urllib.request.urlopen(api_request(tag_url, "application/vnd.github+json"), timeout=timeout) as response:
         try:
-            log(f"Downloading {url} (attempt {attempt}/{retries})...")
-            with urllib.request.urlopen(url, timeout=timeout) as response:
-                with open(dest, "wb") as f:
-                    while chunk := response.read(8192):
-                        f.write(chunk)
+            body = json.loads(response.read())
+        except (ValueError, RecursionError) as e:  # JSONDecodeError, UnicodeDecodeError, absurd nesting
+            raise Garbled(f"unreadable release JSON: {type(e).__name__}") from None
+    assets = body.get("assets") if isinstance(body, dict) else None
+    if not isinstance(assets, list):
+        raise Garbled("release JSON without an asset list")
+    ids = [a.get("id") for a in assets if isinstance(a, dict) and a.get("name") == release["file"]]
+    if not ids or type(ids[0]) is not int:
+        raise Fatal(f"release {release['tag']} of {release['repo']} has no asset {release['file']}")
+    return f"{GITHUB_API}/repos/{release['repo']}/releases/assets/{ids[0]}"
+
+
+def retry_after(e):
+    """None if HTTPError e is final, else the seconds its reply asks to wait (0: no preference)."""
+    headers = e.headers or {}
+    rate_limited = e.code == 429 or (e.code == 403 and (headers.get("Retry-After") is not None
+                                                         or headers.get("X-RateLimit-Remaining") == "0"))
+    if e.code < 500 and not rate_limited:
+        return None
+    try:
+        return min(max(int(headers.get("Retry-After", "0")), 0), MAX_RETRY_AFTER)
+    except ValueError:
+        return 0
+
+
+def fetch(req, dest, timeout):
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        with open(dest, "wb") as f:
+            while chunk := response.read(1 << 16):
+                f.write(chunk)
+        # read() ends quietly when a Content-Length reply is cut short; length is what was not sent.
+        if response.length:
+            raise Garbled(f"reply cut short, {response.length} bytes missing")
+
+
+def download(url, dest, timeout=60, gaps=RETRY_GAPS):
+    """Fetch url into dest, retrying 5xx replies, rate limits, cut-short replies and network errors; any
+    other 4xx is final. A GitHub release URL alternates with the API's endpoint for the same asset, until
+    the API gives a final answer: then the download path takes the remaining attempts."""
+    release = RELEASE_URL.match(url)
+    use_api = release and release["host"] == GITHUB
+    api_url = None
+    attempts = len(gaps) + 1
+    for attempt in range(1, attempts + 1):
+        via_api = use_api and attempt % 2 == 0
+        wait = 0
+        try:
+            if via_api and api_url is None:
+                api_url = api_asset_url(release, timeout)
+            log(f"Downloading {api_url if via_api else url} (attempt {attempt}/{attempts})...")
+            fetch(api_request(api_url, "application/octet-stream") if via_api else url, dest, timeout)
             return
-        except Exception as e:
-            log(f"Download failed: {e}")
-            if attempt == retries:
-                sys.exit(f"Failed to download {url} after {retries} attempts")
-            time.sleep(5 * attempt)
+        except Fatal as e:  # only the API raises it
+            log(f"API fallback off: {e}")
+            use_api = False
+        except urllib.error.HTTPError as e:
+            e.close()
+            wait = retry_after(e)
+            if wait is None:
+                if not via_api:
+                    sys.exit(f"Failed to download {url}: {e}")
+                log(f"API fallback off: {e}")
+                use_api, wait = False, 0
+            else:
+                log(f"Download failed: {e}")
+        except (OSError, http.client.HTTPException, Garbled) as e:
+            log(f"Download failed: {e!r}")
+        if attempt == attempts:
+            sys.exit(f"Failed to download {url} after {attempts} attempts")
+        time.sleep(max(wait, gaps[attempt - 1]))
+
+
+def parse_sha256sums(text):
+    """{file name: lowercase hex digest} from a SHA256SUMS list, clearsigned (SHA256SUMS.asc) or plain.
+    Lines that are not `<64 hex digits>  <name>` (PGP armour, blanks) are ignored; a name listed
+    with two different digests is an error."""
+    sums = {}
+    for line in text.splitlines():
+        line = line.removeprefix("- ")  # clearsign dash-escaping
+        parts = line.split(None, 1)
+        if len(parts) != 2 or len(parts[0]) != 64 or not all(c in "0123456789abcdefABCDEF" for c in parts[0]):
+            continue
+        digest, name = parts[0].lower(), parts[1].strip().lstrip("*")
+        if sums.setdefault(name, digest) != digest:
+            sys.exit(f"SHA256SUMS lists {name} with two different digests")
+    return sums
+
+
+def verify_sha256(archive_path, asset, sums):
+    """Exit unless archive_path hashes to asset's entry in sums."""
+    expected = sums.get(asset)
+    if expected is None:
+        sys.exit(f"SHA256SUMS has no entry for {asset}; refusing to extract {archive_path}")
+    h = hashlib.sha256()
+    with open(archive_path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    if h.hexdigest() != expected:
+        sys.exit(f"SHA256 mismatch for {asset}: expected {expected}, got {h.hexdigest()}; refusing to extract")
+    log(f"SHA256 of {asset} matches SHA256SUMS")
 
 
 def extract(archive_path, dest_dir):
@@ -91,8 +238,36 @@ def extract(archive_path, dest_dir):
             tf.extractall(dest_dir, filter="data")
 
 
+# A run killed by SIGKILL/SIGTERM never reaches its cleanup and leaves its hidden temporary files and
+# staging tree (about 200 MB) in the cache. Entries this old are such leftovers: a live run keeps writing
+# to its archive, reads the list right after fetching it, and creates its staging directory only once the
+# archive is verified (extraction follows at once). Only the exact names tempfile makes for this script
+# are swept (".dashcore-<version>.<8 chars>[.tar.gz|.zip]", ".SHA256SUMS-<version>.<8 chars>"), because
+# CACHE_DIR may be a shared directory such as $HOME with a ".dashcore-backup" of someone's in it.
+STALE_TEMP_SECONDS = 3600
+TEMP_NAME = re.compile(r"^\.(?:dashcore|SHA256SUMS)-\d.*\.[a-z0-9_]{8}(?:\.tar\.gz|\.zip)?$")
+
+
+def sweep_stale_temp(cache_dir, max_age=STALE_TEMP_SECONDS):
+    """Remove the temporary files and staging directories of killed runs (see above) from cache_dir."""
+    now = time.time()
+    for name in os.listdir(cache_dir):
+        path = os.path.join(cache_dir, name)
+        try:
+            if not TEMP_NAME.match(name) or now - os.lstat(path).st_mtime < max_age:
+                continue
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.remove(path)
+            log(f"Removed stale {name}")
+        except OSError:
+            pass  # gone already (another run swept it) or not ours to remove
+
+
 def setup_dashd(cache_dir):
     """Download and extract dashd binary. Returns the path to the dashd binary."""
+    sweep_stale_temp(cache_dir)
     asset = get_asset_info()
     dashd_dir = os.path.join(cache_dir, f"dashcore-{DASHVERSION}")
 
@@ -104,11 +279,40 @@ def setup_dashd(cache_dir):
         return dashd_bin
 
     log(f"Downloading dashd {DASHVERSION}...")
-    archive_path = os.path.join(cache_dir, asset)
-    url = f"https://github.com/dashpay/dash/releases/download/v{DASHVERSION}/{asset}"
-    download(url, archive_path)
-    extract(archive_path, cache_dir)
-    os.remove(archive_path)
+    base_url = f"{GITHUB}/dashpay/dash/releases/download/v{DASHVERSION}"
+    # Unique names in the (shared) cache: a concurrent run can neither truncate the archive this run
+    # verified nor delete its files, and an extraction that fails halfway never touches dashd_dir.
+    suffix = ".zip" if asset.endswith(".zip") else ".tar.gz"
+    archive_fd, archive_path = tempfile.mkstemp(prefix=f".{asset}.", suffix=suffix, dir=cache_dir)
+    sums_fd, sums_path = tempfile.mkstemp(prefix=f".SHA256SUMS-{DASHVERSION}.", dir=cache_dir)
+    os.close(archive_fd)
+    os.close(sums_fd)
+    staging = None
+    try:
+        download(f"{base_url}/SHA256SUMS.asc", sums_path)
+        with open(sums_path, encoding="utf-8", errors="replace") as f:
+            sums = parse_sha256sums(f.read())
+        download(f"{base_url}/{asset}", archive_path)
+        verify_sha256(archive_path, asset, sums)
+        staging = tempfile.mkdtemp(prefix=f".dashcore-{DASHVERSION}.", dir=cache_dir)
+        extract(archive_path, staging)
+        staged_dir = os.path.join(staging, f"dashcore-{DASHVERSION}")
+        if not os.path.isfile(os.path.join(staged_dir, "bin", f"dashd{ext}")):
+            sys.exit(f"Expected binary not found after extraction: {dashd_bin}")
+        if os.path.isdir(dashd_dir) and not os.path.isfile(dashd_bin):
+            shutil.rmtree(dashd_dir)  # left by an earlier failed run: no dashd in it
+        try:
+            os.rename(staged_dir, dashd_dir)
+        except OSError:
+            if not os.path.isfile(dashd_bin):
+                raise
+            log(f"dashd {DASHVERSION} was installed by another run")
+    finally:
+        for leftover in (sums_path, archive_path):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+        if staging:
+            shutil.rmtree(staging, ignore_errors=True)
     log(f"Downloaded dashd to {dashd_dir}")
 
     if not os.path.isfile(dashd_bin):
@@ -143,7 +347,7 @@ def setup_test_data(cache_dir, variant, marker_relpath):
 
     archive_name = f"{variant}.tar.gz"
     archive_path = os.path.join(cache_dir, archive_name)
-    url = f"https://github.com/{TEST_DATA_REPO}/releases/download/{TEST_DATA_VERSION}/{archive_name}"
+    url = f"{GITHUB}/{TEST_DATA_REPO}/releases/download/{TEST_DATA_VERSION}/{archive_name}"
     download(url, archive_path)
     extract(archive_path, parent_dir)
     os.remove(archive_path)

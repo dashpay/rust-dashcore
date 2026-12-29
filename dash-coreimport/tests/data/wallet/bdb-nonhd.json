@@ -1,0 +1,275 @@
+{
+ "core": "/Dash Core:24.0.7/",
+ "descriptors": false,
+ "watch_only": false,
+ "rpc": {
+  "getwalletinfo": {
+   "walletname": "bdb-nonhd",
+   "walletversion": 120200,
+   "format": "bdb",
+   "balance": "6.74999550",
+   "coinjoin_balance": "0.00000000",
+   "unconfirmed_balance": "0.00000000",
+   "immature_balance": "0.00000000",
+   "txcount": 5,
+   "timefirstkey": 1,
+   "keypoololdest": 1417733437,
+   "keypoolsize": 3,
+   "keypoolsize_hd_internal": 0,
+   "keys_left": 0,
+   "paytxfee": "0.00000000",
+   "private_keys_enabled": true,
+   "avoid_reuse": false,
+   "scanning": false,
+   "descriptors": false,
+   "external_signer": false,
+   "lastprocessedblock": {
+    "hash": "7ffa182aa156a243b5b71af9e2cce83aca9588fb8f6da77ad2cbefecd0bd1e25",
+    "height": 115
+   }
+  },
+  "getbalances": {
+   "mine": {
+    "trusted": "6.74999550",
+    "untrusted_pending": "0.00000000",
+    "immature": "0.00000000",
+    "coinjoin": "0.00000000"
+   },
+   "lastprocessedblock": {
+    "hash": "7ffa182aa156a243b5b71af9e2cce83aca9588fb8f6da77ad2cbefecd0bd1e25",
+    "height": 115
+   }
+  },
+  "listunspent": [
+   {
+    "txid": "f243fd4f0fcd0bc77e6e3ad6b7facc3555f9406f75c7f6dde716fca44b62b7b7",
+    "vout": 0,
+    "address": "ygxE8w3BN6vcm1Ud55xmLYzsvcAjxANbqP",
+    "scriptPubKey": "76a914e2574b9139d018770eb1e76ed7f16c780454690588ac",
+    "amount": "0.49999775",
+    "confirmations": 3,
+    "spendable": true,
+    "solvable": true,
+    "desc": "pkh([e2574b91]03eb6c65b32431a0fdcbdf7ea85283f3ffb22f6a6fb75bba76450e2fa8f9eb2020)#jsddl6pw",
+    "parent_descs": [],
+    "safe": true,
+    "coinjoin_rounds": -2
+   },
+   {
+    "txid": "a39cb0f256ff6791e78c541eaecef607722535c0dff5b2cf85db1d39e0e548a2",
+    "vout": 0,
+    "address": "yRRjGjKLzJcva46dsJQv3c2dyjQ2MVuWQN",
+    "label": "",
+    "scriptPubKey": "76a9143808d5757c6422e0019b0db992afc569ad54c76d88ac",
+    "amount": "5.00000000",
+    "confirmations": 5,
+    "spendable": true,
+    "solvable": true,
+    "desc": "pkh([3808d575]03e06e9ea00c5a2c59a8d0d1e09cd45112a1ea5d252ec0e32f27d07c42f51e33f4)#vtt3exqn",
+    "parent_descs": [],
+    "safe": true,
+    "coinjoin_rounds": -2
+   }
+  ],
+  "listlockunspent": [
+   {
+    "txid": "5af1654509c99f8558cdb491abd8bb01d68ecfeb104d697106bdeb62ce4db0b1",
+    "vout": 0
+   }
+  ],
+  "listtransactions": [
+   {
+    "address": "yRRjGjKLzJcva46dsJQv3c2dyjQ2MVuWQN",
+    "parent_descs": [],
+    "category": "receive",
+    "amount": "5.00000000",
+    "label": "",
+    "vout": 0,
+    "abandoned": false,
+    "confirmations": 5,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "3e445b24c8af9e47c90f319d332c9a52814e69798682e75decf20f87a65245f8",
+    "blockheight": 111,
+    "blockindex": 2,
+    "blocktime": 1417733587,
+    "txid": "a39cb0f256ff6791e78c541eaecef607722535c0dff5b2cf85db1d39e0e548a2",
+    "walletconflicts": [],
+    "time": 1417733437,
+    "timereceived": 1417733437
+   },
+   {
+    "address": "yY4qWSvHdnnCBguH57JBTPMjUfUWiH17JJ",
+    "parent_descs": [],
+    "category": "receive",
+    "amount": "2.50000000",
+    "label": "savings",
+    "vout": 0,
+    "abandoned": false,
+    "confirmations": 5,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "3e445b24c8af9e47c90f319d332c9a52814e69798682e75decf20f87a65245f8",
+    "blockheight": 111,
+    "blockindex": 3,
+    "blocktime": 1417733587,
+    "txid": "49165606c0c14bdb65fadf7c6b3d8f778adcc54af24002922881614bd5f40fe6",
+    "walletconflicts": [],
+    "time": 1417733437,
+    "timereceived": 1417733437
+   },
+   {
+    "address": "yXpQH2J6jpVQQhzEMt5xebMMCtAvvBD1yP",
+    "parent_descs": [],
+    "category": "receive",
+    "amount": "1.00000000",
+    "label": "tab\there and % and é",
+    "vout": 0,
+    "abandoned": false,
+    "confirmations": 5,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "3e445b24c8af9e47c90f319d332c9a52814e69798682e75decf20f87a65245f8",
+    "blockheight": 111,
+    "blockindex": 1,
+    "blocktime": 1417733587,
+    "txid": "a9e75669b8254b303b0e74565124edacc6ee81710fba03bcf0286c6f58a4a070",
+    "walletconflicts": [],
+    "time": 1417733437,
+    "timereceived": 1417733437
+   },
+   {
+    "address": "yUuBDeiq1FFQn9QHtRNPJhF4pKFRc4CAjF",
+    "category": "send",
+    "amount": "-1.25000000",
+    "vout": 1,
+    "fee": "-0.00000225",
+    "confirmations": 4,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "199acf35a39f92a2251a93fa30dab2c5ffcc4863ee399f9e74c8a1c16f77fb04",
+    "blockheight": 112,
+    "blockindex": 1,
+    "blocktime": 1417733737,
+    "txid": "5af1654509c99f8558cdb491abd8bb01d68ecfeb104d697106bdeb62ce4db0b1",
+    "walletconflicts": [],
+    "time": 1417733587,
+    "timereceived": 1417733587,
+    "comment": "rent",
+    "to": "landlord",
+    "abandoned": false
+   },
+   {
+    "address": "yUuBDeiq1FFQn9QHtRNPJhF4pKFRc4CAjF",
+    "category": "send",
+    "amount": "-0.50000000",
+    "vout": 1,
+    "fee": "-0.00000225",
+    "confirmations": 3,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "415ce45a675de22469cd1e1a8fd35b2ff03845c56d5907a7a1b23c03e133a8bb",
+    "blockheight": 113,
+    "blockindex": 1,
+    "blocktime": 1417733887,
+    "txid": "f243fd4f0fcd0bc77e6e3ad6b7facc3555f9406f75c7f6dde716fca44b62b7b7",
+    "walletconflicts": [],
+    "time": 1417733737,
+    "timereceived": 1417733737,
+    "abandoned": false
+   }
+  ],
+  "listlabels": [
+   "",
+   "imported",
+   "savings",
+   "tab\there and % and é"
+  ],
+  "getaddressinfo": [
+   {
+    "address": "yRRjGjKLzJcva46dsJQv3c2dyjQ2MVuWQN",
+    "scriptPubKey": "76a9143808d5757c6422e0019b0db992afc569ad54c76d88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([3808d575]03e06e9ea00c5a2c59a8d0d1e09cd45112a1ea5d252ec0e32f27d07c42f51e33f4)#vtt3exqn",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "03e06e9ea00c5a2c59a8d0d1e09cd45112a1ea5d252ec0e32f27d07c42f51e33f4",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1417733437,
+    "labels": [
+     ""
+    ]
+   },
+   {
+    "address": "yXpQH2J6jpVQQhzEMt5xebMMCtAvvBD1yP",
+    "scriptPubKey": "76a9147e234ca962983f79cd1c0b61734f776d91215af988ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([7e234ca9]02cc72135c4bf206ecbd20c1f61ea3bc642ebf54fef51ec70d634f92fa83baf2ba)#dt36t0c2",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "02cc72135c4bf206ecbd20c1f61ea3bc642ebf54fef51ec70d634f92fa83baf2ba",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1417733437,
+    "labels": [
+     "tab\there and % and é"
+    ]
+   },
+   {
+    "address": "yY4qWSvHdnnCBguH57JBTPMjUfUWiH17JJ",
+    "scriptPubKey": "76a91480de2f61b9bac7676ea4b14d31f0e630fa1798c588ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([80de2f61]0224918a645c42df5a2ae42bef435cfb1ce7484d77e9cdec34fd00c213495fd1c8)#czn85qky",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "0224918a645c42df5a2ae42bef435cfb1ce7484d77e9cdec34fd00c213495fd1c8",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1417733437,
+    "labels": [
+     "savings"
+    ]
+   },
+   {
+    "address": "yZwqfwFmzpzBUL2REsmFNx1Ju22rCkatte",
+    "scriptPubKey": "76a914957ba956ef9868976ab500d857e33e35fac128f388ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([957ba956]025d29a83862849d2a77423298afc48f3d8b4cc87928aca85668bf88fc0e467ac2)#xezncenu",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "025d29a83862849d2a77423298afc48f3d8b4cc87928aca85668bf88fc0e467ac2",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1,
+    "labels": [
+     "imported"
+    ]
+   },
+   {
+    "address": "ygxE8w3BN6vcm1Ud55xmLYzsvcAjxANbqP",
+    "scriptPubKey": "76a914e2574b9139d018770eb1e76ed7f16c780454690588ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([e2574b91]03eb6c65b32431a0fdcbdf7ea85283f3ffb22f6a6fb75bba76450e2fa8f9eb2020)#jsddl6pw",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "03eb6c65b32431a0fdcbdf7ea85283f3ffb22f6a6fb75bba76450e2fa8f9eb2020",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 1417733437,
+    "labels": []
+   }
+  ]
+ },
+ "hdinfo": null
+}

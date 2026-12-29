@@ -1,0 +1,81 @@
+n=17 keys 0 0 0: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 0 0 1: 1<8=0 1<16=1  slot 0 <- slot 1
+n=17 keys 0 0 2: 1<8=0 1<16=1  slot 0 <- slot 1
+n=17 keys 0 1 0: 1<8=1 8<16=0 1<16=0  slot 0 <- slot 1
+n=17 keys 0 1 1: 1<8=1 8<16=0 1<16=1  slot 0 <- slot 16
+n=17 keys 0 1 2: 1<8=1 8<16=1  slot 0 <- slot 8
+n=17 keys 0 2 0: 1<8=1 8<16=0 1<16=0  slot 0 <- slot 1
+n=17 keys 0 2 1: 1<8=1 8<16=0 1<16=1  slot 0 <- slot 16
+n=17 keys 0 2 2: 1<8=1 8<16=0 1<16=1  slot 0 <- slot 16
+n=17 keys 1 0 0: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 1 0 1: 1<8=0 1<16=0 8<16=1  slot 0 <- slot 16
+n=17 keys 1 0 2: 1<8=0 1<16=1  slot 0 <- slot 1
+n=17 keys 1 1 0: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 1 1 1: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 1 1 2: 1<8=0 1<16=1  slot 0 <- slot 1
+n=17 keys 1 2 0: 1<8=1 8<16=0 1<16=0  slot 0 <- slot 1
+n=17 keys 1 2 1: 1<8=1 8<16=0 1<16=0  slot 0 <- slot 1
+n=17 keys 1 2 2: 1<8=1 8<16=0 1<16=1  slot 0 <- slot 16
+n=17 keys 2 0 0: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 2 0 1: 1<8=0 1<16=0 8<16=1  slot 0 <- slot 16
+n=17 keys 2 0 2: 1<8=0 1<16=0 8<16=1  slot 0 <- slot 16
+n=17 keys 2 1 0: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 2 1 1: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 2 1 2: 1<8=0 1<16=0 8<16=1  slot 0 <- slot 16
+n=17 keys 2 2 0: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 2 2 1: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=17 keys 2 2 2: 1<8=0 1<16=0 8<16=0  slot 0 <- slot 8
+n=18 keys 0 0 0: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 0 0 1: 1<9=0 1<17=1  slot 0 <- slot 1
+n=18 keys 0 0 2: 1<9=0 1<17=1  slot 0 <- slot 1
+n=18 keys 0 1 0: 1<9=1 9<17=0 1<17=0  slot 0 <- slot 1
+n=18 keys 0 1 1: 1<9=1 9<17=0 1<17=1  slot 0 <- slot 17
+n=18 keys 0 1 2: 1<9=1 9<17=1  slot 0 <- slot 9
+n=18 keys 0 2 0: 1<9=1 9<17=0 1<17=0  slot 0 <- slot 1
+n=18 keys 0 2 1: 1<9=1 9<17=0 1<17=1  slot 0 <- slot 17
+n=18 keys 0 2 2: 1<9=1 9<17=0 1<17=1  slot 0 <- slot 17
+n=18 keys 1 0 0: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 1 0 1: 1<9=0 1<17=0 9<17=1  slot 0 <- slot 17
+n=18 keys 1 0 2: 1<9=0 1<17=1  slot 0 <- slot 1
+n=18 keys 1 1 0: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 1 1 1: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 1 1 2: 1<9=0 1<17=1  slot 0 <- slot 1
+n=18 keys 1 2 0: 1<9=1 9<17=0 1<17=0  slot 0 <- slot 1
+n=18 keys 1 2 1: 1<9=1 9<17=0 1<17=0  slot 0 <- slot 1
+n=18 keys 1 2 2: 1<9=1 9<17=0 1<17=1  slot 0 <- slot 17
+n=18 keys 2 0 0: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 2 0 1: 1<9=0 1<17=0 9<17=1  slot 0 <- slot 17
+n=18 keys 2 0 2: 1<9=0 1<17=0 9<17=1  slot 0 <- slot 17
+n=18 keys 2 1 0: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 2 1 1: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 2 1 2: 1<9=0 1<17=0 9<17=1  slot 0 <- slot 17
+n=18 keys 2 2 0: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 2 2 1: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=18 keys 2 2 2: 1<9=0 1<17=0 9<17=0  slot 0 <- slot 9
+n=40 keys 0 0 0: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 0 0 1: 1<20=0 1<39=1  slot 0 <- slot 1
+n=40 keys 0 0 2: 1<20=0 1<39=1  slot 0 <- slot 1
+n=40 keys 0 1 0: 1<20=1 20<39=0 1<39=0  slot 0 <- slot 1
+n=40 keys 0 1 1: 1<20=1 20<39=0 1<39=1  slot 0 <- slot 39
+n=40 keys 0 1 2: 1<20=1 20<39=1  slot 0 <- slot 20
+n=40 keys 0 2 0: 1<20=1 20<39=0 1<39=0  slot 0 <- slot 1
+n=40 keys 0 2 1: 1<20=1 20<39=0 1<39=1  slot 0 <- slot 39
+n=40 keys 0 2 2: 1<20=1 20<39=0 1<39=1  slot 0 <- slot 39
+n=40 keys 1 0 0: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 1 0 1: 1<20=0 1<39=0 20<39=1  slot 0 <- slot 39
+n=40 keys 1 0 2: 1<20=0 1<39=1  slot 0 <- slot 1
+n=40 keys 1 1 0: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 1 1 1: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 1 1 2: 1<20=0 1<39=1  slot 0 <- slot 1
+n=40 keys 1 2 0: 1<20=1 20<39=0 1<39=0  slot 0 <- slot 1
+n=40 keys 1 2 1: 1<20=1 20<39=0 1<39=0  slot 0 <- slot 1
+n=40 keys 1 2 2: 1<20=1 20<39=0 1<39=1  slot 0 <- slot 39
+n=40 keys 2 0 0: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 2 0 1: 1<20=0 1<39=0 20<39=1  slot 0 <- slot 39
+n=40 keys 2 0 2: 1<20=0 1<39=0 20<39=1  slot 0 <- slot 39
+n=40 keys 2 1 0: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 2 1 1: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 2 1 2: 1<20=0 1<39=0 20<39=1  slot 0 <- slot 39
+n=40 keys 2 2 0: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 2 2 1: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20
+n=40 keys 2 2 2: 1<20=0 1<39=0 20<39=0  slot 0 <- slot 20

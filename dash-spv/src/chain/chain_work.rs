@@ -3,39 +3,30 @@
 //! This module handles the calculation of cumulative proof of work,
 //! which is used to determine the chain with the most work (best chain).
 
-use dashcore::{Header as BlockHeader, Target};
-use std::cmp::Ordering;
+use dashcore::{Header as BlockHeader, Target, Work};
 use std::ops::Add;
 
-/// Represents cumulative chain work as a 256-bit integer
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChainWork {
-    /// The work value as bytes in big-endian order
-    work: [u8; 32],
-}
+/// Represents cumulative chain work as a 256-bit integer.
+///
+/// Backed by [`Work`] (and so by `dash_num::Arith256`); addition wraps on
+/// overflow. The byte form is the 32-byte big-endian integer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ChainWork(Work);
 
 impl ChainWork {
     /// Create a new ChainWork with zero work
     pub fn zero() -> Self {
-        Self {
-            work: [0u8; 32],
-        }
+        Self::from_bytes([0u8; 32])
     }
 
     /// Calculate work from a single header
     pub fn from_header(header: &BlockHeader) -> Self {
-        let target = header.target();
-        Self::from_target(target)
+        Self(header.work())
     }
 
-    /// Calculate work from a target
+    /// Calculate work from a target, like Dash Core's `GetBlockProof`
     pub fn from_target(target: Target) -> Self {
-        // Use the proper work calculation from dashcore
-        // Work = 2^256 / (target + 1)
-        let work = target.to_work();
-        Self {
-            work: work.to_be_bytes(),
-        }
+        Self(target.to_work())
     }
 
     /// Create ChainWork from accumulated work at a given height plus a new header
@@ -55,45 +46,30 @@ impl ChainWork {
 
     /// Add the work from a header to this cumulative work
     pub fn add_header(self, header: &BlockHeader) -> Self {
-        let header_work = Self::from_header(header);
-        self.combine(header_work)
+        self.combine(Self::from_header(header))
     }
 
     /// Add two ChainWork values
     pub fn combine(self, other: Self) -> Self {
-        let mut result = [0u8; 32];
-        let mut carry = 0u16;
-
-        // Add from least significant byte (right) to most significant (left)
-        for i in (0..32).rev() {
-            let sum = self.work[i] as u16 + other.work[i] as u16 + carry;
-            result[i] = (sum & 0xff) as u8;
-            carry = sum >> 8;
-        }
-
-        Self {
-            work: result,
-        }
+        Self(self.0 + other.0)
     }
 
-    /// Get the work as a byte array
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.work
+    /// Get the work as a big-endian byte array
+    pub fn to_bytes(self) -> [u8; 32] {
+        self.0.to_be_bytes()
     }
 
-    /// Create from a byte array
+    /// Create from a big-endian byte array
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self {
-            work: bytes,
-        }
+        Self(Work::from_be_bytes(bytes))
     }
 
     /// Check if this work is zero
     pub fn is_zero(&self) -> bool {
-        self.work.iter().all(|&b| b == 0)
+        *self == Self::zero()
     }
 
-    /// Create ChainWork from a hex string
+    /// Create ChainWork from a big-endian hex string
     pub fn from_hex(hex: &str) -> Result<Self, String> {
         // Remove 0x prefix if present
         let hex = hex.strip_prefix("0x").unwrap_or(hex);
@@ -102,35 +78,11 @@ impl ChainWork {
         let bytes =
             hex_conservative::decode_to_vec(hex).map_err(|e| format!("Invalid hex: {}", e))?;
 
-        if bytes.len() != 32 {
-            return Err(format!("Invalid work length: expected 32 bytes, got {}", bytes.len()));
-        }
+        let work: [u8; 32] = bytes.try_into().map_err(|bytes: Vec<u8>| {
+            format!("Invalid work length: expected 32 bytes, got {}", bytes.len())
+        })?;
 
-        let mut work = [0u8; 32];
-        work.copy_from_slice(&bytes);
-
-        Ok(Self {
-            work,
-        })
-    }
-}
-
-impl Ord for ChainWork {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Compare as big-endian integers
-        for i in 0..32 {
-            match self.work[i].cmp(&other.work[i]) {
-                Ordering::Equal => continue,
-                other => return other,
-            }
-        }
-        Ordering::Equal
-    }
-}
-
-impl PartialOrd for ChainWork {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+        Ok(Self::from_bytes(work))
     }
 }
 
@@ -170,8 +122,8 @@ mod tests {
         let work2 = ChainWork::dummy(200);
 
         let sum = work1.add(work2);
-        assert_eq!(sum.work[31], 44); // 100 + 200 = 300, which is 44 + 256
-        assert_eq!(sum.work[30], 1); // Carry
+        assert_eq!(sum.to_bytes()[31], 44); // 100 + 200 = 300, which is 44 + 256
+        assert_eq!(sum.to_bytes()[30], 1); // Carry
     }
 
     #[test]
@@ -212,9 +164,9 @@ mod tests {
         // Test that work values are significantly different
         // (not just by 1 byte as in the old implementation)
         let diff_position = harder_work
-            .work
+            .to_bytes()
             .iter()
-            .zip(easier_work.work.iter())
+            .zip(easier_work.to_bytes().iter())
             .position(|(a, b)| a != b)
             .expect("Work values should differ");
 
@@ -245,5 +197,60 @@ mod tests {
 
         // Target2 is slightly higher (easier), so should have slightly less work
         assert!(work1 > work2, "Lower target should produce more work");
+    }
+
+    /// Pins the byte form: a 32-byte big-endian integer, compared numerically.
+    #[test]
+    fn test_chain_work_byte_layout_is_big_endian() {
+        let bytes: [u8; 32] = core::array::from_fn(|i| i as u8);
+        assert_eq!(ChainWork::from_bytes(bytes).to_bytes(), bytes);
+
+        let one = ChainWork::dummy(1);
+
+        // The most significant byte comes first, across both 128-bit halves.
+        let mut high_half = [0u8; 32];
+        high_half[15] = 1;
+        let mut low_half = [0u8; 32];
+        low_half[16..].fill(0xff);
+        assert!(ChainWork::from_bytes(high_half) > ChainWork::from_bytes(low_half));
+        assert_eq!(
+            ChainWork::from_bytes(low_half) + one,
+            ChainWork::from_bytes(high_half),
+            "carry crosses from the low half into the high half"
+        );
+    }
+
+    #[test]
+    fn test_chain_work_from_hex() {
+        let hex = "000000000000000000000000000000000000000000000000000000000010001f";
+        let work = ChainWork::from_hex(hex).unwrap();
+        assert_eq!(work.to_bytes()[29..], [0x10, 0x00, 0x1f]);
+        assert_eq!(ChainWork::from_hex(&format!("0x{hex}")).unwrap(), work);
+
+        assert!(ChainWork::from_hex("0x00").is_err());
+        assert!(ChainWork::from_hex(&format!("{hex}00")).is_err());
+        assert!(ChainWork::from_hex(&hex.replace('f', "g")).is_err());
+    }
+
+    #[test]
+    fn test_chain_work_addition_wraps() {
+        let max = ChainWork::from_bytes([0xff; 32]);
+        assert_eq!(max + ChainWork::dummy(1), ChainWork::zero());
+        assert!(ChainWork::zero().is_zero());
+        assert!(ChainWork::default().is_zero());
+    }
+
+    /// Dash Core reports `chainwork` 0x100010 for the mainnet genesis block.
+    #[test]
+    fn test_chain_work_matches_core_for_genesis() {
+        let genesis = genesis_block(Network::Mainnet).header;
+        let expected =
+            ChainWork::from_hex("0000000000000000000000000000000000000000000000000000000000100010")
+                .unwrap();
+        assert_eq!(ChainWork::from_header(&genesis), expected);
+        assert_eq!(
+            ChainWork::zero().add_header(&genesis).add_header(&genesis),
+            expected + expected
+        );
     }
 }

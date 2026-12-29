@@ -28,7 +28,7 @@ use core::str::FromStr;
 use std::error;
 
 use dashcore::key::XOnlyPublicKey;
-use dashcore_hashes::{hash160, sha512, Hash, HashEngine, Hmac, HmacEngine};
+use dashcore_hashes::{hash160, sha512, Hash, HashEngine, HmacEngine};
 #[cfg(feature = "serde")]
 use serde;
 
@@ -37,7 +37,7 @@ use bincode_derive::{Decode, Encode};
 use dashcore::ecdsa::{EcdsaError, EcdsaPublicKey, EcdsaSecretKey, ECDSA_SK_LEN};
 use dashcore::{base58, Network};
 use hex_conservative::DisplayHex;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// XpubIdentifier as a hash160 result
 type XpubIdentifier = hash160::Hash;
@@ -159,12 +159,6 @@ impl core::ops::Index<core::ops::RangeFull> for ChainCode {
 
     fn index(&self, _: core::ops::RangeFull) -> &Self::Output {
         &self.0[..]
-    }
-}
-
-impl ChainCode {
-    fn from_hmac(hmac: Hmac<sha512::Hash>) -> Self {
-        hmac.as_byte_array()[32..].try_into().expect("half of hmac is guaranteed to be 32 bytes")
     }
 }
 
@@ -1205,9 +1199,15 @@ impl From<base58::DecodeCheckError> for Error {
     }
 }
 
-/// The secret-key half of a BIP32 HMAC-SHA512 output.
-fn hmac_secret_half(hmac: &Hmac<sha512::Hash>) -> [u8; ECDSA_SK_LEN] {
-    *hmac.as_byte_array().first_chunk::<ECDSA_SK_LEN>().expect("sha512 HMAC output is 64 bytes")
+/// The halves of a BIP32 HMAC-SHA512 output: the secret one, and the chain code.
+fn finish_hmac(
+    engine: HmacEngine<sha512::HashEngine>,
+) -> (Zeroizing<[u8; ECDSA_SK_LEN]>, ChainCode) {
+    let output = Zeroizing::new(engine.finalize().to_byte_array());
+    let (key, chain_code) = output.split_at(ECDSA_SK_LEN);
+    let mut secret = Zeroizing::new([0; ECDSA_SK_LEN]);
+    secret.copy_from_slice(key);
+    (secret, chain_code.try_into().expect("the other half of 64 bytes"))
 }
 
 impl ExtendedPrivKey {
@@ -1220,15 +1220,15 @@ impl ExtendedPrivKey {
 
         let mut hmac_engine: HmacEngine<sha512::HashEngine> = HmacEngine::new(b"Bitcoin seed");
         hmac_engine.input(seed);
-        let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
+        let (secret, chain_code) = finish_hmac(hmac_engine);
 
         Ok(ExtendedPrivKey {
             network,
             depth: 0,
             parent_fingerprint: Default::default(),
             child_number: ChildNumber::Normal(ChildIndex::ZERO),
-            private_key: EcdsaSecretKey::from_bytes(&hmac_secret_half(&hmac_result))?,
-            chain_code: ChainCode::from_hmac(hmac_result),
+            private_key: EcdsaSecretKey::from_bytes(&secret)?,
+            chain_code,
         })
     }
 
@@ -1276,13 +1276,10 @@ impl ExtendedPrivKey {
                 hmac_engine.input(&index);
             }
         }
-        let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
+        let (secret, chain_code) = finish_hmac(hmac_engine);
         // IL added to the parent scalar; `add_tweak` rejects IL >= n and a zero
         // sum, the two cases BIP32 declares invalid.
-        let tweaked = self
-            .private_key
-            .add_tweak(&hmac_secret_half(&hmac_result))
-            .expect("statistically impossible to hit");
+        let tweaked = self.private_key.add_tweak(&secret).expect("statistically impossible to hit");
 
         Ok(ExtendedPrivKey {
             network: self.network,
@@ -1290,7 +1287,7 @@ impl ExtendedPrivKey {
             parent_fingerprint: self.fingerprint(),
             child_number: i,
             private_key: tweaked,
-            chain_code: ChainCode::from_hmac(hmac_result),
+            chain_code,
         })
     }
 
@@ -1491,7 +1488,6 @@ impl ExtendedPubKey {
     }
 
     /// Compute the scalar tweak added to this key to get a child key
-    /// Compute the scalar tweak added to this key to get a child key
     pub fn ckd_pub_tweak(&self, i: ChildNumber) -> Result<(EcdsaSecretKey, ChainCode), Error> {
         let (tweak, chain_code) = self.ckd_pub_tweak_bytes(i)?;
         // IL must be less than n (order of the curve)
@@ -1503,7 +1499,7 @@ impl ExtendedPubKey {
     fn ckd_pub_tweak_bytes(
         &self,
         i: ChildNumber,
-    ) -> Result<([u8; ECDSA_SK_LEN], ChainCode), Error> {
+    ) -> Result<(Zeroizing<[u8; ECDSA_SK_LEN]>, ChainCode), Error> {
         match i {
             ChildNumber::Hardened(_) | ChildNumber::Hardened256(_) => {
                 Err(Error::CannotDeriveFromHardenedKey)
@@ -1514,11 +1510,7 @@ impl ExtendedPubKey {
                 hmac_engine.input(&self.public_key.to_compressed()[..]);
                 hmac_engine.input(&n.get().to_be_bytes());
 
-                let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
-
-                let tweak = hmac_secret_half(&hmac_result);
-                let chain_code = ChainCode::from_hmac(hmac_result);
-                Ok((tweak, chain_code))
+                Ok(finish_hmac(hmac_engine))
             }
             ChildNumber::Normal256(idx) => {
                 // UInt256 mode (index >= 2^32)
@@ -1529,12 +1521,7 @@ impl ExtendedPubKey {
                 hmac_engine.input(&self.public_key.to_compressed()[..]);
                 hmac_engine.input(&idx);
 
-                let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
-
-                let tweak = hmac_secret_half(&hmac_result);
-                let chain_code = ChainCode::from_hmac(hmac_result);
-
-                Ok((tweak, chain_code))
+                Ok(finish_hmac(hmac_engine))
             }
         }
     }
@@ -1746,6 +1733,7 @@ impl FromStr for ExtendedPubKey {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use core::str::FromStr;
 

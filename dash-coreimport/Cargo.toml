@@ -1,0 +1,106 @@
+[package]
+name = "dash-coreimport"
+description = "Read-only readers for a Dash Core datadir (blk/rev files, undo data, Core's coin compression) and the UTXO churn trace extractor"
+publish = false
+license = "MIT"
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+default = ["full"]
+# Everything that needs `dash-dml`: the evodb masternode lists (`evodb`) and `governance.dat`'s
+# masternode list (`netstate::governance`, with the `netstate` format detection that names it).
+full = ["dep:dash-dml"]
+# The other readers and codecs, the onion and anchor keys among them (`keys`), always built: a
+# crate that takes only those (rdashd's Tor control, P8b) asks for this without the defaults,
+# so `dash-dml` stays out of its closure (DEC-546).
+keys = []
+test-hooks = []
+# Core's wallets (`wallet`): the readers of `wallet.dat` and of `dumpwallet`'s text, with the SQLite
+# and AES they need. Off by default, as it is also the feature that may depend on the wallet crates
+# (contrib/node/layers.toml `allow_w`).
+wallet = [
+    "dep:aes",
+    "dep:base58ck",
+    "dep:dash-params",
+    "dep:dash-signing",
+    "dep:dashd-lockedpool",
+    "dep:dashd-wallet-api",
+    "dep:libsqlite3-sys",
+    "dep:rusqlite",
+    "dep:rustix",
+    "dep:zeroize",
+]
+
+[dependencies]
+aes = { version = "0.9", default-features = false, features = ["zeroize"], optional = true }
+base58ck = { workspace = true, features = ["std"], optional = true }
+bitcoin_hashes = { workspace = true, features = ["std"] }
+dash-args = { path = "../dash-args" }
+# The block hash, by the X11 rdashd hashes headers with.
+dash-consensus = { path = "../dash-consensus", features = ["dash-x11"] }
+dash-dml = { path = "../dash-dml", optional = true }
+dash-network = { path = "../dash-network" }
+dash-params = { workspace = true, features = ["std"], optional = true }
+dash-primitives = { workspace = true, features = ["std"] }
+dash-signing = { path = "../dash-signing", optional = true }
+dashd-lockedpool = { path = "../dashd-lockedpool", optional = true }
+dashd-store = { path = "../dashd-store", default-features = false }
+dashd-wallet-api = { path = "../dashd-wallet-api", optional = true }
+# The exact pins of dash-kv-sqlite, which says why. libsqlite3-sys is named only for its pin.
+libsqlite3-sys = { version = "=0.39.1", default-features = false, optional = true }
+rusqlite = { version = "=0.41.1", features = ["bundled", "limits", "serialize"], optional = true }
+secp256k1 = { workspace = true, features = ["recovery"] }
+thiserror = "2"
+serde_json = { workspace = true }
+zeroize = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1.1", features = ["fs", "process"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+dash-evo = { path = "../dash-evo" }
+# `tests/qrinfo_serve.rs`: the block index arena's header fields and regtest's LLMQ parameters.
+dash-num = { workspace = true, features = ["std"] }
+dash-p2p-core = { workspace = true, features = ["std"] }
+dash-params = { workspace = true, features = ["std"] }
+dash-types = { workspace = true, features = ["codec", "std"] }
+dash-signing = { path = "../dash-signing" }
+dashd-store = { path = "../dashd-store", default-features = false, features = ["raw-bytes"] }
+flate2 = "1"
+# `fee_estimates::serialize`'s round trip through `parse`.
+proptest = "1.11"
+serde_json = "1.0"
+tempfile = "3"
+
+# Tests that touch a `full` reader (the key and conf tests are in the ungated `keyfiles`).
+[[test]]
+name = "evodb_serve"
+required-features = ["full"]
+
+[[test]]
+name = "flatfiles"
+required-features = ["full"]
+
+[[test]]
+name = "flatfiles_memory"
+required-features = ["full"]
+
+[[test]]
+name = "netstate"
+required-features = ["full"]
+
+[[test]]
+name = "qrinfo_serve"
+required-features = ["full"]
+
+[[test]]
+name = "wallet"
+required-features = ["wallet"]

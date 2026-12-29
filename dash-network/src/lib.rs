@@ -3,8 +3,8 @@
 //! pulling in the full protocol library.
 //!
 //! Parameters come from `dash-params`, except for devnets, which are set at
-//! runtime. If you need Network::known_genesis_block_hash — which returns a
-//! `BlockHash` — use the extension trait provided by `dashcore`.
+//! runtime. If you need Network::known_genesis_block_hash — which
+//! returns a `BlockHash` — use the extension trait provided by `dashcore`.
 //!
 //! # Example
 //!
@@ -17,9 +17,16 @@
 //! assert_eq!(Network::Mainnet.default_p2p_port(), 9999);
 //! ```
 
+// base-sdk's `dash-params`, under the path name the sources use; W crates build on it directly,
+// not on the node's dash-chainparams (POL-3c).
+extern crate bsdk_params as dash_params;
+
 use core::fmt;
 
 use dash_params::{AddrParams, ChainParams, Network as CoreNetwork};
+
+#[cfg(feature = "ffi")]
+pub mod ffi;
 
 #[cfg(feature = "bincode")]
 use bincode_derive::{Decode, Encode};

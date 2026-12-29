@@ -1,3 +1,4 @@
+use dash_types::Numeric as _;
 use hashes::sha256d;
 
 use crate::Transaction;
@@ -5,44 +6,6 @@ use crate::hash_types::{MerkleRootMasternodeList, MerkleRootQuorums};
 use crate::sml::error::SmlError;
 use crate::sml::masternode_list::MasternodeList;
 use crate::transaction::special_transaction::coinbase::CoinbasePayload;
-
-/// Computes the Merkle root from a list of hashes.
-///
-/// This function constructs a Merkle tree from the provided vector of 32-byte hashes.
-/// If the vector is empty, it returns `None`. Otherwise, it iteratively hashes pairs
-/// of nodes until a single root hash is obtained.
-///
-/// # Parameters
-///
-/// - `hashes`: A vector of 32-byte hashes representing the leaves of the Merkle tree.
-///
-/// # Returns
-///
-/// - `Some([u8; 32])`: The computed Merkle root if at least one hash is provided.
-/// - `None`: If the input vector is empty.
-#[inline]
-pub fn merkle_root_from_hashes(hashes: Vec<sha256d::Hash>) -> Option<sha256d::Hash> {
-    let length = hashes.len();
-    let mut level = hashes;
-    match length {
-        0 => None,
-        _ => {
-            while level.len() != 1 {
-                let len = level.len();
-                let mut higher_level =
-                    Vec::<sha256d::Hash>::with_capacity((0.5 * len as f64).ceil() as usize);
-                for pair in level.chunks(2) {
-                    let mut buffer = Vec::with_capacity(64);
-                    buffer.extend_from_slice(pair[0].as_byte_array());
-                    buffer.extend_from_slice(pair.get(1).unwrap_or(&pair[0]).as_byte_array());
-                    higher_level.push(sha256d::Hash::hash(&buffer));
-                }
-                level = higher_level;
-            }
-            Some(level[0])
-        }
-    }
-}
 
 impl MasternodeList {
     /// The quorum root is in the coinbase payload from its version 2. An empty
@@ -66,12 +29,15 @@ impl MasternodeList {
         }
 
         if coinbase_payload.version >= 2 {
-            let hashes = self.hashes_for_quorum_merkle_root();
-            // A leaf doubled at the end of an odd level leaves the root as it was.
-            let doubled = hashes.windows(2).any(|pair| pair[0] == pair[1]);
-            let calculated = merkle_root_from_hashes(hashes)
-                .map_or_else(MerkleRootQuorums::all_zeros, MerkleRootQuorums::from_raw_hash);
-            if doubled || calculated != coinbase_payload.merkle_root_quorums {
+            // A non-empty list without a root is a mutated tree: one holding a commitment twice.
+            let calculated = match self.calculate_llmq_merkle_root() {
+                Some(root) => root,
+                None if self.hashes_for_quorum_merkle_root().is_empty() => {
+                    MerkleRootQuorums::all_zeros()
+                }
+                None => return Err(SmlError::CoinbaseCommitmentMismatch(self.block_hash)),
+            };
+            if calculated != coinbase_payload.merkle_root_quorums {
                 return Err(SmlError::CoinbaseCommitmentMismatch(self.block_hash));
             }
         }
@@ -91,14 +57,19 @@ impl MasternodeList {
     /// # Returns
     ///
     /// - `Some(MerkleRootMasternodeList)`: The calculated Merkle root.
-    /// - `None`: If no hashes are available for the given block height.
+    /// - `None`: If no hashes are available for the given block height, or the tree is mutated.
     pub fn calculate_masternodes_merkle_root(
         &self,
         block_height: u32,
     ) -> Option<MerkleRootMasternodeList> {
-        self.hashes_for_merkle_root(block_height)
-            .and_then(merkle_root_from_hashes)
-            .map(MerkleRootMasternodeList::from_raw_hash)
+        let hashes = self.hashes_for_merkle_root(block_height)?;
+        if hashes.is_empty() {
+            return None;
+        }
+        // dash-evo's `merkleRootMNList` over the cached entry hashes, in proTxHash order (SB7).
+        let leaves = hashes.iter().map(|hash| hash.to_byte_array()).collect();
+        let root = dash_evo::sml::merkle_root_mn_list_from_leaves(leaves).ok()?;
+        Some(MerkleRootMasternodeList::from_byte_array(root.to_lendian()))
     }
 
     /// Computes the Merkle root for the LLMQ (Long-Living Masternode Quorum) list.
@@ -111,8 +82,14 @@ impl MasternodeList {
     /// - `Some(MerkleRootQuorums)`: The calculated Merkle root.
     /// - `None`: If no quorum commitment hashes are available.
     pub fn calculate_llmq_merkle_root(&self) -> Option<MerkleRootQuorums> {
-        merkle_root_from_hashes(self.hashes_for_quorum_merkle_root())
-            .map(MerkleRootQuorums::from_raw_hash)
+        let hashes = self.hashes_for_quorum_merkle_root();
+        if hashes.is_empty() {
+            return None;
+        }
+        // dash-evo's `merkleRootQuorums` over the held set (SB7); a mutated tree has no root.
+        let leaves = hashes.iter().map(|hash| hash.to_byte_array()).collect();
+        let root = dash_evo::sml::merkle_root_quorums_from_hashes(leaves).ok()?;
+        Some(MerkleRootQuorums::from_byte_array(root.to_lendian()))
     }
 
     /// Retrieves the list of hashes required to compute the masternode list Merkle root.
@@ -162,19 +139,55 @@ impl MasternodeList {
 mod tests {
     use std::sync::Arc;
 
-    use hashes::sha256d;
     use test_case::test_case;
 
-    use super::merkle_root_from_hashes;
+    use super::*;
     use crate::consensus::{deserialize, serialize};
     use crate::hash_types::{MerkleRootMasternodeList, MerkleRootQuorums};
     use crate::network::message_sml::MnListDiff;
     use crate::sml::error::SmlError;
-    use crate::sml::masternode_list::MasternodeList;
     use crate::test_utils::UNASSIGNED_SPECIAL_TX_TYPE;
     use crate::transaction::special_transaction::TransactionPayload;
     use crate::transaction::special_transaction::coinbase::CoinbasePayload;
     use crate::{BlockHash, Network, QuorumHash, Transaction};
+
+    fn mainnet_list() -> MasternodeList {
+        let bytes: &[u8] =
+            include_bytes!("../../../tests/data/test_DML_diffs/mn_list_diff_0_2227096.bin");
+        let diff: MnListDiff = deserialize(bytes).expect("expected to deserialize");
+        MasternodeList::from_diff(diff, 2_227_096, Network::Mainnet).expect("expected a list")
+    }
+
+    /// Two equal sibling leaves make the tree mutated, a root Core rejects: the adapters give
+    /// none (SB7).
+    #[test]
+    fn mutated_roots_are_none() {
+        let mut list = mainnet_list();
+        assert!(list.calculate_masternodes_merkle_root(2_227_096).is_some());
+        assert!(list.calculate_llmq_merkle_root().is_some());
+
+        // Two masternodes left, the second's cached entry hash set to the first's.
+        let masternodes = Arc::make_mut(&mut list.masternodes);
+        let keys: Vec<_> = masternodes.keys().take(2).copied().collect();
+        masternodes.retain(|key, _| keys.contains(key));
+        let first = masternodes[&keys[0]].entry_hash;
+        Arc::make_mut(masternodes.get_mut(&keys[1]).unwrap()).entry_hash = first;
+        assert_eq!(list.calculate_masternodes_merkle_root(2_227_096), None);
+
+        // One quorum held under two quorum hashes.
+        let quorums = Arc::make_mut(&mut list.quorums);
+        let (llmq_type, quorum) = quorums
+            .iter()
+            .find_map(|(llmq_type, by_hash)| Some((*llmq_type, by_hash.values().next()?.clone())))
+            .unwrap();
+        quorums.clear();
+        let by_hash = quorums.entry(llmq_type).or_default();
+        by_hash.insert(QuorumHash::from_byte_array([1; 32]), quorum.clone());
+        assert!(list.calculate_llmq_merkle_root().is_some());
+        let quorums = Arc::make_mut(&mut list.quorums);
+        quorums.get_mut(&llmq_type).unwrap().insert(QuorumHash::from_byte_array([2; 32]), quorum);
+        assert_eq!(list.calculate_llmq_merkle_root(), None);
+    }
 
     #[test_case(|_| {}, None; "matching")]
     #[test_case(
@@ -324,9 +337,9 @@ mod tests {
         let mut core_hashes: Vec<sha256d::Hash> =
             wire.iter().map(|bytes| sha256d::Hash::hash(bytes)).collect();
         core_hashes.sort();
-        let committed = MerkleRootQuorums::from_raw_hash(
-            merkle_root_from_hashes(core_hashes).expect("quorums"),
-        );
+        let leaves = core_hashes.iter().map(|hash| hash.to_byte_array()).collect();
+        let root = dash_evo::sml::merkle_root_quorums_from_hashes(leaves).expect("quorums");
+        let committed = MerkleRootQuorums::from_byte_array(root.to_lendian());
         wire[1][COMMITMENT_TYPE_OFFSET] = served;
         diff.new_quorums = wire
             .iter()
@@ -393,7 +406,7 @@ mod tests {
             .get_mut(&last.quorum_entry.llmq_type)
             .expect("its type")
             .insert(QuorumHash::from_byte_array([0xEE; 32]), last);
-        assert_eq!(list.calculate_llmq_merkle_root(), Some(committed), "the root is as it was");
+        assert_eq!(list.calculate_llmq_merkle_root(), None, "a mutated tree has no root");
 
         let result = list.verify_coinbase_roots(&coinbase);
 

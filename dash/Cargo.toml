@@ -31,7 +31,8 @@ serde = [
     "dash-types/serde",
 ]
 signer = ["rand", "base64"]
-core-block-hash-use-x11 = ["dashcore_hashes/x11"]
+# No-op, kept so existing `features = ["core-block-hash-use-x11"]` still resolve: `BlockHash` is X11 always.
+core-block-hash-use-x11 = []
 bls = ["dashcore-crypto/bls"]
 eddsa = ["dashcore-crypto/eddsa"]
 quorum_validation = ["bls"]
@@ -44,6 +45,8 @@ bincode = [
 ]
 test-utils = []
 tokio = ["dep:tokio-util", "dep:bytes"]
+# `dashcore::bridge`: conversions to and from base-sdk's types.
+base-sdk-bridge = ["dep:bitcoin-primitives", "dep:dash-p2p-core", "dep:dash-script"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -52,12 +55,22 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 internals = { workspace = true }
 bitcoin-units = { workspace = true, features = ["std"] }
-dashcore_hashes = { workspace = true }
+dashcore_hashes = { workspace = true, features = ["x11"] }
 dashcore-crypto = { workspace = true }
 dash-network = { workspace = true }
+dash-filters = { path = "../dash-filters" }
+# `sml`'s verification lives in dash-evo (SB7, SB0 §5.5); dashcore keeps the old signatures,
+# converting to dash-evo's base-sdk types.
+dash-evo = { path = "../dash-evo" }
 dash-num = { workspace = true }
-dash-params = { workspace = true }
-dash-types = { workspace = true }
+bsdk-params = { workspace = true }
+# `Transaction::decode`: the special-transaction payloads go to dash-filters as base-sdk values.
+dash-primitives = { workspace = true, features = ["std"] }
+dash-types = { workspace = true, features = ["codec"] }
+# `bridge` only: base-sdk's messages and address type, and the crate its script types come from.
+bitcoin-primitives = { workspace = true, features = ["alloc"], optional = true }
+dash-p2p-core = { workspace = true, features = ["std"], optional = true }
+dash-script = { workspace = true, features = ["codec", "std"], optional = true }
 serde = { workspace = true, features = [
     "derive",
     "alloc",
@@ -66,7 +79,7 @@ serde = { workspace = true, features = [
 
 base64 = { version = "0.23", optional = true }
 anyhow = { workspace = true }
-hex-conservative = { workspace = true }
+hex-conservative = { workspace = true, features = ["std"] }
 bincode = { workspace = true, optional = true }
 tokio-util = { workspace = true, features = ["codec"], optional = true }
 bytes = { version = "1", optional = true }
@@ -84,15 +97,35 @@ bincode = { workspace = true, features = ["serde"] }
 assert_matches = "1.5.0"
 test-case = { workspace = true }
 dashcore = { workspace = true, features = [
-    "core-block-hash-use-x11",
     "message_verification",
     "quorum_validation",
     "signer",
 ] }
 criterion = { workspace = true }
+dash-core-vectors = { path = "../test-vectors" }
 
 [[example]]
 name = "handshake"
+
+[[test]]
+name = "bridge"
+required-features = ["base-sdk-bridge"]
+
+[[test]]
+name = "platform_imports"
+# What Platform's crates turn on between them.
+required-features = [
+    "base64",
+    "bincode",
+    "bls",
+    "eddsa",
+    "message_verification",
+    "quorum_validation",
+    "rand",
+    "serde",
+    "signer",
+    "test-utils",
+]
 
 [[bench]]
 name = "transaction"

@@ -1,0 +1,1118 @@
+{
+ "caps": "mn,qdata,sig,lock,gbt,dkg",
+ "presets": {
+  "alt10": {
+   "feature_llmq_connections.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 0,
+      "n_dkgs": 9,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 10,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "alt2": {
+   "feature_llmq_evo.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 0,
+      "n_dkgs": 0,
+      "provenance": "rust",
+      "status": "vacuous"
+     },
+     "C2": {
+      "n_checked": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "alt3": {
+   "feature_llmq_dkg_intake.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 2,
+      "n_dkgs": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "feature_llmq_g2_dkg.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 2,
+      "n_dkgs": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "p2p_quorum_data.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 2,
+      "n_dkgs": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "alt4": {
+   "feature_llmq_chainlocks.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 4,
+      "n_dkgs": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "feature_llmq_is_cl_conflicts.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 4,
+      "n_dkgs": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "feature_llmq_is_retroactive.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 12,
+      "n_dkgs": 6,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "alt5": {
+   "feature_governance_cl.py --descriptors": {
+    "criteria": {
+     "C1": {
+      "n_checked": 1,
+      "n_dkgs": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "feature_llmq_signing.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 15,
+      "n_dkgs": 5,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "rpc_verifyislock.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 12,
+      "n_dkgs": 6,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "rust_mixed_b_criteria.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 7,
+      "n_dkgs": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 30,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C6": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [
+     "chainlock",
+     "islock",
+     "recsig"
+    ],
+    "status": "pass"
+   }
+  },
+  "alt6": {
+   "feature_llmq_data_recovery.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 7,
+      "n_dkgs": 7,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 6,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "note": "judged after a node0 restart",
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "alt8": {
+   "feature_llmq_rotation.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 0,
+      "n_dkgs": 8,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 8,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "modeb1": {
+   "feature_protx_version.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 0,
+      "n_dkgs": 0,
+      "provenance": "rust",
+      "status": "vacuous"
+     },
+     "C2": {
+      "n_checked": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 1,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "modeb10": {
+   "feature_llmq_connections.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 39,
+      "n_dkgs": 9,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 10,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 10,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "modeb2": {
+   "feature_llmq_evo.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 0,
+      "n_dkgs": 0,
+      "provenance": "rust",
+      "status": "vacuous"
+     },
+     "C2": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 2,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "modeb3": {
+   "feature_llmq_dkg_intake.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 3,
+      "n_dkgs": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "feature_llmq_g2_dkg.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 3,
+      "n_dkgs": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "p2p_quorum_data.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 3,
+      "n_dkgs": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "modeb4": {
+   "feature_llmq_chainlocks.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 8,
+      "n_dkgs": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "feature_llmq_is_cl_conflicts.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 8,
+      "n_dkgs": 2,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "feature_llmq_is_retroactive.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 24,
+      "n_dkgs": 6,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 4,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "modeb5": {
+   "feature_governance_cl.py --descriptors": {
+    "criteria": {
+     "C1": {
+      "n_checked": 3,
+      "n_dkgs": 1,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "feature_llmq_signing.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 25,
+      "n_dkgs": 5,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "rpc_verifyislock.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 24,
+      "n_dkgs": 6,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   },
+   "rust_mixed_b_criteria.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 13,
+      "n_dkgs": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 3,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 30,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C6": {
+      "n_checked": 5,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [
+     "chainlock",
+     "islock",
+     "recsig"
+    ],
+    "status": "pass"
+   }
+  },
+  "modeb6": {
+   "feature_llmq_data_recovery.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 28,
+      "n_dkgs": 7,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 6,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 6,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "note": "judged after a node0 restart",
+    "probes": [],
+    "status": "pass"
+   }
+  },
+  "modeb8": {
+   "feature_llmq_rotation.py": {
+    "criteria": {
+     "C1": {
+      "n_checked": 32,
+      "n_dkgs": 8,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C2": {
+      "n_checked": 8,
+      "provenance": "rust",
+      "status": "pass"
+     },
+     "C3": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C4": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C5": {
+      "n_checked": 0,
+      "provenance": "rust",
+      "status": "not-run"
+     },
+     "C6": {
+      "n_checked": 8,
+      "provenance": "rust",
+      "status": "pass"
+     }
+    },
+    "probes": [],
+    "status": "pass"
+   }
+  }
+ }
+}

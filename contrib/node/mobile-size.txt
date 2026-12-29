@@ -1,0 +1,41 @@
+# L7 (SB0 §2.3): the stripped size of the mobile library, which may grow by at
+# most min(2 %, 256 KiB) per PR without a recorded ruling. Written by
+# `contrib/node/check-mobile.sh --record`; a PR that grows the library within
+# the allowance records the new size, so the next PR gets its own allowance.
+# A PR is measured against this file as committed at its merge base with
+# node/integration, never against its own re-records; while the merge base
+# has no such file, against layers.toml's [size] (DEC-170). `ruling` names the
+# decision behind a larger total step or a change of profile, NDK or API (a
+# baseline migration); its row goes in contrib/node/gate-rulings.toml in the
+# same commit (DEC-987).
+# First record (SB1): node/integration 571e6a94, NDK 29.0.14206865, API 24,
+# rustc 1.98.1, workspace release profile (no profile.mobile then).
+# Re-recorded by SB2 (DEC-318) with `--profile mobile`, same toolchain: the
+# same head built with release is 13,206,000 B. The record was built from a
+# dirty tree, so it embeds 64 B of git-state's `-dirty` marker: the clean build
+# at that head is 9,504,560 B (SB2-notes.md D7).
+# Re-recorded by RDC-UP (DEC-1163) at node/integration d7c57648d, mobile
+# profile, same NDK and API: the sync-3 growth over DEC-318 (BL-665).
+# Re-recorded by TRAINS (DEC-1578; value DEC-1580) at node/integration
+# 8fc637455, mobile profile, same NDK and API: the growth since the DEC-1163
+# record, accumulated over the merges after 11-04 (DEC-1581).
+# Re-recorded by TRAINS (DEC-1850) at node/train-461 ba003ec953, mobile
+# profile, same NDK and API: the growth since the DEC-1580 record over T411-T461
+# (SB17 M2 and M3, BL-911, SB15 chain 3, sync-9, SB14b FU-1).
+# Re-recorded by TRAINS (DEC-2549; value DEC-2573) at node/integration
+# a00dab4952 (the T556 merge), mobile profile, same NDK and API: the growth
+# since the DEC-1850 record over T462-T556, unmeasured while the node-gate's
+# mobile job was skipped. BL-1134 attributes it.
+# Re-recorded by TRAINS (DEC-3542) at node/integration 80737578b7 (the T627
+# merge), mobile profile, same NDK and API, as CI-S0's nightly measured it: the
+# growth since the DEC-2573 record over T557-T627.
+# Re-recorded by TRAINS (DEC-3601) at node/integration b95363c855 (the T765
+# merge), mobile profile, same NDK and API, as CI-S0's nightly measured it: the
+# growth since the DEC-3542 record over T628-T765.
+library = libdash_spv_ffi.so
+target = aarch64-linux-android
+profile = mobile
+ndk = 29.0.14206865
+api = 24
+bytes = 13080728
+ruling = DEC-3601

@@ -1,0 +1,9 @@
+# S3: a session masternode registered, then its collateral spent to a P2SH of OP_TRUE, then the
+# protx_reg_collateral_pkh operator's block naming that output, refused with bad-protx-collateral-pkh; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo protx_reg_internal
+extend main 1 tx=spends
+mutate_evo protx_collateral_spend_remove
+extend main 1 tx=spends
+mutate_evo protx_reg_collateral_pkh
+extend main 1

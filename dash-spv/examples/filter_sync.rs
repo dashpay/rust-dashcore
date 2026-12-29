@@ -1,6 +1,6 @@
 //! BIP157 filter synchronization example.
 
-use dash_spv::network::PeerNetworkManager;
+use dash_spv::network::RouterDeps;
 use dash_spv::{init_console_logging, ClientConfig, DashSpvClient, LevelFilter};
 use dashcore::Address;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -24,23 +24,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_storage_path("./.tmp/filter-sync-example-storage")
         .without_masternodes(); // Skip masternode sync for this example
 
-    // Create network manager
-    let network_manager = PeerNetworkManager::new(&config).await;
-
     // Create wallet manager
     let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
 
     // Create the client
-    let client = DashSpvClient::new(config, network_manager, wallet, vec![]).await?;
+    let client = DashSpvClient::with_router(config, RouterDeps::new(), wallet, vec![]).await?;
 
     println!("Starting synchronization with filter support...");
     println!("Watching address: {:?}", watch_address);
 
-    client.run().await?;
-
-    // Sync in the background until Ctrl-C.
-    tokio::signal::ctrl_c().await?;
-    client.stop().await;
+    // Sync in the background until Ctrl-C. The shutdown runs after an error too.
+    let ran: Result<(), Box<dyn std::error::Error>> = async {
+        client.run().await?;
+        Ok(tokio::signal::ctrl_c().await?)
+    }
+    .await;
+    let shut = client.shutdown().await;
+    ran?;
+    shut?;
 
     println!("Done!");
     Ok(())

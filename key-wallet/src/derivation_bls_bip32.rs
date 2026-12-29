@@ -37,6 +37,7 @@
 use core::fmt;
 use dashcore_hashes::{hash160, sha256, Hash, HashEngine, HmacEngine};
 use std::error;
+use zeroize::Zeroizing;
 
 // NOTE: We use Bls12381G2Impl for BLS keys (48-byte public keys)
 use dashcore::bls_sig_utils::{BLSPublicKey, BlsScheme, BlsSkBytes};
@@ -138,12 +139,12 @@ impl Drop for ExtendedBLSPrivKey {
 }
 
 /// HMAC-SHA256 over `input || suffix` used for extended key derivation.
-fn derivation_hmac(key: &[u8], input: &[u8], suffix: u8) -> [u8; 32] {
+fn derivation_hmac(key: &[u8], input: &[u8], suffix: u8) -> Zeroizing<[u8; 32]> {
     let mut engine: HmacEngine<sha256::HashEngine> = HmacEngine::new(key);
     engine.input(input);
     engine.input(&[suffix]);
 
-    *engine.finalize().as_byte_array()
+    Zeroizing::new(*engine.finalize().as_byte_array())
 }
 
 impl ExtendedBLSPrivKey {
@@ -174,7 +175,7 @@ impl ExtendedBLSPrivKey {
         // }
 
         // The C++ implementation reduces modulo the curve order
-        let private_key = BlsSkBytes::from_bytes(private_key_bytes)
+        let private_key = BlsSkBytes::from_bytes(*private_key_bytes)
             .as_scheme(CANONICAL)
             .canonicalize()
             .map_err(|_| Error::InvalidPrivateKey)?;
@@ -193,7 +194,7 @@ impl ExtendedBLSPrivKey {
             parent_fingerprint: Default::default(),
             child_number: ChildNumber::Normal(ChildIndex::ZERO),
             private_key,
-            chain_code: ChainCode::from(chain_code_bytes),
+            chain_code: ChainCode::from(*chain_code_bytes),
         })
     }
 
@@ -234,7 +235,7 @@ impl ExtendedBLSPrivKey {
 
         // Build the input data for HMAC, following dashbls
         // `ExtendedPrivateKey::PrivateChild` (extendedprivatekey.cpp)
-        let mut input_data = Vec::new();
+        let mut input_data = Zeroizing::new(Vec::with_capacity(48 + 4));
 
         if child.is_hardened() {
             // Hardened derivation: private_key || index
@@ -272,7 +273,7 @@ impl ExtendedBLSPrivKey {
             parent_fingerprint: self.fingerprint()?,
             child_number: child,
             private_key: derived_private_key,
-            chain_code: ChainCode::from(chain_code_bytes),
+            chain_code: ChainCode::from(*chain_code_bytes),
         })
     }
 
@@ -477,7 +478,7 @@ impl ExtendedBLSPubKey {
             parent_fingerprint: self.fingerprint(),
             child_number: child,
             public_key: derived_pubkey,
-            chain_code: ChainCode::from(chain_code_bytes),
+            chain_code: ChainCode::from(*chain_code_bytes),
         })
     }
 
@@ -1702,7 +1703,7 @@ mod tests {
             input.extend_from_slice(
                 &u32::from(ChildNumber::Hardened(ChildIndex::new_const(1))).to_be_bytes(),
             );
-            assert!(derivation_hmac(&master.chain_code[..], &input, 0) >= parse_bytes_32(R));
+            assert!(*derivation_hmac(&master.chain_code[..], &input, 0) >= parse_bytes_32(R));
 
             // Iterate through the first 64, hardened and normal; 128 chances to land above r.
             for i in 0..64u32 {

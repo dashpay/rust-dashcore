@@ -1,0 +1,1148 @@
+{
+ "provenance": {
+  "tag": "v24.0.7",
+  "note": "l3-census.py o10-check: the reject call at each tree-string site outside a10's rows, by its occurrence names, and the sites below each evo edge's call"
+ },
+ "sites": {
+  "evo/assetlocktx.cpp:32": [
+   "assetlocktx.cpp:CheckAssetLockTx#1:bad-assetlocktx-type"
+  ],
+  "evo/assetlocktx.cpp:40": [
+   "assetlocktx.cpp:CheckAssetLockTx#2:bad-assetlocktx-non-empty-return"
+  ],
+  "evo/assetlocktx.cpp:42": [
+   "assetlocktx.cpp:CheckAssetLockTx#3:bad-assetlocktx-opreturn-outofrange"
+  ],
+  "evo/assetlocktx.cpp:45": [
+   "assetlocktx.cpp:CheckAssetLockTx#4:bad-assetlocktx-multiple-return"
+  ],
+  "evo/assetlocktx.cpp:49": [
+   "assetlocktx.cpp:CheckAssetLockTx#5:bad-assetlocktx-no-return"
+  ],
+  "evo/assetlocktx.cpp:53": [
+   "assetlocktx.cpp:CheckAssetLockTx#6:bad-assetlocktx-payload"
+  ],
+  "evo/assetlocktx.cpp:57": [
+   "assetlocktx.cpp:CheckAssetLockTx#7:bad-assetlocktx-version"
+  ],
+  "evo/assetlocktx.cpp:60": [
+   "assetlocktx.cpp:CheckAssetLockTx#8:bad-assetlocktx-version-2"
+  ],
+  "evo/assetlocktx.cpp:64": [
+   "assetlocktx.cpp:CheckAssetLockTx#9:bad-assetlocktx-emptycreditoutputs"
+  ],
+  "evo/assetlocktx.cpp:70": [
+   "assetlocktx.cpp:CheckAssetLockTx#10:bad-assetlocktx-credit-outofrange"
+  ],
+  "evo/assetlocktx.cpp:76": [
+   "assetlocktx.cpp:CheckAssetLockTx#11:bad-assetlocktx-script-pubkey"
+  ],
+  "evo/assetlocktx.cpp:80": [
+   "assetlocktx.cpp:CheckAssetLockTx#12:bad-assetlocktx-pubKeyHash"
+  ],
+  "evo/assetlocktx.cpp:85": [
+   "assetlocktx.cpp:CheckAssetLockTx#13:bad-assetlocktx-creditamount"
+  ],
+  "evo/assetlocktx.cpp:129": [
+   "assetlocktx.cpp:VerifyAssetUnlockSig#1:bad-assetunlock-too-old-quorum"
+  ],
+  "evo/assetlocktx.cpp:135": [
+   "assetlocktx.cpp:VerifyAssetUnlockSig#2:bad-assetunlock-too-late"
+  ],
+  "evo/assetlocktx.cpp:142": [
+   "assetlocktx.cpp:VerifyAssetUnlockSig#3:bad-assetunlock-quorum-internal-error"
+  ],
+  "evo/assetlocktx.cpp:152": [
+   "assetlocktx.cpp:VerifyAssetUnlockSig#4:bad-assetunlock-not-verified"
+  ],
+  "evo/assetlocktx.cpp:185": [
+   "assetlocktx.cpp:CheckAssetUnlockTxImpl#1:bad-assetunlocktx-type"
+  ],
+  "evo/assetlocktx.cpp:189": [
+   "assetlocktx.cpp:CheckAssetUnlockTxImpl#2:bad-assetunlocktx-have-input"
+  ],
+  "evo/assetlocktx.cpp:193": [
+   "assetlocktx.cpp:CheckAssetUnlockTxImpl#3:bad-assetunlocktx-too-many-outs"
+  ],
+  "evo/assetlocktx.cpp:203": [
+   "assetlocktx.cpp:CheckAssetUnlockTxImpl#4:bad-assetunlocktx-payload"
+  ],
+  "evo/assetlocktx.cpp:208": [
+   "assetlocktx.cpp:CheckAssetUnlockTxImpl#5:bad-assetunlocktx-version"
+  ],
+  "evo/assetlocktx.cpp:211": [
+   "assetlocktx.cpp:CheckAssetUnlockTxImpl#6:bad-assetunlocktx-version-2"
+  ],
+  "evo/assetlocktx.cpp:215": [
+   "assetlocktx.cpp:CheckAssetUnlockTxImpl#7:bad-assetunlock-duplicated-index"
+  ],
+  "evo/assetlocktx.cpp:219": [
+   "assetlocktx.cpp:CheckAssetUnlockTxImpl#8:bad-assetunlock-quorum-hash"
+  ],
+  "evo/assetlocktx.cpp:259": [
+   "assetlocktx.cpp:GetAssetUnlockFee#1:bad-assetunlocktx-payload"
+  ],
+  "evo/assetlocktx.cpp:263": [
+   "assetlocktx.cpp:GetAssetUnlockFee#2:bad-txns-assetunlock-fee-outofrange"
+  ],
+  "evo/cbtx.cpp:27": [
+   "cbtx.cpp:CheckCbTx#1:bad-cbtx-version"
+  ],
+  "evo/cbtx.cpp:32": [
+   "cbtx.cpp:CheckCbTx#2:bad-cbtx-height"
+  ],
+  "evo/cbtx.cpp:37": [
+   "cbtx.cpp:CheckCbTx#3:bad-cbtx-version"
+  ],
+  "evo/cbtx.cpp:42": [
+   "cbtx.cpp:CheckCbTx#4:bad-cbtx-version"
+  ],
+  "evo/cbtx.cpp:50": [
+   "cbtx.cpp:CheckCbTx#5:bad-cbtx-version"
+  ],
+  "evo/cbtx.cpp:93": [
+   "cbtx.cpp:CalcCbTxMerkleRootQuorums#2:bad-qc-payload-calc-cbtx-quorummerkleroot"
+  ],
+  "evo/cbtx.cpp:101": [
+   "cbtx.cpp:CalcCbTxMerkleRootQuorums#3:bad-qc-commitment-type-calc-cbtx-quorummerkleroot"
+  ],
+  "evo/deterministicmns.cpp:769": [
+   "deterministicmns.cpp:CDeterministicMNManager::ProcessBlock#2:bad-dip3-enf-block",
+   "deterministicmns.cpp:ProcessBlock#2:bad-dip3-enf-block"
+  ],
+  "evo/mnhftx.cpp:98": [
+   "mnhftx.cpp:IsTriviallyValid#1:bad-mnhf-version",
+   "mnhftx.cpp:MNHFTxPayload::IsTriviallyValid#1:bad-mnhf-version"
+  ],
+  "evo/mnhftx.cpp:101": [
+   "mnhftx.cpp:IsTriviallyValid#2:bad-mnhf-nbit-out-of-bounds",
+   "mnhftx.cpp:MNHFTxPayload::IsTriviallyValid#2:bad-mnhf-nbit-out-of-bounds"
+  ],
+  "evo/mnhftx.cpp:112": [
+   "mnhftx.cpp:CheckMNHFTxImpl#1:bad-mnhf-type"
+  ],
+  "evo/mnhftx.cpp:117": [
+   "mnhftx.cpp:CheckMNHFTxImpl#2:bad-mnhf-payload"
+  ],
+  "evo/mnhftx.cpp:126": [
+   "mnhftx.cpp:CheckMNHFTxImpl#3:bad-mnhf-non-ehf"
+  ],
+  "evo/mnhftx.cpp:131": [
+   "mnhftx.cpp:CheckMNHFTxImpl#4:bad-mnhf-quorum-hash"
+  ],
+  "evo/mnhftx.cpp:136": [
+   "mnhftx.cpp:CheckMNHFTxImpl#5:bad-mnhf-quorum-hash"
+  ],
+  "evo/mnhftx.cpp:149": [
+   "mnhftx.cpp:CheckMNHFTxImpl#6:bad-mnhf-missing-quorum"
+  ],
+  "evo/mnhftx.cpp:154": [
+   "mnhftx.cpp:CheckMNHFTxImpl#7:bad-mnhf-invalid"
+  ],
+  "evo/mnhftx.cpp:203": [
+   "mnhftx.cpp:extractSignals#1:bad-mnhf-duplicates-in-block"
+  ],
+  "evo/mnhftx.cpp:234": [
+   "mnhftx.cpp:CMNHFManager::ProcessBlock#1:bad-mnhf-duplicate",
+   "mnhftx.cpp:ProcessBlock#1:bad-mnhf-duplicate"
+  ],
+  "evo/mnhftx.cpp:239": [
+   "mnhftx.cpp:CMNHFManager::ProcessBlock#2:bad-mnhf-non-mn-fork",
+   "mnhftx.cpp:ProcessBlock#2:bad-mnhf-non-mn-fork"
+  ],
+  "evo/providertx.cpp:30": [
+   "providertx.cpp:IsPayoutListTriviallyValid#1:bad-protx-payouts-count"
+  ],
+  "evo/providertx.cpp:37": [
+   "providertx.cpp:IsPayoutListTriviallyValid#2:bad-protx-payout-reward"
+  ],
+  "evo/providertx.cpp:42": [
+   "providertx.cpp:IsPayoutListTriviallyValid#3:bad-protx-payee"
+  ],
+  "evo/providertx.cpp:45": [
+   "providertx.cpp:IsPayoutListTriviallyValid#4:bad-protx-payee-dup"
+  ],
+  "evo/providertx.cpp:50": [
+   "providertx.cpp:IsPayoutListTriviallyValid#5:bad-protx-payee-dest"
+  ],
+  "evo/providertx.cpp:54": [
+   "providertx.cpp:IsPayoutListTriviallyValid#6:bad-protx-payee-reuse"
+  ],
+  "evo/providertx.cpp:59": [
+   "providertx.cpp:IsPayoutListTriviallyValid#7:bad-protx-payout-reward-sum"
+  ],
+  "evo/providertx.cpp:68": [
+   "providertx.cpp:IsEarlyPenaltyValid#1:bad-protx-shares-penalty"
+  ],
+  "evo/providertx.cpp:74": [
+   "providertx.cpp:IsEarlyPenaltyValid#2:bad-protx-shares-penalty"
+  ],
+  "evo/providertx.cpp:82": [
+   "providertx.cpp:AreShareAmountsValid#1:bad-protx-shares-count"
+  ],
+  "evo/providertx.cpp:88": [
+   "providertx.cpp:AreShareAmountsValid#2:bad-protx-shares-amount"
+  ],
+  "evo/providertx.cpp:93": [
+   "providertx.cpp:AreShareAmountsValid#3:bad-protx-shares-amount-sum"
+  ],
+  "evo/providertx.cpp:110": [
+   "providertx.cpp:IsShareListTriviallyValid#1:bad-protx-shares-early-period"
+  ],
+  "evo/providertx.cpp:117": [
+   "providertx.cpp:IsShareListTriviallyValid#2:bad-protx-shares-key-null"
+  ],
+  "evo/providertx.cpp:120": [
+   "providertx.cpp:IsShareListTriviallyValid#3:bad-protx-shares-dup-key"
+  ],
+  "evo/providertx.cpp:123": [
+   "providertx.cpp:IsShareListTriviallyValid#4:bad-protx-shares-dup-refund"
+  ],
+  "evo/providertx.cpp:132": [
+   "providertx.cpp:IsShareListTriviallyValid#5:bad-protx-shares-payee"
+  ],
+  "evo/providertx.cpp:136": [
+   "providertx.cpp:IsShareListTriviallyValid#6:bad-protx-shares-payee-dest"
+  ],
+  "evo/providertx.cpp:139": [
+   "providertx.cpp:IsShareListTriviallyValid#7:bad-protx-shares-payee-reuse"
+  ],
+  "evo/providertx.cpp:143": [
+   "providertx.cpp:IsShareListTriviallyValid#8:bad-protx-shares-payee-reuse"
+  ],
+  "evo/providertx.cpp:172": [
+   "providertx.cpp:IsPayoutListKeySafe#1:bad-protx-collateral-reuse"
+  ],
+  "evo/providertx.cpp:179": [
+   "providertx.cpp:IsPayoutListKeySafe#2:bad-protx-payee-reuse"
+  ],
+  "evo/providertx.cpp:190": [
+   "providertx.cpp:IsNetInfoTriviallyValid#1:bad-protx-netinfo-empty"
+  ],
+  "evo/providertx.cpp:195": [
+   "providertx.cpp:IsNetInfoTriviallyValid#2:bad-protx-netinfo-bad"
+  ],
+  "evo/providertx.cpp:201": [
+   "providertx.cpp:IsNetInfoTriviallyValid#3:bad-protx-netinfo-empty"
+  ],
+  "evo/providertx.cpp:211": [
+   "providertx.cpp:CheckNetInfo#1:bad-protx-netinfo-addr"
+  ],
+  "evo/providertx.cpp:213": [
+   "providertx.cpp:CheckNetInfo#2:bad-protx-netinfo-port"
+  ],
+  "evo/providertx.cpp:215": [
+   "providertx.cpp:CheckNetInfo#3:bad-protx-netinfo-addr-type"
+  ],
+  "evo/providertx.cpp:217": [
+   "providertx.cpp:CheckNetInfo#4:bad-protx-netinfo-addr-unroutable"
+  ],
+  "evo/providertx.cpp:219": [
+   "providertx.cpp:CheckNetInfo#5:bad-protx-netinfo-bad"
+  ],
+  "evo/providertx.cpp:223": [
+   "providertx.cpp:CheckNetInfo#6:bad-protx-netinfo-entry"
+  ],
+  "evo/providertx.cpp:225": [
+   "providertx.cpp:CheckNetInfo#7:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/providertx.cpp:227": [
+   "providertx.cpp:CheckNetInfo#8:bad-protx-netinfo-maxlimit"
+  ],
+  "evo/providertx.cpp:237": [
+   "providertx.cpp:CheckIPv4Primaries#1:bad-protx-netinfo-addr-type"
+  ],
+  "evo/providertx.cpp:245": [
+   "providertx.cpp:CheckIPv4Primaries#2:bad-protx-netinfo-addr-type"
+  ],
+  "evo/providertx.cpp:249": [
+   "providertx.cpp:CheckIPv4Primaries#3:bad-protx-netinfo-addr"
+  ],
+  "evo/providertx.cpp:263": [
+   "providertx.cpp:CheckProviderNetworkFields#1:bad-protx-netinfo-version"
+  ],
+  "evo/providertx.cpp:267": [
+   "providertx.cpp:CheckProviderNetworkFields#2:bad-protx-netinfo-empty"
+  ],
+  "evo/providertx.cpp:281": [
+   "providertx.cpp:CheckProviderNetworkFields#3:bad-protx-platform-nodeid"
+  ],
+  "evo/providertx.cpp:285": [
+   "providertx.cpp:CheckProviderNetworkFields#4:bad-protx-platform-p2p-port"
+  ],
+  "evo/providertx.cpp:288": [
+   "providertx.cpp:CheckProviderNetworkFields#5:bad-protx-platform-http-port"
+  ],
+  "evo/providertx.cpp:295": [
+   "providertx.cpp:CheckProviderNetworkFields#6:bad-protx-platform-p2p-port"
+  ],
+  "evo/providertx.cpp:298": [
+   "providertx.cpp:CheckProviderNetworkFields#7:bad-protx-platform-http-port"
+  ],
+  "evo/providertx.cpp:302": [
+   "providertx.cpp:CheckProviderNetworkFields#8:bad-protx-platform-p2p-port"
+  ],
+  "evo/providertx.cpp:305": [
+   "providertx.cpp:CheckProviderNetworkFields#9:bad-protx-platform-http-port"
+  ],
+  "evo/providertx.cpp:310": [
+   "providertx.cpp:CheckProviderNetworkFields#10:bad-protx-platform-dup-ports"
+  ],
+  "evo/providertx.cpp:318": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#1:bad-protx-version"
+  ],
+  "evo/providertx.cpp:321": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#2:bad-protx-evo-version"
+  ],
+  "evo/providertx.cpp:324": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#3:bad-protx-type"
+  ],
+  "evo/providertx.cpp:327": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#4:bad-protx-mode"
+  ],
+  "evo/providertx.cpp:333": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#5:bad-protx-shares-external"
+  ],
+  "evo/providertx.cpp:337": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#6:bad-protx-shares-owner-key"
+  ],
+  "evo/providertx.cpp:340": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#7:bad-protx-shares-payouts"
+  ],
+  "evo/providertx.cpp:344": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#8:bad-protx-shares-empty-fields"
+  ],
+  "evo/providertx.cpp:347": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#9:bad-protx-key-null"
+  ],
+  "evo/providertx.cpp:351": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#10:bad-protx-key-null"
+  ],
+  "evo/providertx.cpp:354": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#11:bad-protx-operator-pubkey"
+  ],
+  "evo/providertx.cpp:366": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#12:bad-protx-netinfo-version"
+  ],
+  "evo/providertx.cpp:374": [
+   "providertx.cpp:CProRegTx::IsTriviallyValid#13:bad-protx-operator-reward"
+  ],
+  "evo/providertx.cpp:460": [
+   "providertx.cpp:CProUpServTx::IsTriviallyValid#1:bad-protx-version"
+  ],
+  "evo/providertx.cpp:463": [
+   "providertx.cpp:CProUpServTx::IsTriviallyValid#2:bad-protx-evo-version"
+  ],
+  "evo/providertx.cpp:466": [
+   "providertx.cpp:CProUpServTx::IsTriviallyValid#3:bad-protx-type"
+  ],
+  "evo/providertx.cpp:469": [
+   "providertx.cpp:CProUpServTx::IsTriviallyValid#4:bad-protx-netinfo-version"
+  ],
+  "evo/providertx.cpp:472": [
+   "providertx.cpp:CProUpServTx::IsTriviallyValid#5:bad-protx-netinfo-empty"
+  ],
+  "evo/providertx.cpp:502": [
+   "providertx.cpp:CProUpRegTx::IsTriviallyValid#1:bad-protx-version"
+  ],
+  "evo/providertx.cpp:505": [
+   "providertx.cpp:CProUpRegTx::IsTriviallyValid#2:bad-protx-mode"
+  ],
+  "evo/providertx.cpp:509": [
+   "providertx.cpp:CProUpRegTx::IsTriviallyValid#3:bad-protx-key-null"
+  ],
+  "evo/providertx.cpp:512": [
+   "providertx.cpp:CProUpRegTx::IsTriviallyValid#4:bad-protx-operator-pubkey"
+  ],
+  "evo/providertx.cpp:529": [
+   "providertx.cpp:CProUpRevTx::IsTriviallyValid#1:bad-protx-version"
+  ],
+  "evo/providertx.cpp:535": [
+   "providertx.cpp:CProUpRevTx::IsTriviallyValid#2:bad-protx-reason"
+  ],
+  "evo/providertx.cpp:578": [
+   "providertx.cpp:CProDisTx::IsTriviallyValid#1:bad-prodis-version"
+  ],
+  "evo/providertx.cpp:581": [
+   "providertx.cpp:CProDisTx::IsTriviallyValid#2:bad-prodis-sig-count"
+  ],
+  "evo/providertx.cpp:595": [
+   "providertx.cpp:CProUpShareTx::IsTriviallyValid#1:bad-proupshare-version"
+  ],
+  "evo/providertx.cpp:598": [
+   "providertx.cpp:CProUpShareTx::IsTriviallyValid#2:bad-proupshare-sig-size"
+  ],
+  "evo/providertx.cpp:601": [
+   "providertx.cpp:CProUpShareTx::IsTriviallyValid#3:bad-proupshare-payee"
+  ],
+  "evo/providertx.cpp:617": [
+   "providertx.cpp:CProUpSharedRegTx::IsTriviallyValid#1:bad-proupsharedreg-version"
+  ],
+  "evo/providertx.cpp:620": [
+   "providertx.cpp:CProUpSharedRegTx::IsTriviallyValid#2:bad-protx-key-null"
+  ],
+  "evo/providertx.cpp:623": [
+   "providertx.cpp:CProUpSharedRegTx::IsTriviallyValid#3:bad-protx-operator-pubkey"
+  ],
+  "evo/providertx.cpp:626": [
+   "providertx.cpp:CProUpSharedRegTx::IsTriviallyValid#4:bad-proupsharedreg-sig-count"
+  ],
+  "evo/providertx.h:571": [
+   "providertx.h:CheckInputsHash#1:bad-protx-inputs-hash"
+  ],
+  "evo/specialtxman.cpp:38": [
+   "specialtxman.cpp:AddNetInfoEntries#1:bad-protx-netinfo-version"
+  ],
+  "evo/specialtxman.cpp:94": [
+   "specialtxman.cpp:SetStateVersion#1:bad-protx-netinfo-version"
+  ],
+  "evo/specialtxman.cpp:174": [
+   "specialtxman.cpp:CheckCbTxBestChainlock#1:bad-cbtx-null-clsig"
+  ],
+  "evo/specialtxman.cpp:177": [
+   "specialtxman.cpp:CheckCbTxBestChainlock#2:bad-cbtx-older-clsig"
+  ],
+  "evo/specialtxman.cpp:185": [
+   "specialtxman.cpp:CheckCbTxBestChainlock#3:bad-cbtx-cldiff"
+  ],
+  "evo/specialtxman.cpp:192": [
+   "specialtxman.cpp:CheckCbTxBestChainlock#4:bad-cbtx-cldiff-ancestor"
+  ],
+  "evo/specialtxman.cpp:207": [
+   "specialtxman.cpp:CheckCbTxBestChainlock#5:bad-cbtx-invalid-clsig"
+  ],
+  "evo/specialtxman.cpp:214": [
+   "specialtxman.cpp:CheckCbTxBestChainlock#6:bad-cbtx-cldiff"
+  ],
+  "evo/specialtxman.cpp:363": [
+   "specialtxman.cpp:ApplyTxToList#1:bad-protx-payload",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#1:bad-protx-payload"
+  ],
+  "evo/specialtxman.cpp:387": [
+   "specialtxman.cpp:ApplyTxToList#2:bad-protx-collateral",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#2:bad-protx-collateral"
+  ],
+  "evo/specialtxman.cpp:408": [
+   "specialtxman.cpp:ApplyTxToList#3:bad-protx-dup-netinfo-entry",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#3:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:412": [
+   "specialtxman.cpp:ApplyTxToList#4:bad-protx-dup-netinfo-entry",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#4:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:415": [
+   "specialtxman.cpp:ApplyTxToList#5:bad-protx-netinfo-entry",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#5:bad-protx-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:421": [
+   "specialtxman.cpp:ApplyTxToList#6:bad-protx-dup-key",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#6:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:425": [
+   "specialtxman.cpp:ApplyTxToList#7:bad-protx-dup-key",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#7:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:428": [
+   "specialtxman.cpp:ApplyTxToList#8:bad-protx-dup-key",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#8:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:447": [
+   "specialtxman.cpp:ApplyTxToList#9:bad-protx-dup-key",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#9:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:459": [
+   "specialtxman.cpp:ApplyTxToList#10:bad-protx-payload",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#10:bad-protx-payload"
+  ],
+  "evo/specialtxman.cpp:462": [
+   "specialtxman.cpp:ApplyTxToList#11:bad-protx-type",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#11:bad-protx-type"
+  ],
+  "evo/specialtxman.cpp:469": [
+   "specialtxman.cpp:ApplyTxToList#12:bad-protx-dup-netinfo-entry",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#12:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:474": [
+   "specialtxman.cpp:ApplyTxToList#13:bad-protx-dup-netinfo-entry",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#13:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:477": [
+   "specialtxman.cpp:ApplyTxToList#14:bad-protx-netinfo-entry",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#14:bad-protx-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:483": [
+   "specialtxman.cpp:ApplyTxToList#15:bad-protx-hash",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#15:bad-protx-hash"
+  ],
+  "evo/specialtxman.cpp:486": [
+   "specialtxman.cpp:ApplyTxToList#16:bad-protx-type-mismatch",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#16:bad-protx-type-mismatch"
+  ],
+  "evo/specialtxman.cpp:516": [
+   "specialtxman.cpp:ApplyTxToList#17:bad-protx-dup-key",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#17:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:527": [
+   "specialtxman.cpp:ApplyTxToList#18:bad-protx-payload",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#18:bad-protx-payload"
+  ],
+  "evo/specialtxman.cpp:532": [
+   "specialtxman.cpp:ApplyTxToList#19:bad-protx-hash",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#19:bad-protx-hash"
+  ],
+  "evo/specialtxman.cpp:536": [
+   "specialtxman.cpp:ApplyTxToList#20:bad-protx-shared-mn",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#20:bad-protx-shared-mn"
+  ],
+  "evo/specialtxman.cpp:556": [
+   "specialtxman.cpp:ApplyTxToList#21:bad-protx-dup-key",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#21:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:592": [
+   "specialtxman.cpp:ApplyTxToList#22:bad-protx-payload",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#22:bad-protx-payload"
+  ],
+  "evo/specialtxman.cpp:597": [
+   "specialtxman.cpp:ApplyTxToList#23:bad-protx-hash",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#23:bad-protx-hash"
+  ],
+  "evo/specialtxman.cpp:624": [
+   "specialtxman.cpp:ApplyTxToList#24:bad-protx-payload",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#24:bad-protx-payload"
+  ],
+  "evo/specialtxman.cpp:629": [
+   "specialtxman.cpp:ApplyTxToList#25:bad-protx-hash",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#25:bad-protx-hash"
+  ],
+  "evo/specialtxman.cpp:632": [
+   "specialtxman.cpp:ApplyTxToList#26:bad-proupshare-index",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#26:bad-proupshare-index"
+  ],
+  "evo/specialtxman.cpp:642": [
+   "specialtxman.cpp:ApplyTxToList#27:bad-proupshare-payee-reuse",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#27:bad-proupshare-payee-reuse"
+  ],
+  "evo/specialtxman.cpp:654": [
+   "specialtxman.cpp:ApplyTxToList#28:bad-protx-payload",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#28:bad-protx-payload"
+  ],
+  "evo/specialtxman.cpp:659": [
+   "specialtxman.cpp:ApplyTxToList#29:bad-protx-hash",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#29:bad-protx-hash"
+  ],
+  "evo/specialtxman.cpp:662": [
+   "specialtxman.cpp:ApplyTxToList#30:bad-proupsharedreg-not-shared",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#30:bad-proupsharedreg-not-shared"
+  ],
+  "evo/specialtxman.cpp:692": [
+   "specialtxman.cpp:ApplyTxToList#31:bad-protx-dup-key",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#31:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:695": [
+   "specialtxman.cpp:ApplyTxToList#32:bad-proupsharedreg-payee-reuse",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#32:bad-proupsharedreg-payee-reuse"
+  ],
+  "evo/specialtxman.cpp:707": [
+   "specialtxman.cpp:ApplyTxToList#33:bad-qc-payload",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#33:bad-qc-payload"
+  ],
+  "evo/specialtxman.cpp:712": [
+   "specialtxman.cpp:ApplyTxToList#34:bad-qc-commitment-type",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#34:bad-qc-commitment-type"
+  ],
+  "evo/specialtxman.cpp:720": [
+   "specialtxman.cpp:ApplyTxToList#35:bad-qc-quorum-hash",
+   "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#35:bad-qc-quorum-hash"
+  ],
+  "evo/specialtxman.cpp:755": [
+   "specialtxman.cpp:CSpecialTxProcessor::FinishListForBlock#1:bad-shared-collateral-spend",
+   "specialtxman.cpp:FinishListForBlock#1:bad-shared-collateral-spend"
+  ],
+  "evo/specialtxman.cpp:1129": [
+   "specialtxman.cpp:CSpecialTxProcessor::CheckCreditPoolDiffForBlock#1:bad-cbtx-assetlocked-amount",
+   "specialtxman.cpp:CheckCreditPoolDiffForBlock#1:bad-cbtx-assetlocked-amount"
+  ],
+  "evo/specialtxman.cpp:1148": [
+   "specialtxman.cpp:CheckHashSig(PKHash)#1:bad-protx-sig",
+   "specialtxman.cpp:CheckHashSig(pkhash)#1:bad-protx-sig"
+  ],
+  "evo/specialtxman.cpp:1158": [
+   "specialtxman.cpp:CheckStringSig#1:bad-protx-sig"
+  ],
+  "evo/specialtxman.cpp:1167": [
+   "specialtxman.cpp:CheckHashSig(CBLSPublicKey)#1:bad-protx-sig",
+   "specialtxman.cpp:CheckHashSig(pubKey)#1:bad-protx-sig"
+  ],
+  "evo/specialtxman.cpp:1178": [
+   "specialtxman.cpp:GetValidatedPayload#1:bad-protx-type"
+  ],
+  "evo/specialtxman.cpp:1184": [
+   "specialtxman.cpp:GetValidatedPayload#2:bad-protx-payload"
+  ],
+  "evo/specialtxman.cpp:1189": [
+   "specialtxman.cpp:GetValidatedPayload#3:bad-protx-version"
+  ],
+  "evo/specialtxman.cpp:1217": [
+   "specialtxman.cpp:IsVersionChangeValid#1:bad-protx-version-downgrade"
+  ],
+  "evo/specialtxman.cpp:1235": [
+   "specialtxman.cpp:CheckProRegTx#1:bad-protx-version-disallowed"
+  ],
+  "evo/specialtxman.cpp:1240": [
+   "specialtxman.cpp:CheckProRegTx#2:bad-protx-shares-evo"
+  ],
+  "evo/specialtxman.cpp:1243": [
+   "specialtxman.cpp:CheckProRegTx#3:bad-protx-payouts-evo"
+  ],
+  "evo/specialtxman.cpp:1264": [
+   "specialtxman.cpp:CheckProRegTx#4:bad-protx-collateral"
+  ],
+  "evo/specialtxman.cpp:1268": [
+   "specialtxman.cpp:CheckProRegTx#5:bad-protx-collateral-dest"
+  ],
+  "evo/specialtxman.cpp:1275": [
+   "specialtxman.cpp:CheckProRegTx#6:bad-protx-collateral-pkh"
+  ],
+  "evo/specialtxman.cpp:1281": [
+   "specialtxman.cpp:CheckProRegTx#7:bad-protx-collateral-index"
+  ],
+  "evo/specialtxman.cpp:1284": [
+   "specialtxman.cpp:CheckProRegTx#8:bad-protx-collateral"
+  ],
+  "evo/specialtxman.cpp:1290": [
+   "specialtxman.cpp:CheckProRegTx#9:bad-protx-shares-collateral-script"
+  ],
+  "evo/specialtxman.cpp:1293": [
+   "specialtxman.cpp:CheckProRegTx#10:bad-protx-collateral-dest"
+  ],
+  "evo/specialtxman.cpp:1315": [
+   "specialtxman.cpp:CheckProRegTx#11:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:1320": [
+   "specialtxman.cpp:CheckProRegTx#12:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:1323": [
+   "specialtxman.cpp:CheckProRegTx#13:bad-protx-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:1333": [
+   "specialtxman.cpp:CheckProRegTx#14:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:1337": [
+   "specialtxman.cpp:CheckProRegTx#15:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:1340": [
+   "specialtxman.cpp:CheckProRegTx#16:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:1349": [
+   "specialtxman.cpp:CheckProRegTx#17:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:1355": [
+   "specialtxman.cpp:CheckProRegTx#18:bad-protx-dup-platformnodeid"
+  ],
+  "evo/specialtxman.cpp:1361": [
+   "specialtxman.cpp:CheckProRegTx#19:bad-protx-key-not-same"
+  ],
+  "evo/specialtxman.cpp:1380": [
+   "specialtxman.cpp:CheckProRegTx#20:bad-protx-sig"
+  ],
+  "evo/specialtxman.cpp:1390": [
+   "specialtxman.cpp:CheckProRegTx#21:bad-protx-shares-sig"
+  ],
+  "evo/specialtxman.cpp:1418": [
+   "specialtxman.cpp:CheckProUpServTx#1:bad-protx-hash"
+  ],
+  "evo/specialtxman.cpp:1426": [
+   "specialtxman.cpp:CheckProUpServTx#2:bad-protx-type-mismatch"
+  ],
+  "evo/specialtxman.cpp:1437": [
+   "specialtxman.cpp:CheckProUpServTx#3:bad-protx-version-disallowed"
+  ],
+  "evo/specialtxman.cpp:1454": [
+   "specialtxman.cpp:CheckProUpServTx#4:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:1462": [
+   "specialtxman.cpp:CheckProUpServTx#5:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:1467": [
+   "specialtxman.cpp:CheckProUpServTx#6:bad-protx-dup-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:1470": [
+   "specialtxman.cpp:CheckProUpServTx#7:bad-protx-netinfo-entry"
+  ],
+  "evo/specialtxman.cpp:1478": [
+   "specialtxman.cpp:CheckProUpServTx#8:bad-protx-dup-platformnodeid"
+  ],
+  "evo/specialtxman.cpp:1485": [
+   "specialtxman.cpp:CheckProUpServTx#9:bad-protx-operator-payee"
+  ],
+  "evo/specialtxman.cpp:1488": [
+   "specialtxman.cpp:CheckProUpServTx#10:bad-protx-operator-payee"
+  ],
+  "evo/specialtxman.cpp:1518": [
+   "specialtxman.cpp:CheckProUpRegTx#1:bad-protx-hash"
+  ],
+  "evo/specialtxman.cpp:1524": [
+   "specialtxman.cpp:CheckProUpRegTx#2:bad-protx-shared-mn"
+  ],
+  "evo/specialtxman.cpp:1542": [
+   "specialtxman.cpp:CheckProUpRegTx#3:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:1561": [
+   "specialtxman.cpp:CheckProUpRegTx#4:bad-protx-payouts-evo"
+  ],
+  "evo/specialtxman.cpp:1567": [
+   "specialtxman.cpp:CheckProUpRegTx#5:bad-protx-collateral"
+  ],
+  "evo/specialtxman.cpp:1573": [
+   "specialtxman.cpp:CheckProUpRegTx#6:bad-protx-collateral-dest"
+  ],
+  "evo/specialtxman.cpp:1583": [
+   "specialtxman.cpp:CheckProUpRegTx#7:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:1591": [
+   "specialtxman.cpp:CheckProUpRegTx#8:bad-protx-key-not-same"
+  ],
+  "evo/specialtxman.cpp:1620": [
+   "specialtxman.cpp:CheckProUpRevTx#1:bad-protx-hash"
+  ],
+  "evo/specialtxman.cpp:1650": [
+   "specialtxman.cpp:CheckProUpShareTx#1:bad-proupshare-too-early"
+  ],
+  "evo/specialtxman.cpp:1656": [
+   "specialtxman.cpp:CheckProUpShareTx#2:bad-proupshare-hash"
+  ],
+  "evo/specialtxman.cpp:1660": [
+   "specialtxman.cpp:CheckProUpShareTx#3:bad-proupshare-not-shared"
+  ],
+  "evo/specialtxman.cpp:1663": [
+   "specialtxman.cpp:CheckProUpShareTx#4:bad-proupshare-index"
+  ],
+  "evo/specialtxman.cpp:1669": [
+   "specialtxman.cpp:CheckProUpShareTx#5:bad-proupshare-payee-dest"
+  ],
+  "evo/specialtxman.cpp:1672": [
+   "specialtxman.cpp:CheckProUpShareTx#6:bad-proupshare-payee-reuse"
+  ],
+  "evo/specialtxman.cpp:1676": [
+   "specialtxman.cpp:CheckProUpShareTx#7:bad-proupshare-payee-reuse"
+  ],
+  "evo/specialtxman.cpp:1689": [
+   "specialtxman.cpp:CheckProUpShareTx#8:bad-proupshare-sig"
+  ],
+  "evo/specialtxman.cpp:1707": [
+   "specialtxman.cpp:CheckProUpSharedRegTx#1:bad-proupsharedreg-too-early"
+  ],
+  "evo/specialtxman.cpp:1713": [
+   "specialtxman.cpp:CheckProUpSharedRegTx#2:bad-proupsharedreg-hash"
+  ],
+  "evo/specialtxman.cpp:1717": [
+   "specialtxman.cpp:CheckProUpSharedRegTx#3:bad-proupsharedreg-not-shared"
+  ],
+  "evo/specialtxman.cpp:1722": [
+   "specialtxman.cpp:CheckProUpSharedRegTx#4:bad-proupsharedreg-sig-count"
+  ],
+  "evo/specialtxman.cpp:1728": [
+   "specialtxman.cpp:CheckProUpSharedRegTx#5:bad-protx-dup-key"
+  ],
+  "evo/specialtxman.cpp:1733": [
+   "specialtxman.cpp:CheckProUpSharedRegTx#6:bad-proupsharedreg-payee-reuse"
+  ],
+  "evo/specialtxman.cpp:1745": [
+   "specialtxman.cpp:CheckProUpSharedRegTx#7:bad-proupsharedreg-sig"
+  ],
+  "evo/specialtxman.cpp:1758": [
+   "specialtxman.cpp:CheckProDisTxForList#1:bad-prodis-hash"
+  ],
+  "evo/specialtxman.cpp:1762": [
+   "specialtxman.cpp:CheckProDisTxForList#2:bad-prodis-not-shared"
+  ],
+  "evo/specialtxman.cpp:1769": [
+   "specialtxman.cpp:CheckProDisTxForList#3:bad-prodis-input"
+  ],
+  "evo/specialtxman.cpp:1772": [
+   "specialtxman.cpp:CheckProDisTxForList#4:bad-prodis-actor"
+  ],
+  "evo/specialtxman.cpp:1778": [
+   "specialtxman.cpp:CheckProDisTxForList#5:bad-prodis-sig-count"
+  ],
+  "evo/specialtxman.cpp:1791": [
+   "specialtxman.cpp:CheckProDisTxForList#6:bad-prodis-payee-count"
+  ],
+  "evo/specialtxman.cpp:1805": [
+   "specialtxman.cpp:CheckProDisTxForList#7:bad-prodis-payee"
+  ],
+  "evo/specialtxman.cpp:1811": [
+   "specialtxman.cpp:CheckProDisTxForList#8:bad-prodis-penalty-floor"
+  ],
+  "evo/specialtxman.cpp:1818": [
+   "specialtxman.cpp:CheckProDisTxForList#9:bad-prodis-payee"
+  ],
+  "evo/specialtxman.cpp:1821": [
+   "specialtxman.cpp:CheckProDisTxForList#10:bad-prodis-actor-output-zero"
+  ],
+  "evo/specialtxman.cpp:1827": [
+   "specialtxman.cpp:CheckProDisTxForList#11:bad-prodis-penalty-sum"
+  ],
+  "evo/specialtxman.cpp:1840": [
+   "specialtxman.cpp:CheckProDisTxForList#12:bad-prodis-fee"
+  ],
+  "evo/specialtxman.cpp:1843": [
+   "specialtxman.cpp:CheckProDisTxForList#13:bad-prodis-bonus"
+  ],
+  "evo/specialtxman.cpp:1852": [
+   "specialtxman.cpp:CheckProDisTxForList#14:bad-prodis-sig"
+  ],
+  "evo/specialtxman.cpp:1858": [
+   "specialtxman.cpp:CheckProDisTxForList#15:bad-prodis-sig"
+  ],
+  "evo/specialtxman.cpp:1876": [
+   "specialtxman.cpp:CheckProDisTx#1:bad-prodis-too-early"
+  ],
+  "evo/specialtxman.cpp:1887": [
+   "specialtxman.cpp:CheckProDisTx#2:bad-prodis-hash"
+  ],
+  "evo/specialtxman.cpp:1903": [
+   "specialtxman.cpp:CheckSharedCollateralSpends#1:bad-shared-collateral-spend"
+  ],
+  "evo/specialtxman.cpp:1917": [
+   "specialtxman.cpp:CheckSharedCollateralTemplateOutputs#1:bad-shared-collateral-create"
+  ],
+  "evo/specialtxman.cpp:1922": [
+   "specialtxman.cpp:CheckSharedCollateralTemplateOutputs#2:bad-shared-collateral-create"
+  ],
+  "llmq/blockprocessor.cpp:245": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessBlock#1:bad-qc-not-allowed",
+   "blockprocessor.cpp:ProcessBlock#1:bad-qc-not-allowed"
+  ],
+  "llmq/blockprocessor.cpp:249": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessBlock#2:bad-qc-missing",
+   "blockprocessor.cpp:ProcessBlock#2:bad-qc-missing"
+  ],
+  "llmq/blockprocessor.cpp:263": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessBlock#3:bad-qc-dup",
+   "blockprocessor.cpp:ProcessBlock#3:bad-qc-dup"
+  ],
+  "llmq/blockprocessor.cpp:282": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessBlock#4:bad-qc-invalid",
+   "blockprocessor.cpp:ProcessBlock#4:bad-qc-invalid"
+  ],
+  "llmq/blockprocessor.cpp:358": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessCommitment#1:bad-qc-block",
+   "blockprocessor.cpp:ProcessCommitment#1:bad-qc-block"
+  ],
+  "llmq/blockprocessor.cpp:366": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessCommitment#2:bad-qc-block",
+   "blockprocessor.cpp:ProcessCommitment#2:bad-qc-block"
+  ],
+  "llmq/blockprocessor.cpp:376": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessCommitment#3:bad-qc-invalid-null",
+   "blockprocessor.cpp:ProcessCommitment#3:bad-qc-invalid-null"
+  ],
+  "llmq/blockprocessor.cpp:392": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessCommitment#4:bad-qc-dup",
+   "blockprocessor.cpp:ProcessCommitment#4:bad-qc-dup"
+  ],
+  "llmq/blockprocessor.cpp:397": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessCommitment#5:bad-qc-height",
+   "blockprocessor.cpp:ProcessCommitment#5:bad-qc-height"
+  ],
+  "llmq/blockprocessor.cpp:414": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::ProcessCommitment#6:bad-qc-invalid",
+   "blockprocessor.cpp:ProcessCommitment#6:bad-qc-invalid"
+  ],
+  "llmq/blockprocessor.cpp:590": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::GetCommitmentsFromBlock#1:bad-qc-payload",
+   "blockprocessor.cpp:GetCommitmentsFromBlock#1:bad-qc-payload"
+  ],
+  "llmq/blockprocessor.cpp:597": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::GetCommitmentsFromBlock#2:bad-qc-commitment-type",
+   "blockprocessor.cpp:GetCommitmentsFromBlock#2:bad-qc-commitment-type"
+  ],
+  "llmq/blockprocessor.cpp:603": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::GetCommitmentsFromBlock#3:bad-qc-dup",
+   "blockprocessor.cpp:GetCommitmentsFromBlock#3:bad-qc-dup"
+  ],
+  "llmq/blockprocessor.cpp:612": [
+   "blockprocessor.cpp:CQuorumBlockProcessor::GetCommitmentsFromBlock#4:bad-qc-premature",
+   "blockprocessor.cpp:GetCommitmentsFromBlock#4:bad-qc-premature"
+  ],
+  "llmq/commitment.cpp:246": [
+   "commitment.cpp:CheckLLMQCommitment#1:bad-qc-payload"
+  ],
+  "llmq/commitment.cpp:254": [
+   "commitment.cpp:CheckLLMQCommitment#2:bad-qc-commitment-type"
+  ],
+  "llmq/commitment.cpp:272": [
+   "commitment.cpp:CheckLLMQCommitment#3:bad-qc-version"
+  ],
+  "llmq/commitment.cpp:278": [
+   "commitment.cpp:CheckLLMQCommitment#4:bad-qc-height"
+  ],
+  "llmq/commitment.cpp:284": [
+   "commitment.cpp:CheckLLMQCommitment#5:bad-qc-quorum-hash"
+  ],
+  "llmq/commitment.cpp:289": [
+   "commitment.cpp:CheckLLMQCommitment#6:bad-qc-quorum-hash"
+  ],
+  "llmq/commitment.cpp:296": [
+   "commitment.cpp:CheckLLMQCommitment#7:bad-qc-invalid-null"
+  ],
+  "llmq/commitment.cpp:304": [
+   "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+  ],
+  "validation.cpp:990": [
+   "validation.cpp:MemPoolAccept::PreChecks#12:bad-txns-inputs-missingorspent",
+   "validation.cpp:PreChecks#12:bad-txns-inputs-missingorspent"
+  ],
+  "validation.cpp:1033": [
+   "validation.cpp:MemPoolAccept::PreChecks#14:bad-txns-nonstandard-inputs",
+   "validation.cpp:PreChecks#14:bad-txns-nonstandard-inputs"
+  ],
+  "validation.cpp:1058": [
+   "validation.cpp:MemPoolAccept::PreChecks#15:bad-txns-too-many-sigops",
+   "validation.cpp:PreChecks#15:bad-txns-too-many-sigops"
+  ]
+ },
+ "edges": {
+  "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:CbTxPayload": [
+   "evo/cbtx.cpp:27",
+   "evo/cbtx.cpp:32",
+   "evo/cbtx.cpp:37",
+   "evo/cbtx.cpp:42",
+   "evo/cbtx.cpp:50"
+  ],
+  "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:QuorumBlockProcessor": [
+   "llmq/blockprocessor.cpp:245",
+   "llmq/blockprocessor.cpp:249",
+   "llmq/blockprocessor.cpp:263",
+   "llmq/blockprocessor.cpp:282",
+   "llmq/blockprocessor.cpp:358",
+   "llmq/blockprocessor.cpp:366",
+   "llmq/blockprocessor.cpp:376",
+   "llmq/blockprocessor.cpp:392",
+   "llmq/blockprocessor.cpp:397",
+   "llmq/blockprocessor.cpp:414",
+   "llmq/blockprocessor.cpp:590",
+   "llmq/blockprocessor.cpp:597",
+   "llmq/blockprocessor.cpp:603",
+   "llmq/blockprocessor.cpp:612"
+  ],
+  "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:MnhfProcessBlock": [
+   "evo/mnhftx.cpp:203",
+   "evo/mnhftx.cpp:234",
+   "evo/mnhftx.cpp:239"
+  ],
+  "specialtxman.cpp:CheckSpecialTxInner@E-evo:Validators": [
+   "evo/assetlocktx.cpp:32",
+   "evo/assetlocktx.cpp:40",
+   "evo/assetlocktx.cpp:42",
+   "evo/assetlocktx.cpp:45",
+   "evo/assetlocktx.cpp:49",
+   "evo/assetlocktx.cpp:53",
+   "evo/assetlocktx.cpp:57",
+   "evo/assetlocktx.cpp:60",
+   "evo/assetlocktx.cpp:64",
+   "evo/assetlocktx.cpp:70",
+   "evo/assetlocktx.cpp:76",
+   "evo/assetlocktx.cpp:80",
+   "evo/assetlocktx.cpp:85",
+   "evo/assetlocktx.cpp:129",
+   "evo/assetlocktx.cpp:135",
+   "evo/assetlocktx.cpp:142",
+   "evo/assetlocktx.cpp:152",
+   "evo/assetlocktx.cpp:185",
+   "evo/assetlocktx.cpp:189",
+   "evo/assetlocktx.cpp:193",
+   "evo/assetlocktx.cpp:203",
+   "evo/assetlocktx.cpp:208",
+   "evo/assetlocktx.cpp:211",
+   "evo/assetlocktx.cpp:215",
+   "evo/assetlocktx.cpp:219",
+   "evo/mnhftx.cpp:112",
+   "evo/mnhftx.cpp:117",
+   "evo/mnhftx.cpp:126",
+   "evo/mnhftx.cpp:131",
+   "evo/mnhftx.cpp:136",
+   "evo/mnhftx.cpp:149",
+   "evo/mnhftx.cpp:154",
+   "evo/providertx.cpp:30",
+   "evo/providertx.cpp:37",
+   "evo/providertx.cpp:42",
+   "evo/providertx.cpp:45",
+   "evo/providertx.cpp:50",
+   "evo/providertx.cpp:54",
+   "evo/providertx.cpp:59",
+   "evo/providertx.cpp:172",
+   "evo/providertx.cpp:179",
+   "evo/providertx.cpp:190",
+   "evo/providertx.cpp:195",
+   "evo/providertx.cpp:201",
+   "evo/providertx.cpp:211",
+   "evo/providertx.cpp:213",
+   "evo/providertx.cpp:215",
+   "evo/providertx.cpp:217",
+   "evo/providertx.cpp:219",
+   "evo/providertx.cpp:223",
+   "evo/providertx.cpp:225",
+   "evo/providertx.cpp:227",
+   "evo/providertx.cpp:237",
+   "evo/providertx.cpp:245",
+   "evo/providertx.cpp:249",
+   "evo/providertx.cpp:263",
+   "evo/providertx.cpp:267",
+   "evo/providertx.cpp:281",
+   "evo/providertx.cpp:285",
+   "evo/providertx.cpp:288",
+   "evo/providertx.cpp:295",
+   "evo/providertx.cpp:298",
+   "evo/providertx.cpp:302",
+   "evo/providertx.cpp:305",
+   "evo/providertx.cpp:310",
+   "evo/providertx.h:571",
+   "evo/specialtxman.cpp:38",
+   "evo/specialtxman.cpp:94",
+   "evo/specialtxman.cpp:1158",
+   "evo/specialtxman.cpp:1217",
+   "evo/specialtxman.cpp:1235",
+   "evo/specialtxman.cpp:1240",
+   "evo/specialtxman.cpp:1243",
+   "evo/specialtxman.cpp:1264",
+   "evo/specialtxman.cpp:1268",
+   "evo/specialtxman.cpp:1275",
+   "evo/specialtxman.cpp:1281",
+   "evo/specialtxman.cpp:1284",
+   "evo/specialtxman.cpp:1290",
+   "evo/specialtxman.cpp:1293",
+   "evo/specialtxman.cpp:1315",
+   "evo/specialtxman.cpp:1320",
+   "evo/specialtxman.cpp:1323",
+   "evo/specialtxman.cpp:1333",
+   "evo/specialtxman.cpp:1337",
+   "evo/specialtxman.cpp:1340",
+   "evo/specialtxman.cpp:1349",
+   "evo/specialtxman.cpp:1355",
+   "evo/specialtxman.cpp:1361",
+   "evo/specialtxman.cpp:1380",
+   "evo/specialtxman.cpp:1390",
+   "evo/specialtxman.cpp:1418",
+   "evo/specialtxman.cpp:1426",
+   "evo/specialtxman.cpp:1437",
+   "evo/specialtxman.cpp:1454",
+   "evo/specialtxman.cpp:1462",
+   "evo/specialtxman.cpp:1467",
+   "evo/specialtxman.cpp:1470",
+   "evo/specialtxman.cpp:1478",
+   "evo/specialtxman.cpp:1485",
+   "evo/specialtxman.cpp:1488",
+   "evo/specialtxman.cpp:1518",
+   "evo/specialtxman.cpp:1524",
+   "evo/specialtxman.cpp:1542",
+   "evo/specialtxman.cpp:1561",
+   "evo/specialtxman.cpp:1567",
+   "evo/specialtxman.cpp:1573",
+   "evo/specialtxman.cpp:1583",
+   "evo/specialtxman.cpp:1591",
+   "evo/specialtxman.cpp:1620",
+   "evo/specialtxman.cpp:1650",
+   "evo/specialtxman.cpp:1656",
+   "evo/specialtxman.cpp:1660",
+   "evo/specialtxman.cpp:1663",
+   "evo/specialtxman.cpp:1669",
+   "evo/specialtxman.cpp:1672",
+   "evo/specialtxman.cpp:1676",
+   "evo/specialtxman.cpp:1689",
+   "evo/specialtxman.cpp:1707",
+   "evo/specialtxman.cpp:1713",
+   "evo/specialtxman.cpp:1717",
+   "evo/specialtxman.cpp:1722",
+   "evo/specialtxman.cpp:1728",
+   "evo/specialtxman.cpp:1733",
+   "evo/specialtxman.cpp:1745",
+   "evo/specialtxman.cpp:1758",
+   "evo/specialtxman.cpp:1762",
+   "evo/specialtxman.cpp:1769",
+   "evo/specialtxman.cpp:1772",
+   "evo/specialtxman.cpp:1778",
+   "evo/specialtxman.cpp:1791",
+   "evo/specialtxman.cpp:1805",
+   "evo/specialtxman.cpp:1811",
+   "evo/specialtxman.cpp:1818",
+   "evo/specialtxman.cpp:1821",
+   "evo/specialtxman.cpp:1827",
+   "evo/specialtxman.cpp:1840",
+   "evo/specialtxman.cpp:1843",
+   "evo/specialtxman.cpp:1852",
+   "evo/specialtxman.cpp:1858",
+   "evo/specialtxman.cpp:1876",
+   "evo/specialtxman.cpp:1887",
+   "llmq/commitment.cpp:246",
+   "llmq/commitment.cpp:254",
+   "llmq/commitment.cpp:272",
+   "llmq/commitment.cpp:278",
+   "llmq/commitment.cpp:284",
+   "llmq/commitment.cpp:289",
+   "llmq/commitment.cpp:296",
+   "llmq/commitment.cpp:304"
+  ],
+  "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:QuorumProcessing": [
+   "llmq/blockprocessor.cpp:245",
+   "llmq/blockprocessor.cpp:249",
+   "llmq/blockprocessor.cpp:263",
+   "llmq/blockprocessor.cpp:282",
+   "llmq/blockprocessor.cpp:358",
+   "llmq/blockprocessor.cpp:366",
+   "llmq/blockprocessor.cpp:376",
+   "llmq/blockprocessor.cpp:392",
+   "llmq/blockprocessor.cpp:397",
+   "llmq/blockprocessor.cpp:414",
+   "llmq/blockprocessor.cpp:590",
+   "llmq/blockprocessor.cpp:597",
+   "llmq/blockprocessor.cpp:603",
+   "llmq/blockprocessor.cpp:612"
+  ],
+  "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:DmnList": [
+   "evo/deterministicmns.cpp:769",
+   "evo/specialtxman.cpp:363",
+   "evo/specialtxman.cpp:387",
+   "evo/specialtxman.cpp:408",
+   "evo/specialtxman.cpp:412",
+   "evo/specialtxman.cpp:415",
+   "evo/specialtxman.cpp:421",
+   "evo/specialtxman.cpp:425",
+   "evo/specialtxman.cpp:428",
+   "evo/specialtxman.cpp:447",
+   "evo/specialtxman.cpp:459",
+   "evo/specialtxman.cpp:462",
+   "evo/specialtxman.cpp:469",
+   "evo/specialtxman.cpp:474",
+   "evo/specialtxman.cpp:477",
+   "evo/specialtxman.cpp:483",
+   "evo/specialtxman.cpp:486",
+   "evo/specialtxman.cpp:516",
+   "evo/specialtxman.cpp:527",
+   "evo/specialtxman.cpp:532",
+   "evo/specialtxman.cpp:536",
+   "evo/specialtxman.cpp:556",
+   "evo/specialtxman.cpp:592",
+   "evo/specialtxman.cpp:597",
+   "evo/specialtxman.cpp:624",
+   "evo/specialtxman.cpp:629",
+   "evo/specialtxman.cpp:632",
+   "evo/specialtxman.cpp:642",
+   "evo/specialtxman.cpp:654",
+   "evo/specialtxman.cpp:659",
+   "evo/specialtxman.cpp:662",
+   "evo/specialtxman.cpp:692",
+   "evo/specialtxman.cpp:695",
+   "evo/specialtxman.cpp:707",
+   "evo/specialtxman.cpp:712",
+   "evo/specialtxman.cpp:720",
+   "evo/specialtxman.cpp:755"
+  ],
+  "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:MnhfSignals": [
+   "evo/mnhftx.cpp:203",
+   "evo/mnhftx.cpp:234",
+   "evo/mnhftx.cpp:239"
+  ]
+ }
+}

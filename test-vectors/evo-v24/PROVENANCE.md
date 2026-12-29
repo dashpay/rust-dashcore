@@ -1,0 +1,15 @@
+# Provenance of `test-vectors/evo-v24/`
+
+| File | Records | Producer | Confirmed by |
+|---|---|---|---|
+| `derive-kat.json` | 12 basic-scheme BLS key pairs: seeds `00…00`, `42…42` and `0123456789abcdef` ×4, each at indexes 0, 1, 7 and 2^32−1 | `testkit-keys bls-derive --seed <seed> --index <index>` (dash-testkit, `dash_testkit::keys::derive_basic_bls_key`), one run per row, the row being its output line with `seed` added | Dash Core's `bls fromsecret <sk> false` returns `"scheme":"basic"` and `public` = `pk` for every row: dash-testkit's `dashd_bls_fromsecret_agrees_with_derived_keys` (`dash-testkit/tests/keys.rs`), run against dashd v24.0.0 (`938fba5028`) and v23.1.0 before the file was committed |
+| `rec-N/recording.json` | One recording's provenance: dashd and dash-cli hashes, the tag commit and test tree, the recorder commit and the sha256 of every file in `contrib/node/evo-images`, the `testkit-keys` hash, every node start's sorted argv, the image args, the cut heights, the asset-unlock heights and indexes, and the block stream's hashes | `contrib/node/evo-images/record.sh` (`record_evo_images.py --phase record`) on the official dashd v24.0.0 (sha256 pinned in `cuts.toml`), copied here by `store.sh` | `store.sh` refuses a dev or dirty run, a recorder commit other than HEAD, and any hash below that does not match |
+| `rec-N/blocks.dat.zst` | Blocks 1..Tmax of the recording in `-loadblock` framing (regtest magic, size as 4 bytes LE, block), `zstd -19` | The same run: each block's `getblock <hash> 0` from the controller node | `recording.json` `blocks.raw_sha256` / `zst_sha256`; every cut's prefix was loaded into a fresh dashd v24.0.0 and replay-verified (`--phase replay`) |
+| `<cut>/manifest.json` (S5a, S5, S4, S3, S3is) | The cut's tip, image and session args, era, image sporks, hashes of its prefix, keys and recording, the recorder's final state at T, and every C/Q check with its result | The same run: REC checks at the cut, VER checks on the replay node | Every check `ok`, REC and VER (`store.sh`); `dash-testkit/tests/evo_images.rs` re-checks the hashes, the tip and every operator key without dashd |
+| `<cut>/keys.json` | The cut's masternode keys (ECDSA WIFs and basic-scheme operator sks), the R6 pool and credit outputs with their WIFs, and the chain driver's quorum secret keys | The same run: ECDSA keys from `keys.py` under `SHA-256(cuts.toml key_seed_label)`, operator keys from `testkit-keys bls-derive`, quorum sks recovered by `testkit-keys quorum-sk` from the members' shares | C7/C8 (Core `bls fromsecret` and `bls-derive` on the replay node), C10 (each WIF gives its output's address), the driver's Q5 (each quorum sk·G is the replay node's quorum pk) |
+
+`sk` is the 32-byte secret key big-endian and `pk` the 48-byte serialized public key, the hex
+Core's `bls generate` and `bls fromsecret` print. The derivation is
+`ikm = SHA-256("dash-testkit/basic-bls/v1" ‖ seed ‖ index as 4 big-endian bytes)` followed by IETF
+KeyGen; changing the domain tag changes every row. `derive_matches_the_kat` re-derives each row
+byte for byte.

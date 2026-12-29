@@ -273,39 +273,6 @@ impl<'a> ManagedAccountRefMut<'a> {
         }
     }
 
-    /// Record a new transaction for this account.
-    ///
-    /// Funds variants update UTXO state and balance; keys variants update
-    /// only the transaction history. Both are subject to the
-    /// `keep-finalized-transactions` Cargo feature for chainlocked records.
-    ///
-    /// This public entry point records with no observed-spend context — the
-    /// pre-#649 behavior, appropriate for callers driving an account directly
-    /// without wallet-level block processing. The wallet checker uses
-    /// `Self::record_transaction_with_observed_spends` instead, which
-    /// reconciles the record against the wallet-level observed-spent set.
-    ///
-    /// Spent-output claims are wallet-level state too, so this entry point
-    /// does not see them: an output restored as spent with
-    /// `ManagedWalletInfo::restore_spent_outpoints` is credited here.
-    pub fn record_transaction(
-        &mut self,
-        tx: &Transaction,
-        account_match: &AccountMatch,
-        context: TransactionContext,
-        transaction_type: TransactionType,
-    ) -> TransactionRecord {
-        self.record_transaction_with_observed_spends(
-            tx,
-            account_match,
-            context,
-            transaction_type,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeSet::new(),
-        )
-    }
-
     /// Record a new transaction, reconciling it against `observed_spent` —
     /// the wallet-level `observed_spent_outpoints` view
     /// (dashpay/rust-dashcore#649); only the funds variant consults it (keys
@@ -341,38 +308,6 @@ impl<'a> ManagedAccountRefMut<'a> {
                 a.record_transaction(tx, account_match, context, transaction_type)
             }
         }
-    }
-
-    /// Re-process an existing transaction with updated context.
-    ///
-    /// Funds variants additionally refresh UTXO state. Returns the record when it is new or its
-    /// confirmation status changed, and, for funds variants, when it gained outputs derived since
-    /// it was recorded.
-    ///
-    /// This public entry point confirms with no observed-spend context — the
-    /// pre-#649 behavior, appropriate for callers driving an account directly
-    /// without wallet-level block processing. The wallet checker uses
-    /// `Self::confirm_transaction_with_observed_spends` instead.
-    ///
-    /// Spent-output claims are wallet-level state too, so this entry point
-    /// does not see them: an output restored as spent with
-    /// `ManagedWalletInfo::restore_spent_outpoints` is credited here.
-    pub fn confirm_transaction(
-        &mut self,
-        tx: &Transaction,
-        account_match: &AccountMatch,
-        context: TransactionContext,
-        transaction_type: TransactionType,
-    ) -> Option<TransactionRecord> {
-        self.confirm_transaction_with_observed_spends(
-            tx,
-            account_match,
-            context,
-            transaction_type,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeSet::new(),
-        )
     }
 
     /// Re-process an existing transaction, reconciling refreshed UTXO state

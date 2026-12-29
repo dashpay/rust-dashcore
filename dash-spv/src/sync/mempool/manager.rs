@@ -11,7 +11,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dashcore::blockdata::constants::MAX_MONEY;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
+use dashcore::network::constants::ASSET_UNLOCK_INV_VERSION;
 use dashcore::network::message::{NetworkMessage, MAX_INV_SIZE};
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::{Amount, Transaction, Txid};
@@ -19,11 +21,11 @@ use rand::seq::IteratorRandom;
 use tokio::sync::RwLock;
 
 use super::broadcast::{BroadcastConfig, BroadcastResult, BroadcastStatus, TxBroadcastState};
-use super::filter::build_wallet_bloom_filter;
+use super::filter::{build_wallet_bloom_filter, script_pushes};
 use super::BLOOM_FALSE_POSITIVE_RATE;
 use crate::client::config::MempoolStrategy;
 use crate::error::SyncResult;
-use crate::network::NetworkManager;
+use crate::network::{NetworkManager, PeerRef};
 use crate::sync::mempool::MempoolProgress;
 use crate::sync::SyncEvent;
 use crate::types::UnconfirmedTransaction;
@@ -34,6 +36,15 @@ pub(super) const MEMPOOL_TX_EXPIRY: Duration = Duration::from_secs(24 * 3600);
 
 /// Timeout for pending getdata requests that never received a response.
 const PENDING_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Timeouts after which a request is dropped instead of asked of another peer, so one no peer
+/// can serve any more does not hold an in-flight slot for good. A peer that announced it and
+/// has it queued still, or announces it later, is asked after that: once while the timeouts
+/// are counted.
+const MAX_REQUEST_TIMEOUTS: u32 = 5;
+
+/// How long a request's timeouts are counted after the last one.
+const REQUEST_TIMEOUTS_EXPIRY: Duration = Duration::from_secs(600);
 
 /// Maximum number of in-flight getdata requests.
 const MAX_IN_FLIGHT: usize = 100;
@@ -57,11 +68,38 @@ const MAX_SEEN_TXIDS: usize = 20_000;
 /// Per-transaction interval between rebroadcast attempts (10 minutes).
 const REBROADCAST_INTERVAL: Duration = Duration::from_secs(600);
 
+/// Key for a mempool transaction request: plain/DSTX by txid, version 2 asset unlock by instance hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum TxRequest {
+    Tx(Txid),
+    AssetUnlock(Txid),
+}
+
+impl TxRequest {
+    fn from_inv(item: &Inventory) -> Option<Self> {
+        match *item {
+            Inventory::Transaction(txid) | Inventory::Dstx(txid) => Some(Self::Tx(txid)),
+            Inventory::AssetUnlock(hash) => Some(Self::AssetUnlock(hash)),
+            _ => None,
+        }
+    }
+
+    fn to_inv(self) -> Inventory {
+        match self {
+            Self::Tx(txid) => Inventory::Transaction(txid),
+            Self::AssetUnlock(hash) => Inventory::AssetUnlock(hash),
+        }
+    }
+}
+
+/// The announcer, or the connection selected when a download was reassigned.
+pub(super) type QueuedTx = (TxRequest, Arc<PeerRef>);
+
 /// Mempool manager that monitors unconfirmed transactions from the P2P network.
 ///
 /// Tracks connected peers via a unified map where:
 /// - `None` = peer is connected but not yet activated
-/// - `Some(VecDeque)` = peer is activated (relay enabled), queue holds pending getdata txids
+/// - `Some(VecDeque)` = peer is activated (relay enabled), queue holds pending getdata requests
 pub(crate) struct MempoolManager<W: WalletInterface> {
     pub(super) progress: MempoolProgress,
     pub(super) wallet: Arc<RwLock<W>>,
@@ -71,23 +109,25 @@ pub(crate) struct MempoolManager<W: WalletInterface> {
     broadcast_config: BroadcastConfig,
     pub(super) strategy: MempoolStrategy,
     max_transactions: usize,
-    /// Txids we have requested via getdata but not yet received, with request time.
-    pending_requests: HashMap<Txid, Instant>,
+    /// Requests sent via getdata but not yet received, with request time.
+    pending_requests: HashMap<TxRequest, Instant>,
+    /// How often a request timed out, and when last.
+    request_timeouts: HashMap<TxRequest, (u32, Instant)>,
     /// Connected peers and their activation state.
-    pub(super) peers: HashMap<SocketAddr, Option<VecDeque<Txid>>>,
-    /// Txids waiting in a peer's queue, with that peer. Each announcer queues its own copy.
-    queued: HashSet<(SocketAddr, Txid)>,
-    /// Peer whose queue `send_queued` took a txid from last.
+    pub(super) peers: HashMap<SocketAddr, Option<VecDeque<QueuedTx>>>,
+    /// Requests waiting in a peer's queue, with that peer. Each announcer queues its own copy.
+    queued: HashSet<(SocketAddr, TxRequest)>,
+    /// Peer whose queue `send_queued` took a request from last.
     last_served: Option<SocketAddr>,
     /// IS locks that arrived before their corresponding transaction, with insertion time.
     pending_is_locks: HashMap<Txid, (InstantLock, Instant)>,
-    /// Txids already downloaded, with download timestamp.
+    /// Requests already downloaded, with download timestamp.
     /// Prevents duplicate downloads when multiple peers announce the same transactions.
     /// Entries expire after `SEEN_TXID_EXPIRY`.
-    seen_txids: HashMap<Txid, Instant>,
+    seen_txids: HashMap<TxRequest, Instant>,
     /// `seen_txids` entries in recording order. An entry whose time no longer matches
     /// `seen_txids` is stale and skipped.
-    seen_order: VecDeque<(Txid, Instant)>,
+    seen_order: VecDeque<(TxRequest, Instant)>,
     max_seen_txids: usize,
     /// Wallet monitor hash the activated peers' mempool was last judged against. Activating a
     /// single peer leaves it unchanged, so the refresh at filter sync completion covers every peer.
@@ -117,6 +157,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             strategy,
             max_transactions,
             pending_requests: HashMap::new(),
+            request_timeouts: HashMap::new(),
             peers: HashMap::new(),
             queued: HashSet::new(),
             last_served: None,
@@ -142,6 +183,16 @@ impl<W: WalletInterface> MempoolManager<W> {
         self
     }
 
+    async fn connections(&self, network: &Arc<dyn NetworkManager>) -> HashMap<SocketAddr, PeerRef> {
+        let mut peers = HashMap::new();
+        for peer in network.connected_peer_refs().await {
+            if self.peers.contains_key(&peer.addr()) {
+                peers.entry(peer.addr()).or_insert(peer);
+            }
+        }
+        peers
+    }
+
     /// Activate mempool monitoring on a single peer.
     ///
     /// Since we connect with `relay=false`, peers won't send transaction INVs
@@ -150,10 +201,14 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// - FetchAll strategy: sends `filterclear` (which enables unfiltered relay) + `mempool`
     pub(super) async fn activate_peer(
         &mut self,
-        peer: SocketAddr,
+        peer: &PeerRef,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<()> {
-        tracing::info!("Activating mempool on peer {} (strategy: {:?})", peer, self.strategy);
+        tracing::info!(
+            "Activating mempool on peer {} (strategy: {:?})",
+            peer.addr(),
+            self.strategy
+        );
 
         // Addressed to this peer, not the router: relay is per-peer state on the remote
         // node, so activation messages landing elsewhere would leave this peer mute.
@@ -167,7 +222,7 @@ impl<W: WalletInterface> MempoolManager<W> {
         }
         network.send_to(peer, NetworkMessage::MemPool).await;
 
-        self.peers.insert(peer, Some(VecDeque::new()));
+        self.peers.insert(peer.addr(), Some(VecDeque::new()));
         Ok(())
     }
 
@@ -177,10 +232,10 @@ impl<W: WalletInterface> MempoolManager<W> {
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<()> {
         self.last_monitor_hash = self.wallet.read().await.monitor_hash();
-        let inactive: Vec<SocketAddr> =
-            self.peers.iter().filter(|(_, v)| v.is_none()).map(|(k, _)| *k).collect();
-        for peer in inactive {
-            self.activate_peer(peer, network).await?;
+        for (addr, peer) in self.connections(network).await {
+            if self.peers[&addr].is_none() {
+                self.activate_peer(&peer, network).await?;
+            }
         }
         Ok(())
     }
@@ -188,30 +243,33 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// Build and send a bloom filter to the mempool peer.
     async fn load_bloom_filter(
         &mut self,
-        peer: SocketAddr,
+        peer: &PeerRef,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<()> {
         let wallet = self.wallet.read().await;
         let addresses = wallet.monitored_addresses();
         let outpoints = wallet.watched_outpoints();
+        let pushes = script_pushes(&wallet.monitored_extra_scripts());
         drop(wallet);
 
-        if addresses.is_empty() && outpoints.is_empty() {
-            tracing::debug!("No addresses or outpoints to build bloom filter from");
+        if addresses.is_empty() && outpoints.is_empty() && pushes.is_empty() {
+            tracing::debug!("No addresses, outpoints or scripts to build bloom filter from");
             return Ok(());
         }
 
         let filter_load = build_wallet_bloom_filter(
             &addresses,
             &outpoints,
+            &pushes,
             BLOOM_FALSE_POSITIVE_RATE,
             rand::random(),
         )?;
 
         tracing::info!(
-            "Built bloom filter with {} addresses and {} outpoints (fp_rate={}, size={}B)",
+            "Built bloom filter with {} addresses, {} outpoints and {} script pushes (fp_rate={}, size={}B)",
             addresses.len(),
             outpoints.len(),
+            pushes.len(),
             BLOOM_FALSE_POSITIVE_RATE,
             filter_load.filter.len()
         );
@@ -222,9 +280,9 @@ impl<W: WalletInterface> MempoolManager<W> {
     }
 
     /// Requests the mempool again from every activated peer if the monitored set changed since
-    /// it was first requested, reloading the bloom filter first. The txids found irrelevant
+    /// it was last requested, reloading the bloom filter first. The txids found irrelevant
     /// are forgotten before that, so the reply's announcements of them are downloaded again.
-    pub(super) async fn refresh_after_filter_sync(
+    pub(super) async fn refresh_if_monitored_set_changed(
         &mut self,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<()> {
@@ -232,25 +290,38 @@ impl<W: WalletInterface> MempoolManager<W> {
         if current_hash == self.last_monitor_hash {
             return Ok(());
         }
+        tracing::info!("Wallet monitored set changed, requesting the mempool again");
         self.forget_irrelevant_txids();
-        self.last_monitor_hash = current_hash;
         if self.strategy == MempoolStrategy::BloomFilter {
-            return self.rebuild_filter(network).await;
+            self.rebuild_filter(network).await?;
+        } else {
+            for peer in self.activated_connections(network).await {
+                network.send_to(&peer, NetworkMessage::MemPool).await;
+            }
         }
-        for peer in self.activated_peers() {
-            network.send_to(peer, NetworkMessage::MemPool).await;
-        }
+        self.last_monitor_hash = current_hash;
         Ok(())
     }
 
-    fn activated_peers(&self) -> Vec<SocketAddr> {
-        self.peers.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| *k).collect()
+    async fn activated_connections(&self, network: &Arc<dyn NetworkManager>) -> Vec<PeerRef> {
+        let live = self.connections(network).await;
+        live.into_iter().filter(|(addr, _)| self.peers[addr].is_some()).map(|(_, p)| p).collect()
     }
 
     /// Forgets the downloaded txids the wallet found irrelevant, so a new announcement of
     /// one is downloaded again.
     pub(super) fn forget_irrelevant_txids(&mut self) {
-        self.seen_txids.retain(|txid, _| self.transactions.contains_key(txid));
+        self.seen_txids.retain(|key, _| match key {
+            TxRequest::Tx(txid) => self.transactions.contains_key(txid),
+            TxRequest::AssetUnlock(_) => false,
+        });
+    }
+
+    fn is_tracked(&self, key: TxRequest) -> bool {
+        match key {
+            TxRequest::Tx(txid) => self.transactions.contains_key(&txid),
+            TxRequest::AssetUnlock(_) => false,
+        }
     }
 
     /// Rebuild the bloom filter on all activated peers.
@@ -262,10 +333,10 @@ impl<W: WalletInterface> MempoolManager<W> {
             return Ok(());
         }
 
-        for peer in self.activated_peers() {
-            network.send_to(peer, NetworkMessage::FilterClear).await;
-            self.load_bloom_filter(peer, network).await?;
-            network.send_to(peer, NetworkMessage::MemPool).await;
+        for peer in self.activated_connections(network).await {
+            network.send_to(&peer, NetworkMessage::FilterClear).await;
+            self.load_bloom_filter(&peer, network).await?;
+            network.send_to(&peer, NetworkMessage::MemPool).await;
         }
 
         Ok(())
@@ -278,43 +349,53 @@ impl<W: WalletInterface> MempoolManager<W> {
     pub(super) async fn handle_inv(
         &mut self,
         inv: &[Inventory],
-        peer: SocketAddr,
+        peer: &PeerRef,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         // Acceptance detection must run before any early return: an inv for
         // one of our own broadcasts from a peer we did NOT send it to proves
         // the transaction relayed through the network.
-        let events = self.record_broadcast_echoes(inv, peer);
+        let events = self.record_broadcast_echoes(inv, peer.addr());
 
         let mempool_full = self.transactions.len() >= self.max_transactions;
-        if mempool_full {
+        if mempool_full || !network.connection_open(peer) {
             return Ok(events);
         }
 
         // Only queue on activated peers
-        let Some(Some(queue)) = self.peers.get_mut(&peer) else {
+        if !self.peers.get(&peer.addr()).is_some_and(Option::is_some) {
             return Ok(events);
-        };
+        }
+        let sender = Arc::new(peer.clone());
         let mut enqueued = 0;
         let mut skipped = 0;
         for item in inv {
-            let Inventory::Transaction(txid) = item else {
+            let Some(key) = TxRequest::from_inv(item) else {
                 continue;
             };
-
-            if self.seen_txids.get(txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
-                || self.pending_requests.contains_key(txid)
-                || self.queued.contains(&(peer, *txid))
-                || self.transactions.contains_key(txid)
+            if matches!(key, TxRequest::AssetUnlock(_))
+                && peer.protocol_version() < ASSET_UNLOCK_INV_VERSION
             {
                 continue;
             }
+
+            let entry = (peer.addr(), key);
+            if self.seen_recently(key)
+                || self.pending_requests.contains_key(&key)
+                || self.queued.contains(&entry)
+                || self.is_tracked(key)
+            {
+                continue;
+            }
+            let Some(Some(queue)) = self.peers.get_mut(&peer.addr()) else {
+                break;
+            };
             if queue.len() >= MAX_QUEUED_PER_PEER {
                 skipped += 1;
                 continue;
             }
-            queue.push_back(*txid);
-            self.queued.insert((peer, *txid));
+            queue.push_back((key, sender.clone()));
+            self.queued.insert(entry);
             enqueued += 1;
         }
 
@@ -322,7 +403,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             tracing::warn!(
                 "Skipped {} mempool txids announced by {}: its download queue is full",
                 skipped,
-                peer
+                peer.addr()
             );
         }
 
@@ -338,13 +419,39 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// promote broadcasts to accepted once enough non-recipient peers have
     /// announced them back.
     fn record_broadcast_echoes(&mut self, inv: &[Inventory], peer: SocketAddr) -> Vec<SyncEvent> {
+        if self.broadcasts.is_empty() {
+            return Vec::new();
+        }
+        let by_instance: HashMap<Txid, Txid> =
+            if inv.iter().any(|item| matches!(item, Inventory::AssetUnlock(_))) {
+                self.broadcasts
+                    .iter()
+                    .filter_map(|(txid, state)| state.instance_hash.map(|h| (h, *txid)))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         let mut events = Vec::new();
         for item in inv {
-            let Inventory::Transaction(txid) = item else {
-                continue;
-            };
-            let Some(state) = self.broadcasts.get_mut(txid) else {
-                continue;
+            let (txid, state) = match item {
+                Inventory::Transaction(txid) | Inventory::Dstx(txid) => {
+                    let Some(state) =
+                        self.broadcasts.get_mut(txid).filter(|s| s.instance_hash.is_none())
+                    else {
+                        continue;
+                    };
+                    (*txid, state)
+                }
+                Inventory::AssetUnlock(hash) => {
+                    let Some(&txid) = by_instance.get(hash) else {
+                        continue;
+                    };
+                    let Some(state) = self.broadcasts.get_mut(&txid) else {
+                        continue;
+                    };
+                    (txid, state)
+                }
+                _ => continue,
             };
             // Announcements from direct recipients carry no information: a
             // peer only ever announces to peers it did not get the tx from,
@@ -369,7 +476,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                     state.announced_by.len()
                 );
                 events.push(SyncEvent::TransactionBroadcastResult {
-                    txid: *txid,
+                    txid,
                     result: BroadcastResult::Accepted {
                         relayed_by: state.announced_by.len(),
                     },
@@ -394,9 +501,8 @@ impl<W: WalletInterface> MempoolManager<W> {
         }
 
         let now = Instant::now();
-        let mut per_peer: HashMap<SocketAddr, Vec<Inventory>> = HashMap::new();
-
-        let mut activated_peers: Vec<SocketAddr> = self
+        let mut per_peer = HashMap::new();
+        let mut serving: Vec<SocketAddr> = self
             .peers
             .iter()
             .filter(|(_, v)| v.as_ref().is_some_and(|q| !q.is_empty()))
@@ -404,52 +510,61 @@ impl<W: WalletInterface> MempoolManager<W> {
             .collect();
         // Take one txid per peer in turn, starting after the peer served last, so a
         // flooded queue cannot hold back the txids other peers announced.
-        activated_peers.sort();
-        let start = activated_peers.partition_point(|p| Some(*p) <= self.last_served);
-        activated_peers.rotate_left(start);
+        serving.sort();
+        let start = serving.partition_point(|p| Some(*p) <= self.last_served);
+        serving.rotate_left(start);
         let mut progressed = true;
         while available > 0 && progressed {
             progressed = false;
-            for peer in &activated_peers {
+            for addr in &serving {
                 if available == 0 {
                     break;
                 }
-                let Some(Some(queue)) = self.peers.get_mut(peer) else {
+                let Some(Some(queue)) = self.peers.get_mut(addr) else {
                     continue;
                 };
-                let Some(txid) = queue.pop_front() else {
+                let Some((key, peer)) = queue.pop_front() else {
                     continue;
                 };
                 progressed = true;
-                self.queued.remove(&(*peer, txid));
+                self.queued.remove(&(*addr, key));
                 // Another announcer's queue may have had it requested or downloaded first.
-                if self.seen_txids.get(&txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
-                    || self.pending_requests.contains_key(&txid)
-                    || self.transactions.contains_key(&txid)
+                if self.seen_recently(key)
+                    || self.pending_requests.contains_key(&key)
+                    || self.is_tracked(key)
                 {
                     continue;
                 }
-                self.pending_requests.insert(txid, now);
-                per_peer.entry(*peer).or_default().push(Inventory::Transaction(txid));
-                self.last_served = Some(*peer);
+                self.pending_requests.insert(key, now);
+                let (_, items) = per_peer.entry(peer.conn()).or_insert_with(|| (peer, Vec::new()));
+                items.push(key);
+                self.last_served = Some(*addr);
                 available -= 1;
             }
         }
 
         let total_queued = self.queued.len();
-        for (peer, inventory) in per_peer {
-            if inventory.is_empty() {
-                continue;
-            }
+        for (peer, keys) in per_peer.into_values() {
             tracing::debug!(
                 "Requesting {} mempool transactions via getdata from {} ({} still queued)",
-                inventory.len(),
-                peer,
+                keys.len(),
+                peer.addr(),
                 total_queued,
             );
-            // Ask the peer that announced these txids, not the router's pick: a mempool
+            // Ask the peer that announced these items, not the router's pick: a mempool
             // transaction only exists on the nodes that have it.
-            network.send_to(peer, NetworkMessage::GetData(inventory)).await;
+            let inventory = keys.iter().copied().map(TxRequest::to_inv).collect();
+            if !network.send_to(&peer, NetworkMessage::GetData(inventory)).await {
+                for key in &keys {
+                    self.pending_requests.remove(key);
+                }
+                let dropped = self.requeue(keys, network, Some(&peer)).await;
+                if dropped > 0 {
+                    tracing::warn!(
+                        "Dropped {dropped} refused mempool requests: no other activated connection"
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -467,24 +582,60 @@ impl<W: WalletInterface> MempoolManager<W> {
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         let txid = tx.txid();
-        self.pending_requests.remove(&txid);
+        let instance_hash = tx.has_stable_txid().then(|| tx.instance_hash());
+        let mut settled_pending = [None; 4];
+        let mut pending_len = 0;
+        for hash in [Some(txid), instance_hash].into_iter().flatten() {
+            for key in [TxRequest::Tx(hash), TxRequest::AssetUnlock(hash)] {
+                if self.pending_requests.remove(&key).is_some() {
+                    self.request_timeouts.remove(&key);
+                    settled_pending[pending_len] = Some(key);
+                    pending_len += 1;
+                }
+            }
+        }
         let is_local = peer.ip().is_unspecified();
+        let dropped = check_output_values(&tx).err();
 
         // Send self-originated transactions to the network regardless of
-        // wallet relevance — the caller explicitly asked to broadcast.
+        // wallet relevance — the caller explicitly asked to broadcast. Our own copy is recorded
+        // as seen below, after `start_broadcast` looked for a copy from a peer.
         let mut events = Vec::new();
-        if is_local {
+        if is_local && dropped.is_none() {
             events.extend(self.start_broadcast(&tx, network).await);
         }
 
-        // Skip if already tracked (e.g., locally broadcast then received from a peer)
-        if self.transactions.contains_key(&txid) {
-            self.record_seen(txid, is_local);
+        let duplicate_stable_unlock =
+            !is_local && instance_hash.is_some() && self.seen_recently(TxRequest::Tx(txid));
+
+        if !duplicate_stable_unlock {
+            self.record_seen(TxRequest::Tx(txid), is_local);
+        }
+        if let Some(h) = instance_hash {
+            self.record_seen(TxRequest::AssetUnlock(h), is_local);
+        }
+        for key in settled_pending[..pending_len].iter().flatten().copied() {
+            if key != TxRequest::Tx(txid)
+                && instance_hash.is_none_or(|h| key != TxRequest::AssetUnlock(h))
+            {
+                self.record_seen(key, is_local);
+            }
+        }
+
+        if let Some(reason) = dropped {
+            tracing::debug!("Dropping mempool tx {} from {}: {}", txid, peer, reason);
             return Ok(events);
         }
 
-        self.record_seen(txid, is_local);
+        // Skip if already tracked or if another instance/copy of a stable-txid unlock arrived recently.
+        if self.transactions.contains_key(&txid) || duplicate_stable_unlock {
+            return Ok(events);
+        }
         if !is_local && self.transactions.len() >= self.max_transactions {
+            // The wallet never judged this unlock, so don't let Tx(txid) hide a later instance.
+            if instance_hash.is_some() {
+                self.seen_txids.remove(&TxRequest::Tx(txid));
+            }
             tracing::debug!("Mempool full ({}), dropping tx {}", self.max_transactions, txid);
             return Ok(events);
         }
@@ -522,15 +673,15 @@ impl<W: WalletInterface> MempoolManager<W> {
         Ok(events)
     }
 
-    fn record_seen(&mut self, txid: Txid, is_local: bool) {
-        self.record_seen_at(txid, is_local, Instant::now());
+    fn record_seen(&mut self, key: TxRequest, is_local: bool) {
+        self.record_seen_at(key, is_local, Instant::now());
     }
 
-    /// Records `txid` as downloaded at `now` and drops expired entries. A new peer txid evicts
+    /// Records `key` as downloaded at `now` and drops expired entries. A new peer key evicts
     /// the oldest entries while `seen_txids` holds `max_seen_txids`, so peer traffic cannot grow
     /// it without bound.
-    fn record_seen_at(&mut self, txid: Txid, is_local: bool, now: Instant) {
-        let needs_room = !is_local && !self.seen_txids.contains_key(&txid);
+    fn record_seen_at(&mut self, key: TxRequest, is_local: bool, now: Instant) {
+        let needs_room = !is_local && !self.seen_txids.contains_key(&key);
         while let Some(&(oldest, recorded)) = self.seen_order.front() {
             let current = self.seen_txids.get(&oldest) == Some(&recorded);
             let evict = now.saturating_duration_since(recorded) >= SEEN_TXID_EXPIRY
@@ -543,8 +694,8 @@ impl<W: WalletInterface> MempoolManager<W> {
                 self.seen_txids.remove(&oldest);
             }
         }
-        self.seen_txids.insert(txid, now);
-        self.seen_order.push_back((txid, now));
+        self.seen_txids.insert(key, now);
+        self.seen_order.push_back((key, now));
         if self.seen_order.len() > 2 * self.seen_txids.len().max(self.max_seen_txids) {
             let mut live: Vec<_> = self.seen_txids.iter().map(|(t, at)| (*t, *at)).collect();
             live.sort_by_key(|(_, at)| *at);
@@ -565,26 +716,21 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// it is only now being sent, so the broadcast would sit `Pending` until
     /// the timeout and be reported as `Uncertain` while the network had in
     /// fact accepted it seconds earlier.
-    fn preexisting_acceptance(&self, txid: &Txid) -> Option<&'static str> {
+    fn preexisting_acceptance(&self, tx: &Transaction, txid: &Txid) -> Option<&'static str> {
         if self.pending_is_locks.contains_key(txid) {
             return Some("InstantSend lock arrived before the broadcast");
         }
-        match self.transactions.get(txid) {
-            Some(tx) if tx.is_instant_send => Some("mempool entry is already InstantSend-locked"),
-            // Present in our mempool view without a local broadcast behind it means a peer
-            // relayed it to us — the same proof of propagation the echo threshold waits for.
-            Some(_) => Some("already relayed to us by a peer"),
-            // `transactions` only keeps wallet-relevant entries, but relay is relay: a
-            // transaction the wallet ignored still reached us from the network. `seen_txids`
-            // records recent downloads, and at this point it can only hold a txid some
-            // peer sent us — our own copy is inserted after `start_broadcast` runs, and a second
-            // local dispatch never reaches here (`broadcasts` short-circuits it).
-            None => self
-                .seen_txids
-                .get(txid)
-                .is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
-                .then_some("already received from a peer"),
+        let instance_hash = tx.has_stable_txid().then(|| tx.instance_hash());
+        if let Some(tracked) = self.transactions.get(txid) {
+            if tracked.is_instant_send {
+                return Some("mempool entry is already InstantSend-locked");
+            }
+            if instance_hash.is_none_or(|h| tracked.transaction.instance_hash() == h) {
+                return Some("already relayed to us by a peer");
+            }
         }
+        let seen_key = instance_hash.map_or(TxRequest::Tx(*txid), TxRequest::AssetUnlock);
+        self.seen_recently(seen_key).then_some("already received from a peer")
     }
 
     /// Begin tracking a self-originated transaction and send it to the
@@ -606,10 +752,11 @@ impl<W: WalletInterface> MempoolManager<W> {
             return Vec::new();
         }
 
-        let known_acceptance = self.preexisting_acceptance(&txid);
+        let known_acceptance = self.preexisting_acceptance(tx, &txid);
 
         let mut state = TxBroadcastState::new(tx.clone(), Instant::now());
-        let peers: Vec<SocketAddr> = self.peers.keys().copied().collect();
+        let connections = self.connections(network).await;
+        let peers: Vec<_> = connections.keys().copied().collect();
         let holdout_count = self.broadcast_config.holdout.count_for(peers.len());
         state.holdout = peers
             .iter()
@@ -624,7 +771,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             }
             // Addressed sends, not router sends: the holdout only means something
             // if we control exactly which peers received the transaction.
-            if network.send_to(*peer, NetworkMessage::Tx(Box::new(tx.clone()))).await {
+            if network.send_to(&connections[peer], NetworkMessage::Tx(Box::new(tx.clone()))).await {
                 state.sent_to.insert(*peer);
             }
         }
@@ -710,7 +857,10 @@ impl<W: WalletInterface> MempoolManager<W> {
                     });
                 }
             }
-            if self.transactions.remove(txid).is_some() {
+            if let Some(removed_tx) = self.transactions.remove(txid) {
+                if removed_tx.transaction.has_stable_txid() {
+                    self.record_seen(TxRequest::Tx(*txid), false);
+                }
                 removed.push(*txid);
             }
         }
@@ -754,7 +904,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             tx.is_instant_send = true;
             tracing::debug!("Marked mempool tx {} as InstantSend-locked", txid);
             Some(instant_lock)
-        } else if self.seen_recently(&txid) {
+        } else if self.seen_recently(TxRequest::Tx(txid)) {
             tracing::debug!("Not parking the IS lock of irrelevant or confirmed tx {}", txid);
             None
         } else {
@@ -789,10 +939,9 @@ impl<W: WalletInterface> MempoolManager<W> {
         events
     }
 
-    /// Whether `txid` was received within `SEEN_TXID_EXPIRY`. Announcements of it are not
-    /// downloaded again, so if it is not in `transactions` it was irrelevant or already confirmed.
-    fn seen_recently(&self, txid: &Txid) -> bool {
-        self.seen_txids.get(txid).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
+    /// Whether `key` was received within `SEEN_TXID_EXPIRY`.
+    fn seen_recently(&self, key: TxRequest) -> bool {
+        self.seen_txids.get(&key).is_some_and(|seen| seen.elapsed() < SEEN_TXID_EXPIRY)
     }
 
     /// Prune transactions and pending IS locks older than `timeout`.
@@ -859,7 +1008,11 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// forward instead of subtracting from `Instant::now()`, which underflows on
     /// Windows when the QPC-based monotonic clock has a small value at boot.
     async fn rebroadcast_if_due_at(&mut self, network: &Arc<dyn NetworkManager>, now: Instant) {
-        let current_peers: Vec<SocketAddr> = self.peers.keys().copied().collect();
+        if self.broadcasts.is_empty() {
+            return;
+        }
+        let connections = self.connections(network).await;
+        let current_peers: Vec<_> = connections.keys().copied().collect();
         let mut count: usize = 0;
         for (txid, state) in &mut self.broadcasts {
             if current_peers.is_empty() {
@@ -878,14 +1031,14 @@ impl<W: WalletInterface> MempoolManager<W> {
                 let holdout_alive = current_peers.iter().any(|p| state.holdout.contains(p));
                 if !holdout_alive {
                     let needed = self.broadcast_config.holdout.count_for(current_peers.len());
-                    let candidates: Vec<SocketAddr> = current_peers
+                    let eligible: Vec<SocketAddr> = current_peers
                         .iter()
                         .filter(|p| !state.sent_to.contains(*p))
                         .copied()
                         .collect();
                     state
                         .holdout
-                        .extend(candidates.into_iter().choose_multiple(&mut rand::rng(), needed));
+                        .extend(eligible.into_iter().choose_multiple(&mut rand::rng(), needed));
                 }
                 let targets: Vec<SocketAddr> =
                     current_peers.iter().filter(|p| !state.holdout.contains(*p)).copied().collect();
@@ -899,7 +1052,10 @@ impl<W: WalletInterface> MempoolManager<W> {
                 };
                 for peer in targets {
                     if network
-                        .send_to(peer, NetworkMessage::Tx(Box::new(state.transaction.clone())))
+                        .send_to(
+                            &connections[&peer],
+                            NetworkMessage::Tx(Box::new(state.transaction.clone())),
+                        )
                         .await
                     {
                         state.sent_to.insert(peer);
@@ -928,12 +1084,66 @@ impl<W: WalletInterface> MempoolManager<W> {
         self.peers.entry(peer).or_insert(None);
     }
 
-    /// Removes a disconnected peer and drops the txids queued on it.
+    async fn requeue(
+        &mut self,
+        keys: impl IntoIterator<Item = TxRequest>,
+        network: &Arc<dyn NetworkManager>,
+        refused: Option<&PeerRef>,
+    ) -> usize {
+        let live = self.connections(network).await;
+        let candidates: Vec<(SocketAddr, PeerRef)> = self
+            .peers
+            .iter()
+            .filter(|(_, q)| q.is_some())
+            .filter_map(|(addr, _)| {
+                let peer = live.get(addr)?;
+                if refused.is_some_and(|r| r.conn() == peer.conn()) {
+                    return None;
+                }
+                Some((*addr, peer.clone()))
+            })
+            .collect();
+        let pick = |min_version: u32| -> Option<(SocketAddr, Arc<PeerRef>)> {
+            let mut eligible: Vec<_> = candidates
+                .iter()
+                .filter(|(_, p)| p.protocol_version() >= min_version)
+                .cloned()
+                .collect();
+            let first =
+                eligible.iter().position(|(addr, _)| Some(*addr) == refused.map(PeerRef::addr));
+            match first {
+                Some(i) => Some(eligible.swap_remove(i)),
+                None => eligible.into_iter().choose(&mut rand::rng()),
+            }
+            .map(|(addr, peer)| (addr, Arc::new(peer)))
+        };
+        let tx_target = pick(0);
+        let unlock_target = pick(ASSET_UNLOCK_INV_VERSION);
+        let mut dropped = 0;
+        for key in keys {
+            let target = match key {
+                TxRequest::Tx(_) => &tx_target,
+                TxRequest::AssetUnlock(_) => &unlock_target,
+            };
+            if let Some((addr, peer)) = target {
+                if self.queued.insert((*addr, key)) {
+                    if let Some(Some(queue)) = self.peers.get_mut(addr) {
+                        queue.push_back((key, peer.clone()));
+                    }
+                }
+            } else {
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+
+    /// Removes a disconnected peer and drops the requests queued on it.
     /// Every peer queues what it announces, so another announcer still holds them.
     pub(super) fn handle_peer_disconnected(&mut self, peer: SocketAddr) {
         if let Some(Some(orphaned)) = self.peers.remove(&peer) {
-            for txid in orphaned {
-                self.queued.remove(&(peer, txid));
+            for (key, _) in orphaned {
+                self.queued.remove(&(peer, key));
             }
         }
     }
@@ -941,18 +1151,20 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// Clear all peer state, pending requests, and pending IS locks.
     pub(super) fn clear_pending(&mut self) {
         self.pending_requests.clear();
+        self.request_timeouts.clear();
         self.peers.clear();
         self.queued.clear();
         self.pending_is_locks.clear();
     }
 
     /// Remove pending requests that have timed out without receiving a response.
-    /// Timed-out txids are re-queued to any connected peer for retry.
-    pub(super) fn prune_pending_requests(&mut self) {
+    /// Timed-out requests are re-queued to any connected peer for retry, up to
+    /// [`MAX_REQUEST_TIMEOUTS`].
+    pub(super) async fn prune_pending_requests(&mut self, network: &Arc<dyn NetworkManager>) {
         let mut timed_out = Vec::new();
-        self.pending_requests.retain(|txid, requested_at| {
+        self.pending_requests.retain(|key, requested_at| {
             if requested_at.elapsed() >= PENDING_REQUEST_TIMEOUT {
-                timed_out.push(*txid);
+                timed_out.push(*key);
                 false
             } else {
                 true
@@ -961,22 +1173,40 @@ impl<W: WalletInterface> MempoolManager<W> {
         if timed_out.is_empty() {
             return;
         }
-        tracing::debug!("Pruned {} timed-out pending requests, re-queuing", timed_out.len());
-        let target = self
-            .peers
-            .iter_mut()
-            .filter_map(|(peer, queue)| Some((*peer, queue.as_mut()?)))
-            .choose(&mut rand::rng());
-        if let Some((peer, queue)) = target {
-            self.queued.extend(timed_out.iter().map(|txid| (peer, *txid)));
-            queue.extend(timed_out);
-        } else {
+        self.request_timeouts.retain(|_, (_, last)| last.elapsed() < REQUEST_TIMEOUTS_EXPIRY);
+        let expired = timed_out.len();
+        timed_out.retain(|key| {
+            let (count, last) = self.request_timeouts.entry(*key).or_insert((0, Instant::now()));
+            *count += 1;
+            *last = Instant::now();
+            *count < MAX_REQUEST_TIMEOUTS
+        });
+        tracing::debug!(
+            "Pruned {expired} timed-out pending requests, re-queuing {}",
+            timed_out.len()
+        );
+        let dropped = self.requeue(timed_out, network, None).await;
+        if dropped > 0 {
             tracing::warn!(
-                "Dropped {} timed-out txids: no activated peers available for re-queue",
-                timed_out.len()
+                "Dropped {dropped} timed-out mempool requests: no activated peer available"
             );
         }
     }
+}
+
+/// Core's `CheckTransaction` output-value range and sum checks (`MAX_MONEY`).
+pub(crate) fn check_output_values(tx: &Transaction) -> Result<(), &'static str> {
+    let mut total = 0u64;
+    for output in &tx.output {
+        if output.value > MAX_MONEY {
+            return Err("bad-txns-vout-toolarge");
+        }
+        total += output.value;
+        if total > MAX_MONEY {
+            return Err("bad-txns-txouttotal-toolarge");
+        }
+    }
+    Ok(())
 }
 
 impl<W: WalletInterface> fmt::Debug for MempoolManager<W> {
@@ -1006,7 +1236,7 @@ mod tests {
     use key_wallet_manager::test_utils::MockWallet;
 
     use crate::sync::SyncState;
-    use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use crate::test_utils::{test_asset_unlock_v2, test_socket_address, MockNetworkManager};
 
     fn dummy_instant_lock(txid: Txid) -> InstantLock {
         InstantLock {
@@ -1023,10 +1253,19 @@ mod tests {
         }
     }
 
+    fn queued_on(manager: &MempoolManager<MockWallet>, peer: SocketAddr, txid: Txid) -> bool {
+        manager.peers[&peer].as_ref().unwrap().iter().any(|(id, _)| *id == TxRequest::Tx(txid))
+    }
+
+    fn is_queued(manager: &MempoolManager<MockWallet>, txid: &Txid) -> bool {
+        manager.queued.iter().any(|(_, id)| *id == TxRequest::Tx(*txid))
+    }
+
     fn create_test_manager(
     ) -> (MempoolManager<MockWallet>, Arc<dyn NetworkManager>, Arc<MockNetworkManager>) {
         let wallet = Arc::new(RwLock::new(MockWallet::new()));
         let rx = Arc::new(MockNetworkManager::new());
+        rx.set_connected(4);
         let requests: Arc<dyn NetworkManager> = rx.clone();
 
         let mut manager = MempoolManager::new(
@@ -1045,6 +1284,7 @@ mod tests {
     ) -> (MempoolManager<MockWallet>, Arc<dyn NetworkManager>, Arc<MockNetworkManager>) {
         let wallet = Arc::new(RwLock::new(MockWallet::new()));
         let rx = Arc::new(MockNetworkManager::new());
+        rx.set_connected(4);
         let requests: Arc<dyn NetworkManager> = rx.clone();
 
         let manager = MempoolManager::new(
@@ -1059,10 +1299,195 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sends_use_the_selected_connection_across_address_reuse() {
+        let (mut manager, network, mock) = create_bloom_manager();
+        let addr = test_socket_address(1);
+        let old = mock.peer(addr);
+        let watched = Address::dummy(Network::Testnet, 1);
+        manager.wallet.write().await.set_addresses(vec![watched]);
+        manager.handle_peer_connected(addr);
+        manager.activate_all_peers(&network).await.unwrap();
+        let sent = mock.sent_on_messages();
+        assert!(
+            matches!(sent.as_slice(), [(a, NetworkMessage::FilterLoad(_)), (b, NetworkMessage::MemPool)]
+            if a == &old && b == &old)
+        );
+        mock.clear_sent().await;
+        manager.rebuild_filter(&network).await.unwrap();
+        let sent = mock.sent_on_messages();
+        assert!(
+            matches!(sent.as_slice(), [(a, NetworkMessage::FilterClear), (b, NetworkMessage::FilterLoad(_)), (c, NetworkMessage::MemPool)]
+            if [a, b, c] == [&old; 3])
+        );
+
+        let tx = test_transaction(50);
+        let id = tx.txid();
+        let inv = vec![Inventory::Transaction(id)];
+        for i in 0..MAX_IN_FLIGHT {
+            manager
+                .pending_requests
+                .insert(TxRequest::Tx(test_transaction(100 + i as u16).txid()), Instant::now());
+        }
+        let queued = test_transaction(51).txid();
+        manager.handle_inv(&[Inventory::Transaction(queued)], &old, &network).await.unwrap();
+        assert!(is_queued(&manager, &queued));
+        mock.clear_sent().await;
+        mock.set_connected(0);
+        mock.set_connected(1);
+        let live = mock.peer(addr);
+        manager.pending_requests.clear();
+        manager.send_queued(&network).await.unwrap();
+        assert!(mock.sent_to_messages().await.is_empty(), "queued inv crossed a reconnect");
+        assert!(is_queued(&manager, &queued), "a refused send must return to the queue");
+        manager.handle_peer_disconnected(addr);
+        manager.handle_peer_connected(addr);
+        manager.strategy = MempoolStrategy::FetchAll;
+        manager.activate_all_peers(&network).await.unwrap();
+        assert_eq!(
+            mock.sent_on_messages(),
+            [(live.clone(), NetworkMessage::FilterClear), (live.clone(), NetworkMessage::MemPool)]
+        );
+        mock.clear_sent().await;
+        manager.handle_inv(&inv, &old, &network).await.unwrap();
+        assert!(mock.sent_to_messages().await.is_empty(), "old inv crossed a reconnect");
+        manager.handle_inv(&inv, &live, &network).await.unwrap();
+        manager.start_broadcast(&tx, &network).await;
+        manager.rebroadcast_if_due_at(&network, Instant::now() + REBROADCAST_INTERVAL).await;
+        let relay = NetworkMessage::Tx(Box::new(tx));
+        assert_eq!(
+            mock.sent_on_messages(),
+            [
+                (live.clone(), NetworkMessage::GetData(inv)),
+                (live.clone(), relay.clone()),
+                (live, relay)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_batch_is_requeued_on_the_live_connection() {
+        let (mut manager, network, mock) = create_test_manager();
+        let addr = test_socket_address(1);
+        let old = Arc::new(mock.peer(addr));
+        let ids = [test_transaction(51).txid(), test_transaction(52).txid()];
+        manager
+            .peers
+            .insert(addr, Some(ids.iter().map(|id| (TxRequest::Tx(*id), old.clone())).collect()));
+        mock.set_connected(0);
+        mock.set_connected(1);
+
+        manager.send_queued(&network).await.unwrap();
+        assert!(manager.pending_requests.is_empty(), "refused txids still occupy in-flight slots");
+        assert!(ids.iter().all(|id| is_queued(&manager, id)));
+        assert!(mock.sent_on_messages().is_empty());
+
+        manager.send_queued(&network).await.unwrap();
+        let batch = ids.into_iter().map(Inventory::Transaction).collect();
+        assert_eq!(mock.sent_on_messages(), [(mock.peer(addr), NetworkMessage::GetData(batch))]);
+        assert!(ids.iter().all(|id| manager.pending_requests.contains_key(&TxRequest::Tx(*id))));
+    }
+
+    /// DEC-2594: a refused batch goes back to its announcer's live connection, not to another
+    /// address's, whenever the announcer has one.
+    #[tokio::test]
+    async fn refused_batch_goes_back_to_its_announcer_first() {
+        let (a, b) = (test_socket_address(1), test_socket_address(2));
+        for _ in 0..64 {
+            let (mut manager, network, mock) = create_test_manager();
+            let id = test_transaction(51).txid();
+            let old = Arc::new(mock.peer(a));
+            manager.peers.insert(a, Some([(TxRequest::Tx(id), old)].into_iter().collect()));
+            manager.peers.insert(b, Some(Default::default()));
+            mock.set_connected(0);
+            mock.set_connected(2);
+            manager.send_queued(&network).await.unwrap();
+            let queued = |addr| {
+                manager.peers[&addr].as_ref().unwrap().iter().any(|(t, _)| *t == TxRequest::Tx(id))
+            };
+            assert!(queued(a) && !queued(b), "the batch left its announcer");
+        }
+    }
+
+    /// R1 n-5: a send refused on the announcer's connection, still listed as live, goes to
+    /// another address, not back to the connection that refused it.
+    #[tokio::test]
+    async fn a_refused_connection_is_not_given_its_batch_back() {
+        let (a, b) = (test_socket_address(1), test_socket_address(2));
+        for _ in 0..64 {
+            let (mut manager, network, mock) = create_test_manager();
+            let id = test_transaction(51).txid();
+            let announcer = Arc::new(mock.peer(a));
+            manager.peers.insert(a, Some([(TxRequest::Tx(id), announcer)].into_iter().collect()));
+            manager.peers.insert(b, Some(Default::default()));
+            mock.refuse_send_to(a, true);
+            manager.send_queued(&network).await.unwrap();
+            let queued = |addr| {
+                manager.peers[&addr].as_ref().unwrap().iter().any(|(t, _)| *t == TxRequest::Tx(id))
+            };
+            assert!(queued(b) && !queued(a), "the batch went back to the refused connection");
+        }
+    }
+
+    /// Keeps the message of every warning logged while it is the default subscriber.
+    #[derive(Clone, Default)]
+    struct Warnings(Arc<parking_lot::Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+            *meta.level() == tracing::Level::WARN
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                    if f.name() == "message" {
+                        self.0 = format!("{v:?}");
+                    }
+                }
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0.lock().push(message.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// R2 n-8: with one activated address, a batch its connection refuses is dropped, not
+    /// requeued, and the warning names the refused connection's case and the count.
+    #[tokio::test]
+    async fn a_batch_refused_by_the_only_activated_connection_is_dropped() {
+        let a = test_socket_address(1);
+        let (mut manager, network, mock) = create_test_manager();
+        let ids = [test_transaction(51).txid(), test_transaction(52).txid()];
+        let announcer = Arc::new(mock.peer(a));
+        let queue = ids.iter().map(|id| (TxRequest::Tx(*id), announcer.clone())).collect();
+        manager.peers.insert(a, Some(queue));
+        mock.refuse_send_to(a, true);
+
+        let warnings = Warnings::default();
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let guard = tracing::subscriber::set_default(warnings.clone());
+        manager.send_queued(&network).await.unwrap();
+        drop(guard);
+
+        assert!(manager.peers[&a].as_ref().unwrap().is_empty(), "the batch was requeued");
+        assert!(manager.pending_requests.is_empty());
+        assert!(mock.sent_to_messages().await.is_empty());
+        let dropped = "Dropped 2 refused mempool requests: no other activated connection";
+        assert_eq!(*warnings.0.lock(), [dropped]);
+    }
+
+    #[tokio::test]
     async fn test_activation_fetch_all() {
         let peer = test_socket_address(1);
         let (mut manager, requests, rx) = create_test_manager();
-        manager.activate_peer(peer, &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(peer), &requests).await.unwrap();
 
         // FetchAll activation sends filterclear then mempool to the chosen peer
         let sent = rx.sent_to_messages().await;
@@ -1074,7 +1499,7 @@ mod tests {
     #[tokio::test]
     async fn test_activation_bloom_filter_skips_empty_wallet() {
         let (mut manager, requests, rx) = create_bloom_manager();
-        manager.activate_peer(test_socket_address(1), &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(test_socket_address(1)), &requests).await.unwrap();
 
         // No addresses in mock wallet, so only MemPool should be sent (no FilterLoad)
         let mut found_filter_load = false;
@@ -1088,7 +1513,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_inv_deduplication() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
         manager.peers.insert(peer, Some(VecDeque::new()));
 
@@ -1096,12 +1521,12 @@ mod tests {
         let inv = vec![Inventory::Transaction(txid)];
 
         // First call should add to pending
-        let events = manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert!(events.is_empty());
-        assert!(manager.pending_requests.contains_key(&txid));
+        assert!(manager.pending_requests.contains_key(&TxRequest::Tx(txid)));
 
         // Second call with same txid should be filtered out
-        let events = manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert!(events.is_empty());
         assert_eq!(manager.pending_requests.len(), 1);
     }
@@ -1109,7 +1534,9 @@ mod tests {
     #[tokio::test]
     async fn test_handle_inv_capacity_limit() {
         let wallet = Arc::new(RwLock::new(MockWallet::new()));
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let rx = Arc::new(MockNetworkManager::new());
+        rx.set_connected(4);
+        let requests: Arc<dyn NetworkManager> = rx.clone();
 
         let mut manager = MempoolManager::new(
             wallet,
@@ -1140,18 +1567,18 @@ mod tests {
         // New transactions should be filtered out
         let new_txid = Txid::from_byte_array([99u8; 32]);
         let inv = vec![Inventory::Transaction(new_txid)];
-        let events = manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert!(events.is_empty());
-        assert!(!manager.pending_requests.contains_key(&new_txid));
+        assert!(!manager.pending_requests.contains_key(&TxRequest::Tx(new_txid)));
     }
 
     #[tokio::test]
     async fn test_handle_inv_caps_each_peer_queue() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let flooder = test_socket_address(1);
         let other = test_socket_address(2);
-        manager.activate_peer(flooder, &requests).await.unwrap();
-        manager.activate_peer(other, &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(flooder), &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(other), &requests).await.unwrap();
 
         let flood: Vec<Inventory> = (0..MAX_INV_SIZE as u32 + 1)
             .map(|i| {
@@ -1160,26 +1587,29 @@ mod tests {
                 Inventory::Transaction(Txid::from_byte_array(bytes))
             })
             .collect();
-        manager.handle_inv(&flood, flooder, &requests).await.unwrap();
+        manager.handle_inv(&flood, &rx.peer(flooder), &requests).await.unwrap();
         let flooder_queue = manager.peers[&flooder].as_ref().unwrap();
         assert_eq!(manager.pending_requests.len() + flooder_queue.len(), MAX_INV_SIZE);
 
         let txid = Txid::from_byte_array([0xff; 32]);
-        manager.handle_inv(&[Inventory::Transaction(txid)], other, &requests).await.unwrap();
-        assert!(manager.peers[&other].as_ref().unwrap().contains(&txid));
+        manager
+            .handle_inv(&[Inventory::Transaction(txid)], &rx.peer(other), &requests)
+            .await
+            .unwrap();
+        assert!(queued_on(&manager, other, txid));
     }
 
     #[tokio::test]
     async fn test_announcement_behind_spam_is_requested() {
         let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
-        manager.activate_peer(peer, &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(peer), &requests).await.unwrap();
 
         let spam: Vec<Transaction> = (0..1000).map(test_transaction).collect();
         let inv: Vec<Inventory> = spam.iter().map(|tx| Inventory::Transaction(tx.txid())).collect();
-        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         let payment = Inventory::Transaction(test_transaction(1000).txid());
-        manager.handle_inv(&[payment], peer, &requests).await.unwrap();
+        manager.handle_inv(&[payment], &rx.peer(peer), &requests).await.unwrap();
 
         for tx in spam {
             manager.handle_tx(tx, peer, &requests).await.unwrap();
@@ -1201,15 +1631,15 @@ mod tests {
             let (mut manager, requests, rx) = create_test_manager();
             let flooder = test_socket_address(1);
             let payer = test_socket_address(2);
-            manager.activate_peer(flooder, &requests).await.unwrap();
-            manager.activate_peer(payer, &requests).await.unwrap();
+            manager.activate_peer(&rx.peer(flooder), &requests).await.unwrap();
+            manager.activate_peer(&rx.peer(payer), &requests).await.unwrap();
 
             let spam: Vec<Transaction> = (0..1000).map(test_transaction).collect();
             let inv: Vec<Inventory> =
                 spam.iter().map(|tx| Inventory::Transaction(tx.txid())).collect();
-            manager.handle_inv(&inv, flooder, &requests).await.unwrap();
+            manager.handle_inv(&inv, &rx.peer(flooder), &requests).await.unwrap();
             let payment = Inventory::Transaction(test_transaction(1000).txid());
-            manager.handle_inv(&[payment], payer, &requests).await.unwrap();
+            manager.handle_inv(&[payment], &rx.peer(payer), &requests).await.unwrap();
 
             for tx in spam.into_iter().take(2) {
                 manager.handle_tx(tx, flooder, &requests).await.unwrap();
@@ -1223,30 +1653,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_prune_pending_requests_timeout() {
-        let wallet = Arc::new(RwLock::new(MockWallet::new()));
-
-        let mut manager = MempoolManager::new(
-            wallet,
-            MempoolStrategy::FetchAll,
-            1000,
-            0,
-            BroadcastConfig::default(),
-        );
-
+    #[tokio::test]
+    async fn test_prune_pending_requests_timeout() {
+        let (mut manager, requests, _) = create_test_manager();
         let fresh_txid = Txid::from_byte_array([1; 32]);
         let stale_txid = Txid::from_byte_array([2; 32]);
 
-        manager.pending_requests.insert(fresh_txid, Instant::now());
-        manager
-            .pending_requests
-            .insert(stale_txid, Instant::now() - PENDING_REQUEST_TIMEOUT - Duration::from_secs(1));
+        manager.pending_requests.insert(TxRequest::Tx(fresh_txid), Instant::now());
+        manager.pending_requests.insert(
+            TxRequest::Tx(stale_txid),
+            Instant::now() - PENDING_REQUEST_TIMEOUT - Duration::from_secs(1),
+        );
 
-        manager.prune_pending_requests();
+        manager.prune_pending_requests(&requests).await;
 
-        assert!(manager.pending_requests.contains_key(&fresh_txid));
-        assert!(!manager.pending_requests.contains_key(&stale_txid));
+        assert!(manager.pending_requests.contains_key(&TxRequest::Tx(fresh_txid)));
+        assert!(!manager.pending_requests.contains_key(&TxRequest::Tx(stale_txid)));
     }
 
     #[tokio::test]
@@ -1274,7 +1696,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_inv_non_transaction_filtered() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
         manager.peers.insert(peer, Some(VecDeque::new()));
 
@@ -1283,7 +1705,7 @@ mod tests {
             Inventory::Transaction(Txid::from_byte_array([1u8; 32])),
         ];
 
-        let events = manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert!(events.is_empty());
         // Only the transaction should be tracked, not the block
         assert_eq!(manager.pending_requests.len(), 1);
@@ -1461,12 +1883,12 @@ mod tests {
         let txid = tx.txid();
 
         // Simulate that we requested this transaction
-        manager.pending_requests.insert(txid, Instant::now());
-        assert!(manager.pending_requests.contains_key(&txid));
+        manager.pending_requests.insert(TxRequest::Tx(txid), Instant::now());
+        assert!(manager.pending_requests.contains_key(&TxRequest::Tx(txid)));
 
         manager.handle_tx(tx, test_socket_address(1), &requests).await.unwrap();
         // Pending request should be cleared regardless of relevance
-        assert!(!manager.pending_requests.contains_key(&txid));
+        assert!(!manager.pending_requests.contains_key(&TxRequest::Tx(txid)));
 
         // Since the manager uses BloomFilter strategy (relevant mock), tx should be stored
         assert!(manager.transactions.contains_key(&txid));
@@ -1479,6 +1901,7 @@ mod tests {
         mock.set_addresses(addresses);
         let wallet = Arc::new(RwLock::new(mock));
         let rx = Arc::new(MockNetworkManager::new());
+        rx.set_connected(4);
         let requests: Arc<dyn NetworkManager> = rx.clone();
 
         let manager = MempoolManager::new(
@@ -1503,12 +1926,37 @@ mod tests {
         Address::from_script(&script, Network::Testnet).unwrap()
     }
 
+    /// A wallet that watches one bare public key and nothing else has a filter with that key, and
+    /// a new one once the wallet watches another.
+    #[tokio::test]
+    async fn a_script_without_an_address_loads_and_renews_the_filter() {
+        let p2pk = |byte| ScriptBuf::from([&[33][..], &[byte; 33], &[0xac]].concat());
+        let (mut manager, requests, rx) = create_bloom_manager_with_addresses(Vec::new());
+        let set = |scripts| {
+            let wallet = Arc::clone(&manager.wallet);
+            async move { wallet.write().await.set_extra_scripts(scripts) }
+        };
+        set(vec![p2pk(2)]).await;
+        let before = manager.wallet.read().await.monitor_hash();
+        set(vec![p2pk(2), p2pk(3)]).await;
+        assert_ne!(manager.wallet.read().await.monitor_hash(), before);
+
+        manager.activate_peer(&rx.peer(test_socket_address(1)), &requests).await.unwrap();
+        let sent = rx.sent_to_messages().await;
+        let filter = sent.iter().find_map(|(_, message)| match message {
+            NetworkMessage::FilterLoad(load) => Some(load.to_bloom_filter().unwrap()),
+            _ => None,
+        });
+        let filter = filter.expect("the scripts alone need a filter");
+        assert!(filter.contains(&[2; 33]) && filter.contains(&[3; 33]));
+    }
+
     #[tokio::test]
     async fn test_bloom_filter_loaded_with_addresses() {
         let addr = test_address(0xab);
 
         let (mut manager, requests, rx) = create_bloom_manager_with_addresses(vec![addr]);
-        manager.activate_peer(test_socket_address(1), &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(test_socket_address(1)), &requests).await.unwrap();
 
         let mut found_filter_load = false;
         for msg in rx.sent_to_messages().await {
@@ -1583,7 +2031,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_in_flight_limit() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
         manager.peers.insert(peer, Some(VecDeque::new()));
 
@@ -1596,7 +2044,7 @@ mod tests {
             })
             .collect();
 
-        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert_eq!(manager.pending_requests.len(), MAX_IN_FLIGHT);
         assert_eq!(
             manager.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum::<usize>(),
@@ -1606,7 +2054,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_queued_drains_after_response() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
         manager.peers.insert(peer, Some(VecDeque::new()));
 
@@ -1619,7 +2067,7 @@ mod tests {
             })
             .collect();
 
-        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert_eq!(manager.pending_requests.len(), MAX_IN_FLIGHT);
         assert_eq!(
             manager.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum::<usize>(),
@@ -1627,7 +2075,8 @@ mod tests {
         );
 
         // Simulate receiving 10 responses (freeing 10 slots)
-        let pending_txids: Vec<Txid> = manager.pending_requests.keys().take(10).copied().collect();
+        let pending_txids: Vec<TxRequest> =
+            manager.pending_requests.keys().take(10).copied().collect();
         for txid in &pending_txids {
             manager.pending_requests.remove(txid);
         }
@@ -1644,7 +2093,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_queued_skips_already_received() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
 
         // Create a real transaction and get its actual txid
@@ -1658,7 +2107,9 @@ mod tests {
         let txid = tx.txid();
 
         // Enqueue the txid on an activated peer
-        manager.peers.insert(peer, Some(VecDeque::from([txid])));
+        manager
+            .peers
+            .insert(peer, Some(VecDeque::from([(TxRequest::Tx(txid), Arc::new(rx.peer(peer)))])));
 
         // Simulate the transaction arriving before send
         manager.transactions.insert(
@@ -1674,12 +2125,18 @@ mod tests {
 
     #[test]
     fn test_clear_pending_clears_queue() {
-        let (mut manager, _requests, _rx) = create_test_manager();
+        let (mut manager, _requests, rx) = create_test_manager();
 
-        manager.pending_requests.insert(Txid::from_byte_array([1; 32]), Instant::now());
         manager
-            .peers
-            .insert(test_socket_address(1), Some(VecDeque::from([Txid::from_byte_array([2; 32])])));
+            .pending_requests
+            .insert(TxRequest::Tx(Txid::from_byte_array([1; 32])), Instant::now());
+        manager.peers.insert(
+            test_socket_address(1),
+            Some(VecDeque::from([(
+                TxRequest::Tx(Txid::from_byte_array([2; 32])),
+                Arc::new(rx.peer(test_socket_address(1))),
+            )])),
+        );
         let txid3 = Txid::from_byte_array([3; 32]);
         manager.pending_is_locks.insert(txid3, (dummy_instant_lock(txid3), Instant::now()));
 
@@ -1692,19 +2149,24 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_queued_noop_at_capacity() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
 
         // Fill pending to MAX_IN_FLIGHT
         for i in 0..MAX_IN_FLIGHT as u16 {
             let mut bytes = [0u8; 32];
             bytes[0..2].copy_from_slice(&i.to_le_bytes());
-            manager.pending_requests.insert(Txid::from_byte_array(bytes), Instant::now());
+            manager
+                .pending_requests
+                .insert(TxRequest::Tx(Txid::from_byte_array(bytes)), Instant::now());
         }
 
         // Add something to the queue on an activated peer
         manager.peers.insert(
             test_socket_address(1),
-            Some(VecDeque::from([Txid::from_byte_array([0xff; 32])])),
+            Some(VecDeque::from([(
+                TxRequest::Tx(Txid::from_byte_array([0xff; 32])),
+                Arc::new(rx.peer(test_socket_address(1))),
+            )])),
         );
 
         manager.send_queued(&requests).await.unwrap();
@@ -1903,7 +2365,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_inv_dedup_against_queue() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
         manager.peers.insert(peer, Some(VecDeque::new()));
 
@@ -1911,21 +2373,23 @@ mod tests {
         for i in 0..MAX_IN_FLIGHT as u16 {
             let mut bytes = [0u8; 32];
             bytes[0..2].copy_from_slice(&i.to_le_bytes());
-            manager.pending_requests.insert(Txid::from_byte_array(bytes), Instant::now());
+            manager
+                .pending_requests
+                .insert(TxRequest::Tx(Txid::from_byte_array(bytes)), Instant::now());
         }
 
         let txid = Txid::from_byte_array([0xff; 32]);
         let inv = vec![Inventory::Transaction(txid)];
 
         // First call enqueues
-        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert_eq!(
             manager.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum::<usize>(),
             1
         );
 
         // Second call with same txid should be deduped
-        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert_eq!(
             manager.peers.values().filter_map(|v| v.as_ref()).map(|q| q.len()).sum::<usize>(),
             1
@@ -2003,11 +2467,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_peer_disconnected_drops_its_queue() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let leaving = test_socket_address(1);
         let staying = test_socket_address(2);
-        manager.activate_peer(leaving, &requests).await.unwrap();
-        manager.activate_peer(staying, &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(leaving), &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(staying), &requests).await.unwrap();
         let announced: Vec<Inventory> = (0..MAX_IN_FLIGHT as u32 + 1)
             .map(|i| {
                 let mut bytes = [0; 32];
@@ -2015,60 +2479,138 @@ mod tests {
                 Inventory::Transaction(Txid::from_byte_array(bytes))
             })
             .collect();
-        manager.handle_inv(&announced, leaving, &requests).await.unwrap();
-        manager.handle_inv(&announced[MAX_IN_FLIGHT..], staying, &requests).await.unwrap();
+        manager.handle_inv(&announced, &rx.peer(leaving), &requests).await.unwrap();
+        manager
+            .handle_inv(&announced[MAX_IN_FLIGHT..], &rx.peer(staying), &requests)
+            .await
+            .unwrap();
         let Inventory::Transaction(queued) = announced[MAX_IN_FLIGHT] else {
             unreachable!()
         };
-        assert!(manager.peers[&leaving].as_ref().unwrap().contains(&queued));
+        assert!(queued_on(&manager, leaving, queued));
 
         manager.handle_peer_disconnected(leaving);
 
         assert!(!manager.peers.contains_key(&leaving));
-        assert!(manager.peers[&staying].as_ref().unwrap().contains(&queued));
+        assert!(queued_on(&manager, staying, queued));
     }
 
     #[test]
     fn test_peer_disconnected_no_peers_drops_queue() {
-        let (mut manager, _requests, _rx) = create_test_manager();
+        let (mut manager, _requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
 
-        manager.peers.insert(peer, Some(VecDeque::from([Txid::from_byte_array([1; 32])])));
+        manager.peers.insert(
+            peer,
+            Some(VecDeque::from([(
+                TxRequest::Tx(Txid::from_byte_array([1; 32])),
+                Arc::new(rx.peer(peer)),
+            )])),
+        );
 
         manager.handle_peer_disconnected(peer);
 
         assert!(manager.peers.is_empty());
     }
 
-    #[test]
-    fn test_prune_pending_requeues_to_activated_peer() {
-        let (mut manager, _requests, _rx) = create_test_manager();
+    #[tokio::test]
+    async fn test_prune_pending_requeues_to_activated_peer() {
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
         manager.peers.insert(peer, Some(VecDeque::new()));
 
         let txid = Txid::from_byte_array([1; 32]);
-        manager
-            .pending_requests
-            .insert(txid, Instant::now() - PENDING_REQUEST_TIMEOUT - Duration::from_secs(1));
+        manager.pending_requests.insert(
+            TxRequest::Tx(txid),
+            Instant::now() - PENDING_REQUEST_TIMEOUT - Duration::from_secs(1),
+        );
 
-        manager.prune_pending_requests();
+        manager.prune_pending_requests(&requests).await;
 
-        assert!(!manager.pending_requests.contains_key(&txid));
-        assert!(manager.peers[&peer].as_ref().unwrap().contains(&txid));
+        assert!(!manager.pending_requests.contains_key(&TxRequest::Tx(txid)));
+        assert!(manager.peers[&peer]
+            .as_ref()
+            .unwrap()
+            .contains(&(TxRequest::Tx(txid), Arc::new(rx.peer(peer)))));
     }
 
-    #[test]
-    fn test_prune_pending_drops_when_no_peers() {
-        let (mut manager, _requests, _rx) = create_test_manager();
+    /// A request no peer answers frees its slot after `MAX_REQUEST_TIMEOUTS` tries, and a new
+    /// announcement is asked for again.
+    #[tokio::test]
+    async fn an_unanswered_request_is_dropped_after_its_last_try() {
+        let (mut manager, requests, rx) = create_test_manager();
+        let peers = [test_socket_address(1), test_socket_address(2)];
+        activate_peers(&mut manager, &rx, &requests, &peers).await;
+        let unlock = Inventory::AssetUnlock(Txid::from_byte_array([1; 32]));
+        announce(&mut manager, &rx, &requests, peers[0], &[unlock]).await;
+        for _ in 1..MAX_REQUEST_TIMEOUTS {
+            assert_eq!(manager.pending_requests.len(), 1);
+            expire_pending(&mut manager);
+            manager.prune_pending_requests(&requests).await;
+            manager.send_queued(&requests).await.unwrap();
+        }
+        assert_eq!(manager.pending_requests.len(), 1);
+        expire_pending(&mut manager);
+        manager.prune_pending_requests(&requests).await;
+        manager.send_queued(&requests).await.unwrap();
+        assert!(manager.pending_requests.is_empty());
+        assert!(manager.queued.is_empty());
+
+        // An announcer that was not asked yet, or announces it now, is asked once.
+        for _ in 0..2 {
+            announce(&mut manager, &rx, &requests, peers[1], &[unlock]).await;
+            assert_eq!(manager.pending_requests.len(), 1);
+            expire_pending(&mut manager);
+            manager.prune_pending_requests(&requests).await;
+            manager.send_queued(&requests).await.unwrap();
+            assert!(manager.pending_requests.is_empty());
+        }
+    }
+
+    /// Announcers whose copies wait behind full slots at the last timeout are asked, once.
+    #[tokio::test]
+    async fn a_queued_announcer_is_asked_after_the_last_timeout() {
+        let (mut manager, requests, rx) = create_test_manager();
+        let peers = [test_socket_address(1), test_socket_address(2)];
+        activate_peers(&mut manager, &rx, &requests, &peers).await;
+        for i in 0..MAX_IN_FLIGHT {
+            let other = TxRequest::Tx(test_transaction(100 + i as u16).txid());
+            manager.pending_requests.insert(other, Instant::now());
+        }
+        let hash = Txid::from_byte_array([1; 32]);
+        let key = TxRequest::AssetUnlock(hash);
+        for peer in peers {
+            announce(&mut manager, &rx, &requests, peer, &[Inventory::AssetUnlock(hash)]).await;
+        }
+        assert_eq!(manager.queued.len(), 2);
+        let past = Instant::now() - PENDING_REQUEST_TIMEOUT;
+        manager.pending_requests.insert(key, past);
+        manager.request_timeouts.insert(key, (MAX_REQUEST_TIMEOUTS - 1, past));
+        manager.prune_pending_requests(&requests).await;
+        assert_eq!(manager.pending_requests.len(), MAX_IN_FLIGHT, "not dropped");
+
+        manager.pending_requests.clear();
+        manager.send_queued(&requests).await.unwrap();
+        assert!(manager.pending_requests.contains_key(&key) && manager.queued.is_empty());
+        expire_pending(&mut manager);
+        manager.prune_pending_requests(&requests).await;
+        manager.send_queued(&requests).await.unwrap();
+        assert!(manager.pending_requests.is_empty() && manager.queued.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_prune_pending_drops_when_no_peers() {
+        let (mut manager, requests, _rx) = create_test_manager();
 
         let txid = Txid::from_byte_array([1; 32]);
-        manager
-            .pending_requests
-            .insert(txid, Instant::now() - PENDING_REQUEST_TIMEOUT - Duration::from_secs(1));
+        manager.pending_requests.insert(
+            TxRequest::Tx(txid),
+            Instant::now() - PENDING_REQUEST_TIMEOUT - Duration::from_secs(1),
+        );
 
-        manager.prune_pending_requests();
+        manager.prune_pending_requests(&requests).await;
 
-        assert!(!manager.pending_requests.contains_key(&txid));
+        assert!(!manager.pending_requests.contains_key(&TxRequest::Tx(txid)));
         assert!(manager.peers.is_empty());
     }
 
@@ -2139,7 +2681,7 @@ mod tests {
         let (mut manager, requests, rx) = create_bloom_manager_with_addresses(vec![addr]);
         let peer = test_socket_address(1);
 
-        manager.activate_peer(peer, &requests).await.unwrap();
+        manager.activate_peer(&rx.peer(peer), &requests).await.unwrap();
 
         // Drain activation messages
         rx.clear_sent().await;
@@ -2165,7 +2707,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_seen_txids_deduplication_window() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let peer = test_socket_address(1);
         manager.peers.insert(peer, Some(VecDeque::new()));
 
@@ -2173,15 +2715,18 @@ mod tests {
         let inv = vec![Inventory::Transaction(txid)];
 
         // A fresh seen_txids entry should cause handle_inv to skip the txid
-        manager.seen_txids.insert(txid, Instant::now());
-        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        manager.seen_txids.insert(TxRequest::Tx(txid), Instant::now());
+        manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert!(manager.pending_requests.is_empty(), "seen txid should be skipped");
 
         // An expired entry should allow the txid to be accepted again
-        manager.seen_txids.insert(txid, Instant::now() - SEEN_TXID_EXPIRY - Duration::from_secs(1));
-        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        manager.seen_txids.insert(
+            TxRequest::Tx(txid),
+            Instant::now() - SEEN_TXID_EXPIRY - Duration::from_secs(1),
+        );
+        manager.handle_inv(&inv, &rx.peer(peer), &requests).await.unwrap();
         assert!(
-            manager.pending_requests.contains_key(&txid),
+            manager.pending_requests.contains_key(&TxRequest::Tx(txid)),
             "expired seen txid should be accepted"
         );
     }
@@ -2257,7 +2802,7 @@ mod tests {
         // `transactions` — but the network demonstrably has it.
         manager.handle_tx(tx.clone(), test_socket_address(1), &requests).await.unwrap();
         assert!(!manager.transactions.contains_key(&txid));
-        assert!(manager.seen_txids.contains_key(&txid));
+        assert!(manager.seen_txids.contains_key(&TxRequest::Tx(txid)));
 
         let events = manager.start_broadcast(&tx, &requests).await;
 
@@ -2318,7 +2863,7 @@ mod tests {
     #[tokio::test]
     async fn test_handle_tx_drops_peer_tx_when_full() {
         let (mut manager, requests, wallet) = create_relevant_manager_with_capacity(1);
-        manager.handle_peer_connected(test_socket_address(2));
+        manager.handle_peer_connected(test_socket_address(1));
         let processed = wallet.read().await.processed_transactions();
 
         manager.handle_tx(test_transaction(1), test_socket_address(1), &requests).await.unwrap();
@@ -2327,7 +2872,7 @@ mod tests {
         assert_eq!(manager.transactions.len(), 1);
         assert!(!manager.transactions.contains_key(&dropped));
         assert!(!processed.lock().await.contains(&dropped));
-        assert!(manager.seen_txids.contains_key(&dropped));
+        assert!(manager.seen_txids.contains_key(&TxRequest::Tx(dropped)));
 
         let local = test_transaction(3).txid();
         manager.handle_tx(test_transaction(3), LOCAL_SENTINEL, &requests).await.unwrap();
@@ -2348,7 +2893,35 @@ mod tests {
             assert!(manager.seen_txids.len() <= 3);
         }
 
-        let newest: HashSet<Txid> = (7..10).map(|v| test_transaction(v).txid()).collect();
+        let newest: HashSet<TxRequest> =
+            (7..10).map(|v| TxRequest::Tx(test_transaction(v).txid())).collect();
+        assert_eq!(manager.seen_txids.keys().copied().collect::<HashSet<_>>(), newest);
+    }
+
+    #[tokio::test]
+    async fn test_seen_txids_bound_covers_transactions_dropped_for_their_outputs() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        manager.max_seen_txids = 4;
+        let peer = test_socket_address(1);
+        let spk = ScriptBuf::new();
+        let oversupply = |n| tx_paying(&spk, n, &[MAX_MONEY + 1]);
+
+        for n in 0..6 {
+            manager.handle_tx(oversupply(n), peer, &requests).await.unwrap();
+            assert!(manager.seen_txids.len() <= 4);
+        }
+
+        let good = test_transaction(1);
+        let good_txid = good.txid();
+        manager.handle_tx(good, peer, &requests).await.unwrap();
+        for n in 6..9 {
+            manager.handle_tx(oversupply(n), peer, &requests).await.unwrap();
+            assert!(manager.seen_txids.len() <= 4);
+            assert!(manager.seen_txids.contains_key(&TxRequest::Tx(good_txid)));
+        }
+        manager.handle_tx(oversupply(9), peer, &requests).await.unwrap();
+        let newest: HashSet<TxRequest> =
+            (6..10).map(|n| TxRequest::Tx(oversupply(n).txid())).collect();
         assert_eq!(manager.seen_txids.keys().copied().collect::<HashSet<_>>(), newest);
     }
 
@@ -2356,7 +2929,8 @@ mod tests {
     fn test_seen_txids_drops_expired_before_oldest() {
         let (mut manager, _requests, _rx) = create_test_manager();
         manager.max_seen_txids = 3;
-        let [a, b, c, d, e, f, g] = [1, 2, 3, 4, 5, 6, 7].map(|v| test_transaction(v).txid());
+        let [a, b, c, d, e, f, g] =
+            [1, 2, 3, 4, 5, 6, 7].map(|v| TxRequest::Tx(test_transaction(v).txid()));
         let t0 = Instant::now();
         let later = t0 + SEEN_TXID_EXPIRY;
 
@@ -2519,15 +3093,21 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_peer_disconnect_keeps_other_peers_intact() {
-        let (mut manager, _requests, _rx) = create_test_manager();
+    #[tokio::test]
+    async fn test_peer_disconnect_keeps_other_peers_intact() {
+        let (mut manager, _requests, rx) = create_test_manager();
         let peer1 = test_socket_address(1);
         let peer2 = test_socket_address(2);
 
         // Both activated
         manager.peers.insert(peer1, Some(VecDeque::new()));
-        manager.peers.insert(peer2, Some(VecDeque::from([Txid::from_byte_array([1; 32])])));
+        manager.peers.insert(
+            peer2,
+            Some(VecDeque::from([(
+                TxRequest::Tx(Txid::from_byte_array([1; 32])),
+                Arc::new(rx.peer(peer2)),
+            )])),
+        );
 
         manager.handle_peer_disconnected(peer1);
 
@@ -2628,24 +3208,26 @@ mod tests {
         let inv = vec![Inventory::Transaction(txid)];
 
         // Echo from the recipient peer carries no information
-        let events = manager.handle_inv(&inv, recipient, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(recipient), &requests).await.unwrap();
         assert_eq!(accepted_event_count(&events), 0);
         assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Pending);
 
         // Echo from the holdout peer proves propagation
-        let events = manager.handle_inv(&inv, holdout, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(holdout), &requests).await.unwrap();
         assert_eq!(accepted_event_count(&events), 1);
         assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Accepted);
 
         // A repeat announcement must not emit a second event
-        let events = manager.handle_inv(&inv, holdout, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(holdout), &requests).await.unwrap();
         assert_eq!(accepted_event_count(&events), 0);
     }
 
     #[tokio::test]
     async fn test_echo_detected_when_mempool_full() {
         let wallet = Arc::new(RwLock::new(MockWallet::new()));
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let rx = Arc::new(MockNetworkManager::new());
+        rx.set_connected(4);
+        let requests: Arc<dyn NetworkManager> = rx.clone();
         let mut manager = MempoolManager::new(
             wallet,
             MempoolStrategy::FetchAll,
@@ -2671,13 +3253,13 @@ mod tests {
 
         // The mempool-full early return must not swallow the acceptance echo
         let inv = vec![Inventory::Transaction(txid)];
-        let events = manager.handle_inv(&inv, holdout, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(holdout), &requests).await.unwrap();
         assert_eq!(accepted_event_count(&events), 1);
     }
 
     #[tokio::test]
     async fn test_timeout_uncertain_then_late_echo_upgrades() {
-        let (mut manager, requests, _rx) = create_test_manager();
+        let (mut manager, requests, rx) = create_test_manager();
         let holdout = test_socket_address(2);
 
         let tx = test_transaction(28);
@@ -2707,7 +3289,7 @@ mod tests {
 
         // A late echo still upgrades the outcome to accepted
         let inv = vec![Inventory::Transaction(txid)];
-        let events = manager.handle_inv(&inv, holdout, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(holdout), &requests).await.unwrap();
         assert_eq!(accepted_event_count(&events), 1);
         assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Accepted);
     }
@@ -2785,7 +3367,9 @@ mod tests {
     #[tokio::test]
     async fn test_acceptance_threshold_two_requires_two_peers() {
         let wallet = Arc::new(RwLock::new(MockWallet::new()));
-        let requests: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let rx = Arc::new(MockNetworkManager::new());
+        rx.set_connected(4);
+        let requests: Arc<dyn NetworkManager> = rx.clone();
         let mut manager = MempoolManager::new(
             wallet,
             MempoolStrategy::FetchAll,
@@ -2807,10 +3391,10 @@ mod tests {
         manager.broadcasts.insert(txid, state);
 
         let inv = vec![Inventory::Transaction(txid)];
-        let events = manager.handle_inv(&inv, holdout1, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(holdout1), &requests).await.unwrap();
         assert_eq!(accepted_event_count(&events), 0, "one echo below threshold");
 
-        let events = manager.handle_inv(&inv, holdout2, &requests).await.unwrap();
+        let events = manager.handle_inv(&inv, &rx.peer(holdout2), &requests).await.unwrap();
         assert_eq!(accepted_event_count(&events), 1, "second distinct peer meets threshold");
         assert!(matches!(
             events.as_slice(),
@@ -2859,5 +3443,783 @@ mod tests {
 
         assert!(manager.broadcasts.contains_key(&fresh_txid));
         assert!(!manager.broadcasts.contains_key(&stale_txid));
+    }
+
+    type RelevantTestManager = (
+        MempoolManager<MockWallet>,
+        Arc<dyn NetworkManager>,
+        Arc<MockNetworkManager>,
+        Arc<RwLock<MockWallet>>,
+    );
+
+    fn create_relevant_test_manager() -> RelevantTestManager {
+        let mut mock_wallet = MockWallet::new();
+        mock_wallet.set_mempool_relevant(true);
+        let wallet = Arc::new(RwLock::new(mock_wallet));
+        let rx = Arc::new(MockNetworkManager::new());
+        rx.set_connected(4);
+        let requests: Arc<dyn NetworkManager> = rx.clone();
+
+        let mut manager = MempoolManager::new(
+            wallet.clone(),
+            MempoolStrategy::FetchAll,
+            1000,
+            0,
+            BroadcastConfig::default(),
+        );
+        manager.progress.set_state(SyncState::Synced);
+        (manager, requests, rx, wallet)
+    }
+
+    async fn activate_peers(
+        manager: &mut MempoolManager<MockWallet>,
+        rx: &MockNetworkManager,
+        requests: &Arc<dyn NetworkManager>,
+        peers: &[SocketAddr],
+    ) {
+        for &peer in peers {
+            manager.activate_peer(&rx.peer(peer), requests).await.unwrap();
+        }
+        rx.clear_sent().await;
+    }
+
+    async fn announce(
+        manager: &mut MempoolManager<MockWallet>,
+        rx: &MockNetworkManager,
+        requests: &Arc<dyn NetworkManager>,
+        peer: SocketAddr,
+        inv: &[Inventory],
+    ) -> Vec<SyncEvent> {
+        manager.handle_inv(inv, &rx.peer(peer), requests).await.unwrap()
+    }
+
+    fn expire_pending(manager: &mut MempoolManager<MockWallet>) {
+        let past = Instant::now() - PENDING_REQUEST_TIMEOUT - Duration::from_secs(1);
+        for requested_at in manager.pending_requests.values_mut() {
+            *requested_at = past;
+        }
+    }
+
+    #[tokio::test]
+    async fn test_dstx_inv_requests_transaction_and_reaches_wallet() {
+        let (mut manager, requests, rx, wallet) = create_relevant_test_manager();
+        let (peer1, peer2) = (test_socket_address(1), test_socket_address(2));
+        activate_peers(&mut manager, &rx, &requests, &[peer1, peer2]).await;
+
+        let tx = test_transaction(77);
+        let txid = tx.txid();
+        announce(&mut manager, &rx, &requests, peer1, &[Inventory::Dstx(txid)]).await;
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![(peer1, NetworkMessage::GetData(vec![Inventory::Transaction(txid)]))]
+        );
+        assert_eq!(manager.pending_requests.len(), 1);
+
+        assert!(manager.handle_tx(tx, peer1, &requests).await.unwrap().is_empty());
+        assert!(manager.pending_requests.is_empty());
+        assert!(manager.transactions.contains_key(&txid));
+        assert_eq!(*wallet.read().await.processed_transactions().lock().await, vec![txid]);
+
+        rx.clear_sent().await;
+        announce(&mut manager, &rx, &requests, peer2, &[Inventory::Dstx(txid)]).await;
+        assert!(rx.sent_to_messages().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_asset_unlock_inv_requests_instance_hash_and_dedups() {
+        let (mut manager, requests, rx, wallet) = create_relevant_test_manager();
+        let (peer1, peer2) = (test_socket_address(1), test_socket_address(2));
+        activate_peers(&mut manager, &rx, &requests, &[peer1, peer2]).await;
+
+        let tx = test_asset_unlock_v2(101, 500, 0x01);
+        let (txid, instance) = (tx.txid(), tx.instance_hash());
+        assert_ne!(instance, txid);
+
+        announce(&mut manager, &rx, &requests, peer1, &[Inventory::AssetUnlock(instance)]).await;
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![(peer1, NetworkMessage::GetData(vec![Inventory::AssetUnlock(instance)]))]
+        );
+        assert_eq!(manager.pending_requests.len(), 1);
+
+        assert!(manager.handle_tx(tx, peer1, &requests).await.unwrap().is_empty());
+        assert!(manager.pending_requests.is_empty());
+        assert!(manager.transactions.contains_key(&txid));
+        assert_eq!(*wallet.read().await.processed_transactions().lock().await, vec![txid]);
+
+        rx.clear_sent().await;
+        announce(&mut manager, &rx, &requests, peer2, &[Inventory::AssetUnlock(instance)]).await;
+        assert!(
+            rx.sent_to_messages().await.is_empty(),
+            "same instance from a second peer must not be fetched again"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_asset_unlock_announced_by_txid_and_by_instance_hash() {
+        let (mut manager, requests, rx, _) = create_relevant_test_manager();
+        let (old_peer, v24_peer, third_peer) =
+            (test_socket_address(1), test_socket_address(2), test_socket_address(3));
+        activate_peers(&mut manager, &rx, &requests, &[old_peer, v24_peer, third_peer]).await;
+
+        let tx = test_asset_unlock_v2(102, 500, 0x03);
+        let (txid, instance) = (tx.txid(), tx.instance_hash());
+        assert_ne!(instance, txid);
+
+        announce(&mut manager, &rx, &requests, old_peer, &[Inventory::Transaction(txid)]).await;
+        announce(&mut manager, &rx, &requests, v24_peer, &[Inventory::AssetUnlock(instance)]).await;
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![
+                (old_peer, NetworkMessage::GetData(vec![Inventory::Transaction(txid)])),
+                (v24_peer, NetworkMessage::GetData(vec![Inventory::AssetUnlock(instance)])),
+            ]
+        );
+        assert_eq!(manager.pending_requests.len(), 2);
+
+        // One reply settles both pending requests and marks both hashes seen.
+        manager.handle_tx(tx.clone(), old_peer, &requests).await.unwrap();
+        assert!(manager.pending_requests.is_empty());
+
+        rx.clear_sent().await;
+        announce(
+            &mut manager,
+            &rx,
+            &requests,
+            third_peer,
+            &[Inventory::Transaction(txid), Inventory::AssetUnlock(instance)],
+        )
+        .await;
+        assert!(rx.sent_to_messages().await.is_empty());
+
+        // Even when the wallet ignores the tx, arriving via either kind suppresses the other.
+        for (first_peer, first_inv, second_peer, second_inv) in [
+            (old_peer, Inventory::Transaction(txid), v24_peer, Inventory::AssetUnlock(instance)),
+            (v24_peer, Inventory::AssetUnlock(instance), old_peer, Inventory::Transaction(txid)),
+        ] {
+            let (mut m, req, mock) = create_test_manager();
+            activate_peers(&mut m, &mock, &req, &[old_peer, v24_peer]).await;
+            announce(&mut m, &mock, &req, first_peer, &[first_inv]).await;
+            m.handle_tx(tx.clone(), first_peer, &req).await.unwrap();
+            mock.clear_sent().await;
+            announce(&mut m, &mock, &req, second_peer, &[second_inv]).await;
+            assert!(mock.sent_to_messages().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_resigned_asset_unlock_has_one_wallet_entry_event_and_count() {
+        let (mut manager, requests, rx, wallet) = create_relevant_test_manager();
+        let (peer1, peer2, peer3) =
+            (test_socket_address(1), test_socket_address(2), test_socket_address(3));
+        activate_peers(&mut manager, &rx, &requests, &[peer1, peer2, peer3]).await;
+
+        let tx1 = test_asset_unlock_v2(104, 500, 0x10);
+        let tx2 = test_asset_unlock_v2(104, 700, 0x20);
+        assert_eq!(tx1.txid(), tx2.txid());
+        assert_ne!(tx1.instance_hash(), tx2.instance_hash());
+
+        announce(
+            &mut manager,
+            &rx,
+            &requests,
+            peer1,
+            &[Inventory::AssetUnlock(tx1.instance_hash())],
+        )
+        .await;
+        assert!(manager.handle_tx(tx1, peer1, &requests).await.unwrap().is_empty());
+        assert_eq!(
+            (manager.transactions.len(), manager.progress.received(), manager.progress.relevant()),
+            (1, 1, 1)
+        );
+
+        rx.clear_sent().await;
+        announce(
+            &mut manager,
+            &rx,
+            &requests,
+            peer2,
+            &[Inventory::AssetUnlock(tx2.instance_hash())],
+        )
+        .await;
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![(
+                peer2,
+                NetworkMessage::GetData(vec![Inventory::AssetUnlock(tx2.instance_hash())])
+            )]
+        );
+        assert!(manager.handle_tx(tx2.clone(), peer2, &requests).await.unwrap().is_empty());
+        assert!(manager.pending_requests.is_empty());
+        assert_eq!(
+            (
+                manager.transactions.len(),
+                wallet.read().await.processed_transactions().lock().await.len(),
+                manager.progress.received(),
+                manager.progress.relevant(),
+                manager.progress.tracked(),
+            ),
+            (1, 1, 1, 1, 1)
+        );
+
+        rx.clear_sent().await;
+        announce(
+            &mut manager,
+            &rx,
+            &requests,
+            peer3,
+            &[Inventory::AssetUnlock(tx2.instance_hash())],
+        )
+        .await;
+        assert!(rx.sent_to_messages().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_asset_unlock_timeout_and_refusal_retry_as_asset_unlock() {
+        let instance = test_asset_unlock_v2(105, 500, 0x33).instance_hash();
+        let (peer1, peer2) = (test_socket_address(1), test_socket_address(2));
+
+        // Timed-out request re-queues and resends as AssetUnlock, not Transaction.
+        let (mut manager, requests, rx) = create_test_manager();
+        activate_peers(&mut manager, &rx, &requests, &[peer1]).await;
+        announce(&mut manager, &rx, &requests, peer1, &[Inventory::AssetUnlock(instance)]).await;
+        assert_eq!(manager.pending_requests.len(), 1);
+        expire_pending(&mut manager);
+        rx.clear_sent().await;
+        manager.prune_pending_requests(&requests).await;
+        assert!(manager.pending_requests.is_empty());
+        manager.send_queued(&requests).await.unwrap();
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![(peer1, NetworkMessage::GetData(vec![Inventory::AssetUnlock(instance)]))]
+        );
+
+        // Refused send re-queues onto another peer and resends as AssetUnlock, not Transaction.
+        let (mut manager, requests, rx) = create_test_manager();
+        activate_peers(&mut manager, &rx, &requests, &[peer1, peer2]).await;
+        rx.refuse_send_to(peer1, true);
+        announce(&mut manager, &rx, &requests, peer1, &[Inventory::AssetUnlock(instance)]).await;
+        assert!(manager.pending_requests.is_empty());
+        assert!(rx.sent_to_messages().await.is_empty());
+
+        manager.send_queued(&requests).await.unwrap();
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![(peer2, NetworkMessage::GetData(vec![Inventory::AssetUnlock(instance)]))]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_echoes_dstx_and_asset_unlock_instances() {
+        let (mut manager, requests, rx) = create_test_manager();
+        let (recipient, holdout) = (test_socket_address(1), test_socket_address(2));
+        manager.peers.insert(recipient, None);
+        manager.peers.insert(holdout, None);
+
+        // DSTX echo counts like a Transaction echo for non-stable broadcasts.
+        let mix_tx = test_transaction(88);
+        let mix_txid = mix_tx.txid();
+        let mut mix_state = TxBroadcastState::new(mix_tx, Instant::now());
+        mix_state.sent_to.insert(recipient);
+        mix_state.holdout.insert(holdout);
+        manager.broadcasts.insert(mix_txid, mix_state);
+
+        assert_eq!(
+            accepted_event_count(
+                &announce(&mut manager, &rx, &requests, recipient, &[Inventory::Dstx(mix_txid)])
+                    .await
+            ),
+            0
+        );
+        assert_eq!(
+            accepted_event_count(
+                &announce(&mut manager, &rx, &requests, holdout, &[Inventory::Dstx(mix_txid)])
+                    .await
+            ),
+            1
+        );
+        assert_eq!(manager.broadcasts[&mix_txid].status, BroadcastStatus::Accepted);
+
+        // Asset unlock echo counts only for the broadcast instance hash from a holdout peer.
+        let tx1 = test_asset_unlock_v2(106, 500, 0x41);
+        let tx2 = test_asset_unlock_v2(106, 700, 0x42);
+        let txid = tx1.txid();
+        assert_eq!(txid, tx2.txid());
+        assert_ne!(tx1.instance_hash(), tx2.instance_hash());
+
+        let mut unlock_state = TxBroadcastState::new(tx1.clone(), Instant::now());
+        unlock_state.sent_to.insert(recipient);
+        unlock_state.holdout.insert(holdout);
+        manager.broadcasts.insert(txid, unlock_state);
+
+        for (from, item) in [
+            (holdout, Inventory::Transaction(txid)),
+            (holdout, Inventory::Dstx(txid)),
+            (holdout, Inventory::AssetUnlock(tx2.instance_hash())),
+            (holdout, Inventory::AssetUnlock(txid)),
+            (recipient, Inventory::AssetUnlock(tx1.instance_hash())),
+        ] {
+            let events = announce(&mut manager, &rx, &requests, from, &[item]).await;
+            assert_eq!(accepted_event_count(&events), 0, "{item:?} from {from} must not accept");
+            assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Pending);
+        }
+        let events = announce(
+            &mut manager,
+            &rx,
+            &requests,
+            holdout,
+            &[Inventory::AssetUnlock(tx1.instance_hash())],
+        )
+        .await;
+        assert_eq!(accepted_event_count(&events), 1);
+        assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Accepted);
+
+        // Preexisting peer relay accepts the same instance, not a re-signed one, tracked or irrelevant.
+        for (relevant, same_instance) in
+            [(true, false), (true, true), (false, false), (false, true)]
+        {
+            let (mut m, req, _) = create_test_manager();
+            if relevant {
+                m.wallet.write().await.set_mempool_relevant(true);
+            }
+            m.handle_tx(tx1.clone(), test_socket_address(1), &req).await.unwrap();
+            assert_eq!(m.transactions.contains_key(&txid), relevant);
+            let candidate = if same_instance {
+                &tx1
+            } else {
+                &tx2
+            };
+            let events = m.start_broadcast(candidate, &req).await;
+            assert_eq!(
+                accepted_event_count(&events),
+                usize::from(same_instance),
+                "relevant={relevant} same_instance={same_instance}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_asset_unlock_timeout_and_inv_respect_peer_protocol_version() {
+        let instance = test_asset_unlock_v2(107, 500, 0x51).instance_hash();
+        let plain_txid = test_transaction(91).txid();
+        let old_ver = ASSET_UNLOCK_INV_VERSION - 1;
+        let (old_peer, new_peer) = (test_socket_address(1), test_socket_address(2));
+
+        // An AssetUnlock announcement from a pre-70242 peer is ignored.
+        let (mut manager, requests, rx) = create_test_manager();
+        rx.set_peer_version(old_peer, old_ver);
+        activate_peers(&mut manager, &rx, &requests, &[old_peer]).await;
+        announce(&mut manager, &rx, &requests, old_peer, &[Inventory::AssetUnlock(instance)]).await;
+        assert!(manager.pending_requests.is_empty());
+        assert!(rx.sent_to_messages().await.is_empty());
+
+        // A timed-out AssetUnlock with one old and one new peer always requeues to the new peer.
+        for _ in 0..32 {
+            let (mut manager, requests, rx) = create_test_manager();
+            rx.set_peer_version(old_peer, old_ver);
+            activate_peers(&mut manager, &rx, &requests, &[old_peer, new_peer]).await;
+            announce(&mut manager, &rx, &requests, new_peer, &[Inventory::AssetUnlock(instance)])
+                .await;
+            expire_pending(&mut manager);
+            rx.clear_sent().await;
+            manager.prune_pending_requests(&requests).await;
+            manager.send_queued(&requests).await.unwrap();
+            assert_eq!(
+                rx.sent_to_messages().await,
+                vec![(new_peer, NetworkMessage::GetData(vec![Inventory::AssetUnlock(instance)]))]
+            );
+        }
+
+        // With only an old peer left, a timed-out AssetUnlock is dropped while a Tx requeues,
+        // and the warning counts only the dropped unlock.
+        let (mut manager, requests, rx) = create_test_manager();
+        rx.set_peer_version(old_peer, old_ver);
+        activate_peers(&mut manager, &rx, &requests, &[old_peer, new_peer]).await;
+        announce(
+            &mut manager,
+            &rx,
+            &requests,
+            new_peer,
+            &[Inventory::Transaction(plain_txid), Inventory::AssetUnlock(instance)],
+        )
+        .await;
+        manager.handle_peer_disconnected(new_peer);
+        expire_pending(&mut manager);
+        rx.clear_sent().await;
+
+        let warnings = Warnings::default();
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let guard = tracing::subscriber::set_default(warnings.clone());
+        manager.prune_pending_requests(&requests).await;
+        drop(guard);
+
+        manager.send_queued(&requests).await.unwrap();
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![(old_peer, NetworkMessage::GetData(vec![Inventory::Transaction(plain_txid)]))]
+        );
+        assert_eq!(
+            *warnings.0.lock(),
+            ["Dropped 1 timed-out mempool requests: no activated peer available"]
+        );
+
+        // Refused mixed batch with only an old peer left: Tx moves to old peer, unlock is dropped.
+        let (mut manager, requests, rx) = create_test_manager();
+        rx.set_peer_version(old_peer, old_ver);
+        activate_peers(&mut manager, &rx, &requests, &[old_peer, new_peer]).await;
+        rx.refuse_send_to(new_peer, true);
+
+        let warnings = Warnings::default();
+        let guard = tracing::subscriber::set_default(warnings.clone());
+        announce(
+            &mut manager,
+            &rx,
+            &requests,
+            new_peer,
+            &[Inventory::Transaction(plain_txid), Inventory::AssetUnlock(instance)],
+        )
+        .await;
+        drop(guard);
+
+        assert!(rx.sent_to_messages().await.is_empty());
+        assert_eq!(
+            *warnings.0.lock(),
+            ["Dropped 1 refused mempool requests: no other activated connection"]
+        );
+        manager.send_queued(&requests).await.unwrap();
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![(old_peer, NetworkMessage::GetData(vec![Inventory::Transaction(plain_txid)]))]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_asset_unlock_wrong_inv_kinds_settle_and_mark_seen() {
+        let tx = test_asset_unlock_v2(108, 500, 0x61);
+        let (txid, instance) = (tx.txid(), tx.instance_hash());
+        let (peer1, peer2) = (test_socket_address(1), test_socket_address(2));
+
+        for wrong in [Inventory::AssetUnlock(txid), Inventory::Transaction(instance)] {
+            let (mut manager, requests, rx) = create_test_manager();
+            activate_peers(&mut manager, &rx, &requests, &[peer1, peer2]).await;
+
+            announce(&mut manager, &rx, &requests, peer1, &[wrong]).await;
+            assert_eq!(
+                rx.sent_to_messages().await,
+                vec![(peer1, NetworkMessage::GetData(vec![wrong]))]
+            );
+            assert_eq!(manager.pending_requests.len(), 1);
+
+            manager.handle_tx(tx.clone(), peer1, &requests).await.unwrap();
+            assert!(manager.pending_requests.is_empty(), "wrong kind {wrong:?} was not settled");
+
+            rx.clear_sent().await;
+            announce(&mut manager, &rx, &requests, peer2, &[wrong]).await;
+            assert!(
+                rx.sent_to_messages().await.is_empty(),
+                "wrong kind {wrong:?} was not marked seen"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_resigned_unlock_after_irrelevant_confirmed_local_and_full() {
+        let tx1 = test_asset_unlock_v2(109, 500, 0x71);
+        let tx2 = test_asset_unlock_v2(109, 700, 0x72);
+        let txid = tx1.txid();
+        let (peer1, peer2) = (test_socket_address(1), test_socket_address(2));
+
+        // Irrelevant first instance: re-signed instance makes no second call/count and does not restamp Tx(txid).
+        let (mut manager, requests, rx) = create_test_manager();
+        activate_peers(&mut manager, &rx, &requests, &[peer1, peer2]).await;
+        manager.handle_tx(tx1.clone(), peer1, &requests).await.unwrap();
+        let earlier = Instant::now() - Duration::from_secs(60);
+        manager.seen_txids.insert(TxRequest::Tx(txid), earlier);
+        manager.handle_tx(tx2.clone(), peer1, &requests).await.unwrap();
+        assert_eq!(manager.progress.received(), 1);
+        assert_eq!(manager.wallet.read().await.processed_transactions().lock().await.len(), 1);
+        assert_eq!(manager.seen_txids.get(&TxRequest::Tx(txid)), Some(&earlier));
+        rx.clear_sent().await;
+        announce(
+            &mut manager,
+            &rx,
+            &requests,
+            peer2,
+            &[Inventory::AssetUnlock(tx2.instance_hash())],
+        )
+        .await;
+        assert!(rx.sent_to_messages().await.is_empty());
+
+        // Confirmed first instance after original seen entry expired: remove_confirmed re-marks Tx(txid)
+        // so an in-flight re-signed instance is not re-tracked or re-counted.
+        let (mut manager, requests, _, wallet) = create_relevant_test_manager();
+        manager.handle_tx(tx1.clone(), peer1, &requests).await.unwrap();
+        manager.seen_txids.insert(
+            TxRequest::Tx(txid),
+            Instant::now() - SEEN_TXID_EXPIRY - Duration::from_secs(1),
+        );
+        manager.remove_confirmed(&[txid]);
+        assert!(manager.transactions.is_empty());
+        manager.handle_tx(tx2.clone(), peer1, &requests).await.unwrap();
+        assert!(manager.transactions.is_empty(), "confirmed unlock re-entered mempool");
+        assert_eq!((manager.progress.received(), manager.progress.relevant()), (1, 1));
+        assert_eq!(wallet.read().await.processed_transactions().lock().await.len(), 1);
+
+        // Own local broadcast (irrelevant wallet so `transactions` stays empty): peer re-signed copy is suppressed.
+        let (mut manager, requests, _) = create_test_manager();
+        manager.handle_tx(tx1.clone(), LOCAL_SENTINEL, &requests).await.unwrap();
+        assert!(manager.transactions.is_empty());
+        let events = manager.handle_tx(tx2.clone(), peer1, &requests).await.unwrap();
+        assert!(events.is_empty());
+        assert_eq!(manager.progress.received(), 1);
+        assert_eq!(manager.wallet.read().await.processed_transactions().lock().await.len(), 1);
+
+        // Mempool full: first instance dropped before wallet sees it; once space opens, re-signed instance is processed.
+        let (mut manager, requests, wallet) = create_relevant_manager_with_capacity(1);
+        let filler = test_transaction(99);
+        let filler_txid = filler.txid();
+        manager.handle_tx(filler, peer1, &requests).await.unwrap();
+        manager.handle_tx(tx1, peer1, &requests).await.unwrap();
+        assert!(!manager.transactions.contains_key(&txid));
+        manager.remove_confirmed(&[filler_txid]);
+        manager.handle_tx(tx2, peer1, &requests).await.unwrap();
+        assert!(manager.transactions.contains_key(&txid));
+        assert_eq!(wallet.read().await.processed_transactions().lock().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_forget_irrelevant_txids_allows_unlock_refetch() {
+        let (mut manager, requests, rx) = create_test_manager();
+        let peer = test_socket_address(1);
+        activate_peers(&mut manager, &rx, &requests, &[peer]).await;
+
+        let tx = test_asset_unlock_v2(110, 500, 0x81);
+        let instance = tx.instance_hash();
+        manager.handle_tx(tx.clone(), peer, &requests).await.unwrap();
+        assert!(!manager.transactions.contains_key(&tx.txid()));
+
+        announce(&mut manager, &rx, &requests, peer, &[Inventory::AssetUnlock(instance)]).await;
+        assert!(rx.sent_to_messages().await.is_empty());
+
+        manager.forget_irrelevant_txids();
+        manager.wallet.write().await.set_mempool_relevant(true);
+        announce(&mut manager, &rx, &requests, peer, &[Inventory::AssetUnlock(instance)]).await;
+        assert_eq!(
+            rx.sent_to_messages().await,
+            vec![(peer, NetworkMessage::GetData(vec![Inventory::AssetUnlock(instance)]))]
+        );
+
+        manager.handle_tx(tx.clone(), peer, &requests).await.unwrap();
+        assert!(manager.transactions.contains_key(&tx.txid()));
+    }
+
+    #[tokio::test]
+    async fn test_in_flight_cap_shared_across_tx_and_asset_unlock() {
+        let (mut manager, requests, rx) = create_test_manager();
+        let peer = test_socket_address(1);
+        activate_peers(&mut manager, &rx, &requests, &[peer]).await;
+
+        let half = MAX_IN_FLIGHT / 2;
+        let mut inv = Vec::with_capacity(MAX_IN_FLIGHT + 1);
+        for i in 0..half as u16 {
+            let mut bytes = [0u8; 32];
+            bytes[0..2].copy_from_slice(&i.to_le_bytes());
+            inv.push(Inventory::Transaction(Txid::from_byte_array(bytes)));
+        }
+        for i in 0..(MAX_IN_FLIGHT - half + 1) as u16 {
+            let mut bytes = [1u8; 32];
+            bytes[0..2].copy_from_slice(&i.to_le_bytes());
+            inv.push(Inventory::AssetUnlock(Txid::from_byte_array(bytes)));
+        }
+
+        announce(&mut manager, &rx, &requests, peer, &inv).await;
+        assert_eq!(manager.pending_requests.len(), MAX_IN_FLIGHT);
+        assert_eq!(manager.peers[&peer].as_ref().unwrap().len(), 1);
+    }
+
+    type RealWallets = key_wallet_manager::WalletManager<
+        key_wallet::wallet::managed_wallet_info::ManagedWalletInfo,
+    >;
+
+    fn create_real_wallet_manager() -> (
+        MempoolManager<RealWallets>,
+        Arc<dyn NetworkManager>,
+        Arc<MockNetworkManager>,
+        ScriptBuf,
+        key_wallet_manager::WalletId,
+    ) {
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+        use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+        use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+        use key_wallet::ChildIndex;
+        use key_wallet_manager::WalletManager;
+
+        let mut wm = WalletManager::<ManagedWalletInfo>::new(Network::Regtest);
+        let id = wm
+            .create_wallet_from_mnemonic(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                 abandon about",
+                0,
+                WalletAccountCreationOptions::Default,
+            )
+            .unwrap();
+        let spk = wm
+            .next_receive_address(&id, ChildIndex::ZERO, AccountTypePreference::BIP44, false)
+            .unwrap()
+            .script_pubkey();
+        let wallet = Arc::new(RwLock::new(wm));
+        let mock = Arc::new(MockNetworkManager::new());
+        mock.set_connected(2);
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let mut manager = MempoolManager::new(
+            wallet,
+            MempoolStrategy::FetchAll,
+            1000,
+            0,
+            BroadcastConfig::default(),
+        );
+        manager.progress.set_state(SyncState::Synced);
+        (manager, network, mock, spk, id)
+    }
+
+    fn tx_paying(spk: &ScriptBuf, lock_time: u32, values: &[u64]) -> Transaction {
+        use dashcore::{OutPoint, TxIn, TxOut};
+
+        Transaction {
+            version: 2,
+            lock_time,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([lock_time as u8; 32]), 0),
+                ..Default::default()
+            }],
+            output: values
+                .iter()
+                .map(|&value| TxOut {
+                    value,
+                    script_pubkey: spk.clone(),
+                })
+                .collect(),
+            special_transaction_payload: None,
+        }
+    }
+
+    async fn assert_bad_supply_tx_dropped(values: &[u64]) {
+        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface as _;
+
+        let (mut manager, network, mock, spk, id) = create_real_wallet_manager();
+        let peer_addr = test_socket_address(1);
+        let peer = mock.peer(peer_addr);
+        manager.peers.insert(peer_addr, Some(VecDeque::new()));
+
+        // Seed one valid unconfirmed transaction so balance and history are non-empty.
+        let seed = tx_paying(&spk, 1, &[1_000]);
+        manager.handle_tx(seed, peer_addr, &network).await.unwrap();
+        let (bal_before, hist_before) = {
+            let w = manager.wallet.read().await;
+            let info = w.get_all_wallet_infos().get(&id).unwrap();
+            let txids: Vec<Txid> = info.transaction_history().iter().map(|r| r.txid).collect();
+            (info.balance(), txids)
+        };
+        let recv_before = manager.progress.received();
+        let rel_before = manager.progress.relevant();
+        let tracked_before = manager.transactions.len();
+
+        let bad = tx_paying(&spk, 2, values);
+        let bad_txid = bad.txid();
+        let inv = [Inventory::Transaction(bad_txid)];
+        manager.handle_inv(&inv, &peer, &network).await.unwrap();
+        assert!(manager.pending_requests.contains_key(&TxRequest::Tx(bad_txid)));
+        mock.clear_sent().await;
+
+        let events = manager.handle_tx(bad.clone(), peer_addr, &network).await.unwrap();
+        assert!(events.is_empty());
+        assert!(!manager.pending_requests.contains_key(&TxRequest::Tx(bad_txid)));
+        assert!(!manager.transactions.contains_key(&bad_txid));
+        assert_eq!(manager.transactions.len(), tracked_before);
+        assert_eq!(manager.progress.received(), recv_before);
+        assert_eq!(manager.progress.relevant(), rel_before);
+        assert!(manager.peers.contains_key(&peer_addr));
+
+        // Second announcement of the same txid is not asked for again.
+        manager.handle_inv(&inv, &peer, &network).await.unwrap();
+        assert!(!manager.pending_requests.contains_key(&TxRequest::Tx(bad_txid)));
+        assert!(mock.sent_to_messages().await.is_empty());
+
+        // Local broadcast of the same bad transaction is dropped before sending.
+        let local = SocketAddr::from(([0, 0, 0, 0], 0));
+        let events = manager.handle_tx(bad, local, &network).await.unwrap();
+        assert!(events.is_empty());
+        assert!(manager.broadcasts.is_empty());
+        assert!(mock.sent_to_messages().await.is_empty());
+
+        let (bal_after, hist_after) = {
+            let w = manager.wallet.read().await;
+            let info = w.get_all_wallet_infos().get(&id).unwrap();
+            let txids: Vec<Txid> = info.transaction_history().iter().map(|r| r.txid).collect();
+            (info.balance(), txids)
+        };
+        assert_eq!(bal_after, bal_before);
+        assert_eq!(hist_after, hist_before);
+    }
+
+    #[tokio::test]
+    async fn mempool_tx_supply_drops_single_output_above_max_money() {
+        assert_bad_supply_tx_dropped(&[MAX_MONEY + 1]).await;
+    }
+
+    #[tokio::test]
+    async fn mempool_tx_supply_drops_two_outputs_summing_above_max_money() {
+        assert_bad_supply_tx_dropped(&[MAX_MONEY / 2 + 1, MAX_MONEY / 2 + 1]).await;
+    }
+
+    #[tokio::test]
+    async fn mempool_tx_supply_drops_outputs_that_would_overflow_u64() {
+        // Each output is within MAX_MONEY (reaches the sum check), while 8_785 * MAX_MONEY > u64::MAX.
+        let count = (u64::MAX / MAX_MONEY) as usize + 1;
+        assert_bad_supply_tx_dropped(&vec![MAX_MONEY; count]).await;
+    }
+
+    #[tokio::test]
+    async fn asset_unlock_dropped_for_its_outputs_is_not_fetched_again() {
+        let (mut manager, requests, rx, wallet) = create_relevant_test_manager();
+        let (peer1, peer2) = (test_socket_address(1), test_socket_address(2));
+        activate_peers(&mut manager, &rx, &requests, &[peer1, peer2]).await;
+
+        let mut tx = test_asset_unlock_v2(105, 500, 0x01);
+        tx.output[0].value = MAX_MONEY + 1;
+        let (txid, instance) = (tx.txid(), tx.instance_hash());
+        let invs = [Inventory::AssetUnlock(instance), Inventory::Transaction(txid)];
+
+        announce(&mut manager, &rx, &requests, peer1, &invs[..1]).await;
+        assert_eq!(rx.sent_to_messages().await.len(), 1);
+        assert!(manager.handle_tx(tx, peer1, &requests).await.unwrap().is_empty());
+        assert!(manager.pending_requests.is_empty());
+        assert!(manager.transactions.is_empty());
+        assert!(wallet.read().await.processed_transactions().lock().await.is_empty());
+
+        rx.clear_sent().await;
+        announce(&mut manager, &rx, &requests, peer2, &invs).await;
+        assert!(rx.sent_to_messages().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mempool_tx_supply_accepts_outputs_summing_to_exact_max_money() {
+        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface as _;
+
+        let (mut manager, network, _mock, spk, id) = create_real_wallet_manager();
+        let peer_addr = test_socket_address(1);
+        manager.peers.insert(peer_addr, Some(VecDeque::new()));
+
+        let ok_tx = tx_paying(&spk, 3, &[MAX_MONEY - 1, 1]);
+        let txid = ok_tx.txid();
+        manager.handle_tx(ok_tx, peer_addr, &network).await.unwrap();
+
+        assert_eq!(manager.progress.received(), 1);
+        assert_eq!(manager.progress.relevant(), 1);
+        assert!(manager.transactions.contains_key(&txid));
+        let w = manager.wallet.read().await;
+        let info = w.get_all_wallet_infos().get(&id).unwrap();
+        assert_eq!(info.balance().unconfirmed(), MAX_MONEY);
+        assert!(info.transaction_history().iter().any(|r| r.txid == txid));
     }
 }

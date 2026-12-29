@@ -39,6 +39,17 @@ use crate::{Transaction, TxIn, consensus, io};
 // Asset unlock tx size is constant since it has zero inputs and single output only
 pub const ASSET_UNLOCK_TX_SIZE: usize = 190;
 
+/// Size of the trailing payload fields holding the quorum signing info (`requestedHeight`,
+/// `quorumHash`, `quorumSig`), the only fields Platform changes when it re-signs a withdrawal.
+pub const ASSET_UNLOCK_QUORUM_INFO_SIZE: usize = 4 + 32 + 96;
+
+/// Serialized size of the asset unlock payload: version, index, fee and the quorum signing info.
+pub const ASSET_UNLOCK_PAYLOAD_SIZE: usize = 1 + 8 + 4 + ASSET_UNLOCK_QUORUM_INFO_SIZE;
+
+/// First asset unlock payload version whose transaction hash excludes the quorum signing info,
+/// so that every re-signed instance of one withdrawal shares one txid (Dash Core v24).
+pub const ASSET_UNLOCK_STABLE_TXID_VERSION: u8 = 2;
+
 /// A Credit Withdrawal payload. This is contained as the payload of a credit withdrawal special
 /// transaction.
 /// The Credit Withdrawal Special transaction and this payload is described in the Asset Lock DIP2X

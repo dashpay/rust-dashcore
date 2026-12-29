@@ -4,7 +4,7 @@ Conventions for anyone changing this repository, human or coding agent. It lists
 
 ## Repo map
 
-Workspace members, as listed in the root `Cargo.toml` (package name in brackets where it differs):
+The library workspace members (package name in brackets where it differs). The root `Cargo.toml` also lists the node program's crates (`dash-consensus`, `dash-evo`, `dashd-*`, `rdashd` and others):
 
 - `dash/` (`dashcore`): protocol types, serialization, scripts, addresses, P2P messages, masternode lists.
 - `crypto/` (`dashcore-crypto`): cryptographic primitives shared by the other crates.
@@ -13,7 +13,10 @@ Workspace members, as listed in the root `Cargo.toml` (package name in brackets 
 - `internals/` (`dashcore-private`): internal macros and helpers.
 - `key-wallet/`: HD keys, accounts, address pools and transaction checking.
 - `key-wallet-manager/`: multi-wallet management, events and the `WalletInterface` that `dash-spv` drives.
+- `key-wallet-ffi/`: C bindings for `key-wallet` and `key-wallet-manager`.
 - `dash-spv/`: the SPV client (network, storage, sync).
+- `dash-spv-ffi/`: C bindings for `dash-spv`.
+- `dash-spv-cli/`: the `dash-spv` binary and the `dash-spv-ffi` smoke-test binary.
 - `dash-network-seeds/`: masternode seed lists, refreshed weekly by CI.
 - `masternode-seeds-fetcher/`: the tool that fetches those seed lists.
 - `dash-spv-bench/`: sync benchmark harness for `dash-spv`.
@@ -21,17 +24,18 @@ Workspace members, as listed in the root `Cargo.toml` (package name in brackets 
 - `rpc-client/` (`dashcore-rpc`), `rpc-json/` (`dashcore-rpc-json`): Dash Core JSON-RPC client and its types. The client's tests run against a regtest `dashd`.
 - `fuzz/` (`dash-fuzz`): honggfuzz targets.
 
-Outside the workspace, `contrib/` holds scripts.
+Outside the workspace, `contrib/` holds scripts and `ffi-c-tests/` the C header tests.
 
 This library is not consensus code. It cannot replicate Dash Core's consensus behavior exactly.
 
 ## Commands
 
-- `just` lists every recipe, including crate recipes such as `just dash-spv::test`. It needs just 1.47+.
+- `just` lists every recipe, including crate recipes such as `just dash-spv::test`. It needs just 1.47+, and PyYAML for `test` and `coverage`.
 - `just check` is the gate before every commit and PR. It runs all pre-commit hooks including the push stage: rustfmt, typos, actionlint, file checks and clippy in three profiles with `-D warnings`. Without just: `pre-commit run --all-files --hook-stage pre-push`.
 - `just doc` and `just msrv` run the documentation and MSRV checks CI runs.
 - Targeted tests: `cargo test -p <crate> --lib <name>`. Drop `--lib` only when you need doc tests or `tests/` integration tests.
-- `just test [crates]` runs the tests of the given crates, or of every tested crate. CI tests only the crates a pull request changes and those that depend on them, on Ubuntu. See [CI tiers](#ci-tiers). A crate CI must not test goes in `untested_crates` in `mod.just`.
+- `just test <group>` runs a CI test group from `.github/ci-groups.yml` (`core`, `spv`, `wallet`, `ffi`, `rpc`, and the node program's `node-*` groups).
+- FFI iOS builds: `just key-wallet-ffi::build-ios`.
 
 ### dashd integration tests
 
@@ -39,17 +43,9 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 
 - `just dash-spv::test [args]` downloads `dashd` and the regtest chains (cached in `~/.rust-dashcore-test/`) and runs the `dash-spv` tests against them.
 - To call cargo directly, load the environment first: `eval $(python3 contrib/setup-dashd.py)`.
+- `dash-spv-ffi` has dashd tests too, which `just dash-spv::test` does not run: `cargo test -p dash-spv-ffi --test dashd_sync`. Run them for every `dash-spv` change as well.
 - `DASHD_TEST_RETAIN_DIR=<dir>` keeps the data of failed tests. The just recipes default it to `target/dashd-test-logs`. Each test gets a directory with its SPV log at `spv/logs/run.log`.
 - `DASHD_TEST_LOG=1` (with `--nocapture`) prints the logs, `DASHD_TEST_RETAIN_ALWAYS=1` also keeps passing tests. `just dash-spv::test-log` sets both.
-
-## CI tiers
-
-- A pull request runs pre-commit with clippy, the docs build and the Ubuntu tests of the affected crates. A changed `Cargo.toml` adds the dependency audit, the MSRV check and `gha::check-crates`. A changed file with platform-specific code (`cfg(unix)`, `target_arch`, `std::os`) adds clippy on Windows and the tests on Ubuntu ARM, macOS and Windows.
-- Most dependency bumps name no platform, so a pull request tests them on Ubuntu only and `Nightly` tests them on the other platforms.
-- A push to `dev` runs the same checks and the Ubuntu tests for every crate. It is the first to report source that needs a Rust newer than the MSRV, or a dependency feature its own crate does not enable, unless the manifest changed too.
-- `Nightly` adds the tests on the other platforms, the sanitizers, the doc tests, and pre-commit on every platform. It opens an issue when it fails on `dev`. A release PR runs the same jobs.
-- To run every job on your branch, for example for a risky concurrency change or a bump of a dependency that compiles native code, start the CI by hand: `gh workflow run rust.yml --ref <branch>`.
-- Two lists in `.github/scripts/affected_crates.py` need manual upkeep, and CI skips tests without failing when an entry is missing. Add a file that behaves differently per platform without naming one to `PLATFORM_FILES`. Add a workflow or script under `.github/` that the tests depend on to the exceptions in `IGNORED`.
 
 ## Branches and releases
 
@@ -67,7 +63,7 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 - Give new items the most restrictive visibility that compiles: private, then `pub(super)` or `pub(crate)`, `pub` only when the item is public API.
 - Write numeric literals without type suffixes (`[2; 20]`, not `[2u8; 20]`) unless the compiler needs one.
 - No `unwrap`, `expect`, `panic!` or `unreachable!` in library code. Return an error, using the crate's `thiserror` error types. Tests may unwrap.
-- `dash-spv` denies `std::sync::Mutex` and `std::sync::RwLock` (`dash-spv/clippy.toml`). Use `tokio::sync::Mutex` and `tokio::sync::RwLock`.
+- `dash-spv` denies `std::sync::Mutex` and `std::sync::RwLock` (`dash-spv/clippy.toml`). Use `tokio::sync::Mutex` and `tokio::sync::RwLock`, or a `parking_lot::Mutex` for a short critical section that never spans an `.await`.
 - Take network parameters from `dash-network` instead of hardcoding them. Never log private keys or seeds.
 - Reuse before you add. Search for an existing function, type or test helper first, and extend it with a parameter rather than writing a near copy.
 - Fix the root cause, not the symptom. Keep the diff to what the change needs, and put a refactor it depends on in its own commit.
@@ -112,4 +108,5 @@ This library is not consensus code. It cannot replicate Dash Core's consensus be
 - One concern per PR. Split an unrelated fix or refactor into its own PR.
 - The PR title becomes the changelog entry, so it must describe the change for a reader of the release notes.
 - The PR body (the `--body` of `gh pr create`) is a few plain sentences: what was wrong or missing, and what the PR changes. Link the issue it closes. Leave out review transcripts, tables of local runs, lists of commands you ran and the history of the session.
-- Open a draft PR while work is unfinished. CI skips a draft: someone with write access starts it from the boxes in the PR's CI comment, once for the current commit or on every push, and marking the PR ready starts it. `rust.yml`, `pre-commit.yml` and `sanitizer.yml` run `Draft Gate` first, so a new job in one of them needs `needs: draft-gate` and its `if`.
+- Note any FFI impact (`key-wallet-ffi`, `dash-spv-ffi`, their C headers) in the PR body.
+- Open a draft PR while work is unfinished.

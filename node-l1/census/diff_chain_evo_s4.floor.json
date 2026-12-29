@@ -1,0 +1,44 @@
+{
+ "schema": "o2b4-census-floor/1",
+ "floor_version": 2,
+ "target": "diff_chain_evo_s4",
+ "profile": "S4",
+ "encoding": "chain-evo1",
+ "inventory_sha256": "e52f70fd539b35a860d176d013d10f687d051a12f80f5431744edceabcc68400",
+ "overlay_sha256": "5ff8f79e06fd87a814f871ed4ee6b5ed4e71e160fdddc9bd38749591eb3b41ff",
+ "require": {
+  "inventory": [
+   "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid",
+   "specialtxman.cpp:ProcessSpecialTxsInBlock#4:bad-cbtx-mnmerkleroot"
+  ],
+  "ops": [
+   "block:ok",
+   "block:reject"
+  ],
+  "rejects": [],
+  "rows": [
+   "evo.rot.cycle_base_connect",
+   "evo.rot.cycle_base_fail_late",
+   "evo.rot.cycle_base_proposal",
+   "evo.rot.quarter_reuse_c1",
+   "evo.rot.quarter_reuse_c2",
+   "evo.rot.reorg_across_base"
+  ]
+ },
+ "bounds": {
+  "discard_rate_max": 0.01,
+  "unexpected_max": 0,
+  "replay_mismatches_max": 0,
+  "queue_drain_share_max": 0.05,
+  "legb_share_min": null
+ },
+ "report_only": [
+  "evo.rot.qc_index0",
+  "evo.rot.qc_index1"
+ ],
+ "declared_gaps": {
+  "inventory": [],
+  "ops": [],
+  "rejects": []
+ }
+}

@@ -77,6 +77,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
             self.wallets.remove(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
         let info =
             self.wallet_infos.remove(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
+        *self.removals.entry(*wallet_id).or_default() += 1;
         Ok((wallet, info))
     }
 
@@ -144,7 +145,9 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
     /// Get total balance across all wallets and networks
     pub fn get_total_balance(&self) -> u64 {
-        self.wallet_infos.values().map(|info| info.balance().total()).sum()
+        self.wallet_infos
+            .values()
+            .fold(0, |total: u64, info| total.saturating_add(info.balance().total()))
     }
 
     /// Get balance for a specific wallet
@@ -286,5 +289,24 @@ mod tests {
             Err(WalletError::WalletExists(dup_id)) => assert_eq!(dup_id, id),
             other => panic!("expected WalletExists, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn wallet_removals_count_each_removal_of_an_id() {
+        use crate::WalletInterface;
+        let mut manager: WalletManager<ManagedWalletInfo> = WalletManager::new(Network::Testnet);
+        let wallet = build_wallet();
+        let info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let id = manager.insert_wallet(wallet.clone(), info.clone()).unwrap();
+        let never: WalletId = [7; 32];
+        assert_eq!(manager.wallet_removals(&id), 0);
+        manager.remove_wallet(&id).unwrap();
+        assert_eq!(manager.wallet_removals(&id), 1);
+        manager.insert_wallet(wallet.clone(), info.clone()).unwrap();
+        assert_eq!(manager.wallet_removals(&id), 1, "an insert keeps the count");
+        manager.remove_wallet(&id).unwrap();
+        assert_eq!(manager.wallet_removals(&id), 2);
+        assert!(manager.remove_wallet(&never).is_err());
+        assert_eq!(manager.wallet_removals(&never), 0, "a failed removal counts nothing");
     }
 }

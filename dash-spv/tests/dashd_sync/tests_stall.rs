@@ -30,6 +30,7 @@ fn assert_no_peer_dropped(events: &mut Receiver<NetworkEvent>) {
 /// the freeze, and sync must complete once dashd resumes.
 #[tokio::test]
 async fn test_sync_keeps_a_peer_frozen_mid_sync() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -81,6 +82,7 @@ async fn test_sync_keeps_a_peer_frozen_mid_sync() {
 /// stall of our own link. The third peer must deliver them before a timeout drops a frozen one.
 #[tokio::test]
 async fn test_filter_sync_passes_frozen_peers() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };

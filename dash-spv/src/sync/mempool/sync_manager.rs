@@ -1,6 +1,7 @@
 use super::manager::MEMPOOL_TX_EXPIRY;
 use crate::client::config::MempoolStrategy;
 use crate::error::SyncResult;
+use crate::network::PeerRef;
 use crate::network::{InboundMessage, MessageType, NetworkEvent, NetworkManager};
 use crate::sync::{
     ManagerIdentifier, MempoolManager, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
@@ -61,13 +62,16 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
                     && self.peers.get(addr).is_some_and(|v| v.is_none())
                 {
                     tracing::info!("Activating mempool on newly connected peer {}", addr);
-                    self.activate_peer(*addr, network).await?;
-                    self.set_state(SyncState::Synced);
+                    if let Some(peer) =
+                        network.connected_peer_refs().await.into_iter().find(|p| p.addr() == *addr)
+                    {
+                        self.activate_peer(&peer, network).await?;
+                        self.set_state(SyncState::Synced);
+                    }
                 }
                 Ok(vec![])
             }
             NetworkEvent::PeerDisconnected(addr) => {
-                // Hands this peer's queued txids to another activated peer.
                 self.handle_peer_disconnected(*addr);
                 Ok(vec![])
             }
@@ -83,13 +87,13 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
 
     async fn handle_message(
         &mut self,
-        peer: SocketAddr,
+        peer: PeerRef,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         match msg.into_inner() {
-            NetworkMessage::Tx(tx) => self.handle_tx(*tx, peer, network).await,
-            NetworkMessage::Inv(inv) => self.handle_inv(&inv, peer, network).await,
+            NetworkMessage::Tx(tx) => self.handle_tx(*tx, peer.addr(), network).await,
+            NetworkMessage::Inv(inv) => self.handle_inv(&inv, &peer, network).await,
             _ => Ok(vec![]),
         }
     }
@@ -109,7 +113,7 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
                 self.filters_synced = true;
                 if first && self.activate_during_sync {
                     if self.state() == SyncState::Synced {
-                        self.refresh_after_filter_sync(network).await?;
+                        self.refresh_if_monitored_set_changed(network).await?;
                         return Ok(vec![]);
                     }
                     self.forget_irrelevant_txids();
@@ -142,7 +146,7 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
             }
             SyncEvent::InstantLockReceived {
                 instant_lock,
-                ..
+                validated: true,
             } => Ok(self.process_instant_send(instant_lock.clone()).await),
             _ => Ok(vec![]),
         }
@@ -162,7 +166,7 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
         self.prune_expired(MEMPOOL_TX_EXPIRY);
 
         // Prune pending requests that never received a response
-        self.prune_pending_requests();
+        self.prune_pending_requests(network).await;
 
         // Send queued getdata requests now that slots may have freed up
         self.send_queued(network).await?;
@@ -175,12 +179,7 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
         if self.strategy == MempoolStrategy::BloomFilter
             && (self.filters_synced || !self.activate_during_sync)
         {
-            let current_hash = self.wallet.read().await.monitor_hash();
-            if current_hash != self.last_monitor_hash {
-                tracing::info!("Wallet monitored set changed, rebuilding bloom filter");
-                self.rebuild_filter(network).await?;
-                self.last_monitor_hash = current_hash;
-            }
+            self.refresh_if_monitored_set_changed(network).await?;
         }
 
         Ok(events)
@@ -188,6 +187,10 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
 
     fn progress(&self) -> SyncManagerProgress {
         SyncManagerProgress::Mempool(self.progress.clone())
+    }
+
+    fn tracked_peers(&self) -> Option<Vec<SocketAddr>> {
+        Some(self.peers.keys().copied().collect())
     }
 }
 
@@ -206,7 +209,9 @@ mod tests {
 
     fn create_test_manager() -> (MempoolManager<MockWallet>, Arc<dyn NetworkManager>) {
         let wallet = Arc::new(RwLock::new(MockWallet::new()));
-        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let mock = Arc::new(MockNetworkManager::new());
+        mock.set_connected(2);
+        let network: Arc<dyn NetworkManager> = mock;
 
         let manager = MempoolManager::new(
             wallet,
@@ -394,6 +399,7 @@ mod tests {
             wallets: BTreeSet::new(),
             new_scripts: BTreeMap::new(),
             confirmed_txids: txids.clone(),
+            scan: 0,
         };
         let events = manager.handle_sync_event(&event, &network).await.unwrap();
         assert!(events.is_empty());
@@ -491,7 +497,11 @@ mod tests {
             BroadcastConfig::default(),
         );
         manager
-            .handle_message(peer, NetworkMessage::Tx(funding.clone().into()).into(), &network)
+            .handle_message(
+                crate::network::PeerRef::mock(peer, 1),
+                NetworkMessage::Tx(funding.clone().into()).into(),
+                &network,
+            )
             .await
             .unwrap();
         {
@@ -500,7 +510,11 @@ mod tests {
             info.add_managed_account(inner, account_type).unwrap();
         }
         manager
-            .handle_message(peer, NetworkMessage::Tx(spender.clone().into()).into(), &network)
+            .handle_message(
+                crate::network::PeerRef::mock(peer, 1),
+                NetworkMessage::Tx(spender.clone().into()).into(),
+                &network,
+            )
             .await
             .unwrap();
         let mut rx = wallet.read().await.subscribe_events();
@@ -561,7 +575,11 @@ mod tests {
         }
         manager.handle_sync_event(&event, &network).await.unwrap();
         manager
-            .handle_message(peer, NetworkMessage::Tx(funding.clone().into()).into(), &network)
+            .handle_message(
+                crate::network::PeerRef::mock(peer, 1),
+                NetworkMessage::Tx(funding.clone().into()).into(),
+                &network,
+            )
             .await
             .unwrap();
         assert!(rx.try_recv().is_err(), "duplicate lock/transaction must not emit events");
@@ -571,7 +589,11 @@ mod tests {
             let mut tx = Transaction::dummy(&address, 10 + u8::from(confirmed)..12, &[50_000]);
             tx.output = funding.output.clone();
             manager
-                .handle_message(peer, NetworkMessage::Tx(tx.clone().into()).into(), &network)
+                .handle_message(
+                    crate::network::PeerRef::mock(peer, 1),
+                    NetworkMessage::Tx(tx.clone().into()).into(),
+                    &network,
+                )
                 .await
                 .unwrap();
             let block_context =
@@ -629,7 +651,11 @@ mod tests {
         let mut outgoing = Transaction::dummy(&foreign, 20..21, &[99_000]);
         outgoing.input[0].previous_output = OutPoint::new(funding.txid(), 0);
         manager
-            .handle_message(peer, NetworkMessage::Tx(outgoing.clone().into()).into(), &network)
+            .handle_message(
+                crate::network::PeerRef::mock(peer, 1),
+                NetworkMessage::Tx(outgoing.clone().into()).into(),
+                &network,
+            )
             .await
             .unwrap();
         while rx.try_recv().is_ok() {}
@@ -781,6 +807,7 @@ mod tests {
             wallets: BTreeSet::new(),
             new_scripts: BTreeMap::new(),
             confirmed_txids: vec![dashcore::Txid::all_zeros()],
+            scan: 0,
         };
         manager.handle_sync_event(&event, &network).await.unwrap();
 
@@ -810,6 +837,7 @@ mod tests {
             wallets: BTreeSet::new(),
             new_scripts: BTreeMap::new(),
             confirmed_txids: vec![],
+            scan: 0,
         };
         manager.handle_sync_event(&event, &network).await.unwrap();
     }
@@ -1108,7 +1136,10 @@ mod tests {
         assert_eq!(manager.state(), SyncState::WaitForEvents);
         assert!(matches!(manager.peers.get(&peer), Some(None)));
         let txid = Txid::from_byte_array([7; 32]);
-        manager.handle_inv(&[Inventory::Transaction(txid)], peer, &network).await.unwrap();
+        manager
+            .handle_inv(&[Inventory::Transaction(txid)], &network_mock.peer(peer), &network)
+            .await
+            .unwrap();
         assert!(network_mock.sent_to_messages().await.is_empty(), "no relay before filter sync");
     }
 
@@ -1123,7 +1154,10 @@ mod tests {
         assert!(matches!(manager.peers.get(&peer), Some(Some(_))));
         assert!(sent_mempool(&network_mock, peer).await);
         let txid = Txid::from_byte_array([7; 32]);
-        manager.handle_inv(&[Inventory::Transaction(txid)], peer, &network).await.unwrap();
+        manager
+            .handle_inv(&[Inventory::Transaction(txid)], &network_mock.peer(peer), &network)
+            .await
+            .unwrap();
         assert!(requested_tx(&network_mock, peer, txid).await);
 
         network_mock.clear_sent().await;
@@ -1183,11 +1217,11 @@ mod tests {
         };
         let txid = tx.txid();
         let inv = [Inventory::Transaction(txid)];
-        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        manager.handle_inv(&inv, &network_mock.peer(peer), &network).await.unwrap();
         manager.handle_tx(tx, peer, &network).await.unwrap();
         assert!(!manager.transactions.contains_key(&txid), "irrelevant to the mock wallet");
         network_mock.clear_sent().await;
-        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        manager.handle_inv(&inv, &network_mock.peer(peer), &network).await.unwrap();
         assert!(!requested_tx(&network_mock, peer, txid).await, "deduplicated while syncing");
 
         manager.wallet.write().await.set_addresses(vec![Address::dummy(Network::Testnet, 1)]);
@@ -1195,8 +1229,42 @@ mod tests {
             tip_height: 1000,
         };
         manager.handle_sync_event(&complete, &network).await.unwrap();
-        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        manager.handle_inv(&inv, &network_mock.peer(peer), &network).await.unwrap();
         assert!(requested_tx(&network_mock, peer, txid).await, "fetched again after the scan");
+    }
+
+    /// A transaction judged irrelevant is downloaded again once the monitored set changes
+    /// after filter sync, as the tick reloads the bloom filter.
+    #[tokio::test]
+    async fn test_tx_irrelevant_before_a_wallet_change_is_fetched_again() {
+        let (mut manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::BloomFilter, MockWallet::new());
+        let peer = test_socket_address(1);
+        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        let complete = SyncEvent::FiltersSyncComplete {
+            tip_height: 1000,
+        };
+        manager.handle_sync_event(&complete, &network).await.unwrap();
+        let tx = Transaction {
+            version: 1,
+            lock_time: 0,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: None,
+        };
+        let txid = tx.txid();
+        let inv = [Inventory::Transaction(txid)];
+        manager.handle_inv(&inv, &network_mock.peer(peer), &network).await.unwrap();
+        manager.handle_tx(tx, peer, &network).await.unwrap();
+        network_mock.clear_sent().await;
+        manager.tick(&network).await.unwrap();
+        manager.handle_inv(&inv, &network_mock.peer(peer), &network).await.unwrap();
+        assert!(!requested_tx(&network_mock, peer, txid).await, "the wallet did not change");
+
+        manager.wallet.write().await.set_addresses(vec![Address::dummy(Network::Testnet, 1)]);
+        manager.tick(&network).await.unwrap();
+        manager.handle_inv(&inv, &network_mock.peer(peer), &network).await.unwrap();
+        assert!(requested_tx(&network_mock, peer, txid).await);
     }
 
     /// Filter sync completing with no peer connected still forgets the txids found
@@ -1217,7 +1285,7 @@ mod tests {
         };
         let txid = tx.txid();
         let inv = [Inventory::Transaction(txid)];
-        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        manager.handle_inv(&inv, &network_mock.peer(peer), &network).await.unwrap();
         manager.handle_tx(tx, peer, &network).await.unwrap();
         manager
             .handle_network_event(&NetworkEvent::PeerDisconnected(peer), &network)
@@ -1235,7 +1303,7 @@ mod tests {
         manager.handle_sync_event(&complete, &network).await.unwrap();
         manager.handle_network_event(&connect, &network).await.unwrap();
         network_mock.clear_sent().await;
-        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        manager.handle_inv(&inv, &network_mock.peer(peer), &network).await.unwrap();
         assert!(requested_tx(&network_mock, peer, txid).await);
     }
 

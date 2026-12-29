@@ -13,7 +13,7 @@
 //!
 //! ```no_run
 //! use dash_spv::{DashSpvClient, ClientConfig};
-//! use dash_spv::network::PeerNetworkManager;
+//! use dash_spv::network::RouterDeps;
 //! use dashcore::Network;
 //! use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 //! use key_wallet_manager::WalletManager;
@@ -26,14 +26,13 @@
 //!     let config = ClientConfig::mainnet()
 //!         .with_storage_path("./.tmp/example-storage");
 //!
-//!     // Create the required components
-//!     let network = PeerNetworkManager::new(&config).await;
+//!     // Create the wallet
 //!     let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
 //!
 //!     // Create and run the client
-//!     let client = DashSpvClient::new(
-//!         config.clone(),
-//!         network,
+//!     let client = DashSpvClient::with_router(
+//!         config,
+//!         RouterDeps::new(),
 //!         wallet,
 //!         vec![Arc::new(())],
 //!     ).await?;
@@ -42,7 +41,7 @@
 //!
 //!     // Sync in the background until Ctrl-C.
 //!     tokio::signal::ctrl_c().await?;
-//!     client.stop().await;
+//!     client.shutdown().await?;
 //!
 //!     Ok(())
 //! }
@@ -60,7 +59,6 @@
 
 #![deny(clippy::disallowed_types)]
 
-mod sml_engine;
 mod storage;
 mod sync;
 mod validation;
@@ -68,9 +66,12 @@ mod validation;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
+pub mod bridge;
 pub mod chain;
 pub mod client;
 pub mod error;
+#[cfg(feature = "__fault-hooks")]
+pub mod fault_hooks;
 #[cfg(feature = "logging")]
 pub mod logging;
 pub mod network;
@@ -78,22 +79,26 @@ pub mod types;
 
 // Re-export main types for convenience
 pub use client::config::MempoolStrategy;
-pub use client::{ClientConfig, DashSpvClient, DevnetConfig, EventHandler};
+pub use client::{
+    ClientConfig, DashSpvClient, DevnetConfig, EventBus, EventHandler, FailStopCause,
+    FailStopSource, LagSnapshot, PeersSnapshot, SpvFailStop,
+};
+pub use dash_params::ChainOption;
 pub use error::{
     LoggingError, LoggingResult, MasternodeListNotCurrentError, NetworkError, SpvError,
     StorageError, SyncError,
 };
 #[cfg(feature = "logging")]
 pub use logging::{init_console_logging, init_logging, LogFileConfig, LoggingConfig, LoggingGuard};
-pub use sml_engine::QRInfoFeedResult;
-pub use storage::BlockHeaderTip;
+pub use storage::{BlockHeaderTip, HeaderReader, RawPairs};
 pub use sync::{
     BlockHeadersProgress, BlocksProgress, BroadcastHoldout, BroadcastResult, ChainLockProgress,
-    FilterHeadersProgress, FiltersProgress, InstantSendProgress, ManagerIdentifier,
-    MasternodesProgress, MempoolProgress, ProgressPercentage, SyncEvent, SyncProgress, SyncState,
+    FilterHeadersProgress, FiltersProgress, InitialSyncPhase, InstantSendProgress,
+    ManagerIdentifier, MasternodesProgress, MempoolProgress, MnDiagnostic, ProgressPercentage,
+    SyncEvent, SyncProgress, SyncState,
 };
 pub use tracing::level_filters::LevelFilter;
-pub use types::{FilterMatch, ValidationMode};
+pub use types::{FilterMatch, HeaderInfo, ProcessedTip, ValidationMode};
 
 // Re-export commonly used dashcore types
 pub use dashcore::{Address, BlockHash, Network, OutPoint, QuorumHash, ScriptBuf};

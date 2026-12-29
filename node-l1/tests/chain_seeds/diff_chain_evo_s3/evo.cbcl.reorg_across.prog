@@ -1,0 +1,6 @@
+# S3: a lock on A, a block B carrying it (newer than A's), then a longer fork from A that
+# disconnects B.
+extend main 1
+cl main@-0
+extend main 1
+fork 1 2

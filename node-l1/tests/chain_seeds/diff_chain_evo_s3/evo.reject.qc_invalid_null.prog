@@ -1,0 +1,10 @@
+# S3: 5 blocks of spends, then qc_invalid_null on the next block, refused with bad-qc-invalid-null; then the chain goes on.
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+mutate_evo qc_invalid_null
+extend main 1
+extend main 1
+extend main 1

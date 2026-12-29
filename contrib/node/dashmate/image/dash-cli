@@ -1,0 +1,7 @@
+#!/bin/sh
+if [ -d "$HOME/.rdashcore" ]; then
+    set -- -datadir="$HOME/.rdashcore" -conf="$HOME/.dashcore/dash.conf" "$@"
+else
+    set -- -datadir="$HOME/.dashcore" "$@"
+fi
+exec rdash-cli "$@"

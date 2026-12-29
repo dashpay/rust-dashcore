@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then a valid ProRegTx naming a pool coin as its external collateral both sides accept; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo protx_reg_external
+extend main 1
+extend main 1

@@ -1,24 +1,27 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use dash_spv::network::{NetworkEvent, PeerNetworkManager};
-use dash_spv::test_utils::{create_test_wallet, next_unused_receive_address, TestChain};
-use dash_spv::{DashSpvClient, Network};
+use dash_spv::test_utils::{
+    create_test_wallet, next_unused_receive_address, SuiteNetwork, TestChain,
+};
+use dash_spv::Network;
 use dashcore::{Address, Amount};
 use key_wallet_manager::WalletEvent;
 use serde_json::json;
 
 use super::helpers::{
-    build_and_sign, count_wallet_transactions, wait_for_network_event, wait_for_sync,
-    wait_for_wallet_synced, PeerTracker, EMPTY_MNEMONIC,
+    build_and_sign, count_wallet_transactions, wait_for_sync, wait_for_wallet_synced, PeerTracker,
+    EMPTY_MNEMONIC,
 };
 use super::setup::{create_and_start_client, TestContext};
+use super::sut::{PeerWait, Spawn};
 
 /// Verify a synced client follows the network onto a longer branch that
 /// replaces its last block, and that its wallet drops the coinbase it received
 /// there and holds again the coin it spent there.
 #[tokio::test]
 async fn test_sync_follows_reorg() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -91,20 +94,12 @@ async fn test_sync_follows_reorg() {
     assert_eq!(tip.height(), new_tip);
     assert_eq!(*tip.hash(), node.get_best_block_hash());
 
-    // Following the fork restarts the client, and its handler must hear the peer
-    // leave and come back, not keep the departed connection.
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            tracker.update(&mut client_handle.network_event_receiver);
-            if tracker.listed == Some(HashSet::from([ctx.dashd.addr])) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the peer was not announced again after the restart");
-    assert!(tracker.emptied, "the restart never announced zero peers");
+    // The header chain follows the fork in place: the client never restarts, so its
+    // peer is neither dropped nor announced again.
+    tracker.update(&mut client_handle.network_event_receiver);
+    assert_eq!(tracker.connected, 0, "the peer was announced again");
+    assert!(!tracker.emptied, "following the fork announced zero peers");
+    assert!(client_handle.client.is_running(), "following the fork stopped the client");
     assert_eq!(tracker.peers, HashSet::from([ctx.dashd.addr]));
 
     let balance = wallet.read().await.get_wallet_balance(&wallet_id).unwrap();
@@ -141,17 +136,16 @@ async fn test_sync_follows_reorg() {
         "the persister is told what to drop and what to restore"
     );
 
-    // Fork recovery ran in a task of its own: once `stop` returns, it no
-    // longer holds the storage, so a new client can open it.
+    // Once `stop` returns nothing holds the storage, so a new client can open it.
     client_handle.stop().await;
     tracker.update(&mut client_handle.network_event_receiver);
     assert!(tracker.peers.is_empty(), "peers still tracked after stop: {:?}", tracker.peers);
     assert_eq!(tracker.listed, Some(HashSet::new()));
-    drop(client_handle);
-    let network_manager = PeerNetworkManager::new(&config).await;
-    DashSpvClient::new(config, network_manager, wallet, vec![])
+    client_handle.shutdown().await;
+    let reopened = crate::Net::client(config, wallet, vec![])
         .await
         .expect("the storage must be released once stop returns");
+    reopened.shutdown().await.expect("client shutdown failed");
 }
 
 /// Verify a client restarted on a tip the network replaced while it was stopped
@@ -166,25 +160,20 @@ async fn test_restart_follows_reorg_while_stopped() {
         eprintln!("Skipping test (dashd RPC miner not available)");
         return;
     }
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
-    client_handle.stop().await;
-    drop(client_handle);
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("FetchAll client");
+    client.wait_synced(ctx.dashd.initial_height).await;
+    client.stop_checked().await;
 
     let node = &ctx.dashd.node;
     node.invalidate_block(&node.get_best_block_hash());
     node.generate_blocks(2, &node.get_new_address_from_wallet("default"));
     let new_tip = ctx.dashd.initial_height + 1;
 
-    let mut client_handle = ctx.spawn_new_client().await;
-    tokio::time::timeout(
-        Duration::from_secs(60),
-        wait_for_sync(&mut client_handle.progress_receiver, new_tip),
-    )
-    .await
-    .expect("client did not follow the reorg it missed while stopped");
-    let tip = client_handle.client.tip_header().await.expect("tip");
-    assert_eq!(*tip.hash(), node.get_best_block_hash());
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("FetchAll client");
+    // It scans every stored filter again, so it gets the time of a whole sync.
+    client.wait_synced(new_tip).await;
+    assert_eq!(client.best_block_hash().await, node.get_best_block_hash());
+    client.shutdown().await;
 }
 
 /// Verify a synced client follows a reorg the peer announces with `inv`, which it does
@@ -199,48 +188,33 @@ async fn test_sync_follows_reorg_announced_by_inv() {
         eprintln!("Skipping test (dashd RPC miner not available)");
         return;
     }
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("FetchAll client");
+    client.wait_synced(ctx.dashd.initial_height).await;
 
     // Build the branch offline and set it aside, so the client hears of it only
     // when the whole branch becomes active at once.
     let node = &ctx.dashd.node;
     node.set_network_active(false);
     assert!(
-        wait_for_network_event(
-            &mut client_handle.network_event_receiver,
-            |e| matches!(e, NetworkEvent::PeerDisconnected { .. }),
-            Duration::from_secs(30),
-        )
-        .await,
+        client.wait_peer(PeerWait::Disconnected(None), Duration::from_secs(30)).await,
         "the client did not disconnect"
     );
     let replaced_tip = node.get_best_block_hash();
     node.invalidate_block(&replaced_tip);
     let branch = node.generate_blocks(10, &node.get_new_address_from_wallet("default"));
     node.invalidate_block(&branch[0]);
-    node.try_rpc_call("reconsiderblock", &[json!(replaced_tip.to_string())])
-        .expect("reconsiderblock failed");
+    node.reconsider_block(&replaced_tip);
     node.set_network_active(true);
     assert!(
-        wait_for_network_event(
-            &mut client_handle.network_event_receiver,
-            |e| matches!(e, NetworkEvent::PeerConnected { .. }),
-            Duration::from_secs(30),
-        )
-        .await,
+        client.wait_peer(PeerWait::Connected, Duration::from_secs(30)).await,
         "the client did not reconnect"
     );
 
-    node.try_rpc_call("reconsiderblock", &[json!(branch[0].to_string())])
-        .expect("reconsiderblock failed");
+    node.reconsider_block(&branch[0]);
     let new_tip = ctx.dashd.initial_height + 9;
-    tokio::time::timeout(
-        Duration::from_secs(60),
-        wait_for_sync(&mut client_handle.progress_receiver, new_tip),
-    )
-    .await
-    .expect("client did not follow the reorg announced by inv");
-    let tip = client_handle.client.tip_header().await.expect("tip");
-    assert_eq!(*tip.hash(), node.get_best_block_hash());
+    tokio::time::timeout(Duration::from_secs(60), client.wait_synced(new_tip))
+        .await
+        .expect("client did not follow the reorg announced by inv");
+    assert_eq!(client.best_block_hash().await, node.get_best_block_hash());
+    client.shutdown().await;
 }

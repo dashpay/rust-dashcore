@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then an asset unlock of one more than the credit pool's limit, refused with failed-creditpool-unlock-too-much; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo unlock_too_much
+extend main 1
+extend main 1

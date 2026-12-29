@@ -54,7 +54,8 @@ const MNEMONIC: &str =
 /// lookahead of unused addresses above them.
 ///
 /// The wallet comes from a fixed mnemonic, so every run derives the same
-/// scripts and the filter matching does the same work.
+/// scripts: with a random one the filter matching (and the setup's key
+/// derivation) differed from run to run, which a counter-based gate sees.
 fn wallet_with_mixing_history(used: u32) -> (Manager, [u8; 32]) {
     let mut manager = Manager::new(Network::Regtest);
     let wallet_id = manager

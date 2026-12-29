@@ -1127,8 +1127,10 @@ impl TransactionSigner for Wallet {
         sighash: LegacySighash,
         path: DerivationPath,
     ) -> Result<(EcdsaSignature, EcdsaPublicKey), BuilderError> {
-        let root_xpriv =
-            self.root_extended_priv_key().map_err(|_| BuilderError::WatchOnlyWallet)?;
+        let root_xpriv = self.root_extended_priv_key().map_err(|e| match e {
+            crate::Error::InvalidState(locked) => BuilderError::SigningFailed(locked),
+            _ => BuilderError::WatchOnlyWallet,
+        })?;
 
         let root_ext_priv = root_xpriv.to_extended_priv_key(self.network);
         let derived_xpriv = root_ext_priv.derive_priv(&path).map_err(|e| {

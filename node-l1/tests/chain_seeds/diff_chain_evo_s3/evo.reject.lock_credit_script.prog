@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then a version 2 asset lock with a credit output neither P2PKH nor P2SH, refused with bad-assetlocktx-script-pubkey; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo lock_credit_script
+extend main 1
+extend main 1

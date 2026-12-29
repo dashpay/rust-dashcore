@@ -1,0 +1,3155 @@
+{
+ "provenance": {
+  "tag": "v24.0.7",
+  "commit": "2bd3a73303ad5c34259afbc540f37671098443dd",
+  "src_tree": "bb0c13d04d2b5cef10a4be4646a628da8dffc323",
+  "excluded": [
+   "src/test/",
+   "src/qt/",
+   "src/bench/"
+  ],
+  "tree_version": 1,
+  "note": "l3-census.py tree (O10 plan §5.1): every \"bad-...\" string of src/ at the tag; a bucket is lexical, not an obligation (the claim manifests are, §5.3)"
+ },
+ "summary": {
+  "templates": 206,
+  "occurrences": 339,
+  "buckets": {
+   "block": 39,
+   "evo": 165,
+   "atmp": 2
+  },
+  "per_file": {
+   "evo/specialtxman.cpp": 136,
+   "evo/providertx.cpp": 79,
+   "validation.cpp": 38,
+   "evo/assetlocktx.cpp": 27,
+   "llmq/blockprocessor.cpp": 14,
+   "evo/mnhftx.cpp": 12,
+   "consensus/tx_check.cpp": 10,
+   "llmq/commitment.cpp": 8,
+   "evo/cbtx.cpp": 7,
+   "consensus/tx_verify.cpp": 5,
+   "evo/deterministicmns.cpp": 1,
+   "evo/providertx.h": 1,
+   "txmempool.h": 1
+  },
+  "informational": 74
+ },
+ "templates": [
+  {
+   "template": "bad-assetlocktx-credit-outofrange",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 70
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-creditamount",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 85
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-emptycreditoutputs",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 64
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-multiple-return",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 45
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-no-return",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 49
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-non-empty-return",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 40
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-opreturn-outofrange",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 42
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-payload",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 53
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-pubKeyHash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 80
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-script-pubkey",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 76
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-type",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 32
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 57
+    }
+   ]
+  },
+  {
+   "template": "bad-assetlocktx-version-2",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 60
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlock-duplicated-index",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 215
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlock-not-verified",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 152
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlock-quorum-hash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 219
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlock-quorum-internal-error",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 142
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlock-too-late",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 135
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlock-too-old-quorum",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 129
+    },
+    {
+     "file": "validation.cpp",
+     "line": 834,
+     "atmp": true
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlocktx-have-input",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 189
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlocktx-payload",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 203
+    },
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 259
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlocktx-too-many-outs",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 193
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlocktx-type",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 185
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlocktx-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 208
+    }
+   ]
+  },
+  {
+   "template": "bad-assetunlocktx-version-2",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 211
+    }
+   ]
+  },
+  {
+   "template": "bad-blk-length",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4425,
+     "a10_key": "validation.cpp:CheckBlock#1:bad-blk-length"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 4584,
+     "a10_key": "validation.cpp:ContextualCheckBlock#1:bad-blk-length"
+    }
+   ]
+  },
+  {
+   "template": "bad-blk-sigops",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 2771,
+     "a10_key": "validation.cpp:ConnectBlock#6:bad-blk-sigops"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 4453,
+     "a10_key": "validation.cpp:CheckBlock#4:bad-blk-sigops"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 4606,
+     "a10_key": "validation.cpp:ContextualCheckBlock#3:bad-blk-sigops"
+    }
+   ]
+  },
+  {
+   "template": "bad-cb-amount",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 2877,
+     "a10_key": "validation.cpp:ConnectBlock#9:bad-cb-amount"
+    }
+   ]
+  },
+  {
+   "template": "bad-cb-height",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4616,
+     "a10_key": "validation.cpp:ContextualCheckBlock#4:bad-cb-height"
+    }
+   ]
+  },
+  {
+   "template": "bad-cb-length",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 67,
+     "a10_key": "tx_check.cpp:CheckTransaction#9:bad-cb-length"
+    }
+   ]
+  },
+  {
+   "template": "bad-cb-missing",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4429,
+     "a10_key": "validation.cpp:CheckBlock#2:bad-cb-missing"
+    }
+   ]
+  },
+  {
+   "template": "bad-cb-multiple",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4432,
+     "a10_key": "validation.cpp:CheckBlock#3:bad-cb-multiple"
+    }
+   ]
+  },
+  {
+   "template": "bad-cb-payee",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 2892,
+     "a10_key": "validation.cpp:ConnectBlock#10:bad-cb-payee"
+    }
+   ]
+  },
+  {
+   "template": "bad-cb-type",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4622,
+     "a10_key": "validation.cpp:ContextualCheckBlock#5:bad-cb-type"
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-assetlocked-amount",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1129
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-assetunlockmerkleroot",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4388,
+     "a10_key": "validation.cpp:CheckMerkleRoot#3:bad-cbtx-assetunlockmerkleroot"
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-cldiff",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 185
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 214
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-cldiff-ancestor",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 192
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-height",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/cbtx.cpp",
+     "line": 32
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-invalid",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 252,
+     "a10_key": "specialtxman.cpp:CheckSpecialTxInner#2:bad-cbtx-invalid"
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 889,
+     "a10_key": "specialtxman.cpp:ProcessSpecialTxsInBlock#1:bad-cbtx-invalid"
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-invalid-clsig",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 207
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-mnmerkleroot",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1005,
+     "a10_key": "specialtxman.cpp:ProcessSpecialTxsInBlock#4:bad-cbtx-mnmerkleroot"
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-null-clsig",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 174
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-older-clsig",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 177
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-payload",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 257,
+     "a10_key": "specialtxman.cpp:CheckSpecialTxInner#3:bad-cbtx-payload"
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 901,
+     "a10_key": "specialtxman.cpp:ProcessSpecialTxsInBlock#2:bad-cbtx-payload"
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-quorummerkleroot",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1020,
+     "a10_key": "specialtxman.cpp:ProcessSpecialTxsInBlock#5:bad-cbtx-quorummerkleroot"
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/cbtx.cpp",
+     "line": 27
+    },
+    {
+     "file": "evo/cbtx.cpp",
+     "line": 37
+    },
+    {
+     "file": "evo/cbtx.cpp",
+     "line": 42
+    },
+    {
+     "file": "evo/cbtx.cpp",
+     "line": 50
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 907,
+     "a10_key": "specialtxman.cpp:ProcessSpecialTxsInBlock#3:bad-cbtx-version"
+    }
+   ]
+  },
+  {
+   "template": "bad-chainlock",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 2546,
+     "a10_key": "validation.cpp:ConnectBlock#1:bad-chainlock"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 4729,
+     "a10_key": "validation.cpp:AcceptBlockHeader#7:bad-chainlock"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 4970,
+     "a10_key": "validation.cpp:TestBlockValidity#1:bad-chainlock"
+    }
+   ]
+  },
+  {
+   "template": "bad-diffbits",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4515,
+     "a10_key": "validation.cpp:ContextualCheckBlockHeader#1:bad-diffbits"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 4519,
+     "a10_key": "validation.cpp:ContextualCheckBlockHeader#2:bad-diffbits"
+    }
+   ]
+  },
+  {
+   "template": "bad-dip3-enf-block",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/deterministicmns.cpp",
+     "line": 769
+    }
+   ]
+  },
+  {
+   "template": "bad-fork-prior-to-checkpoint",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4531,
+     "a10_key": "validation.cpp:ContextualCheckBlockHeader#3:bad-fork-prior-to-checkpoint"
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-duplicate",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 234
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-duplicates-in-block",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 203
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-invalid",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 154
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-missing-quorum",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 149
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-nbit-out-of-bounds",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 101
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-non-ehf",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 126
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-non-mn-fork",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 239
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-payload",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 117
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-quorum-hash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 131
+    },
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 136
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-type",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 112
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/mnhftx.cpp",
+     "line": 98
+    }
+   ]
+  },
+  {
+   "template": "bad-prevblk",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4671,
+     "a10_key": "validation.cpp:AcceptBlockHeader#4:bad-prevblk"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 4719,
+     "a10_key": "validation.cpp:AcceptBlockHeader#6:bad-prevblk"
+    }
+   ]
+  },
+  {
+   "template": "bad-prevblk-chainlock",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4677,
+     "a10_key": "validation.cpp:AcceptBlockHeader#5:bad-prevblk-chainlock"
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-actor",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1772
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-actor-output-zero",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1821
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-bonus",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1843
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-fee",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1840
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-hash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1758
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1887
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-input",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1769
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-not-shared",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1762
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-payee",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1805
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1818
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-payee-count",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1791
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-penalty-floor",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1811
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-penalty-sum",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1827
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-sig",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1852
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1858
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-sig-count",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 581
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1778
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-too-early",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1876
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 578
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 387
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1264
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1284
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1567
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral-dest",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1268
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1293
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1573
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral-index",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1281
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral-pkh",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1275
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral-reuse",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 172
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-dup-key",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 421
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 425
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 428
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 447
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 516
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 556
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 692
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1333
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1337
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1340
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1349
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1454
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1542
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1583
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1728
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-dup-netinfo-entry",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 225
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 408
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 412
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 469
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 474
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1315
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1320
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1462
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1467
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-dup-platformnodeid",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1355
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1478
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-evo-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 321
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 463
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-hash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 483
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 532
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 597
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 629
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 659
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1418
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1518
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1620
+    },
+    {
+     "file": "txmempool.h",
+     "line": 541,
+     "comment": true
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-inputs-hash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.h",
+     "line": 571
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-key-not-same",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1361
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1591
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-key-null",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 347
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 351
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 509
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 620
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-mode",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 327
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 505
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-addr",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 211
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 249
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-addr-type",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 215
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 237
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 245
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-addr-unroutable",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 217
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-bad",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 195
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 219
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-empty",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 190
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 201
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 267
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 472
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-entry",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 223
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 415
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 477
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1323
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1470
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-maxlimit",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 227
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-port",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 213
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 263
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 366
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 469
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 38
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-operator-payee",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1485
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1488
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-operator-pubkey",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 354
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 512
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 623
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-operator-reward",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 374
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payee",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 42
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payee-dest",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 50
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payee-dup",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 45
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payee-reuse",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 54
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 179
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payload",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 363
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 459
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 527
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 592
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 624
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 654
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1184
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payout-reward",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 37
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payout-reward-sum",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 59
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payouts-count",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 30
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payouts-evo",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1243
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1561
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-platform-dup-ports",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 310
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-platform-http-port",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 288
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 298
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 305
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-platform-nodeid",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 281
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-platform-p2p-port",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 285
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 295
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 302
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-reason",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 535
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shared-mn",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 536
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1524
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-amount",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 88
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-amount-sum",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 93
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-collateral-script",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1290
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-count",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 82
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-dup-key",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 120
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-dup-refund",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 123
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-early-period",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 110
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-empty-fields",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 344
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-evo",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1240
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-external",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 333
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-key-null",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 117
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-owner-key",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 337
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-payee",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 132
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-payee-dest",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 136
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-payee-reuse",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 139
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 143
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-payouts",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 340
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-penalty",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 68
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 74
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-sig",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1390
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-sig",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1148
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1158
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1167
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1380
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-type",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 324
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 466
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 462
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1178
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-type-mismatch",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 486
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1426
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 318
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 460
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 502
+    },
+    {
+     "file": "evo/providertx.cpp",
+     "line": 529
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1189
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-version-disallowed",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1235
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1437
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-version-downgrade",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1217
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-hash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1656
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-index",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 632
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1663
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-not-shared",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1660
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-payee",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 601
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-payee-dest",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1669
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-payee-reuse",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 642
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1672
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1676
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-sig",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1689
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-sig-size",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 598
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-too-early",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1650
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 595
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-hash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1713
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-not-shared",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 662
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1717
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-payee-reuse",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 695
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1733
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-sig",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1745
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-sig-count",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 626
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1722
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-too-early",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1707
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/providertx.cpp",
+     "line": 617
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-block",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 358
+    },
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 366
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-commitment-type",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 712
+    },
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 597
+    },
+    {
+     "file": "llmq/commitment.cpp",
+     "line": 254
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-commitment-type-calc-cbtx-quorummerkleroot",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/cbtx.cpp",
+     "line": 101
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-dup",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 263
+    },
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 392
+    },
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 603
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-height",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 397
+    },
+    {
+     "file": "llmq/commitment.cpp",
+     "line": 278
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-invalid",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 282
+    },
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 414
+    },
+    {
+     "file": "llmq/commitment.cpp",
+     "line": 304
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-invalid-null",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 376
+    },
+    {
+     "file": "llmq/commitment.cpp",
+     "line": 296
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-missing",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 249
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-not-allowed",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 245
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-payload",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 707
+    },
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 590
+    },
+    {
+     "file": "llmq/commitment.cpp",
+     "line": 246
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-payload-calc-cbtx-quorummerkleroot",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/cbtx.cpp",
+     "line": 93
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-premature",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/blockprocessor.cpp",
+     "line": 612
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-quorum-hash",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 720
+    },
+    {
+     "file": "llmq/commitment.cpp",
+     "line": 284
+    },
+    {
+     "file": "llmq/commitment.cpp",
+     "line": 289
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-version",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "llmq/commitment.cpp",
+     "line": 272
+    }
+   ]
+  },
+  {
+   "template": "bad-sb-start",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 2649,
+     "a10_key": "validation.cpp:ConnectBlock#3:bad-sb-start"
+    }
+   ]
+  },
+  {
+   "template": "bad-shared-collateral-create",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1917
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1922
+    }
+   ]
+  },
+  {
+   "template": "bad-shared-collateral-spend",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 755
+    },
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 1903
+    }
+   ]
+  },
+  {
+   "template": "bad-tx-type-check",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 276,
+     "a10_key": "specialtxman.cpp:CheckSpecialTxInner#5:bad-tx-type-check"
+    }
+   ]
+  },
+  {
+   "template": "bad-tx-type-dip3-inactive",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/specialtxman.cpp",
+     "line": 231,
+     "a10_key": "specialtxman.cpp:CheckSpecialTxInner#1:bad-tx-type-dip3-inactive"
+    }
+   ]
+  },
+  {
+   "template": "bad-txnmrklroot",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4364,
+     "a10_key": "validation.cpp:CheckMerkleRoot#1:bad-txnmrklroot"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-BIP30",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 2636,
+     "a10_key": "validation.cpp:ConnectBlock#2:bad-txns-BIP30"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-accumulated-fee-outofrange",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 2748,
+     "a10_key": "validation.cpp:ConnectBlock#4:bad-txns-accumulated-fee-outofrange"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-assetunlock-fee-outofrange",
+   "bucket": "evo",
+   "occurrences": [
+    {
+     "file": "evo/assetlocktx.cpp",
+     "line": 263
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-cb-type",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 375,
+     "a10_key": "validation.cpp:ContextualCheckTransaction#2:bad-txns-cb-type"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-duplicate",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4374,
+     "a10_key": "validation.cpp:CheckMerkleRoot#2:bad-txns-duplicate"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-fee-outofrange",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_verify.cpp",
+     "line": 203,
+     "a10_key": "tx_verify.cpp:Consensus::CheckTxInputs#5:bad-txns-fee-outofrange"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-in-belowout",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_verify.cpp",
+     "line": 196,
+     "a10_key": "tx_verify.cpp:Consensus::CheckTxInputs#4:bad-txns-in-belowout"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-inputs-duplicate",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 57,
+     "a10_key": "tx_check.cpp:CheckTransaction#8:bad-txns-inputs-duplicate"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-inputs-missingorspent",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_verify.cpp",
+     "line": 171,
+     "a10_key": "tx_verify.cpp:Consensus::CheckTxInputs#1:bad-txns-inputs-missingorspent"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 990,
+     "atmp": true
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-inputvalues-outofrange",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_verify.cpp",
+     "line": 190,
+     "a10_key": "tx_verify.cpp:Consensus::CheckTxInputs#3:bad-txns-inputvalues-outofrange"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-nonfinal",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 2761,
+     "a10_key": "validation.cpp:ConnectBlock#5:bad-txns-nonfinal"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 4591,
+     "a10_key": "validation.cpp:ContextualCheckBlock#2:bad-txns-nonfinal"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-nonstandard-inputs",
+   "bucket": "atmp",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 1033,
+     "atmp": true
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-oversize",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 33,
+     "a10_key": "tx_check.cpp:CheckTransaction#3:bad-txns-oversize"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 388,
+     "a10_key": "validation.cpp:ContextualCheckTransaction#5:bad-txns-oversize"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-payload-oversize",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 35,
+     "a10_key": "tx_check.cpp:CheckTransaction#4:bad-txns-payload-oversize"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-premature-spend-of-coinbase",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_verify.cpp",
+     "line": 183,
+     "a10_key": "tx_verify.cpp:Consensus::CheckTxInputs#2:bad-txns-premature-spend-of-coinbase"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-prevout-null",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 71,
+     "a10_key": "tx_check.cpp:CheckTransaction#10:bad-txns-prevout-null"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-too-many-sigops",
+   "bucket": "atmp",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 1058,
+     "atmp": true
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-txouttotal-toolarge",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 46,
+     "a10_key": "tx_check.cpp:CheckTransaction#7:bad-txns-txouttotal-toolarge"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-type",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 372,
+     "a10_key": "validation.cpp:ContextualCheckTransaction#1:bad-txns-type"
+    },
+    {
+     "file": "validation.cpp",
+     "line": 377,
+     "a10_key": "validation.cpp:ContextualCheckTransaction#3:bad-txns-type"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-version",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 382,
+     "a10_key": "validation.cpp:ContextualCheckTransaction#4:bad-txns-version"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-vin-empty",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 28,
+     "a10_key": "tx_check.cpp:CheckTransaction#1:bad-txns-vin-empty"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-vout-empty",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 30,
+     "a10_key": "tx_check.cpp:CheckTransaction#2:bad-txns-vout-empty"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-vout-negative",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 41,
+     "a10_key": "tx_check.cpp:CheckTransaction#5:bad-txns-vout-negative"
+    }
+   ]
+  },
+  {
+   "template": "bad-txns-vout-toolarge",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "consensus/tx_check.cpp",
+     "line": 43,
+     "a10_key": "tx_check.cpp:CheckTransaction#6:bad-txns-vout-toolarge"
+    }
+   ]
+  },
+  {
+   "template": "bad-version(0x%08x)",
+   "bucket": "block",
+   "occurrences": [
+    {
+     "file": "validation.cpp",
+     "line": 4548,
+     "a10_key": "validation.cpp:ContextualCheckBlockHeader#6:bad-version(0x%08x)"
+    }
+   ]
+  }
+ ],
+ "informational": [
+  {
+   "template": "commitment-not-found",
+   "file": "evo/cbtx.cpp",
+   "line": 77,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "excess-quorums-calc-cbtx-quorummerkleroot",
+   "file": "evo/cbtx.cpp",
+   "line": 135,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "mutated-calc-cbtx-quorummerkleroot",
+   "file": "evo/cbtx.cpp",
+   "line": 152,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "failed-creditpool-unlock-payload",
+   "file": "evo/creditpool.cpp",
+   "line": 37,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-creditpool-unlock-txout-outofrange",
+   "file": "evo/creditpool.cpp",
+   "line": 44,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-creditpool-unlock-overflow",
+   "file": "evo/creditpool.cpp",
+   "line": 48,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-creditpool-lock-payload",
+   "file": "evo/creditpool.cpp",
+   "line": 310,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-creditpool-lock-overflow",
+   "file": "evo/creditpool.cpp",
+   "line": 318,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-creditpool-lock-invalid",
+   "file": "evo/creditpool.cpp",
+   "line": 324,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-creditpool-unlock-too-much",
+   "file": "evo/creditpool.cpp",
+   "line": 338,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-creditpool-unlock-duplicated-index",
+   "file": "evo/creditpool.cpp",
+   "line": 342,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-procassetlocksinblock",
+   "file": "evo/creditpool.cpp",
+   "line": 367,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "failed-getcreditpooldiff",
+   "file": "evo/creditpool.cpp",
+   "line": 423,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "failed-dmn-block",
+   "file": "evo/deterministicmns.cpp",
+   "line": 748,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "failed-proc-mnhf-inblock",
+   "file": "evo/mnhftx.cpp",
+   "line": 260,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "mutated-cached-calc-cb-mnmerkleroot",
+   "file": "evo/simplifiedmns.cpp",
+   "line": 120,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "mutated-calc-cb-mnmerkleroot",
+   "file": "evo/simplifiedmns.cpp",
+   "line": 138,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "failed-calc-cb-mnmerkleroot",
+   "file": "evo/simplifiedmns.cpp",
+   "line": 144,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "failed-check-special-tx",
+   "file": "evo/specialtxman.cpp",
+   "line": 273,
+   "result": "TX_CONSENSUS",
+   "a10_key": "specialtxman.cpp:CheckSpecialTxInner#4:failed-check-special-tx"
+  },
+  {
+   "template": "failed-procspectxsinblock",
+   "file": "evo/specialtxman.cpp",
+   "line": 1065,
+   "result": "BLOCK_CONSENSUS",
+   "a10_key": "specialtxman.cpp:ProcessSpecialTxsInBlock#6:failed-procspectxsinblock"
+  },
+  {
+   "template": "failed-checkcreditpooldiff",
+   "file": "evo/specialtxman.cpp",
+   "line": 1138,
+   "result": "BLOCK_CONSENSUS"
+  },
+  {
+   "template": "package-too-many-transactions",
+   "file": "policy/packages.cpp",
+   "line": 23,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "package-too-large",
+   "file": "policy/packages.cpp",
+   "line": 30,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "package-not-sorted",
+   "file": "policy/packages.cpp",
+   "line": 44,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "conflict-in-package",
+   "file": "policy/packages.cpp",
+   "line": 56,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "mempool min fee not met",
+   "file": "validation.cpp",
+   "line": 792,
+   "result": "TX_MEMPOOL_POLICY"
+  },
+  {
+   "template": "min relay fee not met",
+   "file": "validation.cpp",
+   "line": 796,
+   "result": "TX_MEMPOOL_POLICY"
+  },
+  {
+   "template": "qc-not-allowed",
+   "file": "validation.cpp",
+   "line": 868,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "coinbase",
+   "file": "validation.cpp",
+   "line": 873,
+   "result": "TX_CONSENSUS"
+  },
+  {
+   "template": "tx-size-small",
+   "file": "validation.cpp",
+   "line": 887,
+   "result": "TX_NOT_STANDARD"
+  },
+  {
+   "template": "non-final",
+   "file": "validation.cpp",
+   "line": 893,
+   "result": "TX_PREMATURE_SPEND"
+  },
+  {
+   "template": "txn-already-in-mempool",
+   "file": "validation.cpp",
+   "line": 899,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "tx-txlock-conflict",
+   "file": "validation.cpp",
+   "line": 910,
+   "result": "TX_CONFLICT_LOCK"
+  },
+  {
+   "template": "txn-mempool-conflict",
+   "file": "validation.cpp",
+   "line": 925,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "txn-already-known",
+   "file": "validation.cpp",
+   "line": 943,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "failed-getcreditpool",
+   "file": "validation.cpp",
+   "line": 952,
+   "result": "TX_BAD_SPECIAL"
+  },
+  {
+   "template": "assetunlock-stale-instance",
+   "file": "validation.cpp",
+   "line": 967,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "txn-already-known",
+   "file": "validation.cpp",
+   "line": 986,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "non-BIP68-final",
+   "file": "validation.cpp",
+   "line": 1012,
+   "result": "TX_PREMATURE_SPEND"
+  },
+  {
+   "template": "min relay fee not met",
+   "file": "validation.cpp",
+   "line": 1070,
+   "result": "TX_MEMPOOL_POLICY"
+  },
+  {
+   "template": "too-long-mempool-chain",
+   "file": "validation.cpp",
+   "line": 1109,
+   "result": "TX_MEMPOOL_POLICY"
+  },
+  {
+   "template": "too-long-mempool-chain",
+   "file": "validation.cpp",
+   "line": 1112,
+   "result": "TX_MEMPOOL_POLICY"
+  },
+  {
+   "template": "protx-dup",
+   "file": "validation.cpp",
+   "line": 1124,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "protx-dup",
+   "file": "validation.cpp",
+   "line": 1142,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "package-mempool-limits",
+   "file": "validation.cpp",
+   "line": 1161,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "assetunlock-conflicting-package",
+   "file": "validation.cpp",
+   "line": 1187,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "mempool full",
+   "file": "validation.cpp",
+   "line": 1293,
+   "result": "TX_MEMPOOL_POLICY"
+  },
+  {
+   "template": "BUG! PolicyScriptChecks succeeded but ConsensusScriptChecks failed: %s",
+   "file": "validation.cpp",
+   "line": 1319,
+   "result": "PCKG_MEMPOOL_ERROR"
+  },
+  {
+   "template": "BUG! Mempool ancestors or descendants were underestimated: %s",
+   "file": "validation.cpp",
+   "line": 1333,
+   "result": "PCKG_MEMPOOL_ERROR"
+  },
+  {
+   "template": "BUG! Adding to mempool failed: %s",
+   "file": "validation.cpp",
+   "line": 1349,
+   "result": "PCKG_MEMPOOL_ERROR"
+  },
+  {
+   "template": "mempool full",
+   "file": "validation.cpp",
+   "line": 1375,
+   "result": "TX_MEMPOOL_POLICY"
+  },
+  {
+   "template": "transaction failed",
+   "file": "validation.cpp",
+   "line": 1376,
+   "result": "PCKG_TX"
+  },
+  {
+   "template": "txn-already-in-mempool",
+   "file": "validation.cpp",
+   "line": 1395,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "assetunlock-stale-instance",
+   "file": "validation.cpp",
+   "line": 1410,
+   "result": "TX_CONFLICT"
+  },
+  {
+   "template": "assetunlock-conflicting-package",
+   "file": "validation.cpp",
+   "line": 1483,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "transaction failed",
+   "file": "validation.cpp",
+   "line": 1510,
+   "result": "PCKG_TX"
+  },
+  {
+   "template": "package-fee-too-low",
+   "file": "validation.cpp",
+   "line": 1538,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "transaction failed",
+   "file": "validation.cpp",
+   "line": 1559,
+   "result": "PCKG_TX"
+  },
+  {
+   "template": "package-not-child-with-parents",
+   "file": "validation.cpp",
+   "line": 1598,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "package-not-child-with-unconfirmed-parents",
+   "file": "validation.cpp",
+   "line": 1631,
+   "result": "PCKG_POLICY"
+  },
+  {
+   "template": "transaction failed",
+   "file": "validation.cpp",
+   "line": 1678,
+   "result": "PCKG_TX"
+  },
+  {
+   "template": "transaction failed",
+   "file": "validation.cpp",
+   "line": 1710,
+   "result": "PCKG_TX"
+  },
+  {
+   "template": "non-mandatory-script-verify-flag (%s)",
+   "file": "validation.cpp",
+   "line": 2240,
+   "result": "TX_NOT_STANDARD",
+   "a10_key": "validation.cpp:CheckInputScripts#1:non-mandatory-script-verify-flag (%s)"
+  },
+  {
+   "template": "mandatory-script-verify-flag-failed (%s)",
+   "file": "validation.cpp",
+   "line": 2251,
+   "result": "TX_CONSENSUS",
+   "a10_key": "validation.cpp:CheckInputScripts#2:mandatory-script-verify-flag-failed (%s)"
+  },
+  {
+   "template": "block-validation-failed",
+   "file": "validation.cpp",
+   "line": 2808,
+   "result": "BLOCK_CONSENSUS",
+   "a10_key": "validation.cpp:ConnectBlock#7:block-validation-failed"
+  },
+  {
+   "template": "conflict-tx-lock",
+   "file": "validation.cpp",
+   "line": 2843,
+   "result": "BLOCK_CHAINLOCK",
+   "a10_key": "validation.cpp:ConnectBlock#8:conflict-tx-lock"
+  },
+  {
+   "template": "high-hash",
+   "file": "validation.cpp",
+   "line": 4342,
+   "result": "BLOCK_INVALID_HEADER",
+   "a10_key": "validation.cpp:CheckBlockHeader#1:high-hash"
+  },
+  {
+   "template": "devnet-genesis",
+   "file": "validation.cpp",
+   "line": 4349,
+   "result": "BLOCK_CONSENSUS",
+   "a10_key": "validation.cpp:CheckBlockHeader#2:devnet-genesis"
+  },
+  {
+   "template": "time-too-old",
+   "file": "validation.cpp",
+   "line": 4537,
+   "result": "BLOCK_INVALID_HEADER",
+   "a10_key": "validation.cpp:ContextualCheckBlockHeader#4:time-too-old"
+  },
+  {
+   "template": "time-too-new",
+   "file": "validation.cpp",
+   "line": 4541,
+   "result": "BLOCK_TIME_FUTURE",
+   "a10_key": "validation.cpp:ContextualCheckBlockHeader#5:time-too-new"
+  },
+  {
+   "template": "duplicate",
+   "file": "validation.cpp",
+   "line": 4645,
+   "result": "BLOCK_CACHED_INVALID",
+   "a10_key": "validation.cpp:AcceptBlockHeader#1:duplicate"
+  },
+  {
+   "template": "duplicate",
+   "file": "validation.cpp",
+   "line": 4649,
+   "result": "BLOCK_CHAINLOCK",
+   "a10_key": "validation.cpp:AcceptBlockHeader#2:duplicate"
+  },
+  {
+   "template": "prev-blk-not-found",
+   "file": "validation.cpp",
+   "line": 4664,
+   "result": "BLOCK_MISSING_PREV",
+   "a10_key": "validation.cpp:AcceptBlockHeader#3:prev-blk-not-found"
+  },
+  {
+   "template": "no-mempool",
+   "file": "validation.cpp",
+   "line": 4946,
+   "result": "TX_NO_MEMPOOL"
+  }
+ ]
+}

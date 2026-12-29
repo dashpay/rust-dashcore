@@ -1,0 +1,25 @@
+# For soak.py, on the machine that watches. No key belongs in this file.
+state = "/work/scratch/rl4/state"             # samples, DKGs, alarms and the clock
+cli = ["dash-cli", "-datadir=/path/to/core"]  # a Dash Core node of ours without an operator key: the judge believes it, not the masternodes
+disk_floor_gb = 20
+evonodes = 1
+
+[platform]                                    # the hourly record of evonode-watch.py for each evonode
+evo1 = "/work/scratch/rl4/evo1/hours.jsonl"
+
+[[host]]
+name = "a"
+fleet = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "root@203.0.113.10", "/usr/local/lib/mn-fleet/fleet.py", "/etc/mn-fleet.toml"]
+
+[[host]]
+name = "b"
+fleet = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "root@203.0.113.20", "/usr/local/lib/mn-fleet/fleet.py", "/etc/mn-fleet.toml"]
+
+# Our mixing wallets: soak.py looks which mixes on our masternodes they took part in.
+[[mixer]]
+program = "dashd"
+cli = ["dash-cli", "-datadir=/path/to/mixer", "-rpcwallet=mix"]
+
+[[mixer]]
+program = "rdashd"
+cli = ["rdash-cli", "-datadir=/path/to/rust-mixer", "-rpcwallet=mix"]

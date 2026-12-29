@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then an asset lock with no OP_RETURN output, refused with bad-assetlocktx-no-return; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo lock_no_return
+extend main 1
+extend main 1

@@ -1,0 +1,367 @@
+# server-session: Dash Core v24.0.7 pre-V24 regtest
+format cj1-v1
+mocktime 1700000063
+ibd 0
+mask {"background":"handshake, ping, addresses, headers, sporks, quorum traffic excluded from expect records","collateral":"compare charged count and eligible participant aliases; only selection among multiple offenders may vary","dsq":"time and BLS signature omitted from comparisons; original bytes retained and signature verified","dstx":"BLS signature and sigTime omitted from comparisons; original bytes retained","inventory":"compare sorted inventory tuples; observed DSQ bodies define queue aliases; collateral hashes map to participants","logs":"raw log records are evidence; compare verdict, score delta, map size and confirmed height observations","session":"nonzero dssu/dsf/dsc session ids mapped by first appearance; zero stays zero"}
+# Pre-V24 two-client session; duplicate collateral and all five BL-180 pre-decode guards.
+# dsa during SIGNING returns ERR_MODE. Raw tx and RPC admission answers are chain facts.
+fact {"key":"setup","value":{"blockchain_synced":true,"height":408,"masternodes":[{"bls_public_key":"aa0e59e0277232d5ccfb448df76acebdc550c7b7164967aa77ad87a6ac26d336d9e65d35e1f0dff548af03f692f6402e","pro_tx_hash":"3ddeeddd34cacd693b40dd53ebfecd574fae1f4e61022b1aa2b1affbdd6a4277"},{"bls_public_key":"a23cddaf6310d615ac2260866cc19932a27b6e833072ab863359cb0208e4ea26d15b962934c9c7e3608150a8536c24af","pro_tx_hash":"225ffa7f45698da5c82b19d047f22804cd8290d12e0126f7e5e25ce44b77b821"},{"bls_public_key":"90569986de75535e680379c8d3099c1cde355e961f339daca4c321f50d38131a1f302b21976bbc240f4b637b56a702bf","pro_tx_hash":"c91531648b598e6e52b0bc9ab7f8cc63c6ed735773573c13dea6d17f53bf08b8"},{"bls_public_key":"ac15ff51441231f9630fd3ac51835c77d296465a7559941c98b92dc4bc249b0da021477186bdccdf9407a1f6990e50a1","pro_tx_hash":"3ad21d652b1e7207658dc3adea7604d9b0676b6127f933951c709b277208ed13"}],"softforks":{"bip147":{"active":true,"height":0,"type":"buried"},"bip34":{"active":true,"height":1,"type":"buried"},"bip65":{"active":true,"height":1,"type":"buried"},"bip66":{"active":true,"height":1,"type":"buried"},"csv":{"active":true,"height":1,"type":"buried"},"dip0001":{"active":true,"height":1,"type":"buried"},"dip0003":{"active":true,"height":2,"type":"buried"},"dip0008":{"active":true,"height":1,"type":"buried"},"dip0020":{"active":true,"height":1,"type":"buried"},"dip0024":{"active":true,"height":1,"type":"buried"},"evo_shares":{"active":false,"bip9":{"ehf":true,"min_activation_height":0,"since":0,"start_time":0,"status":"defined","status_next":"defined","timeout":9223372036854775807},"type":"bip9"},"mn_rr":{"active":true,"height":100,"type":"buried"},"realloc":{"active":true,"height":1,"type":"buried"},"testdummy":{"active":false,"bip9":{"activation_height":288,"bit":28,"ehf":false,"min_activation_height":0,"signalling":"#########################################################################################################################","since":288,"start_time":0,"statistics":{"count":121,"elapsed":121,"period":144},"status":"locked_in","status_next":"locked_in","timeout":9223372036854775807},"type":"bip9"},"v19":{"active":true,"height":1,"type":"buried"},"v20":{"active":true,"height":100,"type":"buried"},"v24":{"active":false,"bip9":{"ehf":true,"min_activation_height":0,"since":0,"start_time":0,"status":"defined","status_next":"defined","timeout":9223372036854775807},"type":"bip9"},"withdrawals":{"active":false,"height":600,"type":"buried"}},"tip":"625d48bd3b780db889331e418d7b67efd38800dc377ae77d6c26a56a605cf857"}}
+fact {"key":"commands","value":[["/work/scratch/cj1/v7/rec/cache/dashcore-24.0.7/bin/dashd","-datadir=/work/scratch/cj1/v7/rec/run-30596/controller","-regtest","-server","-listen=1","-bind=127.0.0.1:42028","-port=42028","-rpcport=48455","-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1","-rpcuser=p2a","-rpcpassword=p2a","-listenonion=0","-discover=0","-dnsseed=0","-fixedseeds=0","-upnp=0","-natpmp=0","-v2transport=0","-debug=coinjoin","-debug=net","-logips=0","-externalip=127.0.0.1:42028","-mocktime=1700000000","-printtoconsole=0","-par=1","-fallbackfee=0.00001","-dip3params=2:2","-testactivationheight=v20@100","-testactivationheight=mn_rr@100","-sporkkey=<network.json>","-wallet=wallet"],["/work/scratch/cj1/v7/rec/cache/dashcore-24.0.7/bin/dashd","-datadir=/work/scratch/cj1/v7/rec/run-30596/mn1","-regtest","-server","-listen=1","-bind=127.0.0.1:49247","-port=49247","-rpcport=56292","-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1","-rpcuser=p2a","-rpcpassword=p2a","-listenonion=0","-discover=0","-dnsseed=0","-fixedseeds=0","-upnp=0","-natpmp=0","-v2transport=0","-debug=coinjoin","-debug=net","-logips=0","-externalip=127.0.0.1:49247","-mocktime=1700000000","-printtoconsole=0","-par=1","-fallbackfee=0.00001","-dip3params=2:2","-testactivationheight=v20@100","-testactivationheight=mn_rr@100","-disablewallet=1","-txindex=1","-masternodeblsprivkey=<network.json>"],["/work/scratch/cj1/v7/rec/cache/dashcore-24.0.7/bin/dashd","-datadir=/work/scratch/cj1/v7/rec/run-30596/mn2","-regtest","-server","-listen=1","-bind=127.0.0.1:51141","-port=51141","-rpcport=54260","-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1","-rpcuser=p2a","-rpcpassword=p2a","-listenonion=0","-discover=0","-dnsseed=0","-fixedseeds=0","-upnp=0","-natpmp=0","-v2transport=0","-debug=coinjoin","-debug=net","-logips=0","-externalip=127.0.0.1:51141","-mocktime=1700000000","-printtoconsole=0","-par=1","-fallbackfee=0.00001","-dip3params=2:2","-testactivationheight=v20@100","-testactivationheight=mn_rr@100","-disablewallet=1","-txindex=1","-masternodeblsprivkey=<network.json>"],["/work/scratch/cj1/v7/rec/cache/dashcore-24.0.7/bin/dashd","-datadir=/work/scratch/cj1/v7/rec/run-30596/mn3","-regtest","-server","-listen=1","-bind=127.0.0.1:49514","-port=49514","-rpcport=58917","-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1","-rpcuser=p2a","-rpcpassword=p2a","-listenonion=0","-discover=0","-dnsseed=0","-fixedseeds=0","-upnp=0","-natpmp=0","-v2transport=0","-debug=coinjoin","-debug=net","-logips=0","-externalip=127.0.0.1:49514","-mocktime=1700000000","-printtoconsole=0","-par=1","-fallbackfee=0.00001","-dip3params=2:2","-testactivationheight=v20@100","-testactivationheight=mn_rr@100","-disablewallet=1","-txindex=1","-masternodeblsprivkey=<network.json>"],["/work/scratch/cj1/v7/rec/cache/dashcore-24.0.7/bin/dashd","-datadir=/work/scratch/cj1/v7/rec/run-30596/mn4","-regtest","-server","-listen=1","-bind=127.0.0.1:49358","-port=49358","-rpcport=51070","-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1","-rpcuser=p2a","-rpcpassword=p2a","-listenonion=0","-discover=0","-dnsseed=0","-fixedseeds=0","-upnp=0","-natpmp=0","-v2transport=0","-debug=coinjoin","-debug=net","-logips=0","-externalip=127.0.0.1:49358","-mocktime=1700000000","-printtoconsole=0","-par=1","-fallbackfee=0.00001","-dip3params=2:2","-testactivationheight=v20@100","-testactivationheight=mn_rr@100","-disablewallet=1","-txindex=1","-masternodeblsprivkey=<network.json>"]]}
+fact {"key":"binary","value":{"sha256":"bb066ae4a07eb3681f766bfe2f29443527b58ddb49b82cb3875f6c0db6776d5e","version":"v24.0.7"}}
+fact {"key":"mn_list","value":[{"collateralAddress":"yS7TUUgK13PinNANJMYaFpKdo5KRVxRkcy","collateralHash":"225ffa7f45698da5c82b19d047f22804cd8290d12e0126f7e5e25ce44b77b821","collateralIndex":1,"confirmations":282,"metaInfo":{"is_platform_banned":false,"lastDSQ":0,"lastOutboundAttempt":0,"lastOutboundAttemptElapsed":1700000063,"lastOutboundSuccess":1417735241,"lastOutboundSuccessElapsed":282264822,"mixingTxCount":0,"outboundAttemptCount":0,"platform_ban_height_updated":407},"operatorReward":0,"proTxHash":"225ffa7f45698da5c82b19d047f22804cd8290d12e0126f7e5e25ce44b77b821","state":{"PoSeBanHeight":-1,"PoSePenalty":0,"PoSeRevivedHeight":-1,"addresses":{"core_p2p":["127.0.0.1:51141"]},"consecutivePayments":0,"lastPaidHeight":406,"ownerAddress":"yLtLXXMP3bwcChuYSt91Ps8TRL2FthMqw4","payoutAddress":"yXFbapavdDe2mPm2nNfmzHFyGTukjLn53L","pubKeyOperator":"a23cddaf6310d615ac2260866cc19932a27b6e833072ab863359cb0208e4ea26d15b962934c9c7e3608150a8536c24af","registeredHeight":127,"revocationReason":0,"version":2,"votingAddress":"ygYrjegsbyAVsYyxGn8fEQJgbVcgw3qhfA"},"type":"Regular"},{"collateralAddress":"ySRzuFFc77fVhKk72bMV1JF2KWA13dNSY2","collateralHash":"3ad21d652b1e7207658dc3adea7604d9b0676b6127f933951c709b277208ed13","collateralIndex":1,"confirmations":280,"metaInfo":{"is_platform_banned":false,"lastDSQ":0,"lastOutboundAttempt":1700000063,"lastOutboundAttemptElapsed":0,"lastOutboundSuccess":1700000063,"lastOutboundSuccessElapsed":0,"mixingTxCount":0,"outboundAttemptCount":0,"platform_ban_height_updated":407},"operatorReward":0,"proTxHash":"3ad21d652b1e7207658dc3adea7604d9b0676b6127f933951c709b277208ed13","state":{"PoSeBanHeight":-1,"PoSePenalty":0,"PoSeRevivedHeight":-1,"addresses":{"core_p2p":["127.0.0.1:49358"]},"consecutivePayments":0,"lastPaidHeight":408,"ownerAddress":"yV8H2VbphJhd1yGqE5NSf3mLyboS1HUXvu","payoutAddress":"yXgGAS4BMWUqBteLD7AMbBmWgLhXKeA2ND","pubKeyOperator":"ac15ff51441231f9630fd3ac51835c77d296465a7559941c98b92dc4bc249b0da021477186bdccdf9407a1f6990e50a1","registeredHeight":129,"revocationReason":0,"version":2,"votingAddress":"yVaicbFsdZYcvCbidRiiyesP3uSLdQDPe1"},"type":"Regular"},{"collateralAddress":"yhpoRgy6Q3SDYvbF2cbzzX24TiEbzY38BN","collateralHash":"3ddeeddd34cacd693b40dd53ebfecd574fae1f4e61022b1aa2b1affbdd6a4277","collateralIndex":1,"confirmations":283,"metaInfo":{"is_platform_banned":false,"lastDSQ":0,"lastOutboundAttempt":0,"lastOutboundAttemptElapsed":1700000063,"lastOutboundSuccess":0,"lastOutboundSuccessElapsed":1700000063,"mixingTxCount":0,"outboundAttemptCount":0,"platform_ban_height_updated":0},"operatorReward":0,"proTxHash":"3ddeeddd34cacd693b40dd53ebfecd574fae1f4e61022b1aa2b1affbdd6a4277","state":{"PoSeBanHeight":-1,"PoSePenalty":0,"PoSeRevivedHeight":-1,"addresses":{"core_p2p":["127.0.0.1:49247"]},"consecutivePayments":0,"lastPaidHeight":405,"ownerAddress":"yPjYqKSNqFNys9QWFoMmZawWynBmRiJ7nt","payoutAddress":"ydtwSFmQBzmqopkaNHabY5ZPNz77Hkgi6J","pubKeyOperator":"aa0e59e0277232d5ccfb448df76acebdc550c7b7164967aa77ad87a6ac26d336d9e65d35e1f0dff548af03f692f6402e","registeredHeight":126,"revocationReason":0,"version":2,"votingAddress":"yY9rQQpbpwqFGjvHAni235evCxB2KXr2kM"},"type":"Regular"},{"collateralAddress":"yZjwE3eYwNfLBN9vx5gAUuiH2EpEKfmqF4","collateralHash":"c91531648b598e6e52b0bc9ab7f8cc63c6ed735773573c13dea6d17f53bf08b8","collateralIndex":1,"confirmations":281,"metaInfo":{"is_platform_banned":false,"lastDSQ":0,"lastOutboundAttempt":1700000063,"lastOutboundAttemptElapsed":0,"lastOutboundSuccess":1700000063,"lastOutboundSuccessElapsed":0,"mixingTxCount":0,"outboundAttemptCount":0,"platform_ban_height_updated":407},"operatorReward":0,"proTxHash":"c91531648b598e6e52b0bc9ab7f8cc63c6ed735773573c13dea6d17f53bf08b8","state":{"PoSeBanHeight":-1,"PoSePenalty":0,"PoSeRevivedHeight":-1,"addresses":{"core_p2p":["127.0.0.1:49514"]},"consecutivePayments":0,"lastPaidHeight":407,"ownerAddress":"yVcLnYM6wnG9wWi2xNtSep1EEEZP6qZQJE","payoutAddress":"yWFCwPYCzwZzqBcNirkENpbzbWS7Pevj9N","pubKeyOperator":"90569986de75535e680379c8d3099c1cde355e961f339daca4c321f50d38131a1f302b21976bbc240f4b637b56a702bf","registeredHeight":128,"revocationReason":0,"version":2,"votingAddress":"yfAH7Q68HXoHRuYPLeGCd3mU64JSjUZRh4"},"type":"Regular"}]}
+fact {"key":"image_metadata_sha256","value":"9d0a8f0ea0707486c7e58c23c9c4e617cdaa7d274e5dcccbd09e4fe62b835dcf"}
+fact {"key":"coins","value":[{"bestblock":"625d48bd3b780db889331e418d7b67efd38800dc377ae77d6c26a56a605cf857","coinbase":false,"confirmations":1,"scriptPubKey":{"address":"yUXfr3MBrtpA93Pm28a3gqeud7WuDLKS5a","asm":"OP_DUP OP_HASH160 5a10d8eb1644e508fd45cb2d3543adaaae67a904 OP_EQUALVERIFY OP_CHECKSIG","desc":"addr(yUXfr3MBrtpA93Pm28a3gqeud7WuDLKS5a)#zpsq6gp8","hex":"76a9145a10d8eb1644e508fd45cb2d3543adaaae67a90488ac","type":"pubkeyhash"},"value":0.00100001},{"bestblock":"625d48bd3b780db889331e418d7b67efd38800dc377ae77d6c26a56a605cf857","coinbase":false,"confirmations":1,"scriptPubKey":{"address":"yhgMeDDVygXTWEbJYYQVfZkw9hiTuLkB25","asm":"OP_DUP OP_HASH160 ea4f07c05e30a71ed41766ff740c415ce5c96118 OP_EQUALVERIFY OP_CHECKSIG","desc":"addr(yhgMeDDVygXTWEbJYYQVfZkw9hiTuLkB25)#q2uw76h9","hex":"76a914ea4f07c05e30a71ed41766ff740c415ce5c9611888ac","type":"pubkeyhash"},"value":0.00100001}]}
+fact {"key":"clients","value":[{"acceptance":{"allowed":true,"fees":{"base":0.0001,"effective-feerate":0.00052356,"effective-includes":["ad5cd3f4b7f5900380a280eb568e1f019704a39d55581f74c73dba6ee949deff"]},"txid":"ad5cd3f4b7f5900380a280eb568e1f019704a39d55581f74c73dba6ee949deff","vsize":191},"collateral":"02000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4020000006a473044022008e0a41d19b5bdf5abe0ee2a2df2310f0d6e034851e67d5894e47b9b4fa4207602205264f680d531d5e59baa86a074e301b1ae563cf9edecc8e156a19c66b232183e01210277b9758e4826e53b87365d091c7bb314f9c8ed1f0b17ac7b4e539e3739f2e014ffffffff01301b0f00000000001976a914fc8da406317bd6b65afb6c579efdbcc6cd62c17c88ac00000000","dest":"76a914d7d0e205b0e603f031e491f392178283002c009688ac","participant":"participant-1","script":"76a9145a10d8eb1644e508fd45cb2d3543adaaae67a90488ac","txid":"d4e1b883a5f62fe2549629e601c3c95c1e9f4e04b23665ff6b1320b7509e179a","vout":0},{"acceptance":{"allowed":true,"fees":{"base":0.0001,"effective-feerate":0.00052356,"effective-includes":["adc4242525890b6d930e3c128800ab153ccf4dd6c7b42f4be9a73349dd29dbfa"]},"txid":"adc4242525890b6d930e3c128800ab153ccf4dd6c7b42f4be9a73349dd29dbfa","vsize":191},"collateral":"02000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4030000006a4730440220179fcb13c47f0f80bf6050a74e5087c4a46ad716d9e44b87df3d9ad3d8e1d52a0220491822bfc61993bd99368b6462a37413f1538af22811f43382e3222f66f13e73012102ac7a7a6be47997bb0cc7954c01da36b5c57e1992690a4fa2e95f58dfce28a822ffffffff01301b0f00000000001976a9147fe22e854b09a5e56ae9e8800ea9c67c0708b97e88ac00000000","dest":"76a9144b3f735f4edaa8838d1ffbd5e42f28f72229eb6c88ac","participant":"participant-2","script":"76a914ea4f07c05e30a71ed41766ff740c415ce5c9611888ac","txid":"d4e1b883a5f62fe2549629e601c3c95c1e9f4e04b23665ff6b1320b7509e179a","vout":1}]}
+accept 90
+> 90 version 62120100050400000000000000f1536500000000050400000000000000000000000000000000000000000000000005040000000000000000000000000000000000000000000000005a0000000000ed5e132f7032612d7472616e736372697074733a312f0000000001000000000000000000000000000000000000000000000000000000000000000000
+< 90 version 62120100450c0000000000003ff15365000000000000000000000000000000000000000000000000000000000000450c00000000000000000000000000000000000000000000000097a6aee1e5c06174122f4461736820436f72653a32342e302e372f980100000109c3f11c03a22597cf5d2a22ca180f986984b5e3c70a7019c38a606778213dfe00
+< 90 sendaddrv2
+< 90 verack
+> 90 verack
+< 90 sendheaders
+< 90 sendcmpct 000100000000000000
+< 90 senddsq 01
+< 90 ping a89a7711a74f26e9
+< 90 getheaders 62120100145dabdd2c80ea988e1e67ffd5ec750f12ef852b211a445c3c6a935f434af6587b85bdd097cee1691589dc4536675145d3c43066c052fa10522b69c04093813c001b15efdd9ab969ee746a4c8e1d571414d0672b998f779148300d35a5da9fe3516a8521f320601df3b3eefd9f9240597ca86366ba4a113d622ab72f071951782b93720bfa53a2c71b4e82ee37fb76ff32ebcdd3205e5ccfad2447588daaa45938c52f98e2d0339a0017384e9fb57dbc030e045a321d9a6b1cb1a63f3e337e6f1354e92b9872f089171c25240c6dcc827a1711a884e378b023596336cc1064a227f618619bbe10d963cd85d2eb19c0b29d3883e885d9cfcae3ea7bd1115718f3500a63112629f26ed7e739f8297a14edfb559f691a24acef1056ed83baca1aae228795c77d1a22eda39621c5657bdb9939cb424916cd65e2b20bcabe55ba44fb3d7e8d06e3ab5483b6d7849bac374a6339ddf834df30e33fc3c0bd2ac25081c70429d6f6d3c5b9300dfbfdf3696c6b8af81dd9c51c0017ce21a17c1713aa18822a8867af9757dad4e4b47afe79737f9f0b0c6087cb6f817d1b5f4068d45629d16421bbe13c2ab9e62e30564359cf26ff613c388378f4e1dd8506f20de1810ce6719d4c7ad71ddad32957057cd0902f285802f59ad70cdba34c160c4e5718ed0d3725df7d2aeb6bfb56966e628dc16ca29ee98a8e1343aa19c4221c6e0d0aa94832b03774528018eb2b743b7b81157082785044e54768be2b69f45f104d0593136c0bbfc3ba7555024462d2ff7aeb610a27d683c3e6825f9603a963133acfb981627d8bd57a2fefbde5fa7f346de675e6990541ad8f73dda93bb9156cc29745ea022e3df23eec5cd6a86edd509539028e2c3a3dc05315eb28f2baa43218ca0800000000000000000000000000000000000000000000000000000000000000000000
+> 90 senddsq 01
+> 90 pong echo
+fact {"key":"eligibility","value":{"offenders":[]}}
+accept 9
+> 9 version 62120100050400000000000000f153650000000005040000000000000000000000000000000000000000000000000504000000000000000000000000000000000000000000000000090000000000ed5e132f7032612d7472616e736372697074733a312f0000000001000000000000000000000000000000000000000000000000000000000000000000
+< 9 version 62120100450c0000000000003ff15365000000000000000000000000000000000000000000000000000000000000450c0000000000000000000000000000000000000000000000002f57e7881f0b974c122f4461736820436f72653a32342e302e372f98010000019ed88897f4c9aee4766bd41019b12e4fe1f163f33833b856d970472d4a1f1d0900
+< 9 sendaddrv2
+< 9 verack
+> 9 verack
+< 9 sendheaders
+< 9 sendcmpct 000100000000000000
+< 9 senddsq 01
+< 9 ping 9d85027618705e97
+< 9 getheaders 62120100145dabdd2c80ea988e1e67ffd5ec750f12ef852b211a445c3c6a935f434af6587b85bdd097cee1691589dc4536675145d3c43066c052fa10522b69c04093813c001b15efdd9ab969ee746a4c8e1d571414d0672b998f779148300d35a5da9fe3516a8521f320601df3b3eefd9f9240597ca86366ba4a113d622ab72f071951782b93720bfa53a2c71b4e82ee37fb76ff32ebcdd3205e5ccfad2447588daaa45938c52f98e2d0339a0017384e9fb57dbc030e045a321d9a6b1cb1a63f3e337e6f1354e92b9872f089171c25240c6dcc827a1711a884e378b023596336cc1064a227f618619bbe10d963cd85d2eb19c0b29d3883e885d9cfcae3ea7bd1115718f3500a63112629f26ed7e739f8297a14edfb559f691a24acef1056ed83baca1aae228795c77d1a22eda39621c5657bdb9939cb424916cd65e2b20bcabe55ba44fb3d7e8d06e3ab5483b6d7849bac374a6339ddf834df30e33fc3c0bd2ac25081c70429d6f6d3c5b9300dfbfdf3696c6b8af81dd9c51c0017ce21a17c1713aa18822a8867af9757dad4e4b47afe79737f9f0b0c6087cb6f817d1b5f4068d45629d16421bbe13c2ab9e62e30564359cf26ff613c388378f4e1dd8506f20de1810ce6719d4c7ad71ddad32957057cd0902f285802f59ad70cdba34c160c4e5718ed0d3725df7d2aeb6bfb56966e628dc16ca29ee98a8e1343aa19c4221c6e0d0aa94832b03774528018eb2b743b7b81157082785044e54768be2b69f45f104d0593136c0bbfc3ba7555024462d2ff7aeb610a27d683c3e6825f9603a963133acfb981627d8bd57a2fefbde5fa7f346de675e6990541ad8f73dda93bb9156cc29745ea022e3df23eec5cd6a86edd509539028e2c3a3dc05315eb28f2baa43218ca0800000000000000000000000000000000000000000000000000000000000000000000
+> 9 senddsq 01
+> 9 pong echo
+> 9 dsi ff
+< 9 dssu 00000000000000000000000010000000
+expect {"command":"dssu","peer":9,"value":{"message":16,"session":0,"state":0,"status":0}}
+log "2026-12-15T19:07:28Z (mocktime: 1700000063) [net] received: dsi (1 bytes) peer=5"
+log "2026-12-15T19:07:28Z (mocktime: 1700000063) [coinjoin] DSVIN -- session not complete!"
+log "2026-12-15T19:07:28Z (mocktime: 1700000063) [net] sending dssu (16 bytes) peer=5"
+> 9 dss ff
+< 9 dssu 00000000000000000000000010000000
+expect {"command":"dssu","peer":9,"value":{"message":16,"session":0,"state":0,"status":0}}
+log "2026-12-15T19:07:28Z (mocktime: 1700000063) [net] received: dss (1 bytes) peer=5"
+log "2026-12-15T19:07:28Z (mocktime: 1700000063) [coinjoin] DSSIGNFINALTX -- wrong state, nState=0, peer=5"
+log "2026-12-15T19:07:28Z (mocktime: 1700000063) [net] sending dssu (16 bytes) peer=5"
+accept 1
+> 1 version 62120100050400000000000000f153650000000005040000000000000000000000000000000000000000000000000504000000000000000000000000000000000000000000000000010000000000ed5e132f7032612d7472616e736372697074733a312f0000000001000000000000000000000000000000000000000000000000000000000000000000
+< 1 version 62120100450c0000000000003ff15365000000000000000000000000000000000000000000000000000000000000450c000000000000000000000000000000000000000000000000b71a8d675ecb6070122f4461736820436f72653a32342e302e372f980100000155483ad228797b1aa5ab67dcbcaa55ce2c34a48076c3814d4cb69bbed022f37c00
+< 1 sendaddrv2
+< 1 verack
+> 1 verack
+< 1 sendheaders
+< 1 sendcmpct 000100000000000000
+< 1 senddsq 01
+< 1 ping 7a938708a7e4f2bb
+< 1 getheaders 62120100145dabdd2c80ea988e1e67ffd5ec750f12ef852b211a445c3c6a935f434af6587b85bdd097cee1691589dc4536675145d3c43066c052fa10522b69c04093813c001b15efdd9ab969ee746a4c8e1d571414d0672b998f779148300d35a5da9fe3516a8521f320601df3b3eefd9f9240597ca86366ba4a113d622ab72f071951782b93720bfa53a2c71b4e82ee37fb76ff32ebcdd3205e5ccfad2447588daaa45938c52f98e2d0339a0017384e9fb57dbc030e045a321d9a6b1cb1a63f3e337e6f1354e92b9872f089171c25240c6dcc827a1711a884e378b023596336cc1064a227f618619bbe10d963cd85d2eb19c0b29d3883e885d9cfcae3ea7bd1115718f3500a63112629f26ed7e739f8297a14edfb559f691a24acef1056ed83baca1aae228795c77d1a22eda39621c5657bdb9939cb424916cd65e2b20bcabe55ba44fb3d7e8d06e3ab5483b6d7849bac374a6339ddf834df30e33fc3c0bd2ac25081c70429d6f6d3c5b9300dfbfdf3696c6b8af81dd9c51c0017ce21a17c1713aa18822a8867af9757dad4e4b47afe79737f9f0b0c6087cb6f817d1b5f4068d45629d16421bbe13c2ab9e62e30564359cf26ff613c388378f4e1dd8506f20de1810ce6719d4c7ad71ddad32957057cd0902f285802f59ad70cdba34c160c4e5718ed0d3725df7d2aeb6bfb56966e628dc16ca29ee98a8e1343aa19c4221c6e0d0aa94832b03774528018eb2b743b7b81157082785044e54768be2b69f45f104d0593136c0bbfc3ba7555024462d2ff7aeb610a27d683c3e6825f9603a963133acfb981627d8bd57a2fefbde5fa7f346de675e6990541ad8f73dda93bb9156cc29745ea022e3df23eec5cd6a86edd509539028e2c3a3dc05315eb28f2baa43218ca0800000000000000000000000000000000000000000000000000000000000000000000
+> 1 senddsq 01
+> 1 pong echo
+> 1 dsa 1000000002000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4020000006a473044022008e0a41d19b5bdf5abe0ee2a2df2310f0d6e034851e67d5894e47b9b4fa4207602205264f680d531d5e59baa86a074e301b1ae563cf9edecc8e156a19c66b232183e01210277b9758e4826e53b87365d091c7bb314f9c8ed1f0b17ac7b4e539e3739f2e014ffffffff01301b0f00000000001976a914fc8da406317bd6b65afb6c579efdbcc6cd62c17c88ac0000000000
+< 1 dssu 3efa0600010000000100000013000000
+expect {"command":"dssu","peer":1,"value":{"message":19,"session":"session-0","state":1,"status":1}}
+< 1 inv 01200000001aac859f71416e721fc3706caaa66d2592e4a6b659cc82021e3b6a79bf03536a
+expect {"command":"inv","peer":1,"value":[[32,"queue-1"]]}
+> 90 getdata 01200000001aac859f71416e721fc3706caaa66d2592e4a6b659cc82021e3b6a79bf03536a
+< 90 inv 01200000001aac859f71416e721fc3706caaa66d2592e4a6b659cc82021e3b6a79bf03536a
+expect {"command":"inv","peer":90,"value":[[32,"queue-1"]]}
+< 90 dsq 1000000077426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d3ff1536500000000006080b278e33e6d4a3b846b9cd02cf065b5246b13f01bc1808d8272c0827ff71cfaac186a4d1f7a6abfccb746adcb02899a0f02d3c758af80493d7d8c50127d3f50c064e1d1bb7c4c78485a6fc34840a1bf914197c808c4d2e2f0c83bf9cd7b77b0
+expect {"command":"dsq","peer":90,"value":{"denom":16,"protx":"77426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d","queue":"queue-1","ready":false,"signature":"verified"}}
+< 9 inv 01200000001aac859f71416e721fc3706caaa66d2592e4a6b659cc82021e3b6a79bf03536a
+expect {"command":"inv","peer":9,"value":[[32,"queue-1"]]}
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] received: dsa (196 bytes) peer=6"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [coinjoin] DSACCEPT -- nDenom 16 (0.00100001)  txCollateral CMutableTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [coinjoin] DSQUEUE -- node 3ddeeddd34cacd693b40dd53ebfecd574fae1f4e61022b1aa2b1affbdd6a4277 is logged"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [coinjoin] CoinJoin::IsCollateralValid -- CTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [coinjoin] CCoinJoinServer::SetState -- nState: 0, nStateNew: 1"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [coinjoin] CCoinJoinServer::CreateNewSession -- signing and relaying new queue: nDenom=16, nTime=1700000063, fReady=false, fTried=false, masternode=3ddeeddd34cacd693b40dd53ebfecd574fae1f4e61022b1aa2b1affbdd6a4277-1"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] PushInv -- adding new inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=0"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] PushInv -- adding new inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=1"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] PushInv -- adding new inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=2"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] PushInv -- adding new inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=3"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] PushInv -- adding new inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=4"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] PushInv -- adding new inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=5"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] PushInv -- adding new inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=6"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [coinjoin] CCoinJoinServer::CreateNewSession -- new session created, nSessionID: 457278  nSessionDenom: 16 (0.00100001)  participants: 1  CoinJoin::GetMaxPoolParticipants(): 20"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [coinjoin] DSACCEPT -- is compatible, please submit!"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] sending dssu (16 bytes) peer=6"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] SendMessages -- queued inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a  index=0 peer=6"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] SendMessages -- queued inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a  index=0 peer=1"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] SendMessages -- queued inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a  index=0 peer=3"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] SendMessages -- queued inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a  index=0 peer=0"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] SendMessages -- queued inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a  index=0 peer=4"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] SendMessages -- queued inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a  index=0 peer=2"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] SendMessages -- queued inv: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a  index=0 peer=5"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] received getdata for: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=0"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] sending dsq (142 bytes) peer=0"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] received getdata for: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=4"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] sending dsq (142 bytes) peer=4"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] received getdata for: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=1"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] sending dsq (142 bytes) peer=1"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] received getdata for: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=3"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] sending dsq (142 bytes) peer=3"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] received getdata for: dsq 6a5303bf796a3b1e0282cc59b6a6e492256da6aa6c70c31f726e41719f85ac1a peer=2"
+log "2026-12-15T19:07:30Z (mocktime: 1700000063) [net] sending dsq (142 bytes) peer=2"
+> 1 dsa 1000000002000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4020000006a473044022008e0a41d19b5bdf5abe0ee2a2df2310f0d6e034851e67d5894e47b9b4fa4207602205264f680d531d5e59baa86a074e301b1ae563cf9edecc8e156a19c66b232183e01210277b9758e4826e53b87365d091c7bb314f9c8ed1f0b17ac7b4e539e3739f2e014ffffffff01301b0f00000000001976a914fc8da406317bd6b65afb6c579efdbcc6cd62c17c88ac0000000000
+< 1 dssu 3efa0600010000000000000000000000
+expect {"command":"dssu","peer":1,"value":{"message":0,"session":"session-0","state":1,"status":0}}
+log "2026-12-15T19:07:31Z (mocktime: 1700000063) [net] received: dsa (196 bytes) peer=6"
+log "2026-12-15T19:07:31Z (mocktime: 1700000063) [coinjoin] DSACCEPT -- nDenom 16 (0.00100001)  txCollateral CMutableTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:31Z (mocktime: 1700000063) [coinjoin] CoinJoin::IsCollateralValid -- CTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:31Z (mocktime: 1700000063) [coinjoin] CCoinJoinServer::AddUserToExistingSession -- collateral ad5cd3f4b7f5900380a280eb568e1f019704a39d55581f74c73dba6ee949deff spends prevout d4e1b883a5f62fe2549629e601c3c95c1e9f4e04b23665ff6b1320b7509e179a-2 already committed to this session"
+log "2026-12-15T19:07:31Z (mocktime: 1700000063) [coinjoin] DSACCEPT -- not compatible with existing transactions!"
+log "2026-12-15T19:07:31Z (mocktime: 1700000063) [net] sending dssu (16 bytes) peer=6"
+accept 2
+> 2 version 62120100050400000000000000f153650000000005040000000000000000000000000000000000000000000000000504000000000000000000000000000000000000000000000000020000000000ed5e132f7032612d7472616e736372697074733a312f0000000001000000000000000000000000000000000000000000000000000000000000000000
+< 2 version 62120100450c0000000000003ff15365000000000000000000000000000000000000000000000000000000000000450c0000000000000000000000000000000000000000000000001b4d8847bd135ffa122f4461736820436f72653a32342e302e372f98010000012a2fd93b04dc406e2fa22aff641853631273e434b66aac698f339352c205ed2c00
+< 2 sendaddrv2
+< 2 verack
+> 2 verack
+< 2 sendheaders
+< 2 sendcmpct 000100000000000000
+< 2 senddsq 01
+< 2 ping 574ba086ef6a65c8
+< 2 getheaders 62120100145dabdd2c80ea988e1e67ffd5ec750f12ef852b211a445c3c6a935f434af6587b85bdd097cee1691589dc4536675145d3c43066c052fa10522b69c04093813c001b15efdd9ab969ee746a4c8e1d571414d0672b998f779148300d35a5da9fe3516a8521f320601df3b3eefd9f9240597ca86366ba4a113d622ab72f071951782b93720bfa53a2c71b4e82ee37fb76ff32ebcdd3205e5ccfad2447588daaa45938c52f98e2d0339a0017384e9fb57dbc030e045a321d9a6b1cb1a63f3e337e6f1354e92b9872f089171c25240c6dcc827a1711a884e378b023596336cc1064a227f618619bbe10d963cd85d2eb19c0b29d3883e885d9cfcae3ea7bd1115718f3500a63112629f26ed7e739f8297a14edfb559f691a24acef1056ed83baca1aae228795c77d1a22eda39621c5657bdb9939cb424916cd65e2b20bcabe55ba44fb3d7e8d06e3ab5483b6d7849bac374a6339ddf834df30e33fc3c0bd2ac25081c70429d6f6d3c5b9300dfbfdf3696c6b8af81dd9c51c0017ce21a17c1713aa18822a8867af9757dad4e4b47afe79737f9f0b0c6087cb6f817d1b5f4068d45629d16421bbe13c2ab9e62e30564359cf26ff613c388378f4e1dd8506f20de1810ce6719d4c7ad71ddad32957057cd0902f285802f59ad70cdba34c160c4e5718ed0d3725df7d2aeb6bfb56966e628dc16ca29ee98a8e1343aa19c4221c6e0d0aa94832b03774528018eb2b743b7b81157082785044e54768be2b69f45f104d0593136c0bbfc3ba7555024462d2ff7aeb610a27d683c3e6825f9603a963133acfb981627d8bd57a2fefbde5fa7f346de675e6990541ad8f73dda93bb9156cc29745ea022e3df23eec5cd6a86edd509539028e2c3a3dc05315eb28f2baa43218ca0800000000000000000000000000000000000000000000000000000000000000000000
+> 2 senddsq 01
+> 2 pong echo
+> 2 dsa 1000000002000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4030000006a4730440220179fcb13c47f0f80bf6050a74e5087c4a46ad716d9e44b87df3d9ad3d8e1d52a0220491822bfc61993bd99368b6462a37413f1538af22811f43382e3222f66f13e73012102ac7a7a6be47997bb0cc7954c01da36b5c57e1992690a4fa2e95f58dfce28a822ffffffff01301b0f00000000001976a9147fe22e854b09a5e56ae9e8800ea9c67c0708b97e88ac0000000000
+< 2 dssu 3efa0600010000000100000013000000
+expect {"command":"dssu","peer":2,"value":{"message":19,"session":"session-0","state":1,"status":1}}
+log "2026-12-15T19:07:34Z (mocktime: 1700000063) [net] received: dsa (196 bytes) peer=7"
+log "2026-12-15T19:07:34Z (mocktime: 1700000063) [coinjoin] DSACCEPT -- nDenom 16 (0.00100001)  txCollateral CMutableTransaction(hash=adc4242525, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:34Z (mocktime: 1700000063) [coinjoin] CoinJoin::IsCollateralValid -- CTransaction(hash=adc4242525, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:34Z (mocktime: 1700000063) [coinjoin] CCoinJoinServer::AddUserToExistingSession -- new user accepted, nSessionID: 457278  nSessionDenom: 16 (0.00100001)  participants: 2  CoinJoin::GetMaxPoolParticipants(): 20"
+log "2026-12-15T19:07:34Z (mocktime: 1700000063) [coinjoin] DSACCEPT -- is compatible, please submit!"
+log "2026-12-15T19:07:34Z (mocktime: 1700000063) [net] sending dssu (16 bytes) peer=7"
+time 1700000093
+< 90 inv 01200000009206dca0088f0d77357d08ea3c2670fb2ad390684b23a8c4bafb8c82056a2b9a
+expect {"command":"inv","peer":90,"value":[[32,"queue-2"]]}
+> 90 getdata 01200000009206dca0088f0d77357d08ea3c2670fb2ad390684b23a8c4bafb8c82056a2b9a
+< 9 inv 01200000009206dca0088f0d77357d08ea3c2670fb2ad390684b23a8c4bafb8c82056a2b9a
+expect {"command":"inv","peer":9,"value":[[32,"queue-2"]]}
+< 1 inv 01200000009206dca0088f0d77357d08ea3c2670fb2ad390684b23a8c4bafb8c82056a2b9a
+expect {"command":"inv","peer":1,"value":[[32,"queue-2"]]}
+< 2 inv 01200000009206dca0088f0d77357d08ea3c2670fb2ad390684b23a8c4bafb8c82056a2b9a
+expect {"command":"inv","peer":2,"value":[[32,"queue-2"]]}
+< 90 dsq 1000000077426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d5df15365000000000160b4cba07f8bef1ccce074ed06a788becec91aaf58878ad86504316550cdca1ab0f5208297e4e363e0987b4f973ee9c40709a939ad75c7b45302d9b36097c2e1eeed0b302bba60f44788424c557f1d83a84d8173385812f33f153257104c23a7d3
+expect {"command":"dsq","peer":90,"value":{"denom":16,"protx":"77426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d","queue":"queue-2","ready":true,"signature":"verified"}}
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::SetState -- nState: 1, nStateNew: 2"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckForCompleteQueue -- ready queue nDenom=16, nTime=1700000093, fReady=true, fTried=false, masternode=3ddeeddd34cacd693b40dd53ebfecd574fae1f4e61022b1aa2b1affbdd6a4277-1 with 2 participants"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=0"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=1"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=2"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=3"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=4"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=5"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=6"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=7"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692  index=0 peer=0"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692  index=0 peer=1"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692  index=0 peer=7"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692  index=0 peer=6"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692  index=0 peer=3"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692  index=0 peer=2"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692  index=0 peer=5"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692  index=0 peer=4"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] received getdata for: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=0"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] sending dsq (142 bytes) peer=0"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] received getdata for: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=2"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] sending dsq (142 bytes) peer=2"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] received getdata for: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=3"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] sending dsq (142 bytes) peer=3"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] received getdata for: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=1"
+log "2026-12-15T19:07:34Z (mocktime: 1700000093) [net] sending dsq (142 bytes) peer=1"
+log "2026-12-15T19:07:35Z (mocktime: 1700000093) [net] received getdata for: dsq 9a2b6a05828cfbbac4a8234b6890d32afb70263cea087d35770d8f08a0dc0692 peer=4"
+log "2026-12-15T19:07:35Z (mocktime: 1700000093) [net] sending dsq (142 bytes) peer=4"
+> 9 dsa ff
+< 9 dssu 3efa060002000000000000000e000000
+expect {"command":"dssu","peer":9,"value":{"message":14,"session":"session-0","state":2,"status":0}}
+log "2026-12-15T19:07:37Z (mocktime: 1700000093) [net] received: dsa (1 bytes) peer=5"
+log "2026-12-15T19:07:37Z (mocktime: 1700000093) [coinjoin] DSACCEPT -- queue is already full!"
+log "2026-12-15T19:07:37Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=5"
+> 1 dsi 019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40000000000ffffffff02000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4020000006a473044022008e0a41d19b5bdf5abe0ee2a2df2310f0d6e034851e67d5894e47b9b4fa4207602205264f680d531d5e59baa86a074e301b1ae563cf9edecc8e156a19c66b232183e01210277b9758e4826e53b87365d091c7bb314f9c8ed1f0b17ac7b4e539e3739f2e014ffffffff01301b0f00000000001976a914fc8da406317bd6b65afb6c579efdbcc6cd62c17c88ac0000000001a1860100000000001976a914d7d0e205b0e603f031e491f392178283002c009688ac
+< 1 dssu 3efa0600020000000100000015000000
+expect {"command":"dssu","peer":1,"value":{"message":21,"session":"session-0","state":2,"status":1}}
+< 1 dssu 3efa0600020000000100000013000000
+expect {"command":"dssu","peer":1,"value":{"message":19,"session":"session-0","state":2,"status":1}}
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] received: dsi (268 bytes) peer=6"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] DSVIN -- txCollateral CTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CoinJoin::IsCollateralValid -- CTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::AddEntry -- txin=CTxIn(COutPoint(d4e1b883a5f62fe2549629e601c3c95c1e9f4e04b23665ff6b1320b7509e179a, 0), scriptSig=)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinBaseSession::IsValidInOuts -- txin=CTxIn(COutPoint(d4e1b883a5f62fe2549629e601c3c95c1e9f4e04b23665ff6b1320b7509e179a, 0), scriptSig=)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinBaseSession::IsValidInOuts -- Valid STANDARD entry: 1 inputs, 1 outputs"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::AddEntry -- adding entry 1 of 20 required"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=6"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckPool -- entries count 1"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=6"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckPool -- entries count 1"
+> 2 dsi 019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40100000000ffffffff02000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4030000006a4730440220179fcb13c47f0f80bf6050a74e5087c4a46ad716d9e44b87df3d9ad3d8e1d52a0220491822bfc61993bd99368b6462a37413f1538af22811f43382e3222f66f13e73012102ac7a7a6be47997bb0cc7954c01da36b5c57e1992690a4fa2e95f58dfce28a822ffffffff01301b0f00000000001976a9147fe22e854b09a5e56ae9e8800ea9c67c0708b97e88ac0000000001a1860100000000001976a9144b3f735f4edaa8838d1ffbd5e42f28f72229eb6c88ac
+< 1 dsf 3efa060002000000029a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40000000000ffffffff9a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40100000000ffffffff02a1860100000000001976a9144b3f735f4edaa8838d1ffbd5e42f28f72229eb6c88aca1860100000000001976a914d7d0e205b0e603f031e491f392178283002c009688ac00000000
+expect {"command":"dsf","peer":1,"value":{"session":"session-0","tx":"02000000029a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40000000000ffffffff9a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40100000000ffffffff02a1860100000000001976a9144b3f735f4edaa8838d1ffbd5e42f28f72229eb6c88aca1860100000000001976a914d7d0e205b0e603f031e491f392178283002c009688ac00000000"}}
+< 1 dssu 3efa0600030000000100000013000000
+expect {"command":"dssu","peer":1,"value":{"message":19,"session":"session-0","state":3,"status":1}}
+< 2 dssu 3efa0600020000000100000015000000
+expect {"command":"dssu","peer":2,"value":{"message":21,"session":"session-0","state":2,"status":1}}
+< 2 dsf 3efa060002000000029a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40000000000ffffffff9a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40100000000ffffffff02a1860100000000001976a9144b3f735f4edaa8838d1ffbd5e42f28f72229eb6c88aca1860100000000001976a914d7d0e205b0e603f031e491f392178283002c009688ac00000000
+expect {"command":"dsf","peer":2,"value":{"session":"session-0","tx":"02000000029a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40000000000ffffffff9a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d40100000000ffffffff02a1860100000000001976a9144b3f735f4edaa8838d1ffbd5e42f28f72229eb6c88aca1860100000000001976a914d7d0e205b0e603f031e491f392178283002c009688ac00000000"}}
+< 2 dssu 3efa0600030000000100000013000000
+expect {"command":"dssu","peer":2,"value":{"message":19,"session":"session-0","state":3,"status":1}}
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] received: dsi (268 bytes) peer=7"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] DSVIN -- txCollateral CTransaction(hash=adc4242525, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CoinJoin::IsCollateralValid -- CTransaction(hash=adc4242525, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::AddEntry -- txin=CTxIn(COutPoint(d4e1b883a5f62fe2549629e601c3c95c1e9f4e04b23665ff6b1320b7509e179a, 1), scriptSig=)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinBaseSession::IsValidInOuts -- txin=CTxIn(COutPoint(d4e1b883a5f62fe2549629e601c3c95c1e9f4e04b23665ff6b1320b7509e179a, 1), scriptSig=)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinBaseSession::IsValidInOuts -- Valid STANDARD entry: 1 inputs, 1 outputs"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::AddEntry -- adding entry 2 of 20 required"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=7"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckPool -- entries count 2"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckPool -- FINALIZE TRANSACTIONS"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CreateFinalTransaction -- FINALIZE TRANSACTIONS"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CreateFinalTransaction -- finalMutableTransaction=CMutableTransaction(hash=6747613aad, ver=2, type=0, vin.size=2, vout.size=2, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::SetState -- nState: 2, nStateNew: 3"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::RelayFinalTransaction -- nSessionID: 457278  nSessionDenom: 16 (0.00100001)"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] sending dsf (164 bytes) peer=6"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] sending dsf (164 bytes) peer=7"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=6"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=7"
+> 9 dss ff
+< 9 dssu 3efa0600030000000000000006000000
+expect {"command":"dssu","peer":9,"value":{"message":6,"session":"session-0","state":3,"status":0}}
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] received: dss (1 bytes) peer=5"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [coinjoin] DSSIGNFINALTX -- ignoring message from non-participant peer=5"
+log "2026-12-15T19:07:38Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=5"
+> 1 dss b5
+< 1 dssu 3efa0600030000000000000009000000
+expect {"command":"dssu","peer":1,"value":{"message":9,"session":"session-0","state":3,"status":0}}
+log "2026-12-15T19:07:39Z (mocktime: 1700000093) [net] received: dss (1 bytes) peer=6"
+log "2026-12-15T19:07:39Z (mocktime: 1700000093) [coinjoin] DSSIGNFINALTX -- too many inputs. max=180, peer=6"
+log "2026-12-15T19:07:39Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=6"
+log "2026-12-15T19:07:39Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckPool -- entries count 2"
+> 1 dsa 1000000002000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4020000006a473044022008e0a41d19b5bdf5abe0ee2a2df2310f0d6e034851e67d5894e47b9b4fa4207602205264f680d531d5e59baa86a074e301b1ae563cf9edecc8e156a19c66b232183e01210277b9758e4826e53b87365d091c7bb314f9c8ed1f0b17ac7b4e539e3739f2e014ffffffff01301b0f00000000001976a914fc8da406317bd6b65afb6c579efdbcc6cd62c17c88ac0000000000
+< 1 dssu 3efa060003000000000000000b000000
+expect {"command":"dssu","peer":1,"value":{"message":11,"session":"session-0","state":3,"status":0}}
+log "2026-12-15T19:07:39Z (mocktime: 1700000093) [net] received: dsa (196 bytes) peer=6"
+log "2026-12-15T19:07:39Z (mocktime: 1700000093) [coinjoin] DSACCEPT -- nDenom 16 (0.00100001)  txCollateral CMutableTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:39Z (mocktime: 1700000093) [coinjoin] DSACCEPT -- not compatible with existing transactions!"
+log "2026-12-15T19:07:39Z (mocktime: 1700000093) [net] sending dssu (16 bytes) peer=6"
+fact {"key":"final_signing","value":{"complete":true,"hex":"02000000029a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4000000006a47304402207313d4a67efb792cf685136a9371149303da7642dec3272052477f8b6bfd6a2e022012552e055f636812e499737bdef7c1933d8215476ee2df17175b2114d0cdb06f812103399ff3c8a3fc5ea61a72cfee5197a2b6af145ae84706f5c70d2fee271ecf7e4cffffffff9a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4010000006a473044022024a3919db6cd5a6c9f8461cf2754ceb8a345fe47353b83bb2c8797082fc6a36502202378d7e272411c91e8feec5035ec04806abf8b902c3fe3f8281247b4299d8829812102d131b28c9714715d5870e24103dda2ea1eb57bea586d9660f7f641fa5c3adc0cffffffff02a1860100000000001976a9144b3f735f4edaa8838d1ffbd5e42f28f72229eb6c88aca1860100000000001976a914d7d0e205b0e603f031e491f392178283002c009688ac00000000"}}
+> 1 dss 019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4000000006a47304402207313d4a67efb792cf685136a9371149303da7642dec3272052477f8b6bfd6a2e022012552e055f636812e499737bdef7c1933d8215476ee2df17175b2114d0cdb06f812103399ff3c8a3fc5ea61a72cfee5197a2b6af145ae84706f5c70d2fee271ecf7e4cffffffff
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] received: dss (148 bytes) peer=6"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] DSSIGNFINALTX -- vecTxIn.size() 1"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] DSSIGNFINALTX -- AddScriptSig() 1/1 success"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckPool -- entries count 2"
+> 2 dss 019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4010000006a473044022024a3919db6cd5a6c9f8461cf2754ceb8a345fe47353b83bb2c8797082fc6a36502202378d7e272411c91e8feec5035ec04806abf8b902c3fe3f8281247b4299d8829812102d131b28c9714715d5870e24103dda2ea1eb57bea586d9660f7f641fa5c3adc0cffffffff
+< 1 dsc 3efa060014000000
+expect {"command":"dsc","peer":1,"value":{"message":20,"session":"session-0"}}
+< 2 dsc 3efa060014000000
+expect {"command":"dsc","peer":2,"value":{"message":20,"session":"session-0"}}
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] received: dss (148 bytes) peer=7"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] DSSIGNFINALTX -- vecTxIn.size() 1"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] DSSIGNFINALTX -- AddScriptSig() 1/1 success"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckPool -- entries count 2"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CheckPool -- SIGNING"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CommitFinalTransaction -- finalTransaction=CTransaction(hash=157a3acb2f, ver=2, type=0, vin.size=2, vout.size=2, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CommitFinalTransaction -- CREATING DSTX"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CommitFinalTransaction -- TRANSMITTING DSTX"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=0"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=1"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=2"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=3"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=4"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=5"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=6"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] PushInv -- adding new inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=7"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::RelayCompletedTransaction -- nSessionID: 457278"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] sending dsc (8 bytes) peer=6"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] sending dsc (8 bytes) peer=7"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [coinjoin] CCoinJoinServer::CommitFinalTransaction -- COMPLETED -- RESETTING"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c  index=0 peer=3"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c  index=0 peer=1"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] SendMessages -- queued inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c  index=0 peer=2"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] received getdata for: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=1"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] sending dstx (509 bytes) peer=1"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] received getdata for: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=3"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] sending dstx (509 bytes) peer=3"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] received getdata for: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=2"
+log "2026-12-15T19:07:40Z (mocktime: 1700000093) [net] sending dstx (509 bytes) peer=2"
+time 1700000123
+< 90 inv 01100000000c4e1d58f8b65b7fc1340e43a1535f6818aef69d37f249233c568b2fcb3a7a15
+expect {"command":"inv","peer":90,"value":[[16,"0c4e1d58f8b65b7fc1340e43a1535f6818aef69d37f249233c568b2fcb3a7a15"]]}
+< 9 inv 01100000000c4e1d58f8b65b7fc1340e43a1535f6818aef69d37f249233c568b2fcb3a7a15
+expect {"command":"inv","peer":9,"value":[[16,"0c4e1d58f8b65b7fc1340e43a1535f6818aef69d37f249233c568b2fcb3a7a15"]]}
+< 1 inv 01100000000c4e1d58f8b65b7fc1340e43a1535f6818aef69d37f249233c568b2fcb3a7a15
+expect {"command":"inv","peer":1,"value":[[16,"0c4e1d58f8b65b7fc1340e43a1535f6818aef69d37f249233c568b2fcb3a7a15"]]}
+< 2 inv 01100000000c4e1d58f8b65b7fc1340e43a1535f6818aef69d37f249233c568b2fcb3a7a15
+expect {"command":"inv","peer":2,"value":[[16,"0c4e1d58f8b65b7fc1340e43a1535f6818aef69d37f249233c568b2fcb3a7a15"]]}
+log "2026-12-15T19:07:40Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c  index=0 peer=6"
+log "2026-12-15T19:07:40Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c  index=0 peer=4"
+log "2026-12-15T19:07:40Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c  index=0 peer=0"
+log "2026-12-15T19:07:40Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c  index=0 peer=5"
+log "2026-12-15T19:07:40Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c  index=0 peer=7"
+log "2026-12-15T19:07:40Z (mocktime: 1700000123) [net] received getdata for: dstx 157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c peer=0"
+log "2026-12-15T19:07:40Z (mocktime: 1700000123) [net] sending dstx (509 bytes) peer=0"
+observe {"key":"completion_ids","value":[20,20]}
+rpc {"method":"getrawmempool","params":[],"result":["157a3acb2f8b563c2349f2379df6ae18685f53a1430e34c17f5bb6f8581d4e0c"]}
+observe {"key":"charged_count","value":0}
+observe {"key":"charged_participants","value":[]}
+> 1 dsa 1000000002000000019a179e50b720136bff6536b2044e9f1e5cc9c301e6299654e22ff6a583b8e1d4020000006a473044022008e0a41d19b5bdf5abe0ee2a2df2310f0d6e034851e67d5894e47b9b4fa4207602205264f680d531d5e59baa86a074e301b1ae563cf9edecc8e156a19c66b232183e01210277b9758e4826e53b87365d091c7bb314f9c8ed1f0b17ac7b4e539e3739f2e014ffffffff01301b0f00000000001976a914fc8da406317bd6b65afb6c579efdbcc6cd62c17c88ac0000000000
+< 1 dssu 64da0000010000000100000013000000
+expect {"command":"dssu","peer":1,"value":{"message":19,"session":"session-1","state":1,"status":1}}
+< 1 inv 0120000000e34be938405f7e9fa506cdb4498fe8313aedeea5000014b566d4e5aab4c8d6d8
+expect {"command":"inv","peer":1,"value":[[32,"queue-3"]]}
+> 90 getdata 0120000000e34be938405f7e9fa506cdb4498fe8313aedeea5000014b566d4e5aab4c8d6d8
+< 90 inv 0120000000e34be938405f7e9fa506cdb4498fe8313aedeea5000014b566d4e5aab4c8d6d8
+expect {"command":"inv","peer":90,"value":[[32,"queue-3"]]}
+< 90 dsq 1000000077426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d7bf153650000000000608666cb0b8600489bb4533abd318318674526873b5bdd1717595f97f5c76b301ead20fab44b9d014801290943a725615516344b9902275e14148714f1caabdf8b1cd26e56248b40fa19376e127057069ea3a7cf4571b059b0f9cd2b6f0f70fc3c
+expect {"command":"dsq","peer":90,"value":{"denom":16,"protx":"77426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d","queue":"queue-3","ready":false,"signature":"verified"}}
+< 9 inv 0120000000e34be938405f7e9fa506cdb4498fe8313aedeea5000014b566d4e5aab4c8d6d8
+expect {"command":"inv","peer":9,"value":[[32,"queue-3"]]}
+< 2 inv 0120000000e34be938405f7e9fa506cdb4498fe8313aedeea5000014b566d4e5aab4c8d6d8
+expect {"command":"inv","peer":2,"value":[[32,"queue-3"]]}
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] received: dsa (196 bytes) peer=6"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [coinjoin] DSACCEPT -- nDenom 16 (0.00100001)  txCollateral CMutableTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [coinjoin] DSQUEUE -- node 3ddeeddd34cacd693b40dd53ebfecd574fae1f4e61022b1aa2b1affbdd6a4277 is logged"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [coinjoin] CoinJoin::IsCollateralValid -- CTransaction(hash=ad5cd3f4b7, ver=2, type=0, vin.size=1, vout.size=1, nLockTime=0, vExtraPayload.size=0)"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [coinjoin] CCoinJoinServer::SetState -- nState: 0, nStateNew: 1"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [coinjoin] CCoinJoinServer::CreateNewSession -- signing and relaying new queue: nDenom=16, nTime=1700000123, fReady=false, fTried=false, masternode=3ddeeddd34cacd693b40dd53ebfecd574fae1f4e61022b1aa2b1affbdd6a4277-1"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] PushInv -- adding new inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=0"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] PushInv -- adding new inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=1"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] PushInv -- adding new inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=2"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] PushInv -- adding new inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=3"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] PushInv -- adding new inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=4"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] PushInv -- adding new inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=5"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] PushInv -- adding new inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=6"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] PushInv -- adding new inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=7"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [coinjoin] CCoinJoinServer::CreateNewSession -- new session created, nSessionID: 55908  nSessionDenom: 16 (0.00100001)  participants: 1  CoinJoin::GetMaxPoolParticipants(): 20"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [coinjoin] DSACCEPT -- is compatible, please submit!"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] sending dssu (16 bytes) peer=6"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3  index=0 peer=6"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3  index=0 peer=7"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3  index=0 peer=4"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3  index=0 peer=5"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3  index=0 peer=0"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] received getdata for: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=4"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] sending dsq (142 bytes) peer=4"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3  index=0 peer=3"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3  index=0 peer=1"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] SendMessages -- queued inv: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3  index=0 peer=2"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] received getdata for: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=0"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] sending dsq (142 bytes) peer=0"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] received getdata for: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=1"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] sending dsq (142 bytes) peer=1"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] received getdata for: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=3"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] sending dsq (142 bytes) peer=3"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] received getdata for: dsq d8d6c8b4aae5d466b5140000a5eeed3a31e88f49b4cd06a59f7e5f4038e94be3 peer=2"
+log "2026-12-15T19:07:42Z (mocktime: 1700000123) [net] sending dsq (142 bytes) peer=2"
+fact {"key":"queues","value":{"1aac859f71416e721fc3706caaa66d2592e4a6b659cc82021e3b6a79bf03536a":"queue-1","9206dca0088f0d77357d08ea3c2670fb2ad390684b23a8c4bafb8c82056a2b9a":"queue-2","e34be938405f7e9fa506cdb4498fe8313aedeea5000014b566d4e5aab4c8d6d8":"queue-3"}}
+fact {"key":"collaterals","value":{"fadb29dd4933a7e94b2fb4c7d64dcf3c15ab0088123c0e936d0b89252524c4ad":"participant-2","ffde49e96eba3dc7741f58559da30497011f8e56eb80a2800390f5b7f4d35cad":"participant-1"}}
+fact {"key":"queue_bodies","value":{"queue-1":{"body":"1000000077426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d3ff1536500000000006080b278e33e6d4a3b846b9cd02cf065b5246b13f01bc1808d8272c0827ff71cfaac186a4d1f7a6abfccb746adcb02899a0f02d3c758af80493d7d8c50127d3f50c064e1d1bb7c4c78485a6fc34840a1bf914197c808c4d2e2f0c83bf9cd7b77b0","denom":16,"hash":"1aac859f71416e721fc3706caaa66d2592e4a6b659cc82021e3b6a79bf03536a","observer":90,"protx":"77426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d","ready":false},"queue-2":{"body":"1000000077426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d5df15365000000000160b4cba07f8bef1ccce074ed06a788becec91aaf58878ad86504316550cdca1ab0f5208297e4e363e0987b4f973ee9c40709a939ad75c7b45302d9b36097c2e1eeed0b302bba60f44788424c557f1d83a84d8173385812f33f153257104c23a7d3","denom":16,"hash":"9206dca0088f0d77357d08ea3c2670fb2ad390684b23a8c4bafb8c82056a2b9a","observer":90,"protx":"77426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d","ready":true},"queue-3":{"body":"1000000077426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d7bf153650000000000608666cb0b8600489bb4533abd318318674526873b5bdd1717595f97f5c76b301ead20fab44b9d014801290943a725615516344b9902275e14148714f1caabdf8b1cd26e56248b40fa19376e127057069ea3a7cf4571b059b0f9cd2b6f0f70fc3c","denom":16,"hash":"e34be938405f7e9fa506cdb4498fe8313aedeea5000014b566d4e5aab4c8d6d8","observer":90,"protx":"77426addfbafb1a21a2b02614e1fae4f57cdfeeb53dd403b69cdca34ddedde3d","ready":false}}}
+fact {"key":"queue_observer","value":90}
+fact {"key":"manifest","value":{"raw_count":300,"raw_sha256":"b7cc7d84d3861f8c44beae939c71497530c32ff25149f04a97798990dd66f86f"}}

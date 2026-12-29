@@ -1,6 +1,7 @@
 codecov:
   notify:
-    after_n_builds: 1
+    # Must match the number of coverage-uploading groups (core, spv, wallet, ffi, rpc)
+    after_n_builds: 5
 
 coverage:
   status:
@@ -20,41 +21,30 @@ comment:
 
 flag_management:
   default_rules:
-    carryforward: true
-  individual_flags:
-    - name: dashcore
-      paths:
-        - dash/src/
-    - name: dashcore-crypto
-      paths:
-        - crypto/src/
-    - name: dashcore_hashes
-      paths:
-        - hashes/src/
-    - name: dashcore-private
-      paths:
-        - internals/src/
-    - name: dash-network
-      paths:
-        - dash-network/src/
-    - name: dash-network-seeds
-      paths:
-        - dash-network-seeds/src/
-    - name: key-wallet
-      paths:
-        - key-wallet/src/
-    - name: key-wallet-manager
-      paths:
-        - key-wallet-manager/src/
-    - name: dashcore-rpc
-      paths:
-        - rpc-client/src/
-    - name: dashcore-rpc-json
-      paths:
-        - rpc-json/src/
-    - name: dash-spv
-      paths:
-        - dash-spv/src/
+    carryforward: false
+
+flags:
+  core:
+    paths:
+      - dash/src/
+      - hashes/src/
+      - internals/src/
+  spv:
+    paths:
+      - dash-spv/src/
+      - dash-spv-cli/src/
+  wallet:
+    paths:
+      - key-wallet/src/
+      - key-wallet-manager/src/
+  ffi:
+    paths:
+      - dash-spv-ffi/src/
+      - key-wallet-ffi/src/
+  rpc:
+    paths:
+      - rpc-client/src/
+      - rpc-json/src/
 
 ignore:
   - "**/tests/**"

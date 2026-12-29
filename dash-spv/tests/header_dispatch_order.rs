@@ -2,7 +2,10 @@ use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dash_spv::client::ClientConfig;
-use dash_spv::network::{MessageType, NetworkManager, PeerNetworkManager, TransportPreference};
+use dash_spv::network::{
+    Inbound, InboundMessage, MessageType, NetworkManager, PeerNetworkManager, SubCap, Subscription,
+    TransportPreference,
+};
 use dashcore::consensus::encode::{deserialize_partial, serialize};
 use dashcore::network::address::Address;
 use dashcore::network::constants::{ServiceFlags, PROTOCOL_VERSION};
@@ -127,8 +130,8 @@ fn peer_reader_preserves_compressed_then_regular_header_order() {
         config.transport_preference = TransportPreference::V1Only;
 
         let manager = PeerNetworkManager::new(&config).await;
-        let mut headers = manager.subscribe(&[MessageType::Headers]).await;
-        let mut marker = manager.subscribe(&[MessageType::Inv]).await;
+        let mut headers = subscribe(&manager, MessageType::Headers).await;
+        let mut marker = subscribe(&manager, MessageType::Inv).await;
         manager.start().await;
         timeout(Duration::from_secs(5), async {
             while manager.connected_count().await == 0 {
@@ -140,22 +143,21 @@ fn peer_reader_preserves_compressed_then_regular_header_order() {
 
         send_headers_tx.send(()).unwrap();
         headers_sent_rx.await.unwrap();
-        timeout(Duration::from_secs(2), marker.recv())
+        timeout(Duration::from_secs(2), next_message(&mut marker))
             .await
-            .expect("peer reader did not reach the marker after both header messages")
-            .unwrap();
+            .expect("peer reader did not reach the marker after both header messages");
 
-        let (_, first_message) =
-            timeout(Duration::from_secs(2), headers.recv()).await.unwrap().unwrap();
+        let first_message =
+            timeout(Duration::from_secs(2), next_message(&mut headers)).await.unwrap();
         assert_eq!(**first_message, NetworkMessage::Headers(vec![first]));
         assert_eq!(
             first_message.header_hashes(),
-            Some([first.block_hash()].as_slice()),
+            Some(vec![first.block_hash()]),
             "decompression computed this hash; it must reach the sync layer"
         );
 
-        let (_, second_message) =
-            timeout(Duration::from_secs(2), headers.recv()).await.unwrap().unwrap();
+        let second_message =
+            timeout(Duration::from_secs(2), next_message(&mut headers)).await.unwrap();
         assert_eq!(**second_message, NetworkMessage::Headers(vec![second]));
         assert_eq!(
             second_message.header_hashes(),
@@ -167,4 +169,21 @@ fn peer_reader_preserves_compressed_then_regular_header_order() {
         close_tx.send(()).unwrap();
         server.await.unwrap();
     });
+}
+
+async fn subscribe(manager: &PeerNetworkManager, kind: MessageType) -> Subscription {
+    manager.subscribe(&[kind], SubCap::for_kind(kind)).await
+}
+
+/// The next message `sub` delivers.
+async fn next_message(sub: &mut Subscription) -> std::sync::Arc<InboundMessage> {
+    loop {
+        if let Inbound::Message {
+            msg,
+            ..
+        } = sub.recv().await.expect("subscribed")
+        {
+            return msg;
+        }
+    }
 }

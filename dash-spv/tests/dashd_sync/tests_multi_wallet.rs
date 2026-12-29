@@ -8,10 +8,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
 use tokio::sync::RwLock;
-use tokio::time::Instant;
 
 use dash_spv::chain::checkpoints::CHECKPOINT_HEADERS;
-use dash_spv::test_utils::{BlockHeaderStorage, DashCoreNode, DiskStorageManager, StorageManager};
+use dash_spv::client::chain::LegacyOpen;
+use dash_spv::test_utils::{
+    BlockHeaderStorage, DashCoreNode, DiskStorageManager, FilterHeaderStorage, StorageManager,
+};
 use dash_spv::types::HashedBlockHeader;
 use dash_spv::{ClientConfig, Network, ProgressPercentage, SyncState};
 use dashcore::block::Header;
@@ -24,7 +26,7 @@ use super::helpers::{
 };
 use super::setup::{create_and_start_client, TestContext};
 use dash_spv::test_utils::{
-    create_test_wallet, default_test_account_options, DashdTestContext, TestChain,
+    create_test_wallet, default_test_account_options, DashdTestContext, TestChain, SYNC_TIMEOUT,
 };
 use key_wallet::account::ManagedAccountTrait;
 
@@ -64,6 +66,44 @@ async fn wallet_heights(
     (info.synced_height(), info.last_processed_height())
 }
 
+/// How long a wait may go without any watched height increasing.
+const SYNC_STALL_WINDOW: Duration = Duration::from_secs(120);
+
+/// Overall limit for a wait that is still advancing.
+const SYNC_CEILING: Duration = Duration::from_secs(SYNC_TIMEOUT.as_secs() * 3);
+
+/// Last observed heights and when any of them last increased.
+struct StallClock<const N: usize> {
+    heights: [u32; N],
+    since: tokio::time::Instant,
+    ceiling: tokio::time::Instant,
+}
+
+impl<const N: usize> StallClock<N> {
+    fn new(heights: [u32; N]) -> Self {
+        let now = tokio::time::Instant::now();
+        Self {
+            heights,
+            since: now,
+            ceiling: now + SYNC_CEILING,
+        }
+    }
+
+    /// Returns true once `SYNC_CEILING` has passed since the clock started.
+    fn past_ceiling(&self) -> bool {
+        tokio::time::Instant::now() > self.ceiling
+    }
+
+    /// Records `heights` and returns true once none has increased for `SYNC_STALL_WINDOW`.
+    fn stalled(&mut self, heights: [u32; N]) -> bool {
+        if heights.iter().zip(self.heights.iter()).any(|(now, last)| now > last) {
+            self.since = tokio::time::Instant::now();
+        }
+        self.heights = heights;
+        self.since.elapsed() > SYNC_STALL_WINDOW
+    }
+}
+
 /// End-to-end coverage for the runtime wallet-add path.
 ///
 /// 1. Start with an empty `WalletManager`, add the pre-funded test wallet
@@ -77,6 +117,7 @@ async fn wallet_heights(
 ///    live-monitoring path.
 #[tokio::test]
 async fn test_wallet_added_at_runtime_catches_up() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -264,7 +305,7 @@ async fn test_wallet_added_at_runtime_catches_up() {
         "W1 should have picked up exactly the W3-funding spend",
     );
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// A single block carries funding transactions for two distinct wallets that
@@ -273,6 +314,7 @@ async fn test_wallet_added_at_runtime_catches_up() {
 /// the block to each wallet's processor with only its own transaction visible.
 #[tokio::test]
 async fn test_runtime_add_shared_block_two_wallets() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -370,11 +412,8 @@ async fn test_runtime_add_shared_block_two_wallets() {
     assert!(w2_has_own, "W2 must have its own funding tx {}", w2_txid);
     assert!(!w2_has_other, "W2 must not have W1's tx {}", w1_txid);
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
-
-/// How long `test_runtime_add_during_initial_sync` waits without any watched height changing.
-const SYNC_STALL_WINDOW: Duration = Duration::from_secs(120);
 
 /// Add a second wallet while the FiltersManager is still mid-flight on the
 /// initial filter download. W1 (the pre-funded test wallet) starts the client
@@ -389,6 +428,7 @@ const SYNC_STALL_WINDOW: Duration = Duration::from_secs(120);
 /// observe a stable mid-flight state.
 #[tokio::test]
 async fn test_runtime_add_during_initial_sync() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -410,11 +450,14 @@ async fn test_runtime_add_during_initial_sync() {
     let mut client_handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
 
     let midpoint = initial_height / 2;
-    let mut last_change = (0, Instant::now());
+    let mut filter_stall = StallClock::new([0]);
     loop {
-        let filter_height = {
+        let (filter_height, header_height) = {
             let progress = client_handle.progress_receiver.borrow_and_update();
-            progress.filters().ok().map(|f| f.committed_height()).unwrap_or(0)
+            (
+                progress.filters().ok().map(|f| f.committed_height()).unwrap_or(0),
+                progress.headers().ok().map(|h| h.current_height()).unwrap_or(0),
+            )
         };
         if filter_height >= midpoint && filter_height < initial_height {
             tracing::info!(
@@ -432,12 +475,18 @@ async fn test_runtime_add_during_initial_sync() {
                 initial_height,
             );
         }
-        if filter_height != last_change.0 {
-            last_change = (filter_height, Instant::now());
-        } else if last_change.1.elapsed() > SYNC_STALL_WINDOW {
+        if filter_stall.stalled([filter_height]) {
             panic!(
-                "filter committed_height stopped at {} for {:?} before reaching midpoint {}",
-                filter_height, SYNC_STALL_WINDOW, midpoint,
+                "filter committed_height stopped at {} for {:?} before reaching midpoint {} \
+                 (header height {})",
+                filter_height, SYNC_STALL_WINDOW, midpoint, header_height,
+            );
+        }
+        if filter_stall.past_ceiling() {
+            panic!(
+                "filter committed_height did not reach midpoint {} within {:?}, \
+                 still advancing at {} (header height {})",
+                midpoint, SYNC_CEILING, filter_height, header_height,
             );
         }
         tokio::select! {
@@ -461,7 +510,7 @@ async fn test_runtime_add_during_initial_sync() {
             .expect("add W2 mid-flight")
     };
 
-    let mut last_change = ((w1_synced_at_add, 0), Instant::now());
+    let mut wallets_stall = StallClock::new([w1_synced_at_add, 0]);
     loop {
         let (w1_synced_now, w1_processed_now) = wallet_heights(&wallet, &w1_id).await;
         let (w2_synced_now, _) = wallet_heights(&wallet, &w2_id).await;
@@ -480,13 +529,17 @@ async fn test_runtime_add_during_initial_sync() {
         if w1_synced_now >= initial_height && w2_synced_now >= initial_height {
             break;
         }
-        let synced_now = (w1_synced_now, w2_synced_now);
-        if synced_now != last_change.0 {
-            last_change = (synced_now, Instant::now());
-        } else if last_change.1.elapsed() > SYNC_STALL_WINDOW {
+        if wallets_stall.stalled([w1_synced_now, w2_synced_now]) {
             panic!(
                 "wallets stopped advancing for {:?}: W1.synced={}, W2.synced={}, tip={}",
                 SYNC_STALL_WINDOW, w1_synced_now, w2_synced_now, initial_height,
+            );
+        }
+        if wallets_stall.past_ceiling() {
+            panic!(
+                "wallets did not reach tip within {:?}, still advancing: W1.synced={}, \
+                 W2.synced={}, tip={}",
+                SYNC_CEILING, w1_synced_now, w2_synced_now, initial_height,
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -504,7 +557,7 @@ async fn test_runtime_add_during_initial_sync() {
         "W2 should have 0 balance after rescan",
     );
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// Compose a runtime-add rescan with a live tip advance. W1 (the pre-funded
@@ -520,6 +573,7 @@ async fn test_runtime_add_during_initial_sync() {
 /// enough to interleave RPC mining.
 #[tokio::test]
 async fn test_runtime_add_with_tip_advance_during_rescan() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -639,7 +693,23 @@ async fn test_runtime_add_with_tip_advance_during_rescan() {
     };
     assert!(w2_has_funding, "W2 should hold funding tx {}", w2_funding_txid);
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
+}
+
+/// `ensure_wallet` accepts a wallet that is already loaded and creates only one dashd reports
+/// missing. It used to create on any load error, so a `loadwallet` the RPC transport re-sent
+/// after a timeout ("already loaded") made it try to create the existing wallet (BL-287).
+#[tokio::test]
+async fn test_ensure_wallet_already_loaded_and_missing() {
+    out_under_rdashd!();
+    let Some(ctx) = DashdTestContext::new(TestChain::Minimal).await else {
+        return;
+    };
+    // The context loaded "default" already.
+    ctx.node.ensure_wallet("default");
+    ctx.node.ensure_wallet("created");
+    ctx.node.ensure_wallet("created");
+    ctx.node.get_new_address_from_wallet("created");
 }
 
 /// Stores the headers a checkpoint at `height` of `node`'s chain holds, so the
@@ -668,6 +738,7 @@ async fn anchor_at_checkpoint(config: &ClientConfig, node: &DashCoreNode, height
 #[test_case(true, true ; "across restart mining")]
 #[tokio::test]
 async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -694,7 +765,7 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
         .create_wallet_from_mnemonic(&ctx.dashd.wallet.mnemonic, 0, default_test_account_options())
         .unwrap();
     if restart {
-        drop(handle);
+        handle.shutdown().await;
         handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
     }
 
@@ -722,13 +793,14 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
     }
     ctx.assert_wallet_synced_at(&progress, &wallet, &history_id, tip).await;
     assert_eq!(count_wallet_transactions(&wallet, &tip_id).await, 0);
-    handle.stop().await;
+    handle.shutdown().await;
 }
 
 /// A wallet born at the checkpoint the client anchored on, rewound below its birth
 /// height as a full rescan does, is scanned again up to the tip.
 #[tokio::test]
 async fn test_rescan_below_birth_of_a_wallet_born_at_the_anchor() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -751,10 +823,13 @@ async fn test_rescan_below_birth_of_a_wallet_born_at_the_anchor() {
     handle.stop().await;
 }
 
-/// An explicit `start_from_height` limits how far down the client syncs, even
-/// for a wallet born below it.
+/// DEC-2241: a store the legacy writer seeded with a checkpoint's window, and no chain row, is
+/// reset once at the first open, with its typed event, to the anchor `start_from_height` selects:
+/// the highest built-in checkpoint at or below it, which on regtest is genesis. The client then
+/// syncs the whole chain, and the wallet with it.
 #[tokio::test]
-async fn test_explicit_start_height_limits_backfill() {
+async fn test_legacy_seeded_store_resets_to_the_start_height_anchor() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -773,23 +848,80 @@ async fn test_explicit_start_height_limits_backfill() {
     let mut handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
     wait_for_sync(&mut handle.progress_receiver, height).await;
     wait_for_wallet_synced(&wallet, &wallet_id, height).await;
-    handle.stop().await;
-    drop(handle);
+    let opens = handle.client.legacy_opens();
+    let seeded = anchor + 1 - CHECKPOINT_HEADERS as u32;
+    assert!(
+        matches!(opens[..], [LegacyOpen::Reset { from, to, .. }] if from.0 == seeded && to.0 == 0),
+        "{opens:?}"
+    );
+    handle.shutdown().await;
 
     let mut storage = DiskStorageManager::new(&config).await.unwrap();
     let start = storage.get_start_height().await;
     storage.stop().await;
-    assert_eq!(start, Some(anchor + 1 - CHECKPOINT_HEADERS as u32));
+    assert_eq!(start, Some(0), "the seeded window was reset, not kept");
 }
 
+/// A wallet below a checkpoint gets its full history, including after reopening storage.
 #[tokio::test]
-async fn test_ensure_wallet_already_loaded_and_missing() {
-    let Some(ctx) = DashdTestContext::new(TestChain::Minimal).await else {
+async fn test_wallet_born_below_the_anchor_gets_its_history() {
+    out_under_rdashd!();
+    let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
-    // DashdTestContext::new already loaded "default".
-    ctx.node.ensure_wallet("default");
-    ctx.node.ensure_wallet("created");
-    ctx.node.ensure_wallet("created");
-    ctx.node.get_new_address_from_wallet("created");
+    let height = ctx.dashd.initial_height;
+    anchor_at_checkpoint(&ctx.client_config, &ctx.dashd.node, height / 2).await;
+    let expected: HashSet<String> = ctx
+        .dashd
+        .wallet
+        .transactions
+        .iter()
+        .map(|tx| tx["txid"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!expected.is_empty());
+    for _ in 0..2 {
+        let wallet =
+            Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(Network::Regtest)));
+        let wallet_id = wallet
+            .write()
+            .await
+            .create_wallet_from_mnemonic(
+                &ctx.dashd.wallet.mnemonic,
+                0,
+                default_test_account_options(),
+            )
+            .unwrap();
+        let mut handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
+        wait_for_sync(&mut handle.progress_receiver, height).await;
+        wait_for_wallet_synced(&wallet, &wallet_id, height).await;
+        let progress = handle.client.progress().await;
+        for (part, state) in [
+            (
+                progress.headers().unwrap() as &dyn ProgressPercentage,
+                progress.headers().unwrap().state(),
+            ),
+            (progress.filter_headers().unwrap(), progress.filter_headers().unwrap().state()),
+        ] {
+            assert_eq!(state, SyncState::Synced);
+            assert_eq!(part.missing_below(), 0);
+            assert_eq!(part.percentage(), 1.0);
+        }
+        let scanned: HashSet<String> = {
+            let reader = wallet.read().await;
+            let info = reader.get_wallet_info(&wallet_id).unwrap();
+            info.accounts()
+                .all_accounts()
+                .iter()
+                .flat_map(|account| account.transactions().keys().copied())
+                .chain(info.immature_transactions().iter().map(|tx| tx.txid()))
+                .map(|txid| txid.to_string())
+                .collect()
+        };
+        assert_eq!(scanned, expected);
+        handle.shutdown().await;
+        let mut storage = DiskStorageManager::new(&ctx.client_config).await.unwrap();
+        assert_eq!(storage.get_start_height().await, Some(0));
+        assert_eq!(storage.filter_headers().read().await.get_filter_start_height().await, Some(0));
+        storage.stop().await;
+    }
 }

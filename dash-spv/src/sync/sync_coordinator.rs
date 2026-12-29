@@ -30,14 +30,23 @@ use key_wallet_manager::WalletInterface;
 const TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_SYNC_EVENT_CAPACITY: usize = 10000;
 
+/// A new sync event bus, sized by the `__fault-hooks` override when one is armed.
+pub(crate) fn sync_event_bus() -> broadcast::Sender<SyncEvent> {
+    #[cfg(feature = "__fault-hooks")]
+    if let Some(capacity) = crate::fault_hooks::sync_event_capacity() {
+        return broadcast::Sender::new(capacity);
+    }
+    broadcast::Sender::new(DEFAULT_SYNC_EVENT_CAPACITY)
+}
+
 /// Macro to spawn a manager if present.
 macro_rules! spawn_manager {
-    ($manager:expr, $network:expr, $sync_event_sender:expr, $shutdown:expr, $tasks:expr, $progress_receivers:expr) => {
-        if let Some(manager) = $manager {
+    ($manager:expr, $network:expr, $network_events:expr, $sync_event_sender:expr, $shutdown:expr, $tasks:expr, $progress_receivers:expr) => {
+        if let Some(mut manager) = $manager {
             let identifier = manager.identifier();
             let wanted_message_types = manager.wanted_message_types();
-            let message_receiver = $network.subscribe(wanted_message_types).await;
-            let network_event_rx = $network.events();
+            let capped = manager.subscription($network).await;
+            let message_receiver = tokio::sync::mpsc::unbounded_channel().1;
             let (progress_sender, progress_receiver) = watch::channel(manager.progress());
 
             tracing::info!(
@@ -47,9 +56,10 @@ macro_rules! spawn_manager {
             );
 
             let context = SyncManagerTaskContext {
+                capped,
                 message_receiver,
                 sync_event_sender: $sync_event_sender.clone(),
-                network_event_receiver: network_event_rx,
+                network_event_receiver: $network_events,
                 network: $network.clone(),
                 shutdown: $shutdown.clone(),
                 progress_sender,
@@ -75,9 +85,9 @@ where
     pub filter_headers: Option<FilterHeadersManager<H, FH>>,
     pub filters: Option<FiltersManager<H, FH, F, W>>,
     pub blocks: Option<BlocksManager<H, B, W>>,
-    pub masternode: Option<MasternodesManager<H>>,
-    pub chainlock: Option<ChainLockManager<H, M>>,
-    pub instantsend: Option<InstantSendManager<H>>,
+    pub masternode: Option<MasternodesManager>,
+    pub chainlock: Option<ChainLockManager<M>>,
+    pub instantsend: Option<InstantSendManager>,
     pub(crate) mempool: Option<MempoolManager<W>>,
 }
 
@@ -156,7 +166,7 @@ impl SyncCoordinator {
     /// Create a stopped coordinator reporting `initial_progress`.
     pub(crate) fn new(initial_progress: SyncProgress) -> Self {
         Self {
-            sync_event_sender: broadcast::Sender::new(DEFAULT_SYNC_EVENT_CAPACITY),
+            sync_event_sender: sync_event_bus(),
             progress_sender: watch::Sender::new(initial_progress),
             run: None,
         }
@@ -170,6 +180,11 @@ impl SyncCoordinator {
     /// Subscribe to sync events.
     pub fn subscribe_events(&self) -> broadcast::Receiver<SyncEvent> {
         self.sync_event_sender.subscribe()
+    }
+
+    /// The event bus itself, for a publisher outside the managers.
+    pub(crate) fn event_sender(&self) -> broadcast::Sender<SyncEvent> {
+        self.sync_event_sender.clone()
     }
 
     /// Reset the reported progress, e.g. after the storage is wiped.
@@ -223,14 +238,30 @@ impl SyncCoordinator {
             mempool,
         } = managers;
         let events = &self.sync_event_sender;
-        spawn_manager!(block_headers, network, events, shutdown, tasks, progress_receivers);
-        spawn_manager!(filter_headers, network, events, shutdown, tasks, progress_receivers);
-        spawn_manager!(filters, network, events, shutdown, tasks, progress_receivers);
-        spawn_manager!(blocks, network, events, shutdown, tasks, progress_receivers);
-        spawn_manager!(masternode, network, events, shutdown, tasks, progress_receivers);
-        spawn_manager!(chainlock, network, events, shutdown, tasks, progress_receivers);
-        spawn_manager!(instantsend, network, events, shutdown, tasks, progress_receivers);
-        spawn_manager!(mempool, network, events, shutdown, tasks, progress_receivers);
+        // Every task's network-event receiver is taken here, before the first
+        // await, so they all start at the same point of the stream. The
+        // network outlives a stop, so on a restart a late `PeersUpdated` from
+        // the previous run can arrive while the tasks are spawned; with an
+        // await between two subscriptions it would reach one task and not the
+        // next.
+        let [bh_net, fh_net, f_net, b_net, mn_net, cl_net, is_net, mp_net] =
+            std::array::from_fn(|_| network.events());
+        spawn_manager!(block_headers, network, bh_net, events, shutdown, tasks, progress_receivers);
+        spawn_manager!(
+            filter_headers,
+            network,
+            fh_net,
+            events,
+            shutdown,
+            tasks,
+            progress_receivers
+        );
+        spawn_manager!(filters, network, f_net, events, shutdown, tasks, progress_receivers);
+        spawn_manager!(blocks, network, b_net, events, shutdown, tasks, progress_receivers);
+        spawn_manager!(masternode, network, mn_net, events, shutdown, tasks, progress_receivers);
+        spawn_manager!(chainlock, network, cl_net, events, shutdown, tasks, progress_receivers);
+        spawn_manager!(instantsend, network, is_net, events, shutdown, tasks, progress_receivers);
+        spawn_manager!(mempool, network, mp_net, events, shutdown, tasks, progress_receivers);
 
         tracing::info!("All {} manager tasks spawned", progress_receivers.len());
 
@@ -369,7 +400,7 @@ async fn run_progress_task(
 
                 let _ = progress_sender.send(progress.clone());
 
-                let is_synced = progress.is_synced();
+                let is_synced = progress.is_synced() && headers_lead(&progress);
                 if is_synced && !was_synced {
                     let duration = cycle_start.elapsed();
                     tracing::info!("Sync complete in {:.2}s (cycle {})", duration.as_secs_f64(), sync_cycle);
@@ -384,6 +415,18 @@ async fn run_progress_task(
             }
         }
     }
+}
+
+/// Whether the headers' height is at or above each chain follower's. The followers hear of a new
+/// tip from the header task's publication, the headers manager at its next drain: until then its
+/// height lags theirs, and no `SyncComplete` names it.
+fn headers_lead(progress: &SyncProgress) -> bool {
+    let Ok(tip) = progress.headers().map(|h| h.current_height()) else {
+        return true;
+    };
+    progress.filter_headers().map_or(true, |p| p.current_height() <= tip)
+        && progress.filters().map_or(true, |p| p.current_height() <= tip)
+        && progress.masternodes().map_or(true, |p| p.current_height() <= tip)
 }
 
 /// Update aggregate progress from a single manager's progress update.
@@ -413,7 +456,10 @@ fn try_update_progress(manager: Option<&impl SyncManager>, sync_progress: &mut S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::{BlockHeadersProgress, FilterHeadersProgress, FiltersProgress, SyncState};
+    use crate::sync::{
+        BlockHeadersProgress, BlocksProgress, FilterHeadersProgress, FiltersProgress,
+        MasternodesProgress, SyncState,
+    };
 
     #[test]
     fn test_sync_progress_default() {
@@ -479,5 +525,328 @@ mod tests {
 
         // Headers 75%, filter headers 50%, filters 25%: (0.75 + 0.5 + 0.25) / 3 = 0.5
         assert_eq!(progress.percentage(), 0.5);
+    }
+
+    fn headers_at(tip: u32) -> SyncManagerProgress {
+        let mut p = BlockHeadersProgress::default();
+        p.set_state(SyncState::Synced);
+        p.update_tip_height(tip);
+        SyncManagerProgress::BlockHeaders(p)
+    }
+
+    fn filters_at(state: SyncState, committed: u32) -> SyncManagerProgress {
+        let mut p = FiltersProgress::default();
+        p.set_state(state);
+        p.update_committed_height(committed);
+        SyncManagerProgress::Filters(p)
+    }
+
+    /// DEC-2479: a post-sync block reaches the filters from the header task's publication, the
+    /// headers' progress only at the manager's next drain. The `SyncComplete` for that step waits
+    /// for the headers and names the new tip.
+    #[tokio::test]
+    async fn a_post_sync_block_completes_with_its_header_tip() {
+        let (headers, headers_rx) = watch::channel(headers_at(200));
+        let (filters, filters_rx) = watch::channel(filters_at(SyncState::Synced, 200));
+        let (progress, mut aggregate) = watch::channel(SyncProgress::default());
+        let events = broadcast::Sender::new(16);
+        let mut completions = events.subscribe();
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(run_progress_task(
+            vec![headers_rx, filters_rx],
+            progress,
+            events,
+            shutdown.clone(),
+            Instant::now(),
+        ));
+        let mut next = async || match completions.recv().await.unwrap() {
+            SyncEvent::SyncComplete {
+                header_tip,
+                cycle,
+            } => (header_tip, cycle),
+            other => panic!("{other:?}"),
+        };
+        let mut settle = async |committed: u32, state: SyncState| {
+            aggregate
+                .wait_for(|p| {
+                    p.filters()
+                        .is_ok_and(|f| f.committed_height() == committed && f.state() == state)
+                })
+                .await
+                .map(drop)
+                .unwrap();
+        };
+        headers.send_modify(|_| {});
+        filters.send_modify(|_| {});
+        assert_eq!(next().await, (200, 0));
+
+        filters.send(filters_at(SyncState::Syncing, 200)).unwrap();
+        settle(200, SyncState::Syncing).await;
+        filters.send(filters_at(SyncState::Synced, 201)).unwrap();
+        settle(201, SyncState::Synced).await;
+        headers.send(headers_at(201)).unwrap();
+        assert_eq!(next().await, (201, 1), "the step's completion names its tip");
+        shutdown.cancel();
+        task.await.unwrap();
+    }
+
+    fn filter_headers_at(tip: u32) -> SyncManagerProgress {
+        let mut p = FilterHeadersProgress::default();
+        p.set_state(SyncState::Synced);
+        p.update_block_header_tip_height(tip);
+        p.update_target_height(tip);
+        p.update_current_height(tip);
+        SyncManagerProgress::FilterHeaders(p)
+    }
+
+    /// The filters' progress once they have taken the filter-header tip `taken`.
+    fn filters_taking(state: SyncState, committed: u32, taken: u32) -> SyncManagerProgress {
+        let mut p = FiltersProgress::default();
+        p.set_state(state);
+        p.update_filter_header_tip_height(taken);
+        p.update_target_height(taken);
+        p.update_stored_height(committed);
+        p.update_committed_height(committed);
+        SyncManagerProgress::Filters(p)
+    }
+
+    /// The headers, filter-header and filters progress feeds of one progress task, on a
+    /// current-thread runtime: the task sends a step's `SyncComplete` before it next yields, so
+    /// once a step shows in the aggregate its completion, if any, is on the bus.
+    struct Feeds {
+        headers: watch::Sender<SyncManagerProgress>,
+        filter_headers: watch::Sender<SyncManagerProgress>,
+        filters: watch::Sender<SyncManagerProgress>,
+        aggregate: watch::Receiver<SyncProgress>,
+        completions: broadcast::Receiver<SyncEvent>,
+        shutdown: CancellationToken,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Feeds {
+        /// All three managers synced at `tip`, past the first completion.
+        async fn synced_at(tip: u32) -> Self {
+            let (headers, headers_rx) = watch::channel(headers_at(tip));
+            let (filter_headers, filter_headers_rx) = watch::channel(filter_headers_at(tip));
+            let (filters, filters_rx) = watch::channel(filters_taking(SyncState::Synced, tip, tip));
+            let (progress, aggregate) = watch::channel(SyncProgress::default());
+            let events = broadcast::Sender::new(16);
+            let completions = events.subscribe();
+            let shutdown = CancellationToken::new();
+            let task = tokio::spawn(run_progress_task(
+                vec![headers_rx, filter_headers_rx, filters_rx],
+                progress,
+                events,
+                shutdown.clone(),
+                Instant::now(),
+            ));
+            let mut feeds = Self {
+                headers,
+                filter_headers,
+                filters,
+                aggregate,
+                completions,
+                shutdown,
+                task,
+            };
+            for feed in [&feeds.headers, &feeds.filter_headers, &feeds.filters] {
+                feed.send_modify(|_| {});
+            }
+            feeds.aggregate.wait_for(SyncProgress::is_synced).await.map(drop).unwrap();
+            assert_eq!(feeds.completed(), vec![(tip, 0)]);
+            feeds
+        }
+
+        /// Publish `progress` on its manager's feed and wait until the aggregate shows it.
+        async fn step(&mut self, progress: SyncManagerProgress) {
+            let feed = match progress {
+                SyncManagerProgress::BlockHeaders(_) => &self.headers,
+                SyncManagerProgress::FilterHeaders(_) => &self.filter_headers,
+                SyncManagerProgress::Filters(_) => &self.filters,
+                other => panic!("no feed for {other:?}"),
+            };
+            feed.send(progress.clone()).unwrap();
+            self.aggregate
+                .wait_for(|aggregate| {
+                    let mut with = aggregate.clone();
+                    update_progress_from_manager(&mut with, progress.clone());
+                    with == *aggregate
+                })
+                .await
+                .map(drop)
+                .unwrap();
+        }
+
+        /// The completions on the bus so far, as `(header_tip, cycle)`.
+        fn completed(&mut self) -> Vec<(u32, u32)> {
+            let mut completed = Vec::new();
+            while let Ok(event) = self.completions.try_recv() {
+                if let SyncEvent::SyncComplete {
+                    header_tip,
+                    cycle,
+                } = event
+                {
+                    completed.push((header_tip, cycle));
+                }
+            }
+            completed
+        }
+
+        async fn stop(self) {
+            self.shutdown.cancel();
+            self.task.await.unwrap();
+        }
+    }
+
+    /// BL-1226: the filters take a new filter-header tip from `FilterHeadersStored` in their own
+    /// task, after the filter-header manager has published its progress at that tip. Until then
+    /// they read synced at the old tip, so once the headers reach the block too every manager
+    /// reads synced: no `SyncComplete` is due while the filters have not taken the tip
+    /// (router-run.log:467-477 of S5Pb d4).
+    #[tokio::test]
+    async fn no_sync_complete_before_the_filters_take_the_new_filter_header_tip() {
+        let mut feeds = Feeds::synced_at(200).await;
+        feeds.step(filter_headers_at(201)).await;
+        feeds.step(headers_at(201)).await;
+        assert_eq!(
+            feeds.completed(),
+            vec![],
+            "a SyncComplete while the filters' tip is 200 and the filter headers' is 201"
+        );
+        feeds.stop().await;
+    }
+
+    /// BL-1226, BL-1185: the order above, then the filters take the tip and complete it. One
+    /// block gives one `SyncComplete`, not an early one and a second once the filters catch up.
+    #[tokio::test]
+    async fn one_block_after_the_sync_gives_one_sync_complete() {
+        let mut feeds = Feeds::synced_at(200).await;
+        feeds.step(filter_headers_at(201)).await;
+        feeds.step(headers_at(201)).await;
+        feeds.step(filters_taking(SyncState::Syncing, 200, 201)).await;
+        feeds.step(filters_taking(SyncState::Synced, 201, 201)).await;
+        assert_eq!(feeds.completed(), vec![(201, 1)], "one block, one completion");
+        feeds.stop().await;
+    }
+
+    /// BL-1226 control: the filters take the new tip before the headers reach the block
+    /// (legacy-run.log:462-527 of S5Pb d4). One `SyncComplete`, once the filters complete it.
+    #[tokio::test]
+    async fn filters_taking_the_tip_before_the_headers_give_one_sync_complete() {
+        let mut feeds = Feeds::synced_at(200).await;
+        feeds.step(filter_headers_at(201)).await;
+        feeds.step(filters_taking(SyncState::Syncing, 200, 201)).await;
+        feeds.step(headers_at(201)).await;
+        assert_eq!(feeds.completed(), vec![]);
+        feeds.step(filters_taking(SyncState::Synced, 201, 201)).await;
+        assert_eq!(feeds.completed(), vec![(201, 1)]);
+        feeds.stop().await;
+    }
+
+    /// The aggregate with the headers and filter headers synced at `tip` and, when `filters` is
+    /// given, the filters synced with that height committed. `None` is filters off.
+    fn synced_with_filters_at(tip: u32, filters: Option<u32>) -> SyncProgress {
+        let mut progress = SyncProgress::default();
+        update_progress_from_manager(&mut progress, headers_at(tip));
+        if let Some(committed) = filters {
+            update_progress_from_manager(&mut progress, filter_headers_at(tip));
+            let synced = filters_taking(SyncState::Synced, committed, committed);
+            update_progress_from_manager(&mut progress, synced);
+        }
+        progress
+    }
+
+    /// BL-1226: the published state, which the FFI `is_synced` reads, is not synced while the
+    /// filters are below the filter headers' tip, whatever order the progress arrived in.
+    #[test]
+    fn the_aggregate_is_not_synced_while_the_filters_are_below_the_filter_header_tip() {
+        let progress = synced_with_filters_at(201, Some(200));
+        assert!(!progress.is_synced(), "is_synced with the filters at 200, filter headers at 201");
+        assert_eq!(progress.state(), SyncState::Syncing, "state() with the filters at 200");
+    }
+
+    /// BL-1226 control: the filters at the filter headers' tip read synced.
+    #[test]
+    fn the_aggregate_is_synced_with_the_filters_at_the_filter_header_tip() {
+        let progress = synced_with_filters_at(201, Some(201));
+        assert!(progress.is_synced());
+        assert_eq!(progress.state(), SyncState::Synced);
+    }
+
+    /// BL-1226 control: the filter headers and filters at or above the headers read synced, as
+    /// when the filter-header progress is published before the headers'.
+    #[test]
+    fn the_aggregate_is_synced_with_the_filter_sync_above_the_headers() {
+        let mut progress = SyncProgress::default();
+        update_progress_from_manager(&mut progress, headers_at(201));
+        update_progress_from_manager(&mut progress, filter_headers_at(202));
+        update_progress_from_manager(&mut progress, filters_taking(SyncState::Synced, 202, 202));
+        assert!(progress.is_synced(), "is_synced with the filter sync at 202, headers at 201");
+        assert_eq!(progress.state(), SyncState::Synced, "state() with the filter sync at 202");
+    }
+
+    /// BL-1226 control: with filters off, the headers alone read synced.
+    #[test]
+    fn the_aggregate_with_filters_off_is_synced_from_the_headers() {
+        let progress = synced_with_filters_at(201, None);
+        assert!(progress.filter_headers().is_err() && progress.filters().is_err());
+        assert!(progress.is_synced());
+        assert_eq!(progress.state(), SyncState::Synced);
+    }
+
+    /// BL-1226: block 202's headers arrive while the filters finish 201, before 202's filter
+    /// header. Once the filters commit 201 every manager reads synced, but 202 has no filter
+    /// header or filter yet: one `SyncComplete` for 202, once the filters commit it.
+    #[tokio::test]
+    async fn the_next_blocks_headers_before_its_filter_header_give_one_sync_complete() {
+        let mut feeds = Feeds::synced_at(200).await;
+        feeds.step(filter_headers_at(201)).await;
+        feeds.step(filters_taking(SyncState::Syncing, 200, 201)).await;
+        feeds.step(headers_at(201)).await;
+        feeds.step(headers_at(202)).await;
+        feeds.step(filters_taking(SyncState::Synced, 201, 201)).await;
+        assert_eq!(
+            feeds.completed(),
+            vec![],
+            "a SyncComplete with the headers at 202 and the filter headers at 201"
+        );
+        feeds.step(filter_headers_at(202)).await;
+        feeds.step(filters_taking(SyncState::Syncing, 201, 202)).await;
+        feeds.step(filters_taking(SyncState::Synced, 202, 202)).await;
+        assert_eq!(feeds.completed(), vec![(202, 1)], "one completion for 202");
+        feeds.stop().await;
+    }
+
+    /// BL-1226 control: a client without filter sync reads synced with the headers ahead of the
+    /// blocks and masternodes, as before.
+    #[test]
+    fn without_filter_sync_the_headers_ahead_read_synced() {
+        let mut progress = SyncProgress::default();
+        update_progress_from_manager(&mut progress, headers_at(201));
+        let mut blocks = BlocksProgress::default();
+        blocks.set_state(SyncState::Synced);
+        blocks.update_last_processed(200);
+        update_progress_from_manager(&mut progress, SyncManagerProgress::Blocks(blocks));
+        let mut masternodes = MasternodesProgress::default();
+        masternodes.set_state(SyncState::Synced);
+        masternodes.update_current_height(200);
+        update_progress_from_manager(&mut progress, SyncManagerProgress::Masternodes(masternodes));
+        assert!(progress.filter_headers().is_err() && progress.filters().is_err());
+        assert!(progress.is_synced());
+        assert_eq!(progress.state(), SyncState::Synced);
+    }
+
+    /// BL-1226 control: the headers reach the block first, then the filter headers, then the
+    /// filters take the tip and complete it. One `SyncComplete`, once the filters complete it.
+    #[tokio::test]
+    async fn headers_before_the_filter_headers_give_one_sync_complete() {
+        let mut feeds = Feeds::synced_at(200).await;
+        feeds.step(headers_at(201)).await;
+        feeds.step(filter_headers_at(201)).await;
+        feeds.step(filters_taking(SyncState::Syncing, 200, 201)).await;
+        assert_eq!(feeds.completed(), vec![]);
+        feeds.step(filters_taking(SyncState::Synced, 201, 201)).await;
+        assert_eq!(feeds.completed(), vec![(201, 1)]);
+        feeds.stop().await;
     }
 }

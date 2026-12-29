@@ -1,0 +1,7 @@
+# librocksdb-sys builds RocksDB without HAVE_FULLFSYNC, and then a synced write on macOS can still sit
+# in the drive's cache at a power cut. RocksDB's own CMake build defines it wherever F_FULLFSYNC exists.
+# The cc crate passes these to the C++ compiler besides CXXFLAGS and TARGET_CXXFLAGS, which stay free for
+# a builder's own flags.
+[env]
+CXXFLAGS_aarch64_apple_darwin = { value = "-DHAVE_FULLFSYNC", force = true }
+CXXFLAGS_x86_64_apple_darwin = { value = "-DHAVE_FULLFSYNC", force = true }

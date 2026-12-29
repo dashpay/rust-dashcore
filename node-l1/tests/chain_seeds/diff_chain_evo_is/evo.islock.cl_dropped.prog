@@ -1,0 +1,4 @@
+# S3is: a block of spends with a ChainLock on it, then a lock on one of its transactions: class cl-dropped.
+extend main 1 tx=spends
+cl main@-0
+islock is_lock_cl_dropped 0

@@ -103,6 +103,7 @@ impl DerivationStrategy {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::bip32::ChildIndex;

@@ -52,7 +52,7 @@ use crate::internal_macros::impl_consensus_encoding;
 use crate::platform_node_id::PlatformNodeId;
 use crate::prelude::*;
 use crate::sml::masternode_list_entry::MasternodeNetInfo;
-use crate::sml::masternode_list_entry::net_info::ExtNetInfo;
+use crate::sml::masternode_list_entry::net_info::{CoreStream, ExtNetInfo};
 use crate::{Address, Network, OutPoint, ScriptBuf, VarInt, io};
 
 /// One owner reward payee of a version 3 (extended address) ProTx, as defined by DIP-0026.
@@ -346,9 +346,11 @@ impl ProviderRegistrationPayload {
         self.version >= ProTxVersion::ExtAddr as u16
     }
 
+    /// Whether the payload carries the Evo platform fields. Like Core, the type alone decides:
+    /// a version 1 Evo registration has them too, and validation rejects it
+    /// (`bad-protx-evo-version`).
     fn is_evo(&self) -> bool {
-        self.version >= ProTxVersion::BasicBLS as u16
-            && self.masternode_type == ProviderMasternodeType::HighPerformance
+        self.masternode_type == ProviderMasternodeType::HighPerformance
     }
 
     /// A convenience method to get the address from payout script
@@ -368,21 +370,33 @@ impl ProviderRegistrationPayload {
     }
     /// This is used to prove access to the collateral. The collateral private key signs
     /// a string of formatted values proving access to the 1000 Dash and therefore the ability
-    /// to register the masternode. Not supported from version 3, which lists its payouts there.
+    /// to register the masternode.
+    ///
+    /// From version 3 the payout part lists every DIP-0026 payout as `address:reward`,
+    /// comma-separated, with the script hex for a payout that has no address (Core's
+    /// `PayoutListToString`).
     pub fn payload_collateral_string(&self, network: Network) -> Result<String, encode::Error> {
-        if self.is_ext_addr() {
-            return Err(encode::Error::ParseFailed(
-                "collateral string of a version 3 ProRegTx is not supported",
-            ));
-        }
         let base_payload_hash = self.base_payload_hash();
         let mut base_payload_hash = *base_payload_hash.as_raw_hash().as_byte_array();
         base_payload_hash.reverse();
         let base_payload_hash =
             SpecialTransactionPayloadHash::from_slice(base_payload_hash.as_slice()).unwrap();
+        let payout = match &self.payouts {
+            Some(payouts) if self.is_ext_addr() => payouts
+                .iter()
+                .map(|payout| {
+                    let script = &payout.script_payout;
+                    let payee = Address::from_script(script, network)
+                        .map_or_else(|_| script.to_hex_string(), |addr| addr.to_string());
+                    format!("{}:{}", payee, payout.reward)
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+            _ => self.payout_address(network)?.to_string(),
+        };
         Ok(format!(
             "{}|{}|{}|{}|{}",
-            self.payout_address(network)?,
+            payout,
             self.operator_reward,
             self.owner_address(network),
             self.voting_address(network),
@@ -484,6 +498,15 @@ impl Encodable for ProviderRegistrationPayload {
 
 impl Decodable for ProviderRegistrationPayload {
     fn consensus_decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, encode::Error> {
+        // Decoding the extended net info can leave bytes to be read again (see `CoreStream`).
+        CoreStream::decode(r, Self::decode_fields)
+    }
+}
+
+impl ProviderRegistrationPayload {
+    fn decode_fields<R: io::Read + ?Sized>(
+        r: &mut CoreStream<'_, R>,
+    ) -> Result<Self, encode::Error> {
         let version = u16::consensus_decode(r)?;
 
         // Version validation like C++ SERIALIZE_METHODS
@@ -513,9 +536,8 @@ impl Decodable for ProviderRegistrationPayload {
         let inputs_hash = InputsHash::consensus_decode(r)?;
 
         // Platform fields for Evo masternodes; the ports moved to `service_address` in v3
-        let (platform_node_id, platform_p2p_port, platform_http_port) = if version
-            >= ProTxVersion::BasicBLS as u16
-            && masternode_type == ProviderMasternodeType::HighPerformance
+        let (platform_node_id, platform_p2p_port, platform_http_port) = if masternode_type
+            == ProviderMasternodeType::HighPerformance
         {
             let node_id = PlatformNodeId::consensus_decode(r)?;
             if is_ext_addr {

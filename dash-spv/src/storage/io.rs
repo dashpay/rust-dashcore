@@ -1,13 +1,9 @@
 //! Low-level I/O utilities for reading and writing segment files.
 
-use std::fs::{self, File};
-use std::io::{BufReader, Seek, SeekFrom, Write};
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use crate::error::{StorageError, StorageResult};
-use dashcore::consensus::{Decodable, Encodable};
-use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::io::AsyncWriteExt;
 
 /// Get the temporary file path for atomic writes.
 /// Uses process ID and a counter to ensure uniqueness even with concurrent writes.
@@ -23,112 +19,91 @@ fn get_temp_path(path: &Path) -> PathBuf {
     temp_path
 }
 
-/// A file of encoded items followed by the blake3 hash of those items.
-pub(crate) struct ChecksummedFile<I> {
-    path: PathBuf,
-    _items: PhantomData<I>,
+/// `sync_all` on a directory: its entries durable. A no-op off Unix, as Core's
+/// `DirectoryCommit` is on Windows (`util/fs_helpers.cpp`).
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
-impl<I> ChecksummedFile<I> {
-    pub(crate) fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            _items: PhantomData,
-        }
-    }
-
-    /// Returns the encoded items after checking them against the checksum, without decoding them.
-    pub(crate) fn verify_blocking(&self) -> StorageResult<Vec<u8>> {
-        let mut bytes = fs::read(&self.path)?;
-        let len = self.verified(&bytes)?.len();
-
-        bytes.truncate(len);
-
-        Ok(bytes)
-    }
-
-    fn verified<'a>(&self, bytes: &'a [u8]) -> StorageResult<&'a [u8]> {
-        let corruption =
-            || StorageError::Corruption(format!("Checksum mismatch in {:?}", self.path));
-
-        let split = bytes.len().checked_sub(blake3::OUT_LEN).ok_or_else(corruption)?;
-
-        let (data, checksum) = bytes.split_at(split);
-
-        if blake3::hash(data).as_bytes() != checksum {
-            return Err(corruption());
-        }
-
-        Ok(data)
-    }
-}
-
-impl<I: Encodable + Decodable> ChecksummedFile<I> {
-    /// Atomically writes `items` and their checksum
-    pub(crate) async fn write(&self, items: &[I]) -> StorageResult<()> {
-        atomic_write_with(&self.path, |file| async move {
-            let mut writer = BufWriter::with_capacity(1 << 20, file);
-            let mut hasher = blake3::Hasher::new();
-            let mut encoded = Vec::new();
-
-            for item in items {
-                encoded.clear();
-                item.consensus_encode(&mut encoded)?;
-                hasher.update(&encoded);
-                writer.write_all(&encoded).await?;
+/// `create_dir_all`, syncing the parent of each level it created, up to the first ancestor
+/// that existed (D20): a power cut cannot then remove a new datadir under committed headers.
+pub(crate) fn create_dir_synced(path: &Path) -> std::io::Result<()> {
+    let mut created = Vec::new();
+    let mut at = Some(path);
+    while let Some(p) = at.filter(|p| !p.as_os_str().is_empty()) {
+        match std::fs::symlink_metadata(p) {
+            // `path` itself must be a directory (or a link to one, which `create_dir_all`
+            // accepts).
+            Ok(m) if created.is_empty() && !m.is_dir() && !m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("{} is not a directory", p.display()),
+                ));
             }
-
-            writer.write_all(hasher.finalize().as_bytes()).await?;
-            writer.flush().await?;
-            writer.into_inner().sync_all().await
-        })
-        .await
-    }
-
-    /// Returns the items after verifying the checksum
-    pub(crate) async fn read(&self) -> StorageResult<Vec<I>> {
-        let bytes = tokio::fs::read(&self.path).await?;
-        let mut data = self.verified(&bytes)?;
-        let mut items = Vec::new();
-
-        while !data.is_empty() {
-            items.push(I::consensus_decode(&mut data)?);
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => created.push(p),
+            Err(e) => return Err(e),
         }
-
-        Ok(items)
+        at = p.parent();
     }
-
-    /// Returns the item at byte `offset` without reading the rest
-    /// of the file and without checking the checksum.
-    pub(crate) fn read_unverified_at(&self, offset: u64) -> StorageResult<I> {
-        let mut file = File::open(&self.path)?;
-
-        file.seek(SeekFrom::Start(offset))?;
-
-        Ok(I::consensus_decode(&mut BufReader::new(file))?)
+    // An existing directory costs no `mkdir` (D34).
+    if created.is_empty() {
+        return Ok(());
     }
+    std::fs::create_dir_all(path)?;
+    for dir in created.iter().rev() {
+        sync_dir(parent_or_dot(dir))?;
+    }
+    Ok(())
 }
 
-impl ChecksummedFile<u8> {
-    /// Atomically writes `data` and its checksum.
-    pub(crate) async fn write_bytes(&self, data: &[u8]) -> StorageResult<()> {
-        atomic_write_with(&self.path, |mut file| async move {
-            file.write_all(data).await?;
-            file.write_all(blake3::hash(data).as_bytes()).await?;
-            file.sync_all().await
-        })
-        .await
+/// [`atomic_write`]'s blocking form: a synced temporary file renamed over `path`, then the
+/// parent directory synced.
+pub(crate) fn atomic_write_sync(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let temp_path = get_temp_path(path);
+    let written = (|| {
+        let mut f = std::fs::File::create(&temp_path)?;
+        f.write_all(data)?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(e);
     }
-
-    /// Returns the bytes after verifying the checksum.
-    pub(crate) async fn read_bytes(&self) -> StorageResult<Vec<u8>> {
-        let mut bytes = tokio::fs::read(&self.path).await?;
-        let len = self.verified(&bytes)?.len();
-
-        bytes.truncate(len);
-
-        Ok(bytes)
+    if let Err(e) = std::fs::rename(&temp_path, path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(e);
     }
+    sync_dir(parent_or_dot(path))
+}
+
+/// `p`'s directory: its parent, or `.` for a bare name.
+fn parent_or_dot(p: &Path) -> &Path {
+    p.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// Every file under `dir`, by path, with its bytes: what a call that must change nothing is
+/// compared against (tests).
+#[cfg(test)]
+pub(crate) fn files_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
 }
 
 /// Atomically write data to a file.
@@ -139,31 +114,6 @@ pub(crate) async fn atomic_write(path: &Path, data: &[u8]) -> StorageResult<()> 
         file.sync_all().await
     })
     .await
-}
-
-/// Blocking version of `atomic_write` without `sync_all`, for use inside `spawn_blocking`.
-/// Skipping the sync makes the migration several times faster
-pub(crate) fn atomic_write_blocking(path: &Path, data: &[u8]) -> StorageResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| StorageError::WriteFailed(format!("Failed to create directory: {}", e)))?;
-    }
-
-    let temp_path = get_temp_path(path);
-
-    let write_result = File::create(&temp_path).and_then(|mut file| file.write_all(data));
-
-    if let Err(e) = write_result {
-        let _ = fs::remove_file(&temp_path);
-        return Err(StorageError::WriteFailed(format!("Failed to write temp file: {}", e)));
-    }
-
-    if let Err(e) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(StorageError::WriteFailed(format!("Failed to rename temp file: {}", e)));
-    }
-
-    Ok(())
 }
 
 async fn atomic_write_with<F, Fut>(path: &Path, write: F) -> StorageResult<()>
@@ -195,6 +145,21 @@ where
         return Err(StorageError::WriteFailed(format!("Failed to rename temp file: {}", e)));
     }
 
+    // The rename is durable once its directory is: a later step (the migrator deleting the
+    // version-2 folders after the version write) must not outlive it on a power loss.
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let dir = tokio::fs::File::open(parent).await;
+        if let Err(e) = async { dir?.sync_all().await }.await {
+            return Err(StorageError::WriteFailed(format!("Failed to sync the directory: {}", e)));
+        }
+    }
+
     Ok(())
 }
 
@@ -203,51 +168,6 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
-    use test_case::test_case;
-
-    #[tokio::test]
-    async fn test_checksummed_file_write_read_roundtrip() {
-        let temp_dir = TempDir::new().unwrap();
-        let file = ChecksummedFile::new(temp_dir.path().join("items.dat"));
-        let items = vec![vec![1, 2, 3], vec![], vec![4; 300]];
-
-        file.write(&items).await.unwrap();
-
-        assert_eq!(file.read().await.unwrap(), items);
-        assert_eq!(file.read_unverified_at(0).unwrap(), items[0]);
-        file.verify_blocking().unwrap();
-
-        let bytes_file = ChecksummedFile::<u8>::new(temp_dir.path().join("bytes.dat"));
-        bytes_file.write_bytes(b"snapshot").await.unwrap();
-        assert_eq!(bytes_file.read_bytes().await.unwrap(), b"snapshot");
-    }
-
-    #[test_case(|bytes| bytes[0] ^= 1 ; "flipped data byte")]
-    #[test_case(|bytes| *bytes.last_mut().unwrap() ^= 1 ; "flipped checksum byte")]
-    #[test_case(|bytes| { bytes.pop(); } ; "truncated")]
-    #[test_case(|bytes| bytes.push(0) ; "extra byte")]
-    #[test_case(|bytes| bytes.truncate(blake3::OUT_LEN - 1) ; "shorter than the checksum")]
-    #[tokio::test]
-    async fn test_checksummed_file_detects_corruption(corrupt: fn(&mut Vec<u8>)) {
-        let temp_dir = TempDir::new().unwrap();
-        let items_path = temp_dir.path().join("items.dat");
-        let bytes_path = temp_dir.path().join("bytes.dat");
-        let file = ChecksummedFile::new(&items_path);
-        let bytes_file = ChecksummedFile::<u8>::new(&bytes_path);
-
-        file.write(&[vec![1, 2, 3], vec![4; 300]]).await.unwrap();
-        bytes_file.write_bytes(b"snapshot").await.unwrap();
-
-        for path in [&items_path, &bytes_path] {
-            let mut bytes = fs::read(path).unwrap();
-            corrupt(&mut bytes);
-            fs::write(path, bytes).unwrap();
-        }
-
-        assert!(matches!(file.read().await, Err(StorageError::Corruption(_))));
-        assert!(matches!(file.verify_blocking(), Err(StorageError::Corruption(_))));
-        assert!(matches!(bytes_file.read_bytes().await, Err(StorageError::Corruption(_))));
-    }
 
     #[test]
     fn test_get_temp_path_uniqueness() {

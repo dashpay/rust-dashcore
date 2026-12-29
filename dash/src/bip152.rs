@@ -198,7 +198,9 @@ impl Decodable for HeaderAndShortIds {
 impl HeaderAndShortIds {
     /// Create a new [HeaderAndShortIds] from a full block.
     ///
-    /// The version number must be 1, the only compact block version Dash Core supports.
+    /// The version number must be 1, the only compact block version Dash Core speaks
+    /// (`CMPCTBLOCKS_VERSION`): Dash has no BIP144, so BIP152's version 2 (witness
+    /// transactions, wtxid short IDs) does not exist.
     ///
     /// The `prefill` slice indicates which transactions should be prefilled in
     /// the block. It should contain the indexes in the block of the txs to
@@ -236,11 +238,7 @@ impl HeaderAndShortIds {
                 prefilled.push(PrefilledTransaction {
                     idx: diff_idx as u16,
                     // As encoded in "tx" messages sent in response to getdata MSG_TX.
-                    tx: {
-                        let mut no_witness = tx.clone();
-                        no_witness.input.iter_mut().for_each(|i| i.witness.clear());
-                        no_witness
-                    },
+                    tx: tx.clone(),
                 });
             } else {
                 short_ids.push(ShortId::with_siphash_keys(
@@ -419,6 +417,19 @@ mod test {
         }
     }
 
+    /// Width, fill and zero padding behave like an integer, and precision does
+    /// not cut digits.
+    #[test]
+    fn short_id_hex_pads_like_an_integer() {
+        let id: ShortId = "abcd00000001".parse().unwrap();
+        assert_eq!(format!("{}", id), "abcd00000001");
+        assert_eq!(format!("{:?}", id), "abcd00000001");
+        assert_eq!(format!("{:#X}", id), "0xABCD00000001");
+        assert_eq!(format!("{:16}", id), "    abcd00000001");
+        assert_eq!(format!("{:016x}", id), "0000abcd00000001");
+        assert_eq!(format!("{:.4x}", id), "abcd00000001");
+    }
+
     #[test]
     fn short_ids_use_the_instance_hash() {
         use crate::blockdata::transaction::special_transaction::TransactionPayload;
@@ -458,6 +469,20 @@ mod test {
         let compact = HeaderAndShortIds::from_block(&block, 42, 1, &[2]).unwrap();
         let idxs = compact.prefilled_txs.iter().map(|t| t.idx).collect::<Vec<_>>();
         assert_eq!(idxs, vec![0, 1]);
+    }
+
+    /// BIP152 version 2 is the witness (BIP144) variant, which Dash does not have: Core speaks
+    /// compact blocks version 1 only.
+    #[test]
+    fn only_compact_block_version_1_exists() {
+        let block = dummy_block();
+        for version in [0, 2, 3] {
+            assert!(matches!(
+                HeaderAndShortIds::from_block(&block, 42, version, &[]),
+                Err(Error::UnknownVersion)
+            ));
+        }
+        assert!(HeaderAndShortIds::from_block(&block, 42, 1, &[]).is_ok());
     }
 
     #[test_case(&[0] => matches Ok(v) if v.is_empty(); "no indexes")]

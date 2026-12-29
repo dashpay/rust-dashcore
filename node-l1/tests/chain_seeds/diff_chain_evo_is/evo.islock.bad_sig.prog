@@ -1,0 +1,2 @@
+# S3is: a lock signed by a quorum neither verification pass selects: class bad-sig.
+islock is_lock_bad_sig 0

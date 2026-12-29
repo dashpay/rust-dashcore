@@ -90,6 +90,7 @@ async fn truncate_above_never_drops_a_chain_locked_block(height: u32, truncates:
         fund_and_spend(TransactionContext::InBlock(in_block(100))).await;
     ctx.managed_wallet.update_synced_height(101);
     ctx.managed_wallet.metadata.last_applied_chain_lock = Some(ChainLock::dummy(100));
+    ctx.managed_wallet.metadata.finality_floor = Some(100);
 
     let result = ctx.managed_wallet.truncate_above(height);
 
@@ -107,6 +108,34 @@ async fn truncate_above_never_drops_a_chain_locked_block(height: u32, truncates:
         assert_eq!(ctx.bip44_account().transactions().len(), 2, "nothing is dropped");
         assert_eq!(ctx.managed_wallet.synced_height(), 101);
     }
+}
+
+/// A noted ChainLock raised the floor to 105, above the applied one at 100:
+/// a truncation between them is refused at the floor, and changes nothing.
+#[tokio::test]
+async fn truncate_above_refuses_below_the_floor_above_the_chain_lock() {
+    let (mut ctx, _funding, spend) =
+        fund_and_spend(TransactionContext::InBlock(in_block(100))).await;
+    ctx.managed_wallet.apply_chain_lock(ChainLock::dummy(100));
+    ctx.managed_wallet.note_chain_lock_height(105);
+    ctx.managed_wallet.update_synced_height(105);
+    assert_eq!(ctx.managed_wallet.finality_floor(), 105);
+    let held: Vec<_> = ctx.bip44_account().transactions().keys().copied().collect();
+    assert!(held.contains(&spend.txid()));
+
+    assert_eq!(
+        ctx.managed_wallet.truncate_above(102).expect_err("refuses"),
+        Error::TruncateBelowChainLock {
+            height: 102,
+            chain_locked: 105,
+        }
+    );
+    let kept: Vec<_> = ctx.bip44_account().transactions().keys().copied().collect();
+    assert_eq!(kept, held, "nothing is dropped");
+    assert_eq!(ctx.managed_wallet.synced_height(), 105);
+
+    assert_eq!(ctx.managed_wallet.truncate_above(105).expect("truncates").txids, Vec::new());
+    assert!(ctx.bip44_account().transactions().contains_key(&spend.txid()));
 }
 
 /// A spend that reaches a chainlocked block after the mempool is final, so

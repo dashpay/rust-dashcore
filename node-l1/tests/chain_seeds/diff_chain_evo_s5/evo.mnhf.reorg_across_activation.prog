@@ -1,0 +1,5 @@
+# S5: the chain from the cut's tip to 1251, past V24's activation at 1250, then a longer branch from 1248 takes the tip; then the chain goes on.
+extend main 8
+extend main 3
+fork 3 4
+extend main 1

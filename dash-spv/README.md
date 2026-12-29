@@ -36,10 +36,10 @@ This refactored SPV client extracts the monolithic `handshake.rs` example into a
 
 ```bash
 # Run the SPV client
-cargo run --features cli --bin dash-spv -- --network mainnet --data-dir ./spv-data
+cargo run -p dash-spv-cli --bin dash-spv -- --network mainnet --data-dir ./spv-data
 
 # Run with custom peer
-cargo run --features cli --bin dash-spv -- --peer 192.168.1.100:9999
+cargo run -p dash-spv-cli --bin dash-spv -- --peer 192.168.1.100:9999
 
 # Run examples
 cargo run --features logging --example simple_sync
@@ -68,10 +68,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Debug Builds
 
-Unoptimized X11 hashing in `dash-pow` is slow enough to stall header sync in debug builds. Its SIMD code relies on the optimizer to turn each vector operation into a single instruction. The SIMD kernels in `dashcore_hashes` suffer from the same. Cargo ignores the profiles of dependencies, so optimize `dash-pow` in the root `Cargo.toml` of your workspace, and `dashcore_hashes` if you use it directly, or `dashcore` if hashing through it feels slow.
+Unoptimized X11 hashing in `dash-pow` and `dash-x11` is slow enough to stall header sync in debug builds. `dash-pow`'s SIMD code relies on the optimizer to turn each vector operation into a single instruction, and `dash-spv` also hashes headers with `dash-x11`, except on Apple's ARM targets. The SIMD kernels in `dashcore_hashes` suffer from the same. Cargo ignores the profiles of dependencies, so optimize `dash-pow` and `dash-x11` in the root `Cargo.toml` of your workspace, and `dashcore_hashes` if you use it directly, or `dashcore` if hashing through it feels slow.
 
 ```toml
 [profile.dev.package.dash-pow]
+opt-level = 3
+
+[profile.dev.package.dash-x11]
 opt-level = 3
 
 [profile.dev.package.dashcore]

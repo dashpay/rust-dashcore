@@ -6,6 +6,7 @@
 use crate::wallet::managed_wallet_info::fee::FeeRate;
 use crate::Utxo;
 use core::cmp::Reverse;
+use dashcore::constants::MAX_MONEY;
 
 pub(crate) const TX_OUTPUT_SIZE: usize = 34;
 pub(crate) const TX_INPUT_SIZE: usize = 148;
@@ -230,7 +231,8 @@ impl CoinSelector {
                 }
 
                 // Check if we have enough funds
-                let total_available: u64 = available.iter().map(|u| u.value()).sum();
+                let total_available =
+                    available.iter().fold(0, |total: u64, u| total.saturating_add(u.value()));
                 if total_available < target_amount {
                     return Err(SelectionError::InsufficientFunds {
                         available: total_available,
@@ -337,7 +339,13 @@ impl CoinSelector {
                     return Err(SelectionError::NoUtxosAvailable);
                 }
 
-                let total_value: u64 = selected.iter().map(|u| u.value()).sum();
+                let total_value = selected
+                    .iter()
+                    .try_fold(0u64, |total, u| total.checked_add(u.value()))
+                    .filter(|total| *total <= MAX_MONEY)
+                    .ok_or_else(|| {
+                        SelectionError::SelectionFailed("the coins add up past MAX_MONEY".into())
+                    })?;
                 let estimated_size = base_size + selected.len() * TX_INPUT_SIZE;
                 let estimated_fee = fee_rate.calculate_fee(estimated_size);
 
@@ -826,6 +834,32 @@ mod tests {
         let selector = CoinSelector::new(SelectionStrategy::All);
         let result = selector.select_coins(&[], 0, FeeRate::new(1000), 200);
         assert!(matches!(result, Err(SelectionError::NoUtxosAvailable)));
+    }
+
+    #[test]
+    fn coins_worth_more_than_u64_max_can_be_selected_but_not_drained() {
+        const COINS: usize = 8_800;
+        assert!(MAX_MONEY.checked_mul(COINS as u64).is_none());
+        let utxos = vec![Utxo::dummy(1, MAX_MONEY, 100, false, true); COINS];
+        for strategy in [
+            SelectionStrategy::SmallestFirst,
+            SelectionStrategy::LargestFirst,
+            SelectionStrategy::SmallestFirstTill(5),
+            SelectionStrategy::BranchAndBound,
+            SelectionStrategy::OptimalConsolidation,
+            SelectionStrategy::Random,
+        ] {
+            let selector = CoinSelector::new(strategy);
+            let result = selector.select_coins(&utxos, 25_000, FeeRate::new(1000), 200).unwrap();
+            assert_eq!(result.selected.len(), 1, "{strategy:?}");
+        }
+        let all = CoinSelector::new(SelectionStrategy::All);
+        for coins in [2, COINS] {
+            let result = all.select_coins(&utxos[..coins], 0, FeeRate::new(1000), 200);
+            assert!(matches!(result, Err(SelectionError::SelectionFailed(_))), "{coins} coins");
+        }
+        let one = all.select_coins(&utxos[..1], 0, FeeRate::new(1000), 200).unwrap();
+        assert_eq!(one.total_value, MAX_MONEY);
     }
 
     #[test]

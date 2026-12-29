@@ -1,0 +1,37 @@
+{
+ "schema": "o2b4-census-floor/1",
+ "floor_version": 1,
+ "target": "diff_chain_evo_s5a",
+ "profile": "S5a",
+ "encoding": "chain-evo1",
+ "inventory_sha256": "e52f70fd539b35a860d176d013d10f687d051a12f80f5431744edceabcc68400",
+ "overlay_sha256": "5ff8f79e06fd87a814f871ed4ee6b5ed4e71e160fdddc9bd38749591eb3b41ff",
+ "require": {
+  "inventory": [
+   "assetlocktx.cpp:CheckAssetLockTx#12:bad-assetlocktx-pubKeyHash",
+   "assetlocktx.cpp:CheckAssetLockTx#8:bad-assetlocktx-version-2"
+  ],
+  "ops": [
+   "block:ok",
+   "block:reject"
+  ],
+  "rejects": [],
+  "rows": [
+   "evo.mnhf.v24_lockin",
+   "evo.mnhf.v24_missed"
+  ]
+ },
+ "bounds": {
+  "discard_rate_max": 0.01,
+  "unexpected_max": 0,
+  "replay_mismatches_max": 0,
+  "queue_drain_share_max": 0.05,
+  "legb_share_min": null
+ },
+ "report_only": [],
+ "declared_gaps": {
+  "inventory": [],
+  "ops": [],
+  "rejects": []
+ }
+}

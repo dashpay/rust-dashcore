@@ -1,0 +1,10 @@
+int, vector                  comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+16 bytes, vector             comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+64 bytes, vector             comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+move-only, vector            comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+string, vector               comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+int, deque                   comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+64 bytes, deque              comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+move-only, deque             comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+16 bytes, plain array        comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f
+own operator<, no comparison comparisons 1810208 363f302cbc5dbaee order 8dce4ade7616214f

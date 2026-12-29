@@ -1,0 +1,432 @@
+{
+  "cases": [
+    {
+      "case": "tx_no_inputs",
+      "policy": "relaxed",
+      "reason": "bad-txns-vin-empty"
+    },
+    {
+      "case": "tx_no_outputs",
+      "policy": "relaxed",
+      "reason": "bad-txns-vout-empty"
+    },
+    {
+      "case": "tx_over_a_block",
+      "policy": "relaxed",
+      "reason": "bad-txns-oversize"
+    },
+    {
+      "case": "tx_over_dip0001",
+      "policy": "relaxed",
+      "reason": "bad-txns-oversize"
+    },
+    {
+      "case": "tx_payload_size",
+      "policy": "relaxed",
+      "reason": "bad-txns-payload-oversize"
+    },
+    {
+      "case": "tx_output_negative",
+      "policy": "relaxed",
+      "reason": "bad-txns-vout-negative"
+    },
+    {
+      "case": "tx_output_above_max_money",
+      "policy": "relaxed",
+      "reason": "bad-txns-vout-toolarge"
+    },
+    {
+      "case": "tx_outputs_above_max_money",
+      "policy": "relaxed",
+      "reason": "bad-txns-txouttotal-toolarge"
+    },
+    {
+      "case": "tx_input_twice",
+      "policy": "relaxed",
+      "reason": "bad-txns-inputs-duplicate"
+    },
+    {
+      "case": "tx_input_null",
+      "policy": "relaxed",
+      "reason": "bad-txns-prevout-null"
+    },
+    {
+      "case": "coinbase_script_size",
+      "policy": "relaxed",
+      "reason": "bad-cb-length"
+    },
+    {
+      "case": "coinbase_type",
+      "policy": "relaxed",
+      "reason": "bad-txns-cb-type"
+    },
+    {
+      "case": "coinbase",
+      "policy": "relaxed",
+      "reason": "coinbase"
+    },
+    {
+      "case": "tx_size_small",
+      "policy": "relaxed",
+      "reason": "tx-size-small"
+    },
+    {
+      "case": "lock_time_height",
+      "policy": "relaxed",
+      "reason": "non-final"
+    },
+    {
+      "case": "lock_time_median",
+      "policy": "relaxed",
+      "reason": "non-final"
+    },
+    {
+      "case": "input_unknown",
+      "policy": "relaxed",
+      "reason": "missing-inputs",
+      "occurrence": "validation.cpp:MemPoolAccept::PreChecks#12:bad-txns-inputs-missingorspent"
+    },
+    {
+      "case": "input_spent",
+      "policy": "relaxed",
+      "reason": "missing-inputs",
+      "occurrence": "validation.cpp:MemPoolAccept::PreChecks#12:bad-txns-inputs-missingorspent"
+    },
+    {
+      "case": "sequence_height",
+      "policy": "relaxed",
+      "reason": "non-BIP68-final"
+    },
+    {
+      "case": "sequence_time",
+      "policy": "relaxed",
+      "reason": "non-BIP68-final"
+    },
+    {
+      "case": "coinbase_immature",
+      "policy": "relaxed",
+      "reason": "bad-txns-premature-spend-of-coinbase"
+    },
+    {
+      "case": "output_above_input",
+      "policy": "relaxed",
+      "reason": "bad-txns-in-belowout"
+    },
+    {
+      "case": "sigops_4001",
+      "policy": "relaxed",
+      "reason": "bad-txns-too-many-sigops",
+      "occurrence": "validation.cpp:MemPoolAccept::PreChecks#15:bad-txns-too-many-sigops"
+    },
+    {
+      "case": "fee_below_relay",
+      "policy": "relaxed",
+      "reason": "min relay fee not met"
+    },
+    {
+      "case": "fee_above_cap",
+      "policy": "relaxed",
+      "reason": "max-fee-exceeded"
+    },
+    {
+      "case": "tx_mined",
+      "policy": "relaxed",
+      "reason": "txn-already-known"
+    },
+    {
+      "case": "script_false",
+      "policy": "relaxed",
+      "reason": "mandatory-script-verify-flag-failed (Script evaluated without error but finished with a false/empty top stack element)"
+    },
+    {
+      "case": "script_signature",
+      "policy": "relaxed",
+      "reason": "mandatory-script-verify-flag-failed (Signature must be zero for failed CHECK(MULTI)SIG operation)"
+    },
+    {
+      "case": "script_signature_der",
+      "policy": "relaxed",
+      "reason": "mandatory-script-verify-flag-failed (Non-canonical DER signature)"
+    },
+    {
+      "case": "script_dummy",
+      "policy": "relaxed",
+      "reason": "mandatory-script-verify-flag-failed (Dummy CHECKMULTISIG argument must be zero)"
+    },
+    {
+      "case": "script_lock_time",
+      "policy": "relaxed",
+      "reason": "mandatory-script-verify-flag-failed (Locktime requirement not satisfied)"
+    },
+    {
+      "case": "script_sequence",
+      "policy": "relaxed",
+      "reason": "mandatory-script-verify-flag-failed (Locktime requirement not satisfied)"
+    },
+    {
+      "case": "script_null_fail",
+      "policy": "relaxed",
+      "reason": "non-mandatory-script-verify-flag (Signature must be zero for failed CHECK(MULTI)SIG operation)"
+    },
+    {
+      "case": "script_push_size",
+      "policy": "relaxed",
+      "reason": "non-mandatory-script-verify-flag (Data push larger than necessary)"
+    },
+    {
+      "case": "script_stack",
+      "policy": "relaxed",
+      "reason": "non-mandatory-script-verify-flag (Stack size must be exactly one after execution)"
+    },
+    {
+      "case": "script_upgradable_nop",
+      "policy": "relaxed",
+      "reason": "non-mandatory-script-verify-flag (NOPx reserved for soft-fork upgrades)"
+    },
+    {
+      "case": "standard_version_zero",
+      "policy": "standard",
+      "reason": "version"
+    },
+    {
+      "case": "standard_version_four",
+      "policy": "standard",
+      "reason": "version"
+    },
+    {
+      "case": "standard_size",
+      "policy": "standard",
+      "reason": "tx-size"
+    },
+    {
+      "case": "standard_script_sig_size",
+      "policy": "standard",
+      "reason": "scriptsig-size"
+    },
+    {
+      "case": "standard_script_sig_op",
+      "policy": "standard",
+      "reason": "scriptsig-not-pushonly"
+    },
+    {
+      "case": "standard_output_script",
+      "policy": "standard",
+      "reason": "scriptpubkey"
+    },
+    {
+      "case": "standard_output_data",
+      "policy": "standard",
+      "reason": "scriptpubkey"
+    },
+    {
+      "case": "standard_output_multisig",
+      "policy": "standard",
+      "reason": "bare-multisig"
+    },
+    {
+      "case": "standard_output_dust",
+      "policy": "standard",
+      "reason": "dust"
+    },
+    {
+      "case": "standard_data_outputs",
+      "policy": "standard",
+      "reason": "multi-op-return"
+    },
+    {
+      "case": "standard_lock_inputs",
+      "policy": "standard",
+      "reason": "assetlocktx-too-many-inputs"
+    },
+    {
+      "case": "standard_lock_size",
+      "policy": "standard",
+      "reason": "assetlocktx-too-big"
+    },
+    {
+      "case": "standard_lock_version",
+      "policy": "standard",
+      "reason": "assetlocktx-version-2"
+    },
+    {
+      "case": "input_script_nonstandard",
+      "policy": "standard",
+      "reason": "bad-txns-nonstandard-inputs",
+      "occurrence": "validation.cpp:MemPoolAccept::PreChecks#14:bad-txns-nonstandard-inputs"
+    },
+    {
+      "case": "input_script_sig_fails",
+      "policy": "standard",
+      "reason": "bad-txns-nonstandard-inputs",
+      "occurrence": "validation.cpp:MemPoolAccept::PreChecks#14:bad-txns-nonstandard-inputs"
+    },
+    {
+      "case": "input_without_redeem_script",
+      "policy": "standard",
+      "reason": "bad-txns-nonstandard-inputs",
+      "occurrence": "validation.cpp:MemPoolAccept::PreChecks#14:bad-txns-nonstandard-inputs"
+    },
+    {
+      "case": "input_sigops_16",
+      "policy": "standard",
+      "reason": "bad-txns-nonstandard-inputs",
+      "occurrence": "validation.cpp:MemPoolAccept::PreChecks#14:bad-txns-nonstandard-inputs"
+    },
+    {
+      "case": "qc_type_disabled_since_base",
+      "policy": "relaxed",
+      "reason": "qc-not-allowed",
+      "block_case": true
+    },
+    {
+      "case": "reg_version_zero",
+      "policy": "relaxed",
+      "reason": "bad-protx-version",
+      "block_case": true
+    },
+    {
+      "case": "reg_evo_legacy_version",
+      "policy": "relaxed",
+      "reason": "bad-protx-evo-version",
+      "block_case": true
+    },
+    {
+      "case": "reg_type",
+      "policy": "relaxed",
+      "reason": "bad-protx-type",
+      "block_case": true
+    },
+    {
+      "case": "reg_mode",
+      "policy": "relaxed",
+      "reason": "bad-protx-mode",
+      "block_case": true
+    },
+    {
+      "case": "reg_owner_null",
+      "policy": "relaxed",
+      "reason": "bad-protx-key-null",
+      "block_case": true
+    },
+    {
+      "case": "reg_operator_null",
+      "policy": "relaxed",
+      "reason": "bad-protx-key-null",
+      "block_case": true
+    },
+    {
+      "case": "reg_voting_null",
+      "policy": "relaxed",
+      "reason": "bad-protx-key-null",
+      "block_case": true
+    },
+    {
+      "case": "reg_netinfo_v2_mainnet_port",
+      "policy": "relaxed",
+      "reason": "bad-protx-netinfo-port",
+      "block_case": true
+    },
+    {
+      "case": "reg_netinfo_v2_ipv6",
+      "policy": "relaxed",
+      "reason": "bad-protx-netinfo-addr-type",
+      "block_case": true
+    },
+    {
+      "case": "reg_platform_nodeid_null",
+      "policy": "relaxed",
+      "reason": "bad-protx-platform-nodeid",
+      "block_case": true
+    },
+    {
+      "case": "reg_v2_platform_p2p_mainnet_port",
+      "policy": "relaxed",
+      "reason": "bad-protx-platform-p2p-port",
+      "block_case": true
+    },
+    {
+      "case": "reg_v2_platform_http_mainnet_port",
+      "policy": "relaxed",
+      "reason": "bad-protx-platform-http-port",
+      "block_case": true
+    },
+    {
+      "case": "reg_v2_platform_ports_equal",
+      "policy": "relaxed",
+      "reason": "bad-protx-platform-dup-ports",
+      "block_case": true
+    },
+    {
+      "case": "lock_payload_truncated",
+      "policy": "relaxed",
+      "reason": "bad-assetlocktx-payload",
+      "block_case": true
+    },
+    {
+      "case": "lock_credit_zero",
+      "policy": "relaxed",
+      "reason": "bad-assetlocktx-credit-outofrange",
+      "block_case": true
+    },
+    {
+      "case": "lock_credit_negative",
+      "policy": "relaxed",
+      "reason": "bad-assetlocktx-credit-outofrange",
+      "block_case": true
+    },
+    {
+      "case": "lock_credit_above_max_money",
+      "policy": "relaxed",
+      "reason": "bad-assetlocktx-credit-outofrange",
+      "block_case": true
+    },
+    {
+      "case": "lock_credit_sum_above_max_money",
+      "policy": "relaxed",
+      "reason": "bad-assetlocktx-credit-outofrange",
+      "block_case": true
+    },
+    {
+      "case": "reg_key_held_legacy",
+      "policy": "relaxed",
+      "reason": "bad-protx-dup-key",
+      "block_case": true
+    },
+    {
+      "case": "tx_type_unknown",
+      "policy": "relaxed",
+      "reason": "bad-txns-type",
+      "block_case": true
+    },
+    {
+      "case": "tx_type_below_version_three",
+      "policy": "relaxed",
+      "reason": "bad-txns-type",
+      "block_case": true
+    },
+    {
+      "case": "tx_version_negative",
+      "policy": "relaxed",
+      "reason": "bad-txns-version",
+      "block_case": true
+    },
+    {
+      "case": "reg_voting_key_unenforced",
+      "policy": "relaxed",
+      "reason": "bad-protx-key-not-same",
+      "block_case": true
+    },
+    {
+      "case": "upreg_voting_key_unenforced",
+      "policy": "relaxed",
+      "reason": "bad-protx-key-not-same",
+      "block_case": true
+    },
+    {
+      "case": "signal_testdummy_starting",
+      "policy": "relaxed",
+      "reason": null,
+      "block_case": true
+    }
+  ]
+}

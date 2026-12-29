@@ -8,13 +8,14 @@ use dash_spv::test_utils::{
 };
 use dash_spv::Network;
 use dashcore::{Amount, Txid};
+use tempfile::TempDir;
 
-use super::helpers::{
-    assert_no_mempool_tx_both, wait_for_mempool_synced_both, wait_for_mempool_tx,
-    wait_for_mempool_tx_both, wait_for_mempool_txs_both, wait_for_network_event,
-    wait_for_network_event_both, wait_for_sync_both,
+use super::helpers::{wait_for_mempool_tx, wait_for_network_event, wait_for_sync};
+use super::setup::{create_and_start_client, create_test_config, ClientHandle, TestContext};
+use super::sut::{
+    assert_no_mempool_tx_both, shutdown_both, spawn_both, wait_mempool_synced_both,
+    wait_mempool_tx_both, wait_mempool_txs_both, wait_peer_both, wait_synced_both, PeerWait,
 };
-use super::setup::{client_has_transaction, create_and_start_client, ClientHandle, TestContext};
 
 const MEMPOOL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -29,21 +30,19 @@ async fn test_mempool_detects_incoming_tx() {
         return;
     }
 
-    let (mut fa, _fa_dir) = ctx.spawn_client(MempoolStrategy::FetchAll).await;
-    let (mut bf, _bf_dir) = ctx.spawn_client(MempoolStrategy::BloomFilter).await;
-    wait_for_sync_both(&mut fa, &mut bf, ctx.dashd.initial_height).await;
+    let (mut fa, mut bf) = spawn_both(&ctx, Vec::new()).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), ctx.dashd.initial_height).await;
 
-    let receive_address = ctx.receive_address().await;
+    let receive_address = fa.receive_address().await;
     let txid = ctx.dashd.node.send_to_address(&receive_address, Amount::from_sat(100_000_000));
     tracing::info!("Sent tx to SPV wallet, txid: {}", txid);
 
-    let mempool_txid = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let mempool_txid = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Expected TransactionDetected event");
     assert_eq!(mempool_txid, txid, "Mempool event txid should match sent txid");
 
-    fa.stop().await;
-    bf.stop().await;
+    shutdown_both(fa, bf).await;
     tracing::info!("test_mempool_detects_incoming_tx passed");
 }
 
@@ -51,6 +50,7 @@ async fn test_mempool_detects_incoming_tx() {
 /// client starts reaches the wallet before the client has synced.
 #[tokio::test]
 async fn test_mempool_during_sync_detects_a_payment_before_sync_completes() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -64,17 +64,33 @@ async fn test_mempool_during_sync_detects_a_payment_before_sync_completes() {
     let (fresh, fresh_id) = create_test_wallet(&ctx.dashd.wallet.mnemonic, Network::Regtest);
     let address = next_unused_receive_address(&fresh, &fresh_id).await;
     let txid = ctx.dashd.node.send_to_address(&address, Amount::from_sat(100_000_000));
-    let (mut fa, _fa_dir) = ctx.spawn_client_with(MempoolStrategy::FetchAll, true).await;
-    let (mut bf, _bf_dir) = ctx.spawn_client_with(MempoolStrategy::BloomFilter, true).await;
+    let (mut fa, _fa_dir) = spawn_during_sync(&ctx, MempoolStrategy::FetchAll).await;
+    let (mut bf, _bf_dir) = spawn_during_sync(&ctx, MempoolStrategy::BloomFilter).await;
 
     let (fa_detected, bf_detected) =
         tokio::join!(detect_before_sync(&mut fa), detect_before_sync(&mut bf));
     assert_eq!(fa_detected, Some(txid));
     assert_eq!(bf_detected, Some(txid));
-    wait_for_sync_both(&mut fa, &mut bf, ctx.dashd.initial_height).await;
+    let tip = ctx.dashd.initial_height;
+    tokio::join!(
+        wait_for_sync(&mut fa.progress_receiver, tip),
+        wait_for_sync(&mut bf.progress_receiver, tip),
+    );
 
     fa.stop().await;
     bf.stop().await;
+}
+
+async fn spawn_during_sync(
+    ctx: &TestContext,
+    strategy: MempoolStrategy,
+) -> (ClientHandle, TempDir) {
+    let storage = TempDir::new().expect("Failed to create client temp dir");
+    let mut config = create_test_config(storage.path().to_path_buf(), ctx.dashd.addr)
+        .with_mempool_during_sync(true);
+    config.mempool_strategy = strategy;
+    let (wallet, _) = create_test_wallet(&ctx.dashd.wallet.mnemonic, Network::Regtest);
+    (create_and_start_client(&config, wallet).await, storage)
 }
 
 async fn detect_before_sync(client: &mut ClientHandle) -> Option<Txid> {
@@ -104,9 +120,8 @@ async fn test_mempool_ignores_irrelevant_tx() {
     ctx.dashd.node.generate_blocks(1, &miner_addr);
     let funded_height = ctx.dashd.initial_height + 1;
 
-    let (mut fa, _fa_dir) = ctx.spawn_client(MempoolStrategy::FetchAll).await;
-    let (mut bf, _bf_dir) = ctx.spawn_client(MempoolStrategy::BloomFilter).await;
-    wait_for_sync_both(&mut fa, &mut bf, funded_height).await;
+    let (mut fa, mut bf) = spawn_both(&ctx, Vec::new()).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), funded_height).await;
 
     // Send from the "default" wallet to itself (no relation to SPV wallet)
     let non_wallet_address = ctx.dashd.node.get_new_address_from_wallet("default");
@@ -117,10 +132,9 @@ async fn test_mempool_ignores_irrelevant_tx() {
     );
     tracing::info!("Sent irrelevant tx (not to SPV wallet), txid: {}", txid);
 
-    assert_no_mempool_tx_both(&mut fa, &mut bf, Duration::from_secs(3)).await;
+    assert_no_mempool_tx_both(&mut *fa, bf.as_deref_mut(), Duration::from_secs(3)).await;
 
-    fa.stop().await;
-    bf.stop().await;
+    shutdown_both(fa, bf).await;
     tracing::info!("test_mempool_ignores_irrelevant_tx passed");
 }
 
@@ -135,15 +149,14 @@ async fn test_mempool_to_confirmed_lifecycle() {
         return;
     }
 
-    let (mut fa, _fa_dir) = ctx.spawn_client(MempoolStrategy::FetchAll).await;
-    let (mut bf, _bf_dir) = ctx.spawn_client(MempoolStrategy::BloomFilter).await;
-    wait_for_sync_both(&mut fa, &mut bf, ctx.dashd.initial_height).await;
+    let (mut fa, mut bf) = spawn_both(&ctx, Vec::new()).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), ctx.dashd.initial_height).await;
 
-    let receive_address = ctx.receive_address().await;
+    let receive_address = fa.receive_address().await;
     let txid = ctx.dashd.node.send_to_address(&receive_address, Amount::from_sat(100_000_000));
     tracing::info!("Sent tx to SPV wallet (lifecycle test), txid: {}", txid);
 
-    let mempool_txid = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let mempool_txid = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Expected TransactionDetected event");
     assert_eq!(mempool_txid, txid);
@@ -152,19 +165,14 @@ async fn test_mempool_to_confirmed_lifecycle() {
     let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
     ctx.dashd.node.generate_blocks(1, &miner_address);
     let new_height = ctx.dashd.initial_height + 1;
-    wait_for_sync_both(&mut fa, &mut bf, new_height).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), new_height).await;
 
-    assert!(
-        client_has_transaction(&fa.client, &ctx.wallet_id, &txid).await,
-        "FetchAll: confirmed tx should be in wallet"
-    );
-    assert!(
-        client_has_transaction(&bf.client, &ctx.wallet_id, &txid).await,
-        "BloomFilter: confirmed tx should be in wallet"
-    );
+    assert!(fa.has_transaction(&txid).await, "FetchAll: confirmed tx should be in wallet");
+    if let Some(bf) = bf.as_deref() {
+        assert!(bf.has_transaction(&txid).await, "BloomFilter: confirmed tx should be in wallet");
+    }
 
-    fa.stop().await;
-    bf.stop().await;
+    shutdown_both(fa, bf).await;
     tracing::info!("test_mempool_to_confirmed_lifecycle passed");
 }
 
@@ -179,11 +187,10 @@ async fn test_mempool_multiple_txs() {
         return;
     }
 
-    let (mut fa, _fa_dir) = ctx.spawn_client(MempoolStrategy::FetchAll).await;
-    let (mut bf, _bf_dir) = ctx.spawn_client(MempoolStrategy::BloomFilter).await;
-    wait_for_sync_both(&mut fa, &mut bf, ctx.dashd.initial_height).await;
+    let (mut fa, mut bf) = spawn_both(&ctx, Vec::new()).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), ctx.dashd.initial_height).await;
 
-    let receive_address = ctx.receive_address().await;
+    let receive_address = fa.receive_address().await;
     let amounts =
         [Amount::from_sat(50_000_000), Amount::from_sat(75_000_000), Amount::from_sat(120_000_000)];
     let mut expected_txids = HashSet::new();
@@ -193,11 +200,11 @@ async fn test_mempool_multiple_txs() {
         expected_txids.insert(txid);
     }
 
-    let received_txids = wait_for_mempool_txs_both(&mut fa, &mut bf, 3, MEMPOOL_TIMEOUT).await;
+    let received_txids =
+        wait_mempool_txs_both(&mut *fa, bf.as_deref_mut(), 3, MEMPOOL_TIMEOUT).await;
     assert_eq!(received_txids, expected_txids, "Received mempool txids should match sent txids");
 
-    fa.stop().await;
-    bf.stop().await;
+    shutdown_both(fa, bf).await;
     tracing::info!("test_mempool_multiple_txs passed");
 }
 
@@ -221,17 +228,16 @@ async fn test_mempool_incoming_and_outgoing_tx() {
         return;
     }
 
-    let (mut fa, _fa_dir) = ctx.spawn_client(MempoolStrategy::FetchAll).await;
-    let (mut bf, _bf_dir) = ctx.spawn_client(MempoolStrategy::BloomFilter).await;
-    wait_for_sync_both(&mut fa, &mut bf, ctx.dashd.initial_height).await;
+    let (mut fa, mut bf) = spawn_both(&ctx, Vec::new()).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), ctx.dashd.initial_height).await;
 
     // Step 1: Send an incoming transaction to the SPV wallet
-    let receive_address = ctx.receive_address().await;
+    let receive_address = fa.receive_address().await;
     let incoming_amount = Amount::from_sat(200_000_000);
     let incoming_txid = ctx.dashd.node.send_to_address(&receive_address, incoming_amount);
     tracing::info!("Sent incoming tx to SPV wallet, txid: {}", incoming_txid);
 
-    let mempool_txid = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let mempool_txid = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Expected mempool event for incoming tx");
     assert_eq!(mempool_txid, incoming_txid);
@@ -240,7 +246,7 @@ async fn test_mempool_incoming_and_outgoing_tx() {
     let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
     ctx.dashd.node.generate_blocks(1, &miner_address);
     let mined_height = ctx.dashd.initial_height + 1;
-    wait_for_sync_both(&mut fa, &mut bf, mined_height).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), mined_height).await;
 
     // Step 3: Craft a raw transaction that spends the wallet UTXO with all outputs
     // going to an external address. This ensures the mempool detects it purely via
@@ -264,13 +270,12 @@ async fn test_mempool_incoming_and_outgoing_tx() {
     );
     tracing::info!("Sent raw outgoing tx (outpoint-only match), txid: {}", outgoing_txid);
 
-    let mempool_txid = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let mempool_txid = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Expected mempool event for outgoing tx (outpoint match)");
     assert_eq!(mempool_txid, outgoing_txid);
 
-    fa.stop().await;
-    bf.stop().await;
+    shutdown_both(fa, bf).await;
     tracing::info!("test_mempool_incoming_and_outgoing_tx passed");
 }
 
@@ -294,31 +299,30 @@ async fn test_mempool_lifecycle() {
         return;
     }
 
-    let (mut fa, _fa_dir) = ctx.spawn_client(MempoolStrategy::FetchAll).await;
-    let (mut bf, _bf_dir) = ctx.spawn_client(MempoolStrategy::BloomFilter).await;
-    wait_for_sync_both(&mut fa, &mut bf, ctx.dashd.initial_height).await;
+    let (mut fa, mut bf) = spawn_both(&ctx, Vec::new()).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), ctx.dashd.initial_height).await;
 
     // Wait for mempool activation before sending transactions
-    wait_for_mempool_synced_both(&mut fa, &mut bf).await;
+    wait_mempool_synced_both(&mut *fa, bf.as_deref_mut()).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     tracing::info!("Mempool synced on both clients");
 
     // Step 1: Send 2 transactions, verify both arrive
-    let receive_address = ctx.receive_address().await;
+    let receive_address = fa.receive_address().await;
     let txid1 = ctx.dashd.node.send_to_address(&receive_address, Amount::from_sat(50_000_000));
     let txid2 = ctx.dashd.node.send_to_address(&receive_address, Amount::from_sat(60_000_000));
     tracing::info!("Sent tx1={}, tx2={}", txid1, txid2);
 
-    let received = wait_for_mempool_txs_both(&mut fa, &mut bf, 2, MEMPOOL_TIMEOUT).await;
+    let received = wait_mempool_txs_both(&mut *fa, bf.as_deref_mut(), 2, MEMPOOL_TIMEOUT).await;
     assert!(received.contains(&txid1), "Should have received tx1");
     assert!(received.contains(&txid2), "Should have received tx2");
 
     // Step 2: Disconnect the peer
     ctx.dashd.node.disconnect_all_peers();
-    let saw_disconnect = wait_for_network_event_both(
-        &mut fa,
-        &mut bf,
-        |e| matches!(e, NetworkEvent::PeerDisconnected { .. }),
+    let saw_disconnect = wait_peer_both(
+        &mut *fa,
+        bf.as_deref_mut(),
+        PeerWait::Disconnected(None),
         Duration::from_secs(10),
     )
     .await;
@@ -329,20 +333,16 @@ async fn test_mempool_lifecycle() {
     tracing::info!("Sent tx3={} while disconnected", txid3);
 
     // Step 4: Reconnect and wait for mempool reactivation
-    let saw_reconnect = wait_for_network_event_both(
-        &mut fa,
-        &mut bf,
-        |e| matches!(e, NetworkEvent::PeerConnected { .. }),
-        Duration::from_secs(30),
-    )
-    .await;
+    let saw_reconnect =
+        wait_peer_both(&mut *fa, bf.as_deref_mut(), PeerWait::Connected, Duration::from_secs(30))
+            .await;
     assert!(saw_reconnect, "Both clients should reconnect to peer");
 
-    wait_for_mempool_synced_both(&mut fa, &mut bf).await;
+    wait_mempool_synced_both(&mut *fa, bf.as_deref_mut()).await;
     tracing::info!("Mempool reactivated after reconnect on both clients");
 
     // Step 5: Verify tx sent while disconnected is detected via mempool dump
-    let detected = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let detected = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Expected mempool event for tx sent while disconnected");
     assert_eq!(detected, txid3, "Should detect tx3 via mempool dump on reconnect");
@@ -351,28 +351,17 @@ async fn test_mempool_lifecycle() {
     let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
     ctx.dashd.node.generate_blocks(1, &miner_address);
     let new_height = ctx.dashd.initial_height + 1;
-    wait_for_sync_both(&mut fa, &mut bf, new_height).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), new_height).await;
 
-    for (label, client) in [("FetchAll", &fa.client), ("BloomFilter", &bf.client)] {
-        assert!(
-            client_has_transaction(client, &ctx.wallet_id, &txid1).await,
-            "{}: tx1 should be confirmed",
-            label
-        );
-        assert!(
-            client_has_transaction(client, &ctx.wallet_id, &txid2).await,
-            "{}: tx2 should be confirmed",
-            label
-        );
-        assert!(
-            client_has_transaction(client, &ctx.wallet_id, &txid3).await,
-            "{}: tx3 should be confirmed",
-            label
-        );
+    for (label, client) in
+        std::iter::once(("FetchAll", &*fa)).chain(bf.as_deref().map(|b| ("BloomFilter", b)))
+    {
+        assert!(client.has_transaction(&txid1).await, "{}: tx1 should be confirmed", label);
+        assert!(client.has_transaction(&txid2).await, "{}: tx2 should be confirmed", label);
+        assert!(client.has_transaction(&txid3).await, "{}: tx3 should be confirmed", label);
     }
 
-    fa.stop().await;
-    bf.stop().await;
+    shutdown_both(fa, bf).await;
     tracing::info!("test_mempool_lifecycle passed");
 }
 
@@ -401,73 +390,59 @@ async fn test_mempool_peer_disconnect_reactivation() {
     // Connect the two dashd nodes so mempool transactions propagate between them
     ctx.dashd.node.connect_to_node(dashd2.addr).await;
 
+    // The fixture's tip is old, and a node in initial block download asks for no transactions.
+    let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
+    ctx.dashd.node.generate_blocks(1, &miner_address);
+    let height = ctx.dashd.initial_height + 1;
+    wait_for_node_to_leave_ibd(&dashd2.node, height).await;
+
     // Spawn both SPV clients with both peers configured
-    let mut fa_config = ctx.client_config.clone();
-    fa_config.add_peer(dashd2.addr);
-
-    let fa_storage = tempfile::TempDir::new().expect("Failed to create FetchAll temp dir");
-    let bf_storage = tempfile::TempDir::new().expect("Failed to create BloomFilter temp dir");
-
-    let mut fa_cfg = fa_config.clone();
-    fa_cfg.storage_path = fa_storage.path().to_path_buf();
-    fa_cfg.mempool_strategy = MempoolStrategy::FetchAll;
-
-    let mut bf_cfg = fa_config.clone();
-    bf_cfg.storage_path = bf_storage.path().to_path_buf();
-    bf_cfg.mempool_strategy = MempoolStrategy::BloomFilter;
-
-    let (fa_wallet, _) = create_test_wallet(&ctx.dashd.wallet.mnemonic, dash_spv::Network::Regtest);
-    let (bf_wallet, _) = create_test_wallet(&ctx.dashd.wallet.mnemonic, dash_spv::Network::Regtest);
-
-    let mut fa = create_and_start_client(&fa_cfg, fa_wallet).await;
-    let mut bf = create_and_start_client(&bf_cfg, bf_wallet).await;
+    let (mut fa, mut bf) = spawn_both(&ctx, vec![dashd2.addr]).await;
 
     // Sync both clients
-    wait_for_sync_both(&mut fa, &mut bf, ctx.dashd.initial_height).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), height).await;
 
     // Both peers should be activated after sync
-    wait_for_mempool_synced_both(&mut fa, &mut bf).await;
+    wait_mempool_synced_both(&mut *fa, bf.as_deref_mut()).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     tracing::info!("Mempool synced on all peers for both clients");
 
     // --- Scenario 1: baseline mempool detection with both peers ---
-    let receive_address = ctx.receive_address().await;
+    let receive_address = fa.receive_address().await;
     let txid1 = ctx.dashd.node.send_to_address(&receive_address, Amount::from_sat(50_000_000));
     tracing::info!("[scenario 1] sent tx {}", txid1);
 
-    let detected = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let detected = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Scenario 1: expected mempool tx detection");
     assert_eq!(detected, txid1);
 
     // --- Scenario 2: disconnect one peer, verify detection still works ---
-    // Resubscribe to get fresh receivers, avoiding stale events or lagged errors
-    // from earlier phases that could cause the wait to miss the disconnect event.
-    let mut fa_net_rx = fa.network_event_receiver.resubscribe();
-    let mut bf_net_rx = bf.network_event_receiver.resubscribe();
+    // Drop stale events from earlier phases so the wait sees the new disconnect.
+    fa.skip_peer_events();
+    if let Some(bf) = bf.as_deref_mut() {
+        bf.skip_peer_events();
+    }
 
+    // Both nodes' wallets hold the same coins: the second one must know this transaction, or it
+    // may spend the same coin again.
+    wait_for_node_mempool_tx(&dashd2.node, &txid1).await;
     ctx.dashd.node.disconnect_all_peers();
 
-    let (fa_disc, bf_disc) = tokio::join!(
-        wait_for_network_event(
-            &mut fa_net_rx,
-            |e| matches!(e, NetworkEvent::PeerDisconnected(address) if *address == ctx.dashd.addr),
-            Duration::from_secs(10),
-        ),
-        wait_for_network_event(
-            &mut bf_net_rx,
-            |e| matches!(e, NetworkEvent::PeerDisconnected(address) if *address == ctx.dashd.addr),
-            Duration::from_secs(10),
-        ),
-    );
-    assert!(fa_disc, "FetchAll: should observe PeerDisconnected");
-    assert!(bf_disc, "BloomFilter: should observe PeerDisconnected");
+    let saw_disc = wait_peer_both(
+        &mut *fa,
+        bf.as_deref_mut(),
+        PeerWait::Disconnected(Some(ctx.dashd.addr)),
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(saw_disc, "Clients should observe PeerDisconnected for {}", ctx.dashd.addr);
     tokio::time::sleep(Duration::from_secs(1)).await;
 
     let txid2 = dashd2.node.send_to_address(&receive_address, Amount::from_sat(60_000_000));
     tracing::info!("[scenario 2] sent tx {} from remaining peer", txid2);
 
-    let detected = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let detected = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Scenario 2: expected mempool tx detection from remaining peer");
     assert_eq!(detected, txid2);
@@ -476,31 +451,16 @@ async fn test_mempool_peer_disconnect_reactivation() {
     ctx.dashd.node.set_network_active(false);
     dashd2.node.set_network_active(false);
 
-    // Wait for both disconnect events on both clients
-    for (label, receiver) in [
-        ("FetchAll", &mut fa.network_event_receiver),
-        ("BloomFilter", &mut bf.network_event_receiver),
-    ] {
-        let mut seen_dashd1 = false;
-        let mut seen_dashd2 = false;
-        let deadline = tokio::time::sleep(Duration::from_secs(10));
-        tokio::pin!(deadline);
-        while !seen_dashd1 || !seen_dashd2 {
-            tokio::select! {
-                _ = &mut deadline => panic!("{}: timed out waiting for both peer disconnects", label),
-                result = receiver.recv() => {
-                    match result {
-                        Ok(NetworkEvent::PeerDisconnected(address)) if address == ctx.dashd.addr => {
-                            seen_dashd1 = true;
-                        }
-                        Ok(NetworkEvent::PeerDisconnected(address)) if address == dashd2.addr => {
-                            seen_dashd2 = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
+    let both = PeerWait::AllDisconnected(vec![ctx.dashd.addr, dashd2.addr]);
+    assert!(
+        fa.wait_peer(both.clone(), Duration::from_secs(10)).await,
+        "FetchAll: timed out waiting for both peer disconnects"
+    );
+    if let Some(bf) = bf.as_deref_mut() {
+        assert!(
+            bf.wait_peer(both, Duration::from_secs(10)).await,
+            "BloomFilter: timed out waiting for both peer disconnects"
+        );
     }
     tracing::info!("[scenario 3] both peers disconnected from both clients");
 
@@ -510,29 +470,24 @@ async fn test_mempool_peer_disconnect_reactivation() {
     ctx.dashd.node.connect_to_node(dashd2.addr).await;
 
     // Wait for reconnection and mempool reactivation on both clients
-    let saw_reconnect = wait_for_network_event_both(
-        &mut fa,
-        &mut bf,
-        |e| matches!(e, NetworkEvent::PeerConnected { .. }),
-        Duration::from_secs(30),
-    )
-    .await;
+    let saw_reconnect =
+        wait_peer_both(&mut *fa, bf.as_deref_mut(), PeerWait::Connected, Duration::from_secs(30))
+            .await;
     assert!(saw_reconnect, "Both clients should reconnect to a peer");
 
-    wait_for_mempool_synced_both(&mut fa, &mut bf).await;
+    wait_mempool_synced_both(&mut *fa, bf.as_deref_mut()).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     tracing::info!("[scenario 3] mempool recovered on both clients");
 
     let txid3 = ctx.dashd.node.send_to_address(&receive_address, Amount::from_sat(70_000_000));
     tracing::info!("[scenario 3] sent tx {}", txid3);
 
-    let detected = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let detected = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Scenario 3: expected mempool tx detection after recovery");
     assert_eq!(detected, txid3);
 
-    fa.stop().await;
-    bf.stop().await;
+    shutdown_both(fa, bf).await;
     tracing::info!("test_mempool_peer_disconnect_reactivation passed");
 }
 
@@ -547,23 +502,22 @@ async fn test_broadcast_transaction_local_detection() {
         return;
     }
 
-    let (mut fa, _fa_dir) = ctx.spawn_client(MempoolStrategy::FetchAll).await;
-    let (mut bf, _bf_dir) = ctx.spawn_client(MempoolStrategy::BloomFilter).await;
-    wait_for_sync_both(&mut fa, &mut bf, ctx.dashd.initial_height).await;
+    let (mut fa, mut bf) = spawn_both(&ctx, Vec::new()).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), ctx.dashd.initial_height).await;
 
     // Step 1: Fund the SPV wallet with a confirmed UTXO
-    let receive_address = ctx.receive_address().await;
+    let receive_address = fa.receive_address().await;
     let funding_amount = Amount::from_sat(200_000_000);
     let funding_txid = ctx.dashd.node.send_to_address(&receive_address, funding_amount);
 
-    wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Expected mempool event for funding tx");
 
     let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
     ctx.dashd.node.generate_blocks(1, &miner_address);
     let mined_height = ctx.dashd.initial_height + 1;
-    wait_for_sync_both(&mut fa, &mut bf, mined_height).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), mined_height).await;
 
     // Step 2: Create a signed transaction without broadcasting via dashd
     let wallet_name = &ctx.dashd.wallet.wallet_name;
@@ -585,11 +539,11 @@ async fn test_broadcast_transaction_local_detection() {
     tracing::info!("Created signed tx for SPV broadcast, txid: {}", txid);
 
     // Step 3: Broadcast via the SPV client (not via dashd)
-    fa.client.broadcast_transaction(&signed_tx).await.expect("broadcast_transaction failed");
+    fa.broadcast(&signed_tx).await.expect("broadcast_transaction failed");
     tracing::info!("Broadcast tx via FetchAll client");
 
     // The locally dispatched transaction should be picked up by the mempool manager
-    let detected = wait_for_mempool_tx_both(&mut fa, &mut bf, MEMPOOL_TIMEOUT)
+    let detected = wait_mempool_tx_both(&mut *fa, bf.as_deref_mut(), MEMPOOL_TIMEOUT)
         .await
         .expect("Expected TransactionDetected event after broadcast");
     assert_eq!(detected, txid, "Detected txid should match broadcast txid");
@@ -597,22 +551,32 @@ async fn test_broadcast_transaction_local_detection() {
     // Step 4: Mine the broadcast tx and verify it transitions to confirmed
     ctx.dashd.node.generate_blocks(1, &miner_address);
     let confirmed_height = mined_height + 1;
-    wait_for_sync_both(&mut fa, &mut bf, confirmed_height).await;
+    wait_synced_both(&mut *fa, bf.as_deref_mut(), confirmed_height).await;
     assert!(
-        client_has_transaction(&fa.client, &ctx.wallet_id, &txid).await,
+        fa.has_transaction(&txid).await,
         "FetchAll: broadcast tx should be confirmed in wallet"
     );
-    assert!(
-        client_has_transaction(&bf.client, &ctx.wallet_id, &txid).await,
-        "BloomFilter: broadcast tx should be confirmed in wallet"
-    );
+    if let Some(bf) = bf.as_deref() {
+        assert!(
+            bf.has_transaction(&txid).await,
+            "BloomFilter: broadcast tx should be confirmed in wallet"
+        );
+    }
 
-    fa.stop().await;
-    bf.stop().await;
+    shutdown_both(fa, bf).await;
     tracing::info!("test_broadcast_transaction_local_detection passed");
 }
 
 const NODE_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Waits until `node` has `txid` in its mempool.
+async fn wait_for_node_mempool_tx(node: &DashCoreNode, txid: &Txid) {
+    let deadline = tokio::time::Instant::now() + NODE_SYNC_TIMEOUT;
+    while node.try_rpc_call("getmempoolentry", &[txid.to_string().into()]).is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "the node did not get {txid}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
 
 /// Waits until `node` is at `height` or above and out of initial block download.
 async fn wait_for_node_to_leave_ibd(node: &DashCoreNode, height: u32) {
@@ -643,6 +607,7 @@ async fn wait_for_node_to_leave_ibd(node: &DashCoreNode, height: u32) {
 /// relay — announces the txid back to the SPV client via `inv`.
 #[tokio::test]
 async fn test_broadcast_transaction_network_acceptance() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -767,6 +732,6 @@ async fn test_broadcast_transaction_network_acceptance() {
         ds_result
     );
 
-    handle.stop().await;
+    handle.shutdown().await;
     tracing::info!("test_broadcast_transaction_network_acceptance passed");
 }

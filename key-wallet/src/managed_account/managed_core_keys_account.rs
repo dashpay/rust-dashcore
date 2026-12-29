@@ -112,8 +112,8 @@ impl ManagedCoreKeysAccount {
     ///
     /// Exception: on masternode provider-key accounts, records whose
     /// transaction carries a DIP-3 provider payload (`ProRegTx`,
-    /// `ProUpServTx`, `ProUpRegTx`, `ProUpRevTx`) are retained. Their
-    /// payload data — most importantly the masternode's service IP:port
+    /// `ProUpServTx`, `ProUpRegTx`, `ProUpSharedRegTx`, `ProUpRevTx`) are
+    /// retained. Their payload data — most importantly the masternode's service IP:port
     /// and `proTxHash` linkage — is what the account exists to surface,
     /// and it would otherwise become unreachable the moment the
     /// registration is chainlocked. These records are rare (one per
@@ -134,6 +134,18 @@ impl ManagedCoreKeysAccount {
                 self.finalized_summaries.insert(*txid, FinalizedSummary::of(&record));
             }
         }
+    }
+
+    /// Drop the finalized txids and their summaries, for a reset to birth.
+    /// Returns the txids dropped.
+    pub(crate) fn clear_finalized(&mut self) -> Vec<Txid> {
+        #[cfg(not(feature = "keep-finalized-transactions"))]
+        {
+            self.finalized_summaries.clear();
+            std::mem::take(&mut self.finalized_txids).into_iter().collect()
+        }
+        #[cfg(feature = "keep-finalized-transactions")]
+        Vec::new()
     }
 
     /// Whether this is the keys state of a funds account, the only kind
@@ -194,6 +206,7 @@ impl ManagedCoreKeysAccount {
                     TransactionPayload::ProviderRegistrationPayloadType(_)
                         | TransactionPayload::ProviderUpdateServicePayloadType(_)
                         | TransactionPayload::ProviderUpdateRegistrarPayloadType(_)
+                        | TransactionPayload::ProviderUpdateSharedRegistrarPayloadType(_)
                         | TransactionPayload::ProviderUpdateRevocationPayloadType(_)
                 )
             )

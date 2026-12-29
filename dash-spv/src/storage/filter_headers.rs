@@ -1,10 +1,10 @@
-use crate::error::StorageResult;
-use crate::storage::segments::SegmentCache;
-use crate::storage::PersistentStorage;
+use crate::error::{StorageError, StorageResult};
+use crate::storage::handle::SpvStore;
+use crate::storage::store::Subscriber;
 use async_trait::async_trait;
 use dashcore::hash_types::FilterHeader;
-use std::path::PathBuf;
-use tokio::sync::RwLock;
+use dashcore::BlockHash;
+use std::ops::Range;
 
 #[async_trait]
 pub trait FilterHeaderStorage: Send + Sync + 'static {
@@ -14,7 +14,41 @@ pub trait FilterHeaderStorage: Send + Sync + 'static {
         height: u32,
     ) -> StorageResult<()>;
 
-    async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>>;
+    /// Stores as [`Self::store_filter_headers_at_height`] if the active chain's block at
+    /// `stop.0` is still `stop.1` when the rows are written, atomically with any lowering of
+    /// the chain; `false` stores nothing.
+    async fn store_filter_headers_on_chain(
+        &mut self,
+        headers: &[FilterHeader],
+        height: u32,
+        stop: (u32, BlockHash),
+    ) -> StorageResult<bool>;
+
+    /// Load a contiguous range of filter headers by height.
+    ///
+    /// Returns `StorageError::InvalidArgument` when the range extends outside the
+    /// stored heights or holds a height with no row. Callers must clamp the range to at most `get_filter_tip_height`.
+    async fn load_filter_headers(&self, range: Range<u32>) -> StorageResult<Vec<FilterHeader>>;
+
+    async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>> {
+        if let Some(tip_height) = self.get_filter_tip_height().await? {
+            if height > tip_height {
+                return Ok(None);
+            }
+        } else {
+            return Ok(None);
+        }
+
+        if let Some(start_height) = self.get_filter_start_height().await {
+            if height < start_height {
+                return Ok(None);
+            }
+        } else {
+            return Ok(None);
+        }
+
+        Ok(self.load_filter_headers(height..height + 1).await?.first().copied())
+    }
 
     async fn get_filter_tip_height(&self) -> StorageResult<Option<u32>>;
 
@@ -23,43 +57,27 @@ pub trait FilterHeaderStorage: Send + Sync + 'static {
     /// Drop all filter headers with `height > target_height`.
     ///
     /// Truncating above the current tip is a no-op, truncating below
-    /// `start_height` drops everything. Changes are applied in-memory and
-    /// flushed on the next `persist`.
-    ///
-    /// The truncation is not durable until the next successful `persist` call.
-    /// A crash between `truncate_above` and `persist` may leave orphaned segment
-    /// files on disk and cause the storage to reopen at the pre-truncation tip.
+    /// `start_height` drops everything. The truncation commits Buffered, with the
+    /// subscriber's locator: a power loss before the next Durable barrier may undo
+    /// it, never in part.
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()>;
+
+    /// The block and height the stored filter headers were built on: their locator.
+    async fn locator(&self) -> StorageResult<Option<(BlockHash, u32)>>;
 }
 
+/// The SPV store's `cfhdr` subscriber table, with its locator.
 pub struct PersistentFilterHeaderStorage {
-    filter_headers: RwLock<SegmentCache<FilterHeader>>,
+    store: SpvStore,
 }
 
 impl PersistentFilterHeaderStorage {
-    const FOLDER_NAME: &str = "filter_headers";
-}
+    const SUB: Subscriber = Subscriber::FilterHeaders;
 
-#[async_trait]
-impl PersistentStorage for PersistentFilterHeaderStorage {
-    async fn open(storage_path: impl Into<PathBuf> + Send) -> StorageResult<Self> {
-        let storage_path = storage_path.into();
-        let segments_folder = storage_path.join(Self::FOLDER_NAME);
-
-        let filter_headers = SegmentCache::load_or_new(segments_folder).await?;
-
-        Ok(Self {
-            filter_headers: RwLock::new(filter_headers),
-        })
-    }
-
-    async fn persist(&mut self, base_path: impl Into<PathBuf> + Send) -> StorageResult<()> {
-        let filter_headers_folder = base_path.into().join(Self::FOLDER_NAME);
-
-        tokio::fs::create_dir_all(&filter_headers_folder).await?;
-
-        self.filter_headers.write().await.persist(&filter_headers_folder).await;
-        Ok(())
+    pub(crate) fn new(store: SpvStore) -> Self {
+        Self {
+            store,
+        }
     }
 }
 
@@ -70,23 +88,57 @@ impl FilterHeaderStorage for PersistentFilterHeaderStorage {
         headers: &[FilterHeader],
         height: u32,
     ) -> StorageResult<()> {
-        self.filter_headers.write().await.store_items_at_height(headers, height).await
+        let rows: Vec<[u8; 32]> = headers.iter().map(|h| h.to_byte_array()).collect();
+        self.store
+            .run(move |s| {
+                let refs: Vec<&[u8]> = rows.iter().map(|r| &r[..]).collect();
+                s.put_sub(Self::SUB, height, &refs)
+            })
+            .await
     }
 
-    async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>> {
-        self.filter_headers.write().await.get_item(height).await
+    async fn store_filter_headers_on_chain(
+        &mut self,
+        headers: &[FilterHeader],
+        height: u32,
+        stop: (u32, BlockHash),
+    ) -> StorageResult<bool> {
+        let rows: Vec<[u8; 32]> = headers.iter().map(|h| h.to_byte_array()).collect();
+        let on = (stop.0, stop.1.to_byte_array());
+        self.store
+            .run(move |s| {
+                let refs: Vec<&[u8]> = rows.iter().map(|r| &r[..]).collect();
+                s.put_sub_on(Self::SUB, height, &refs, Some(on))
+            })
+            .await
+    }
+
+    async fn load_filter_headers(&self, range: Range<u32>) -> StorageResult<Vec<FilterHeader>> {
+        let rows = self.store.run(move |s| s.sub_range(Self::SUB, range)).await?;
+        rows.into_iter()
+            .map(|r| {
+                let bytes: [u8; 32] = r.try_into().map_err(|r: Vec<u8>| {
+                    StorageError::Corruption(format!("filter header of {} bytes", r.len()))
+                })?;
+                Ok(FilterHeader::from_byte_array(bytes))
+            })
+            .collect()
     }
 
     async fn get_filter_tip_height(&self) -> StorageResult<Option<u32>> {
-        Ok(self.filter_headers.read().await.tip_height())
+        Ok(self.store.view().sub(Self::SUB).hi)
     }
 
     async fn get_filter_start_height(&self) -> Option<u32> {
-        self.filter_headers.read().await.start_height()
+        self.store.view().sub(Self::SUB).lo
     }
 
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()> {
-        self.filter_headers.write().await.truncate_above(target_height).await
+        self.store.run(move |s| s.truncate_sub(Self::SUB, target_height)).await
+    }
+
+    async fn locator(&self) -> StorageResult<Option<(BlockHash, u32)>> {
+        self.store.locator(Self::SUB).await
     }
 }
 
@@ -98,7 +150,8 @@ mod tests {
     #[tokio::test]
     async fn test_truncate_above_wrapper_smoke() {
         let tmp_dir = TempDir::new().unwrap();
-        let mut storage = PersistentFilterHeaderStorage::open(tmp_dir.path()).await.unwrap();
+        let mut storage =
+            PersistentFilterHeaderStorage::new(SpvStore::open(tmp_dir.path()).unwrap());
 
         let headers = FilterHeader::dummy_batch(0..5);
         storage.store_filter_headers_at_height(&headers, 0).await.unwrap();

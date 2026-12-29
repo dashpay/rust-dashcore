@@ -1,0 +1,65 @@
+{
+ "schema": "o2b4-census-floor/1",
+ "floor_version": 1,
+ "target": "diff_chain_evo_is",
+ "profile": "S3is",
+ "encoding": "chain-is1",
+ "inventory_sha256": "e52f70fd539b35a860d176d013d10f687d051a12f80f5431744edceabcc68400",
+ "overlay_sha256": "8dbe9e778dfa2788e8f2a30bc789f907340b130ba73d16c21bcc7222b6af5bb2",
+ "require": {
+  "inventory": [
+   "validation.cpp:ConnectBlock#8:conflict-tx-lock"
+  ],
+  "ops": [
+   "block:ok",
+   "block:reject",
+   "islock:bad-sig",
+   "islock:cl-dropped",
+   "islock:conflicting",
+   "islock:cycle-not-base",
+   "islock:inputs-mismatch",
+   "islock:known",
+   "islock:malformed",
+   "islock:oversized",
+   "islock:pending",
+   "islock:same-txid",
+   "islock:unknown-cycle",
+   "islock:written"
+  ],
+  "rejects": [],
+  "rows": [
+   "evo.is.conflict_reject",
+   "evo.is.lock_known_unmined",
+   "evo.is.lock_mined",
+   "evo.is.lock_unknown_pending",
+   "evo.is.mined_then_cl_confirmed",
+   "evo.is.reorg_unmine",
+   "evo.islock.bad_sig",
+   "evo.islock.cl_dropped",
+   "evo.islock.conflicting_input",
+   "evo.islock.cycle_not_base",
+   "evo.islock.inputs_mismatch",
+   "evo.islock.known",
+   "evo.islock.malformed",
+   "evo.islock.oversized",
+   "evo.islock.same_txid",
+   "evo.islock.unknown_cycle"
+  ]
+ },
+ "bounds": {
+  "discard_rate_max": 0.01,
+  "unexpected_max": 0,
+  "replay_mismatches_max": 0,
+  "queue_drain_share_max": 0.05,
+  "legb_share_min": null
+ },
+ "report_only": [
+  "evo.is.conflict_cl_remove",
+  "evo.is.spork2_off"
+ ],
+ "declared_gaps": {
+  "inventory": [],
+  "ops": [],
+  "rejects": []
+ }
+}

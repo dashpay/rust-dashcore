@@ -1,0 +1,452 @@
+{
+  "cases": [
+    {
+      "case": "block: BLOCK_CONSENSUS",
+      "entry": "block",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "block: BLOCK_CACHED_INVALID",
+      "entry": "block",
+      "what": "BLOCK_CACHED_INVALID",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "block: BLOCK_CACHED_INVALID, outbound",
+      "entry": "block",
+      "what": "BLOCK_CACHED_INVALID",
+      "peer": "outbound",
+      "score": 100
+    },
+    {
+      "case": "block: BLOCK_INVALID_HEADER",
+      "entry": "block",
+      "what": "BLOCK_INVALID_HEADER",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "block: BLOCK_INVALID_PREV",
+      "entry": "block",
+      "what": "BLOCK_INVALID_PREV",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "block: BLOCK_MISSING_PREV",
+      "entry": "block",
+      "what": "BLOCK_MISSING_PREV",
+      "peer": "inbound",
+      "score": 10
+    },
+    {
+      "case": "block: BLOCK_TIME_FUTURE",
+      "entry": "block",
+      "what": "BLOCK_TIME_FUTURE",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "block: BLOCK_RESULT_UNSET",
+      "entry": "block",
+      "what": "BLOCK_RESULT_UNSET",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "block: mutated block",
+      "entry": "block",
+      "what": "mutated block",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "cmpctblock header: BLOCK_CACHED_INVALID",
+      "entry": "cmpctblock header",
+      "what": "BLOCK_CACHED_INVALID",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "cmpctblock header: BLOCK_INVALID_HEADER",
+      "entry": "cmpctblock header",
+      "what": "BLOCK_INVALID_HEADER",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "cmpctblock header: BLOCK_INVALID_PREV",
+      "entry": "cmpctblock header",
+      "what": "BLOCK_INVALID_PREV",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "cmpctblock header: BLOCK_TIME_FUTURE",
+      "entry": "cmpctblock header",
+      "what": "BLOCK_TIME_FUTURE",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "cmpctblock body: BLOCK_CONSENSUS",
+      "entry": "cmpctblock body",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "cmpctblock body: BLOCK_RESULT_UNSET",
+      "entry": "cmpctblock body",
+      "what": "BLOCK_RESULT_UNSET",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "blocktxn: BLOCK_CONSENSUS, nothing asked for",
+      "entry": "blocktxn",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "blocktxn: BLOCK_RESULT_UNSET, nothing asked for",
+      "entry": "blocktxn",
+      "what": "BLOCK_RESULT_UNSET",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "blocktxn: BLOCK_CONSENSUS",
+      "entry": "blocktxn",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "blocktxn: BLOCK_RESULT_UNSET",
+      "entry": "blocktxn",
+      "what": "BLOCK_RESULT_UNSET",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "blocktxn: BLOCK_CACHED_INVALID",
+      "entry": "blocktxn",
+      "what": "BLOCK_CACHED_INVALID",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "cmpctblock: invalid compact block",
+      "entry": "cmpctblock",
+      "what": "invalid compact block",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "blocktxn: invalid compact block/non-matching block transactions",
+      "entry": "blocktxn",
+      "what": "invalid compact block/non-matching block transactions",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "blocktxn: previous compact block reconstruction attempt failed",
+      "entry": "blocktxn",
+      "what": "previous compact block reconstruction attempt failed",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "getblocktxn: getblocktxn with out-of-bounds tx indices",
+      "entry": "getblocktxn",
+      "what": "getblocktxn with out-of-bounds tx indices",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "headers: BLOCK_CACHED_INVALID",
+      "entry": "headers",
+      "what": "BLOCK_CACHED_INVALID",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "headers: BLOCK_CACHED_INVALID, outbound",
+      "entry": "headers",
+      "what": "BLOCK_CACHED_INVALID",
+      "peer": "outbound",
+      "score": 100
+    },
+    {
+      "case": "headers: BLOCK_INVALID_HEADER",
+      "entry": "headers",
+      "what": "BLOCK_INVALID_HEADER",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "headers: BLOCK_INVALID_PREV",
+      "entry": "headers",
+      "what": "BLOCK_INVALID_PREV",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "headers: BLOCK_TIME_FUTURE",
+      "entry": "headers",
+      "what": "BLOCK_TIME_FUTURE",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "headers: %d non-connecting headers",
+      "entry": "headers",
+      "what": "%d non-connecting headers",
+      "peer": "inbound",
+      "score": 20
+    },
+    {
+      "case": "headers: invalid header received",
+      "entry": "headers",
+      "what": "invalid header received",
+      "peer": "inbound",
+      "score": 10
+    },
+    {
+      "case": "headers: non-continuous headers sequence",
+      "entry": "headers",
+      "what": "non-continuous headers sequence",
+      "peer": "inbound",
+      "score": 20
+    },
+    {
+      "case": "headers2: BLOCK_CACHED_INVALID",
+      "entry": "headers2",
+      "what": "BLOCK_CACHED_INVALID",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "headers2: BLOCK_CACHED_INVALID, outbound",
+      "entry": "headers2",
+      "what": "BLOCK_CACHED_INVALID",
+      "peer": "outbound",
+      "score": 100
+    },
+    {
+      "case": "headers2: BLOCK_INVALID_HEADER",
+      "entry": "headers2",
+      "what": "BLOCK_INVALID_HEADER",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "headers2: BLOCK_INVALID_PREV",
+      "entry": "headers2",
+      "what": "BLOCK_INVALID_PREV",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "headers2: BLOCK_TIME_FUTURE",
+      "entry": "headers2",
+      "what": "BLOCK_TIME_FUTURE",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "headers2: %d non-connecting headers",
+      "entry": "headers2",
+      "what": "%d non-connecting headers",
+      "peer": "inbound",
+      "score": 20
+    },
+    {
+      "case": "headers2: invalid header received",
+      "entry": "headers2",
+      "what": "invalid header received",
+      "peer": "inbound",
+      "score": 10
+    },
+    {
+      "case": "headers2: non-continuous headers sequence",
+      "entry": "headers2",
+      "what": "non-continuous headers sequence",
+      "peer": "inbound",
+      "score": 20
+    },
+    {
+      "case": "tx: TX_CONSENSUS",
+      "entry": "tx",
+      "what": "TX_CONSENSUS",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "tx: TX_INPUTS_NOT_STANDARD",
+      "entry": "tx",
+      "what": "TX_INPUTS_NOT_STANDARD",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "tx: TX_NOT_STANDARD",
+      "entry": "tx",
+      "what": "TX_NOT_STANDARD",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "tx: TX_MISSING_INPUTS",
+      "entry": "tx",
+      "what": "TX_MISSING_INPUTS",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "tx: TX_PREMATURE_SPEND",
+      "entry": "tx",
+      "what": "TX_PREMATURE_SPEND",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "tx: TX_BAD_SPECIAL",
+      "entry": "tx",
+      "what": "TX_BAD_SPECIAL",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "tx: TX_CONFLICT",
+      "entry": "tx",
+      "what": "TX_CONFLICT",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "tx: TX_MEMPOOL_POLICY",
+      "entry": "tx",
+      "what": "TX_MEMPOOL_POLICY",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "orphan: TX_CONSENSUS",
+      "entry": "orphan",
+      "what": "TX_CONSENSUS",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "orphan: TX_INPUTS_NOT_STANDARD",
+      "entry": "orphan",
+      "what": "TX_INPUTS_NOT_STANDARD",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "orphan: TX_NOT_STANDARD",
+      "entry": "orphan",
+      "what": "TX_NOT_STANDARD",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "orphan: TX_PREMATURE_SPEND",
+      "entry": "orphan",
+      "what": "TX_PREMATURE_SPEND",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "orphan: TX_BAD_SPECIAL",
+      "entry": "orphan",
+      "what": "TX_BAD_SPECIAL",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "orphan: TX_CONFLICT",
+      "entry": "orphan",
+      "what": "TX_CONFLICT",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "orphan: TX_MEMPOOL_POLICY",
+      "entry": "orphan",
+      "what": "TX_MEMPOOL_POLICY",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "block: BLOCK_CONSENSUS, payload",
+      "entry": "block",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "blocktxn: BLOCK_CONSENSUS, payload",
+      "entry": "blocktxn",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "block: BLOCK_CHECKPOINT",
+      "entry": "block",
+      "what": "BLOCK_CHECKPOINT",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "cmpctblock header: BLOCK_CHECKPOINT",
+      "entry": "cmpctblock header",
+      "what": "BLOCK_CHECKPOINT",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "headers: BLOCK_CHECKPOINT",
+      "entry": "headers",
+      "what": "BLOCK_CHECKPOINT",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "headers2: BLOCK_CHECKPOINT",
+      "entry": "headers2",
+      "what": "BLOCK_CHECKPOINT",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "cmpctblock header: BLOCK_CONSENSUS",
+      "entry": "cmpctblock header",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 0
+    },
+    {
+      "case": "headers: BLOCK_CONSENSUS",
+      "entry": "headers",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 100
+    },
+    {
+      "case": "headers2: BLOCK_CONSENSUS",
+      "entry": "headers2",
+      "what": "BLOCK_CONSENSUS",
+      "peer": "inbound",
+      "score": 100
+    }
+  ]
+}

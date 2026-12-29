@@ -3,10 +3,11 @@
 //! start from the full list at the first height and apply each block's diff.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 
 use dashcore_rpc_json::dashcore::address::NetworkUnchecked;
 use dashcore_rpc_json::dashcore::{Address, ProTxHash};
-use dashcore_rpc_json::{DMNState, DMNStateDiff, MasternodeListDiff};
+use dashcore_rpc_json::{DMNState, DMNStateDiff, MasternodeAddresses, MasternodeListDiff};
 use serde_json::Value;
 
 /// The block registering the recorded masternodes; every later block up to `LAST_HEIGHT` is one
@@ -319,4 +320,126 @@ fn one_diff_over_every_recorded_block_ends_at_cores_full_list() {
         apply(&mut list, whole_diff);
         assert_eq!(list, recording.full_list(LAST_HEIGHT), "{}", recording.version);
     }
+}
+
+fn strip_deprecated_service_fields(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.remove("service");
+            map.remove("platformP2PPort");
+            map.remove("platformHTTPPort");
+            for child in map.values_mut() {
+                strip_deprecated_service_fields(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_deprecated_service_fields(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_diff_without_deprecated_service(json: &str) -> MasternodeListDiff {
+    let mut value: Value = serde_json::from_str(json).expect("valid fixture json");
+    strip_deprecated_service_fields(&mut value);
+    serde_json::from_value(value)
+        .expect("expected default v24 protx listdiff without deprecated service fields to decode")
+}
+
+#[test]
+fn v24_without_deprecated_service_follows_block_diffs_except_emptied_addresses() {
+    let recording = recording!("v24.0.0-rc.3");
+    let full_list = |height: u32| -> MasternodeList {
+        let diff = parse_diff_without_deprecated_service(
+            recording.full_lists[(height - FIRST_HEIGHT) as usize],
+        );
+        diff.added_mns.into_iter().map(|mn| (mn.pro_tx_hash, mn.state)).collect()
+    };
+    let block_diff = |height: u32| -> MasternodeListDiff {
+        parse_diff_without_deprecated_service(
+            recording.block_diffs[(height - FIRST_HEIGHT - 1) as usize],
+        )
+    };
+
+    let unspecified: SocketAddr = "[::]:0".parse().unwrap();
+    let mn1 = recording.masternode("MN1");
+    let mn2 = recording.masternode("MN2");
+
+    // Full lists without deprecated fields yield the same `service` and `addresses` as with them.
+    for height in FIRST_HEIGHT..=LAST_HEIGHT {
+        let stripped = full_list(height);
+        let original = recording.full_list(height);
+        assert_eq!(stripped.len(), original.len(), "height {height}");
+        for (hash, state) in &stripped {
+            let orig = &original[hash];
+            assert_eq!(
+                (state.service, &state.addresses),
+                (orig.service, &orig.addresses),
+                "full list mismatch at {height} for {hash}"
+            );
+        }
+    }
+
+    let mut followed = full_list(FIRST_HEIGHT);
+    for height in FIRST_HEIGHT + 1..=LAST_HEIGHT {
+        let prev = followed.clone();
+        let diff = block_diff(height);
+
+        if height == MN1_OPERATOR_CHANGE_HEIGHT {
+            let entry = updated_entry(&diff, &mn1);
+            assert_eq!((entry.service, &entry.addresses), (None, &None));
+        } else if height == MN2_REVOCATION_HEIGHT {
+            let entry = updated_entry(&diff, &mn2);
+            assert_eq!((entry.service, &entry.addresses), (Some(unspecified), &None));
+        } else if height == MN1_REVIVE_HEIGHT {
+            let entry = updated_entry(&diff, &mn1);
+            assert_eq!(
+                entry.service,
+                Some(masternode_state(&full_list(height), &mn1, "revive").service)
+            );
+        }
+
+        apply(&mut followed, diff);
+        let expected = full_list(height);
+        for (hash, state) in &followed {
+            let full = &expected[hash];
+            if height == MN1_OPERATOR_CHANGE_HEIGHT && *hash == mn1 {
+                assert_eq!(full.service, unspecified, "full list emptied at {height}");
+                assert_eq!(
+                    full.addresses,
+                    Some(MasternodeAddresses::default()),
+                    "full list addresses emptied at {height}"
+                );
+                assert_eq!(
+                    (state.service, &state.addresses),
+                    (prev[hash].service, &prev[hash].addresses),
+                    "emptied address stays at previous value until full list at {height}"
+                );
+            } else {
+                assert_eq!(
+                    (state.service, &state.addresses),
+                    (full.service, &full.addresses),
+                    "followed mismatch at {height} for {hash}"
+                );
+            }
+        }
+    }
+
+    // Applying the revive block diff onto the full list at height 305 (where MN1 was emptied)
+    // moves MN1's `service` and `addresses` back to height 306's full list.
+    let mut from_305 = full_list(MN1_OPERATOR_CHANGE_HEIGHT);
+    apply(&mut from_305, block_diff(MN1_REVIVE_HEIGHT));
+    let full_306 = full_list(MN1_REVIVE_HEIGHT);
+    assert_eq!(
+        (from_305[&mn1].service, &from_305[&mn1].addresses),
+        (full_306[&mn1].service, &full_306[&mn1].addresses)
+    );
+
+    // One diff over all recorded blocks (302..310) without deprecated fields ends at height 310's
+    // full list, including MN2's revocation.
+    let mut whole = full_list(FIRST_HEIGHT);
+    apply(&mut whole, parse_diff_without_deprecated_service(recording.whole_diff));
+    assert_eq!(whole, full_list(LAST_HEIGHT));
 }

@@ -3,31 +3,49 @@
 //! These tests verify SPV masternode list synchronization against a pre-generated
 //! regtest masternode network (1 controller + 4 masternodes with DKG cycles).
 
-use std::pin::pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dash_spv::{MasternodeListNotCurrentError, ProgressPercentage, SpvError, SyncEvent, SyncState};
+use dash_spv::test_utils::MasternodeTestContext;
+use std::collections::BTreeSet;
+
+use dash_mnlist::{ListView, QuorumState};
+use dash_spv::bridge::platform::{coinbase_payload, list_view, quorum_entry};
+use dash_spv::client::mn_status::MnStatus;
+use dash_spv::error::SpvError;
+use dash_spv::{MasternodeListNotCurrentError, ProgressPercentage, SyncEvent, SyncState};
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::llmq_type::{LLMQType, QUORUM_MEMBER_LIST_OFFSET};
 use dashcore::{Amount, QuorumHash};
-use futures::poll;
-use tokio::sync::Mutex;
-use tokio::{task, time};
+use tokio::sync::{watch, Mutex};
+use tokio::time;
 
 use super::helpers::{
     assert_all_rotated_quorums_verified, assert_storage_did_not_shrink, assert_storage_persisted,
-    storage_snapshot, wait_for_chainlock_height_at_least, wait_for_instant_lock_received,
-    wait_for_masternode_sync, wait_for_mn_state_event, wait_for_mn_state_event_above,
-    wait_for_mn_state_with_stored_cycle_above,
+    cycle_heights, quorums_of, rotated_cycle_heights, storage_snapshot,
+    wait_for_chainlock_height_at_least, wait_for_filter_headers_sync,
+    wait_for_instant_lock_received, wait_for_masternode_sync, wait_for_mn_state_event,
+    wait_for_mn_state_event_above, wait_for_rotated_cycle_above,
 };
 use super::setup::{
     create_and_start_client, create_client, create_dummy_wallet, create_mn_test_config,
-    create_wallet_from_controller, receive_address, wait_for_controller_islock, TestContext,
-    SYNC_TIMEOUT,
+    create_wallet_from_controller, receive_address, wait_for_controller_islock, ClientHandle,
+    TestContext, SYNC_TIMEOUT,
 };
+
+/// The list's tip: its height, block and masternode count.
+fn list_tip(list: &ListView) -> (u32, [u8; 32], usize) {
+    (list.height, *list.block_hash.as_bytes(), list.sml.len())
+}
+
+/// The quorum hashes of the list's rotated quorums.
+fn rotated_hashes(list: &ListView) -> BTreeSet<[u8; 32]> {
+    quorums_of(list, LLMQType::LlmqtypeTestDIP0024)
+        .map(|(q, _)| *q.quorum_hash().as_bytes())
+        .collect()
+}
 
 /// Sync masternode list against a pre-generated regtest controller node.
 ///
@@ -41,8 +59,7 @@ async fn test_masternode_list_sync() {
 
     let expected_masternodes = ctx.mn_ctx.metadata.masternodes.len();
     let wallet = create_dummy_wallet();
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
 
     let mut client_handle = create_client(&config, Arc::clone(&wallet)).await;
     assert_eq!(client_handle.client.latest_coinbase().await, None);
@@ -66,67 +83,75 @@ async fn test_masternode_list_sync() {
         mn_progress.diffs_processed()
     );
 
-    // The engine must hold a masternode list whose entry count matches the
+    // The owner must hold a masternode list whose entry count matches the
     // pre-generated network metadata. A successful sync that ends with an
-    // empty engine indicates the MnListDiff/QRInfo plumbing dropped data.
+    // empty list indicates the MnListDiff/QRInfo plumbing dropped data.
     {
-        let engine = client_handle.engine.read().await;
-        let latest_list = engine.latest_masternode_list().expect("Should have a masternode list");
+        let latest_list = client_handle.list().await;
         assert!(
-            !latest_list.masternodes.is_empty(),
-            "Engine should have at least one masternode after sync"
+            !latest_list.sml.is_empty(),
+            "The owner should have at least one masternode after sync"
         );
         assert_eq!(
-            latest_list.masternodes.len(),
+            latest_list.sml.len(),
             expected_masternodes,
-            "Engine masternode count {} should match pre-generated metadata count {}",
-            latest_list.masternodes.len(),
+            "The owner's masternode count {} should match pre-generated metadata count {}",
+            latest_list.sml.len(),
             expected_masternodes,
         );
     }
 
-    // The client accessors return the engine's newest list, from both async
-    // and blocking callers.
+    // The client accessors return the list built from the owner's status, from both async and
+    // blocking callers, and the coinbase the engine proved for it.
     {
-        let engine_list = client_handle.engine.read().await.latest_masternode_list().cloned();
-        assert!(engine_list.is_some());
-        assert_eq!(client_handle.client.latest_masternode_list().await, engine_list);
-        assert_eq!(client_handle.client.check_masternode_list().await, Ok(()));
-        assert_eq!(client_handle.client.current_masternode_list().await.ok(), engine_list);
-        let client = client_handle.client.clone();
-        let blocking_list =
-            tokio::task::spawn_blocking(move || client.latest_masternode_list_blocking())
-                .await
-                .expect("blocking accessor should not panic");
-        assert_eq!(blocking_list, engine_list);
+        client_handle.list().await;
+        let status = client_handle.mn_status().await;
+        let (view, (list, blocking_list, coinbase)) = bracketed(&status, || async {
+            let client = client_handle.client.clone();
+            let blocking =
+                tokio::task::spawn_blocking(move || client.latest_masternode_list_blocking())
+                    .await
+                    .expect("blocking accessor should not panic");
+            (
+                client_handle.client.latest_masternode_list().await,
+                blocking,
+                client_handle.client.latest_coinbase().await,
+            )
+        })
+        .await;
+        let expected = list_view(&view).expect("the owner's list crosses");
+        assert_eq!(list.as_ref(), Some(&expected));
+        assert_eq!(blocking_list.as_ref(), Some(&expected));
 
-        let engine_coinbase = client_handle.engine.read().await.latest_coinbase().cloned();
-        assert!(engine_coinbase.is_some());
-        assert_eq!(client_handle.client.latest_coinbase().await, engine_coinbase);
-    }
+        let proved = view.coinbase.as_deref().expect("the owner's list has a coinbase");
+        let coinbase = coinbase.expect("a coinbase");
+        assert_eq!(coinbase, coinbase_payload(proved).expect("the coinbase crosses"));
+        assert_eq!(coinbase.height, view.height);
+        assert_eq!(expected.masternode_merkle_root, Some(coinbase.merkle_root_masternode_list));
 
-    // A lookup finds a listed quorum. A fresh sync holds too little history to
-    // prove an unknown one absent, at the newest list or above it.
-    {
-        let (tip, llmq_type, quorum_hash) = {
-            let engine = client_handle.engine.read().await;
-            let list = engine.latest_masternode_list().expect("a masternode list");
-            let (llmq_type, quorums) = list.quorums.iter().next().expect("a quorum type");
-            let quorum_hash = *quorums.keys().next().expect("a quorum");
-            (list.known_height, *llmq_type, quorum_hash)
-        };
-        let unknown = QuorumHash::from_byte_array([0xEE; 32]);
+        client_handle.wait_for_current_list().await;
         let client = &client_handle.client;
-        let quorum = client.get_quorum_at_height(tip, llmq_type, quorum_hash).await;
-        assert_eq!(quorum.expect("a listed quorum").quorum_entry.quorum_hash, quorum_hash);
-        assert!(matches!(
-            client.get_quorum_at_height(tip, llmq_type, unknown).await,
-            Err(SpvError::QuorumHistoryNotCovered(height)) if height == tip
-        ));
-        assert!(matches!(
-            client.get_quorum_at_height(tip + 1, llmq_type, unknown).await,
-            Err(SpvError::QuorumHistoryNotCovered(height)) if height == tip + 1
-        ));
+        let current = client.current_masternode_list().await.expect("a current list");
+        assert_eq!(current.known_height, view.height);
+
+        // A lookup finds a listed quorum, and tells an unknown one apart from a height above the
+        // lists.
+        let llmq_type = LLMQType::LlmqtypeTest;
+        let quorums = expected.quorums.get(&llmq_type).expect("the quorums of the test type");
+        let quorum_hash = *quorums.keys().next().expect("a quorum");
+        let unknown = QuorumHash::from_byte_array([0xEE; 32]);
+        let found = client.get_quorum_at_height(view.height, llmq_type, quorum_hash).await;
+        assert_eq!(found.expect("a listed quorum").quorum_entry.quorum_hash, quorum_hash);
+        let absent = client.get_quorum_at_height(view.height, llmq_type, unknown).await;
+        assert!(
+            matches!(&absent, Err(SpvError::QuorumLookupError(m)) if m.starts_with("not found: ")),
+            "{absent:?}"
+        );
+        let above = client.get_quorum_at_height(view.height + 1, llmq_type, unknown).await;
+        assert!(
+            matches!(&above, Err(SpvError::QuorumUnavailable(m)) if m.starts_with("unavailable: ")),
+            "{above:?}"
+        );
     }
 
     client_handle.stop().await;
@@ -144,6 +169,7 @@ async fn test_masternode_list_sync() {
 
     // The client keeps its list, which is not current until a new run catches up.
     let client = client_handle.client.clone();
+    assert!(client.latest_masternode_list().await.is_some());
     assert_eq!(
         client.current_masternode_list().await,
         Err(MasternodeListNotCurrentError::NotRunning)
@@ -152,35 +178,9 @@ async fn test_masternode_list_sync() {
     client_handle.run().await;
     assert_eq!(client.current_masternode_list().await, Err(MasternodeListNotCurrentError::Syncing));
     ctx.mn_ctx.controller.set_network_active(true);
-    time::timeout(Duration::from_secs(SYNC_TIMEOUT), async {
-        while client.check_masternode_list().await.is_err() {
-            time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the list is current once the new run catches up");
-
-    // A read waiting for the engine does not return the list of a client that stopped meanwhile.
-    time::timeout(Duration::from_secs(SYNC_TIMEOUT), async {
-        let engine = client_handle.engine.write().await;
-        let mut reading = pin!(client.current_masternode_list());
-        assert!(poll!(reading.as_mut()).is_pending(), "the engine is locked");
-        assert!(
-            poll!(pin!(client.progress())).is_ready(),
-            "a read waiting for the engine must not hold the coordinator"
-        );
-        let stopping = client.clone();
-        let stopping = task::spawn(async move { stopping.stop().await });
-        while client.is_running() {
-            assert!(!stopping.is_finished(), "the stop must clear the flag");
-            task::yield_now().await;
-        }
-        drop(engine);
-        assert_eq!(reading.await, Err(MasternodeListNotCurrentError::NotRunning));
-        stopping.await.unwrap();
-    })
-    .await
-    .expect("neither the read nor the stop may hang");
+    client_handle.wait_for_current_list().await;
+    drop(client);
+    client_handle.shutdown().await;
 }
 
 /// Sync masternode list, stop, restart with same storage twice without new blocks,
@@ -197,8 +197,7 @@ async fn test_masternode_list_sync_with_restart() {
     ctx.mn_ctx.mine_dkg_cycle().expect("DKG cycle should succeed");
 
     let (wallet, wallet_id) = create_wallet_from_controller(&ctx.mn_ctx);
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
 
     // First sync
     tracing::info!("=== Starting first masternode sync ===");
@@ -206,25 +205,24 @@ async fn test_masternode_list_sync_with_restart() {
     let first_mn_progress =
         wait_for_masternode_sync(&mut client_handle.progress_receiver, SYNC_TIMEOUT).await;
     let first_height = first_mn_progress.current_height();
+    // Filter headers sync alongside the masternode list, and the first session must store them.
+    let filter_headers =
+        wait_for_filter_headers_sync(&mut client_handle.progress_receiver, SYNC_TIMEOUT).await;
+    assert!(
+        filter_headers.current_height() >= first_height,
+        "filter headers must reach the masternode list's height before the first stop"
+    );
 
-    let first_tip = {
-        let engine = client_handle.engine.read().await;
-        engine
-            .masternode_lists
-            .iter()
-            .next_back()
-            .map(|(height, list)| (*height, list.block_hash, list.masternodes.len()))
-    };
-    let first_cycles = client_handle.engine.read().await.rotated_quorums_per_cycle().clone();
-    let (_, _, first_masternodes) =
-        first_tip.expect("the first session must build a masternode list before testing restart");
+    let first_list = client_handle.list().await;
+    let first_tip = list_tip(&first_list);
+    let first_cycles = rotated_hashes(&first_list);
+    let (_, _, first_masternodes) = first_tip;
     assert!(
         first_masternodes > 0,
         "the first session must have a masternode list before its persistence can be tested"
     );
 
-    client_handle.stop().await;
-    drop(client_handle);
+    client_handle.shutdown().await;
 
     let after_first = storage_snapshot(ctx.storage_path());
     assert_storage_persisted(
@@ -236,38 +234,33 @@ async fn test_masternode_list_sync_with_restart() {
     tracing::info!("=== Restarting with same storage ===");
     let mut client_handle = create_client(&config, Arc::clone(&wallet)).await;
 
-    // Read before the run loop is spawned, so nothing has come off the network yet:
-    // this is what the stored engine restored on its own.
-    let restored_tip = {
-        let engine = client_handle.engine.read().await;
-        engine
-            .masternode_lists
-            .iter()
-            .next_back()
-            .map(|(height, list)| (*height, list.block_hash, list.masternodes.len()))
-    };
+    client_handle.run().await;
+
+    // No engine exists before the owner's open: read the list it opened, before any block is
+    // mined, which is what the stored engine restored on its own.
+    let restored = client_handle.list().await;
     assert_eq!(
-        restored_tip, first_tip,
+        list_tip(&restored),
+        first_tip,
         "startup must rebuild the first session's masternode list from storage, \
          not default and let a fresh dashd sync cover for it"
     );
     {
-        let engine = client_handle.engine.read().await;
-        let restored_cycles = engine.rotated_quorums_per_cycle();
+        let restored_cycles = rotated_hashes(&restored);
         assert!(!restored_cycles.is_empty(), "a start must restore the stored rotated cycles");
         assert!(
-            restored_cycles.iter().all(|(hash, cycle)| first_cycles.get(hash) == Some(cycle)),
+            restored_cycles.is_subset(&first_cycles),
             "a start must restore only the first session's cycles, unchanged"
         );
     }
 
-    client_handle.run().await;
-
     // An InstantSend lock sent right after the restart, which the client may
     // receive before its start QRInfo.
     let addr = receive_address(&wallet, &wallet_id).await;
-    let txid = ctx.mn_ctx.controller.send_to_address(&addr, Amount::from_sat(50_000_000));
-    wait_for_controller_islock(&mut ctx.mn_ctx, &txid, 60).await;
+    let txid = ctx
+        .blocking(move |mn| mn.controller.send_to_address(&addr, Amount::from_sat(50_000_000)))
+        .await;
+    wait_for_controller_islock(&mut ctx, &txid, 60).await;
 
     let second_mn_progress =
         wait_for_masternode_sync(&mut client_handle.progress_receiver, SYNC_TIMEOUT).await;
@@ -281,12 +274,12 @@ async fn test_masternode_list_sync_with_restart() {
     )
     .await;
     {
-        let engine = client_handle.engine.read().await;
+        let list = client_handle.list().await;
         assert!(
-            engine.rotated_quorums_of_cycle(&lock.cyclehash).is_some(),
+            rotated_hashes(&list).contains(&lock.cyclehash.to_byte_array()),
             "the lock is accepted against a stored cycle"
         );
-        assert_all_rotated_quorums_verified(&engine);
+        assert_all_rotated_quorums_verified(&list);
     }
 
     assert_eq!(
@@ -299,24 +292,22 @@ async fn test_masternode_list_sync_with_restart() {
         "Should reach Synced state after restart"
     );
 
+    client_handle.shutdown().await;
+
     let after_second = storage_snapshot(ctx.storage_path());
     assert_storage_did_not_shrink(&after_first, &after_second, "masternode restart");
 
-    client_handle.stop().await;
-    drop(client_handle);
-
     // The second session stored the engine again at the same tip, in place of
     // the first session's snapshot.
-    let client_handle = create_client(&config, Arc::clone(&wallet)).await;
-    let restored_tip = {
-        let engine = client_handle.engine.read().await;
-        engine
-            .masternode_lists
-            .iter()
-            .next_back()
-            .map(|(height, list)| (*height, list.block_hash, list.masternodes.len()))
-    };
-    assert_eq!(restored_tip, first_tip, "a second restart must still restore the stored list");
+    let mut client_handle = create_client(&config, Arc::clone(&wallet)).await;
+    client_handle.run().await;
+    let restored = client_handle.list().await;
+    assert_eq!(
+        list_tip(&restored),
+        first_tip,
+        "a second restart must still restore the stored list"
+    );
+    client_handle.shutdown().await;
 }
 
 /// Sync to pre-generated height, generate new blocks, verify incremental update.
@@ -326,14 +317,13 @@ async fn test_masternode_list_sync_with_restart() {
 /// on live masternodes, ChainLocks, or IS signing.
 #[tokio::test]
 async fn test_masternode_list_sync_with_new_blocks() {
-    let Some(ctx) = TestContext::new(true).await else {
+    let Some(mut ctx) = TestContext::new(true).await else {
         return;
     };
 
     let initial_height = ctx.mn_ctx.expected_height;
     let wallet = create_dummy_wallet();
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
 
     let mut client_handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
 
@@ -348,8 +338,11 @@ async fn test_masternode_list_sync_with_new_blocks() {
 
     // Generate new blocks on the controller
     let blocks_to_generate = 10;
-    let addr = ctx.mn_ctx.controller.get_new_address();
-    ctx.mn_ctx.controller.generate_blocks(blocks_to_generate, &addr);
+    ctx.blocking(move |mn| {
+        let addr = mn.controller.get_new_address();
+        mn.controller.generate_blocks(blocks_to_generate, &addr)
+    })
+    .await;
 
     let expected_new_height = initial_height + blocks_to_generate as u32;
     tracing::info!(
@@ -379,7 +372,7 @@ async fn test_masternode_list_sync_with_new_blocks() {
         updated_height
     );
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// Mine multiple DKG cycles while the SPV client is connected and verify it keeps up.
@@ -395,8 +388,7 @@ async fn test_masternode_list_sync_with_quorum_rotation() {
     };
 
     let wallet = create_dummy_wallet();
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
 
     let mut client_handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
 
@@ -409,61 +401,29 @@ async fn test_masternode_list_sync_with_quorum_rotation() {
 
     // Mine 3 DKG cycles and verify the SPV client keeps up after each
     let num_cycles = 3;
-    let mut prev_stored_cycles: usize = {
-        let engine = client_handle.engine.read().await;
-        engine.rotated_quorums_per_cycle().len()
-    };
+    let mut status = client_handle.mn_status().await;
     for cycle in 1..=num_cycles {
         tracing::info!("Starting DKG cycle {}/{}...", cycle, num_cycles);
 
-        // Snapshot the highest stored-cycle boundary height before mining.
-        // The new DKG cycle's stored_cycle_height is always pre_dkg_max_cycle +
-        // dkg_interval, so waiting for stored_cycle_height > pre_dkg_max_cycle
-        // synchronizes precisely on the new cycle rather than on an early
-        // Incremental event that fires before the QRInfo window opens.
+        // The newest rotation cycle the owner's list holds before mining: the new cycle's
+        // base is above it.
         let pre_dkg_max_cycle: u32 = {
-            let engine = client_handle.engine.read().await;
-            let mut max_cycle = 0;
-            for cycle_hash in engine.rotated_quorums_per_cycle().keys() {
-                let height = engine.height_of(cycle_hash).await.expect("the headers read");
-                max_cycle = max_cycle.max(height.unwrap_or(0));
+            let list = status.borrow().snapshot.list.clone();
+            match list {
+                Some(list) => cycle_heights(&mut ctx, &list).await.pop().unwrap_or(0),
+                None => 0,
             }
-            max_cycle
         };
 
-        let progress = client_handle.progress_receiver.clone();
-        let (next_ctx, quorum_hash) = task::spawn_blocking(move || {
-            let quorum_hash = ctx
-                .mn_ctx
-                .mine_dkg_cycle_with_hook(|_, height| {
-                    let window = LLMQType::LlmqtypeTestDIP0024.get_dkg_window_for_height(height);
-                    if height != window.mining_start {
-                        return;
-                    }
-                    // Let the client consume the first slot before the next one can be mined.
-                    let start = Instant::now();
-                    while progress.borrow().masternodes().unwrap().current_height() < height {
-                        assert!(start.elapsed() < Duration::from_secs(SYNC_TIMEOUT));
-                        thread::sleep(Duration::from_millis(50));
-                    }
-                })
-                .unwrap_or_else(|| panic!("DKG cycle {cycle} failed"));
-            (ctx, quorum_hash)
-        })
-        .await
-        .unwrap();
-        ctx = next_ctx;
+        let quorum_hash = ctx
+            .blocking(|mn| mn.mine_dkg_cycle())
+            .await
+            .unwrap_or_else(|e| panic!("DKG cycle {} failed: {}", cycle, e));
 
-        // Wait for the SPV client to sync the new masternode state.
-        // Using wait_for_mn_state_with_stored_cycle_above instead of
-        // wait_for_mn_state_event_above to avoid returning on Incremental events
-        // that fire before the QRInfo window for the new cycle opens.
-        let updated_height = wait_for_mn_state_with_stored_cycle_above(
-            &mut client_handle.sync_event_receiver,
-            pre_dkg_max_cycle,
-            SYNC_TIMEOUT,
-        )
-        .await;
+        // Wait for the owner's list to hold the new cycle, every rotated quorum verified.
+        let updated_height =
+            wait_for_rotated_cycle_above(&mut status, &mut ctx, pre_dkg_max_cycle, SYNC_TIMEOUT)
+                .await;
 
         assert!(
             updated_height > last_height,
@@ -473,65 +433,29 @@ async fn test_masternode_list_sync_with_quorum_rotation() {
             last_height
         );
 
-        time::timeout(Duration::from_secs(SYNC_TIMEOUT), async {
-            loop {
-                let complete = client_handle
-                    .engine
-                    .read()
-                    .await
-                    .rotated_quorums_per_cycle()
-                    .get(&quorum_hash)
-                    .is_some_and(|quorums| {
-                        quorums.len()
-                            == LLMQType::LlmqtypeTestDIP0024.active_quorum_count() as usize
-                    });
-                if complete {
-                    break;
-                }
-                time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the later commitment must fill the cycle's remaining slot");
-
-        // After each successful DKG cycle, the stored rotation cycle count
-        // must not shrink and must reach at least `cycle` distinct entries.
-        // Then verify every stored rotated quorum is `Verified`.
-        let stored_cycles = {
-            let engine = client_handle.engine.read().await;
-            let stored = engine.rotated_quorums_per_cycle().len();
-            assert!(
-                stored >= prev_stored_cycles,
-                "Cycle {}: rotated_quorums_per_cycle shrank from {} to {}",
-                cycle,
-                prev_stored_cycles,
-                stored
-            );
-            assert!(
-                stored >= cycle as usize,
-                "Cycle {}: expected at least {} stored rotation cycles, got {}",
-                cycle,
-                cycle,
-                stored
-            );
-            assert_all_rotated_quorums_verified(&engine);
-            stored
+        let newest_cycle = {
+            let list = status.borrow().snapshot.list.clone().expect("a list");
+            assert_all_rotated_quorums_verified(&list);
+            cycle_heights(&mut ctx, &list).await.last().copied()
         };
-        prev_stored_cycles = stored_cycles;
+        assert!(
+            newest_cycle.is_some_and(|h| h > pre_dkg_max_cycle),
+            "Cycle {cycle}: the newest rotation cycle {newest_cycle:?} should be above {pre_dkg_max_cycle}"
+        );
 
         tracing::info!(
-            "Cycle {}/{} verified: height {} -> {}, quorum={}, stored_cycles={}",
+            "Cycle {}/{} verified: height {} -> {}, quorum={}, newest_cycle={:?}",
             cycle,
             num_cycles,
             last_height,
             updated_height,
             quorum_hash,
-            stored_cycles
+            newest_cycle
         );
         last_height = updated_height;
     }
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// Starting the SPV client *after* a freshly-mined DIP0024 cycle forces the
@@ -576,8 +500,7 @@ async fn test_rotated_quorums_stored_when_sync_starts_post_dkg() {
     );
 
     let wallet = create_dummy_wallet();
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
     let mut client_handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
 
     let mn_progress =
@@ -585,31 +508,19 @@ async fn test_rotated_quorums_stored_when_sync_starts_post_dkg() {
     assert_eq!(mn_progress.state(), SyncState::Synced);
 
     {
-        let engine = client_handle.engine.read().await;
-        let stored = engine.rotated_quorums_per_cycle().len();
+        // The list holds the active rotated quorums, at most `signingActiveQuorumCount` of
+        // them, so one cycle: the freshly-mined one.
+        let list = client_handle.list().await;
         assert!(
-            stored >= 2,
-            "Initial QRInfo should store both the freshly-mined tip cycle and \
-             the previous cycle from `mn_list[h]`; got {} entries. Pre-fix this \
-             silently skips the previous cycle because it targets `mn_list[h-c]` \
-             whose cycle needs a quarter mn_list deeper than the QRInfo ships.",
-            stored
+            rotated_hashes(&list).contains(&fresh_cycle_quorum_hash.to_byte_array()),
+            "The initial sync's list should hold the freshly-mined cycle {fresh_cycle_quorum_hash}; \
+             got cycles at {:?}",
+            rotated_cycle_heights(&list, &ctx.mn_ctx.controller)
         );
-        assert_all_rotated_quorums_verified(&engine);
-        let mut heights: Vec<u32> = Vec::new();
-        for cycle_hash in engine.rotated_quorums_per_cycle().keys() {
-            heights.extend(engine.height_of(cycle_hash).await.expect("the headers read"));
-        }
-        heights.sort_unstable();
-        heights.dedup();
-        assert!(
-            heights.len() >= 2,
-            "Stored cycles should map to at least 2 distinct block heights, got {:?}",
-            heights
-        );
+        assert_all_rotated_quorums_verified(&list);
     }
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// End-to-end masternode sync test: initial sync, DKG cycle, and ChainLock.
@@ -626,8 +537,7 @@ async fn test_masternode_list_sync_end_to_end() {
 
     let expected_masternodes = ctx.mn_ctx.metadata.masternodes.len();
     let wallet = create_dummy_wallet();
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
 
     let mut client_handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
 
@@ -639,95 +549,63 @@ async fn test_masternode_list_sync_end_to_end() {
     tracing::info!("Initial sync complete at height {}", initial_height);
 
     // Validate MN list matches pre-generated metadata
-    {
-        let engine = client_handle.engine.read().await;
-
-        let latest_list = engine.latest_masternode_list().expect("Should have a masternode list");
+    let prev_newest_cycle = {
+        let latest_list = client_handle.list().await;
         assert_eq!(
-            latest_list.masternodes.len(),
+            latest_list.sml.len(),
             expected_masternodes,
             "Should have {} masternodes, got {}",
             expected_masternodes,
-            latest_list.masternodes.len()
+            latest_list.sml.len()
         );
 
-        // Verify each pro_tx_hash from metadata is present
+        // Verify each pro_tx_hash from metadata is present, both in Core's byte-reversed hex
         for mn_info in &ctx.mn_ctx.metadata.masternodes {
-            let pro_tx_hash: dashcore::ProTxHash =
-                mn_info.pro_tx_hash.parse().unwrap_or_else(|e| {
-                    panic!("Failed to parse pro_tx_hash {}: {}", mn_info.pro_tx_hash, e)
-                });
             assert!(
-                latest_list.masternodes.contains_key(&pro_tx_hash),
-                "Masternode {} not found in engine's list",
+                latest_list
+                    .sml
+                    .entries()
+                    .iter()
+                    .any(|e| e.pro_reg_tx_hash.to_string() == mn_info.pro_tx_hash),
+                "Masternode {} not found in the owner's list",
                 mn_info.pro_tx_hash
             );
         }
 
-        // Non-rotating quorums (llmq_test, type 100)
-        let non_rotating_quorums =
-            latest_list.quorums.get(&LLMQType::LlmqtypeTest).map(|q| q.len()).unwrap_or(0);
-        assert!(non_rotating_quorums > 0, "Should have llmq_test (type 100) quorums");
-
-        let rotated_quorum_cycles = engine.rotated_quorums_per_cycle().len();
-        assert!(rotated_quorum_cycles > 0, "Should have rotated quorum cycles from initial QRInfo");
-
-        // Every quorum in `rotated_quorums_per_cycle` must be Verified.
-        // That structure is the authoritative map of validated rotating
-        // quorums used for IS lock verification.
-        assert_all_rotated_quorums_verified(&engine);
-        tracing::info!(
-            "All rotated quorums across {} cycles verified",
-            engine.rotated_quorums_per_cycle().len()
-        );
-
-        // Non-rotating quorums in the latest MN list must be Verified.
-        // Older historical quorums (from previous cycles) may remain
-        // Unknown in `quorum_statuses` because validation only runs on
-        // the latest MN list; that's fine — they're no longer active.
-        if let Some(latest_quorums) = latest_list.quorums.get(&LLMQType::LlmqtypeTest) {
-            for (quorum_hash, entry) in latest_quorums {
-                assert!(
-                    matches!(entry.verified, LLMQEntryVerificationStatus::Verified),
-                    "Non-rotating quorum {} in latest MN list should be Verified, got {}",
-                    quorum_hash,
-                    entry.verified
-                );
-            }
+        // Non-rotating quorums (llmq_test, type 100), each Verified in the newest list.
+        let non_rotating: Vec<_> = quorums_of(&latest_list, LLMQType::LlmqtypeTest).collect();
+        assert!(!non_rotating.is_empty(), "Should have llmq_test (type 100) quorums");
+        for (q, state) in &non_rotating {
+            assert!(
+                matches!(state, Some(QuorumState::Verified(_))),
+                "Non-rotating quorum {:?} in the newest list should be Verified, got {state:?}",
+                q.quorum_hash(),
+            );
         }
 
+        let cycles = cycle_heights(&mut ctx, &latest_list).await;
+        assert!(!cycles.is_empty(), "Should have rotated quorum cycles from initial QRInfo");
+        assert_all_rotated_quorums_verified(&latest_list);
         tracing::info!(
-            "Validated: {} masternodes, {} non-rotating quorums, {} rotated quorum cycles",
-            latest_list.masternodes.len(),
-            non_rotating_quorums,
-            rotated_quorum_cycles,
+            "Validated: {} masternodes, {} non-rotating quorums, rotated quorum cycles at {:?}",
+            latest_list.sml.len(),
+            non_rotating.len(),
+            cycles,
         );
-    }
-
-    // Snapshot rotated_quorums_per_cycle before the DKG cycle so we can
-    // assert the count grew once the SPV has fully validated the new cycle.
-    let prev_stored_cycles = {
-        let engine = client_handle.engine.read().await;
-        engine.rotated_quorums_per_cycle().len()
+        cycles.last().copied().unwrap_or(0)
     };
 
     // Mine a DKG cycle and verify the SPV client picks up the update
     tracing::info!("Mining DKG cycle...");
-    let _quorum_hash = ctx.mn_ctx.mine_dkg_cycle().expect("DKG cycle should succeed");
+    let _quorum_hash =
+        ctx.blocking(|mn| mn.mine_dkg_cycle()).await.expect("DKG cycle should succeed");
 
-    // Wait for the newly mined DKG cycle to be fully stored and verified.
-    // The QRInfo for this cycle emits stored_cycle_height == initial_height (408 in
-    // regtest), so we gate on >= initial_height by passing initial_height - 1 as the
-    // lower bound. Using wait_for_mn_state_event_above here would consume this event
-    // before the stored-cycle check could see it, so we combine both waits into one.
-    // Bump mocktime to nudge the tick handler in case a catch-up QRInfo is pending.
-    ctx.mn_ctx.bump_mocktime(30);
-    let updated_height = wait_for_mn_state_with_stored_cycle_above(
-        &mut client_handle.sync_event_receiver,
-        initial_height.saturating_sub(1),
-        SYNC_TIMEOUT,
-    )
-    .await;
+    // Wait for the newly mined DKG cycle to be stored and verified. Bump mocktime to nudge the
+    // tick handler in case a catch-up QRInfo is pending.
+    ctx.blocking(|mn| mn.bump_mocktime(30)).await;
+    let mut status = client_handle.mn_status().await;
+    let updated_height =
+        wait_for_rotated_cycle_above(&mut status, &mut ctx, prev_newest_cycle, SYNC_TIMEOUT).await;
     assert!(
         updated_height > initial_height,
         "Post-DKG height {} should be greater than initial {}",
@@ -735,28 +613,14 @@ async fn test_masternode_list_sync_end_to_end() {
         initial_height
     );
 
-    // Verify engine has masternode list at the new height with new cycle stored
+    // Verify the owner has a masternode list at the new height
     {
-        let engine = client_handle.engine.read().await;
-        let latest_list = engine.latest_masternode_list().expect("Should have a masternode list");
+        let latest_list = status.borrow().snapshot.list.clone().expect("a list");
         assert_eq!(
-            latest_list.masternodes.len(),
+            latest_list.sml.len(),
             expected_masternodes,
             "MN count should remain {} after DKG",
             expected_masternodes
-        );
-        let stored = engine.rotated_quorums_per_cycle().len();
-        assert!(
-            stored > prev_stored_cycles,
-            "Expected rotated_quorums_per_cycle to grow by at least 1 after DKG: \
-             prev={}, got={}",
-            prev_stored_cycles,
-            stored
-        );
-        tracing::info!(
-            "Post-DKG rotated quorum cycles: prev={}, now={}",
-            prev_stored_cycles,
-            stored
         );
     }
     tracing::info!("Post-DKG verified at height {}", updated_height);
@@ -765,8 +629,8 @@ async fn test_masternode_list_sync_end_to_end() {
     // After a completed DKG cycle, the llmq_test quorum should be signing ChainLocks.
     tracing::info!("Mining blocks and waiting for ChainLock...");
     let cl_height = ctx
-        .mn_ctx
-        .mine_blocks_and_wait_for_chainlock(3, 60)
+        .blocking(|mn| mn.mine_blocks_and_wait_for_chainlock(3, 60))
+        .await
         .expect("ChainLock should be produced after DKG cycle completion");
 
     tracing::info!("ChainLock received at height {}", cl_height);
@@ -786,7 +650,7 @@ async fn test_masternode_list_sync_end_to_end() {
     );
     tracing::info!("SPV synced to ChainLocked height {}", cl_sync_height);
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// A non-rotating quorum mined after the client synced, whose work block lies
@@ -810,20 +674,14 @@ async fn test_quorum_mined_after_start_is_verified_on_arrival() {
         return;
     };
 
-    // Stop the chain a few blocks short of the next cycle, past the work block
-    // of the quorum that cycle mines. Each block waits for its ChainLock, as
-    // `mine_dkg_cycle`'s alignment blocks do.
+    // The cycle leaves the chain a few blocks short of the next one, past the
+    // work block of the quorum that one mines.
+    ctx.mn_ctx.mine_dkg_cycle().expect("DKG cycle should succeed");
     let interval = ctx.mn_ctx.metadata.dkg_interval;
-    let next_quorum_height = (ctx.mn_ctx.expected_height / interval + 1) * interval;
-    let start_height = next_quorum_height - QUORUM_MEMBER_LIST_OFFSET / 2;
-    if let Some(blocks) = start_height.checked_sub(ctx.mn_ctx.expected_height) {
-        let chainlocked_height = ctx.mn_ctx.mine_blocks_and_wait_for_chainlock(blocks.into(), 15);
-        assert_eq!(chainlocked_height, Some(start_height), "the masternodes must sign ChainLocks");
-    }
+    let next_quorum_height = (ctx.mn_ctx.controller.get_block_count() / interval + 1) * interval;
 
     let wallet = create_dummy_wallet();
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
     let mut client_handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
     let mn_progress =
         wait_for_masternode_sync(&mut client_handle.progress_receiver, SYNC_TIMEOUT).await;
@@ -836,12 +694,12 @@ async fn test_quorum_mined_after_start_is_verified_on_arrival() {
          synced height {synced_height} for this test to cover the first quorum after the start"
     );
 
-    // Record the quorum statuses of every list the client publishes, at the
-    // height it publishes it. The observer reads the engine after the event,
-    // so a later QRInfo could already have verified the quorum in that list;
-    // the tip-update check below rules out the common case.
+    // Record the quorum statuses of every list the client publishes, once no
+    // quorum in it waits for the list at its work block, which the client asks
+    // for when the quorum arrives. The mining hook below holds back the block
+    // that brings a QRInfo until then.
     let mut events = client_handle.sync_event_receiver.resubscribe();
-    let engine = Arc::clone(&client_handle.engine);
+    let mut status = client_handle.mn_status().await;
     let published = Arc::new(Mutex::new(Vec::new()));
     let newest_published = Arc::new(AtomicU32::new(0));
     let observer = tokio::spawn({
@@ -851,22 +709,34 @@ async fn test_quorum_mined_after_start_is_verified_on_arrival() {
             while let Ok(event) = events.recv().await {
                 let SyncEvent::MasternodeStateUpdated {
                     height,
-                    qr_info_result,
+                    ..
                 } = event
                 else {
                     continue;
                 };
-                let statuses: Option<Vec<(QuorumHash, LLMQEntryVerificationStatus)>> =
-                    engine.read().await.masternode_lists.get(&height).map(|list| {
-                        list.quorums
-                            .get(&LLMQType::LlmqtypeTest)
-                            .into_iter()
-                            .flatten()
-                            .map(|(hash, quorum)| (*hash, quorum.verified.clone()))
-                            .collect()
-                    });
-                if let Some(statuses) = statuses {
-                    published.lock().await.push((height, qr_info_result.is_none(), statuses));
+                let pending = |s: &MnStatus| {
+                    s.snapshot.list.as_ref().is_some_and(|list| {
+                        list.height == height
+                            && list
+                                .quorums
+                                .iter()
+                                .any(|(_, state)| matches!(state, Some(QuorumState::Pending(_))))
+                    })
+                };
+                let Ok(list) =
+                    status.wait_for(|s| !pending(s)).await.map(|s| s.snapshot.list.clone())
+                else {
+                    return;
+                };
+                let list = list.filter(|l| l.height == height);
+                if let Some(list) = list {
+                    let statuses: Vec<([u8; 32], bool)> = quorums_of(&list, LLMQType::LlmqtypeTest)
+                        .map(|(q, state)| {
+                            let verified = matches!(state, Some(QuorumState::Verified(_)));
+                            (*q.quorum_hash().as_bytes(), verified)
+                        })
+                        .collect();
+                    published.lock().await.push((height, statuses));
                 }
                 // Only now may the mining hook go on: a later block, or a QRInfo
                 // it brings, must not reach the list before it is recorded.
@@ -908,35 +778,179 @@ async fn test_quorum_mined_after_start_is_verified_on_arrival() {
         .expect("getblockcount") as u32;
     wait_for_mn_state_event_above(&mut client_handle.sync_event_receiver, tip - 1, SYNC_TIMEOUT)
         .await;
-    client_handle.stop().await;
+    client_handle.shutdown().await;
     observer.abort();
     let published = std::mem::take(&mut *published.lock().await);
 
-    let quorum_hash = QuorumHash::from_byte_array(quorum_hash.to_byte_array());
+    let quorum_hash = quorum_hash.to_byte_array();
     let arrivals: Vec<_> = published
         .iter()
-        .filter_map(|(height, tip_update, statuses)| {
+        .filter_map(|(height, statuses)| {
             let (_, status) = statuses.iter().find(|(hash, _)| *hash == quorum_hash)?;
-            Some((*height, *tip_update, status))
+            Some((*height, *status))
         })
         .collect();
-    // The llmq_test mining window opens before the DIP24 one, in which the
-    // client fires QRInfo, so a tip update should bring the commitment. A
-    // QRInfo fetches the work-block lists itself and would not cover the fix.
-    // (A list published after every QRInfo attempt failed also carries no
-    // result, which this cannot tell apart.)
     assert!(
-        arrivals.first().is_some_and(|(_, tip_update, _)| *tip_update),
-        "the llmq_test quorum {quorum_hash} must first reach the client through a tip update, \
-         got {arrivals:?}"
+        !arrivals.is_empty(),
+        "the llmq_test quorum {quorum_hash:?} must reach a list the client published, got \
+         {published:?}"
     );
-    let unverified: Vec<_> = arrivals
-        .iter()
-        .filter(|(_, _, status)| **status != LLMQEntryVerificationStatus::Verified)
-        .collect();
+    let unverified: Vec<_> = arrivals.iter().filter(|(_, verified)| !*verified).collect();
     assert!(
         unverified.is_empty(),
-        "the llmq_test quorum {quorum_hash} mined after the start must be Verified in every \
+        "the llmq_test quorum {quorum_hash:?} mined after the start must be Verified in every \
          published list, got {unverified:?} (synced at {synced_height})"
     );
+}
+
+/// Every masternode reports `mnsync status` `IsSynced == true` as soon as the
+/// test network finishes starting.
+#[tokio::test]
+async fn test_masternodes_report_synced_once_the_network_starts() {
+    let Some(ctx) = MasternodeTestContext::new(false).await else {
+        return;
+    };
+    assert!(!ctx.masternodes.is_empty(), "full masternode network should start masternodes");
+
+    for mn in &ctx.masternodes {
+        let status = mn
+            .try_rpc_call("mnsync", &["status".into()])
+            .unwrap_or_else(|| panic!("mnsync status failed on RPC port {}", mn.rpc_port()));
+        assert_eq!(
+            status.get("IsSynced").and_then(|v| v.as_bool()),
+            Some(true),
+            "masternode on RPC port {} should be synced right after start, got {status}",
+            mn.rpc_port()
+        );
+    }
+}
+
+/// The owner's list once it reaches `tip`.
+async fn list_at(client_handle: &ClientHandle, tip: u32) -> ListView {
+    let mut status = client_handle.mn_status().await;
+    let reached = status.wait_for(|s| s.snapshot.list.as_ref().is_some_and(|l| l.height >= tip));
+    let reached = time::timeout(Duration::from_secs(SYNC_TIMEOUT), reached)
+        .await
+        .unwrap_or_else(|_| panic!("the owner's list reaches {tip}"))
+        .expect("the owner runs");
+    reached.snapshot.list.clone().expect("listed")
+}
+
+/// The owner's list, and what `read` returns between two status reads that see the same
+/// publication: the owner republishes after each input it applies, at the same height too, so a
+/// read is retried (bounded) until no publication falls inside it.
+async fn bracketed<T, F: std::future::Future<Output = T>>(
+    status: &watch::Receiver<MnStatus>,
+    read: impl Fn() -> F,
+) -> (ListView, T) {
+    for _ in 0..200 {
+        let before = status.borrow().snapshot.clone();
+        let value = read().await;
+        if Arc::ptr_eq(&before, &status.borrow().snapshot) {
+            return (before.list.clone().expect("the owner keeps a list"), value);
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the owner republished during every read");
+}
+
+/// `latest_masternode_list` and `latest_coinbase` follow the tip: the list built from the
+/// owner's list at the controller's tip, and the coinbase the engine proved for it.
+async fn assert_list_and_coinbase_follow_the_tip(
+    client_handle: &ClientHandle,
+    mn: &MasternodeTestContext,
+) -> ListView {
+    let tip = mn.controller.get_block_count();
+    list_at(client_handle, tip).await;
+    let status = client_handle.mn_status().await;
+    let (view, (list, coinbase)) = bracketed(&status, || async {
+        (
+            client_handle.client.latest_masternode_list().await,
+            client_handle.client.latest_coinbase().await,
+        )
+    })
+    .await;
+    assert_eq!(view.height, tip);
+    assert_eq!(*view.block_hash.as_bytes(), mn.controller.get_best_block_hash().to_byte_array());
+    let list = list.expect("a list");
+    assert_eq!(list, list_view(&view).expect("the owner's list crosses"));
+    assert_eq!(list.known_height, tip);
+    let coinbase = coinbase.expect("a coinbase");
+    let proved = view.coinbase.as_deref().expect("the owner's list has a coinbase");
+    assert_eq!(coinbase, coinbase_payload(proved).expect("the coinbase crosses"));
+    assert_eq!(coinbase.height, tip);
+    view
+}
+
+/// `get_quorum_at_height` reads `Found` for the llmq_test quorum `quorum_hash` at the tip of
+/// `view`: the commitment the owner keeps, `Verified`, with no ChainLock signature.
+async fn assert_quorum_found(
+    client_handle: &ClientHandle,
+    view: &ListView,
+    quorum_hash: QuorumHash,
+) {
+    let (commitment, state) = quorums_of(view, LLMQType::LlmqtypeTest)
+        .find(|(q, _)| q.quorum_hash().as_bytes() == quorum_hash.as_byte_array())
+        .expect("the owner's list carries the quorum");
+    assert!(matches!(state, Some(QuorumState::Verified(_))), "{state:?}");
+    let found = client_handle
+        .client
+        .get_quorum_at_height(view.height, LLMQType::LlmqtypeTest, quorum_hash)
+        .await
+        .expect("found");
+    let expected = quorum_entry(commitment, LLMQEntryVerificationStatus::Verified, None)
+        .expect("the commitment crosses");
+    assert_eq!(found, expected);
+}
+
+/// On the switch, the public queries read the masternode owner's status: `get_quorum_at_height`
+/// reads `Found` for a quorum mined after the start, and `latest_masternode_list` and
+/// `latest_coinbase` follow the tip. A stopped client answers at once from its last status. The
+/// same three hold after an empty restart, on a fresh store with no old-engine state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_public_queries_on_the_switch_and_after_an_empty_restart() {
+    let Some(mut ctx) = TestContext::new(false).await else {
+        return;
+    };
+
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
+    let mut client_handle = create_and_start_client(&config, create_dummy_wallet()).await;
+    wait_for_masternode_sync(&mut client_handle.progress_receiver, SYNC_TIMEOUT).await;
+    let synced = assert_list_and_coinbase_follow_the_tip(&client_handle, &ctx.mn_ctx).await;
+
+    let quorum_hash = ctx.mn_ctx.mine_dkg_cycle().expect("DKG cycle should succeed");
+    let quorum_hash = QuorumHash::from_byte_array(quorum_hash.to_byte_array());
+    let view = assert_list_and_coinbase_follow_the_tip(&client_handle, &ctx.mn_ctx).await;
+    assert!(view.height > synced.height, "the tip moved with the cycle");
+    assert_quorum_found(&client_handle, &view, quorum_hash).await;
+
+    let status = client_handle.mn_status().await;
+    client_handle.stop().await;
+    let start = Instant::now();
+    let stopped = client_handle
+        .client
+        .get_quorum_at_height(view.height, LLMQType::LlmqtypeTest, quorum_hash)
+        .await;
+    assert!(
+        matches!(&stopped, Err(SpvError::QuorumUnavailable(m)) if m.starts_with("unavailable")),
+        "{stopped:?}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(5), "a stopped client answers at once");
+    // A stopped owner publishes nothing further: its last list is final.
+    let last = status.borrow().snapshot.list.clone().expect("the owner's last list");
+    let last = list_view(&last).expect("the owner's list crosses");
+    assert_eq!(client_handle.client.latest_masternode_list().await, Some(last));
+    client_handle.shutdown().await;
+
+    let fresh = ctx.storage_path().join("empty-restart");
+    let config = create_mn_test_config(fresh, &ctx.mn_ctx);
+    let mut client_handle = create_and_start_client(&config, create_dummy_wallet()).await;
+    wait_for_masternode_sync(&mut client_handle.progress_receiver, SYNC_TIMEOUT).await;
+    let view = assert_list_and_coinbase_follow_the_tip(&client_handle, &ctx.mn_ctx).await;
+    assert_quorum_found(&client_handle, &view, quorum_hash).await;
+    ctx.mn_ctx.mine_blocks_and_wait_for_chainlock(1, 15);
+    let next = assert_list_and_coinbase_follow_the_tip(&client_handle, &ctx.mn_ctx).await;
+    assert_eq!(next.height, view.height + 1);
+    assert_quorum_found(&client_handle, &next, quorum_hash).await;
+    client_handle.shutdown().await;
 }

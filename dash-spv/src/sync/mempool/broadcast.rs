@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use dashcore::Transaction;
+use dashcore::{Transaction, Txid};
 
 /// How many peers to withhold a broadcast transaction from.
 ///
@@ -117,6 +117,8 @@ pub(crate) enum BroadcastStatus {
 pub(crate) struct TxBroadcastState {
     /// The broadcast transaction.
     pub transaction: Transaction,
+    /// Instance hash when the transaction has a stable txid (version 2+ asset unlock).
+    pub instance_hash: Option<Txid>,
     /// Peers the transaction was sent to directly. Announcements from these
     /// peers carry no acceptance information.
     pub sent_to: HashSet<SocketAddr>,
@@ -135,8 +137,10 @@ pub(crate) struct TxBroadcastState {
 
 impl TxBroadcastState {
     pub fn new(transaction: Transaction, now: Instant) -> Self {
+        let instance_hash = transaction.has_stable_txid().then(|| transaction.instance_hash());
         Self {
             transaction,
+            instance_hash,
             sent_to: HashSet::new(),
             holdout: HashSet::new(),
             announced_by: HashSet::new(),

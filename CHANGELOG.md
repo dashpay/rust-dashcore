@@ -4,6 +4,262 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Platform impact
+
+- **Withdrawals: switch the vote extension to `instance_hash()` before emitting version 2 asset
+  unlocks.** Platform's unsigned withdrawal transactions
+  (`rs-drive-abci/src/platform_types/withdrawal/unsigned_withdrawal_txs/v0/mod.rs`) use
+  `tx.txid()` as the message the quorum signs. Dash Core v24 verifies the quorum signature of an
+  asset unlock over the full serialization with `quorumSig` empty (`evo/assetlocktx.cpp`), which
+  for a version 2 payload is `instance_hash()`, no longer `txid()`. Version 1 unlocks, which
+  Platform builds today, are unaffected (`txid() == instance_hash()`); version 2 unlocks signed
+  over `txid()` would fail with `bad-assetunlock-not-verified`. Stored version 2 unlock records
+  keyed by the full hash get a different `txid()` too.
+- **`BlockHash` is X11 whatever features are on.** Platform crates that took a `dashcore`
+  `Header`'s `block_hash()` as a sha256d value, because they did not enable
+  `core-block-hash-use-x11`, now get Dash Core's block hash. Mobile builds that need
+  `dashcore_hashes`' `x11` feature no longer compile the C `rs-x11-hash`, so
+  `CARGO_NDK_SYSROOT_PATH` is not required for it.
+
+### Added
+
+- `dash-kv-sqlite` stores a per-row CRC-32 checksum (`c INTEGER`) on every column-family put and verifies it on every read (including the schema record on open), returning `ErrorKind::Corruption` on mismatch while keeping existing rows (`NULL`) and older builds compatible; `dash-spv` clears its storage at the next open, or resets only the masternode rows, when such a row is found damaged
+- `dashcore` decodes and encodes everything Dash Core v24 puts on the wire, byte for byte:
+  special transaction types 10-12 (`ProviderDissolvePayload`, `ProviderUpdateSharePayload`,
+  `ProviderUpdateSharedRegistrarPayload`), ProRegTx version 3 (extended addresses, DIP-0026
+  payouts, shared masternode `CollateralShare`s with join signatures and early-exit terms),
+  ProUpServTx and ProUpRegTx version 3, CbTx version 4 `merkleRootAssetUnlocks`, and asset lock
+  and unlock version 2
+- `Transaction::instance_hash`, `Transaction::has_stable_txid`, `Transaction::is_special_version`,
+  `Block::compute_asset_unlocks_merkle_root` and `TransactionPayload::size` (the encoded payload
+  without its length prefix)
+- `Inventory::AssetUnlock` (`MSG_ASSET_UNLOCK`, 34), `ASSET_UNLOCK_INV_VERSION`,
+  `COINJOIN_REBALANCE_VERSION` and `MAX_BASE_BLOCK_HASHES`
+- The rest of Dash Core v24's `version.h` gates (`MIN_PEER_PROTO_VERSION`, `ADDRV2_PROTO_VERSION`
+  and so on up to `ASSET_UNLOCK_INV_VERSION`), `inv_type` (Core's `GetDataMsg` numbers),
+  `INVENTORY_TYPES`, `ServiceFlags::to_strings`, `MAX_PROTOCOL_MESSAGE_LENGTH`,
+  `MAX_COMPACT_SIZE`, `opcodes::get_op_name` and the DIP-0020 opcode names (`OP_SPLIT`, `OP_NUM2BIN`,
+  `OP_BIN2NUM`, `OP_CHECKDATASIG` and `OP_CHECKDATASIGVERIFY`) as aliases. `dash/tests/core_v24_protocol_tables.rs` checks
+  them against `dash/tests/data/core_v24_protocol_tables.json`, which
+  `contrib/node/core-protocol-tables.py` extracts from the v24.0.0-rc.3 sources
+- `key-wallet` matches version 3 provider payouts (DIP-0026 payouts, share refund and reward
+  scripts, ProUpShareTx reward scripts) against wallet scripts
+- `key-wallet`'s `TransactionBuilder` prices a special payload at its encoded size (version 3
+  ProTx layouts and types 10-12 included) instead of fixed per-type estimates, counting the
+  signatures a placeholder can't carry yet: 75 bytes for the ECDSA signature of a ProRegTx,
+  ProUpRegTx or ProUpShareTx and 65 per missing join signature of a shared ProRegTx.
+  ProUpSharedRegTx and ProDisTx placeholders must carry one signature per signer
+- Test vectors produced by dashd v24.0.0-rc.3 on regtest (`dash/tests/data/core_v24_*.json`) and
+  the tooling that generates them (`dash/contrib/core-vectors`)
+- `ExtNetInfo::validate_primary_ports` in `dashcore`, which checks Dash Core v24.0.0's mainnet
+  rule that each purpose's first entry uses that purpose's standard port, and
+  `ExtNetInfoError::Malformed`, which it returns for an entry Core reads as invalid
+- `dashcore::bridge`, behind the feature `base-sdk-bridge`: conversions to and from base-sdk's
+  hashes, scripts, transactions, special transaction payloads, blocks, keys, addresses, ChainLocks,
+  InstantSend locks and masternode list messages
+- `rdashd -help` lists `-spv` to run an SPV client instead of a full node
+- `rdashd -spv` has a full node's wallets and wallet commands, over the same files. They replace the
+  watch-only `-spvwallet`, which is gone. `rdashd/doc/spv.md` lists what differs from a full node
+- `DashSpvClient::header_reader` in `dash-spv`: the stored header chain for a caller that cannot wait
+  on the client (`HeaderReader`)
+- `WalletInterface::monitored_extra_scripts` in `key-wallet-manager`: the monitored scripts without an
+  address, such as P2PK. `dash-spv`'s mempool bloom filter gets their data pushes
+
+### Changed
+
+- **Breaking:** `DashSpvClient::get_quorum_at_height` returns the new `SpvError::QuorumUnavailable`
+  when it cannot decide whether the quorum exists, with the same text as before. Only a quorum
+  proved absent is `SpvError::QuorumLookupError` now. `dash-spv-ffi`'s codes and texts are unchanged
+- **Breaking:** the `mnlistdiff_*`, `qrinfo_*`, `clsig_*` and `isdlock_*` functions of
+  `dash_spv::bridge::messages` are `dashcore::bridge`'s and return its `BridgeError`, which
+  converts into `dash_spv::bridge::BridgeError`
+- **Breaking:** `dash-spv`'s network is now `SpvRouter`, on the node's `dash-p2p`, and
+  `DashSpvClient`'s network parameter defaults to it. Build a client with
+  `DashSpvClient::with_router(config, RouterDeps::new(), wallet, handlers)` inside a Tokio runtime
+  (`RouterDeps::with` takes your own runtime, resolver and clock) and end it with
+  `DashSpvClient::shutdown`, which saves the peer addresses and bans the router now keeps in the
+  client's store. `stop` still pauses a client you will `run` again.
+  `ClientConfig::with_persist_addrman(false)` keeps only the bans. `dash-spv-ffi`'s C API is
+  unchanged; its client is on the router
+- **Breaking:** `PeerNetworkManager` needs the new `legacy-net` feature of `dash-spv`, off by
+  default, as does the `bip324` dependency. It will be removed in the next release
+- **Breaking:** `dash-spv` and `dash-spv-ffi` no longer depend on `clap`. The `dash-spv` and
+  `dash-spv-ffi` binaries moved to the new `dash-spv-cli` crate (`cargo run -p dash-spv-cli --bin
+  dash-spv`), with the same names and arguments; `MempoolStrategy` no longer implements
+  `clap::ValueEnum`
+- **Breaking:** `dash-spv` file logging (`LogFileConfig`, rotation) needs the new `log-file`
+  feature, and reading the filter from `RUST_LOG` the new `env-filter` feature. Both are off by
+  default and `dash-spv-ffi` passes them through. Without `log-file`, `init_logging` with a log
+  file returns the new `LoggingError::FileLoggingUnavailable` (and `dash_spv_ffi_init_logging`
+  a runtime error); without `env-filter`, a null or absent level means INFO
+- `dash-spv` and `dash-spv-ffi` enable only the `tokio` features they use, not `full`; the `test-utils`
+  feature of `dash-spv` enables `tokio/process` and `log-file`
+- **Breaking:** `Transaction::txid()` of an asset unlock whose 145-byte payload has version 2 or
+  higher hashes the serialization with the quorum signing info (the last 132 bytes) zeroed, so
+  re-signed instances share one txid. This is the Dash Core v24 rule, which Core applies to the
+  bytes whether or not V24 is active. Dash Core before v24 (such as v23.1.8) has no such rule: its
+  txid of these transactions is the full-serialization hash, and it rejects asset unlock payloads
+  above version 1, so they only occur where V24 is active. `Transaction::instance_hash()` hashes
+  the full serialization; code that signs over or announces a specific instance must use it.
+  This also changes `Block::compute_merkle_root` for blocks with such transactions.
+  `HeaderAndShortIds::from_block` derives the BIP152 short IDs from `instance_hash()`, as Core does
+- **Breaking:** special transaction payloads are read through their length prefix. A payload that
+  does not decode exactly as its type (unknown type, newer payload version, trailing bytes) is
+  kept as `TransactionPayload::RawPayloadType(type, bytes)`, with `tx_type()` returning the type
+  it announces (`TransactionType::Unknown(type)` for 0 and for one this crate doesn't know),
+  instead of failing or misaligning the block
+- **Breaking:** like Dash Core, the version is a signed 16-bit integer and only versions 3 and up
+  carry a payload. Type bits on lower versions are kept as
+  `ClassicalWithNonStandardVersionTypeBytes` (before, only on version 0), and special
+  transactions never use BIP144 framing
+- **Breaking:** new variants on `TransactionType`, `TransactionPayload` and `Inventory`, and new
+  public fields on `ProviderRegistrationPayload`, `ProviderUpdateServicePayload`,
+  `ProviderUpdateRegistrarPayload` and `CoinbasePayload`
+- **Breaking:** `ExtNetInfo` (the `net_info` of ProTx version 3 and of SML entries) decodes as
+  Dash Core does. A service address Core can't read or rejects (`CService::IsValid`), a domain
+  that fails `DomainPort::IsValid` become `NetInfoEntry::Malformed(bytes)`, stopping where Core
+  stops reading, an unknown entry type becomes `NetInfoEntry::UnknownType`, and unknown purpose
+  codes become `NetInfoPurpose::Unknown`, instead of failing the payload; a domain over 253 bytes
+  fails it, as in Core. `ExtNetInfo::purposes` keeps the lists as decoded, so the transaction
+  re-encodes to the same bytes; `ExtNetInfo::canonical()` and `ExtNetInfo::entries_for()` give
+  the map Core holds, where a repeated purpose is ignored after its first list and invalid
+  entries are `Invalid`
+- **Breaking:** `base_payload_hash()` of ProRegTx and ProUpServTx version 3, and so the ProRegTx
+  collateral sign string, cover `net_info` as Core serializes it again
+  (`ExtNetInfo::canonical()`), not as it was on the wire, matching the hash Core signs and
+  verifies
+- **Breaking:** for ProRegTx and ProUpServTx versions 1 and 2, `base_payload_hash()` writes a
+  service address Core rejects (`CService::IsValid`: `0.0.0.0`, `255.255.255.255`, `::`,
+  `2001:db8::/32`, Tor v2 and internal addresses) as no address, all zeros, as Core's
+  `MnNetInfo` serializes it again. Valid addresses hash as before. Likewise
+  `MasternodeListEntry::calculate_entry_hash` hashes the service address as Core serializes the
+  entry it holds (`CalcHash`), which only differs from the wire for entries Core doesn't send
+- **Breaking:** `key-wallet-ffi`: `FFISpecialTransactionPayload::payload_type` is
+  `FFI_SPECIAL_PAYLOAD_TYPE_RAW` (`0xFFFF`) for a payload kept as raw bytes (an unknown type, a
+  known type whose payload doesn't decode, or the type bytes of a transaction below version 3)
+  instead of its type, so a typed pointer is non-null exactly when `payload_type` is 1 to 4. The
+  typed views don't expose the version 3 addresses, payouts and shares yet
+- **Breaking:** the P2P protocol surface equals Dash Core v24 (BS18). `PROTOCOL_VERSION` is
+  70242 (was 70237), the value of `VersionMessage::new` and of the `getheaders` and `getblocks`
+  constructors (`dash-spv` keeps sending 70237 in its `version` message, see below). `Inventory` has one
+  variant per Core `GetDataMsg` type and `Inventory::Unknown` for every number Core has no type
+  for, in place of `Inventory::Error`, `WTx`, `WitnessTransaction` and `WitnessBlock`; its `Display` is
+  `CInv::ToString`. `ServiceFlags::GETUTXO` and `WITNESS` are gone (Core v24 has neither) and its
+  `Display` lists Core's names. `MAX_MSG_SIZE` is `MAX_PROTOCOL_MESSAGE_LENGTH` (3 MiB, was 5,000,000 bytes),
+  and `RawNetworkMessage` refuses a header announcing more before it reads the payload; vectors
+  and strings longer than `MAX_COMPACT_SIZE` (32 MiB, Core's `MAX_SIZE`) are refused from their
+  length prefix. Downstream `dash-spv` and `key-wallet` compile unchanged
+- `dash-spv` keeps advertising protocol version 70237 in its `version` message
+  (`SPV_ADVERTISED_PROTOCOL_VERSION`), although `PROTOCOL_VERSION` is 70242: peers at 70241 and
+  above announce promotion/demotion DSTXes as `MSG_DSTX` and version 2 asset unlocks as
+  `MSG_ASSET_UNLOCK` (`net_processing.cpp` `CanAnnounceDstxTo`, `GetTxAnnouncement`), which its
+  mempool manager does not act on until BL-111
+- **Breaking:** no BIP144 (segwit) serialization: `Transaction` neither writes nor reads the
+  marker and flag, and `HeaderAndShortIds::from_block` builds BIP152 version 1 only. Dash Core
+  has no witness data, so the bytes after the version are always the input count; `size()`,
+  `weight()` and `vsize()` of a transaction and block no longer count witness bytes, so `size()`
+  equals the serialized length. `Transaction::wtxid()` is the hash of the full serialization, Core's
+  `GetInstanceHash()`: it differs from `txid()` for version 2+ asset unlocks, and `instance_hash()`
+  returns the same value as a `Txid`
+- **Breaking:** `predict_weight` and `InputWeightPrediction` predict four times the serialized size,
+  as `Transaction::weight()` returns, and ignore witness element lengths (Dash serializes no
+  witnesses). `InputWeightPrediction::P2WPKH_MAX`, `P2TR_KEY_DEFAULT_SIGHASH`,
+  `P2TR_KEY_NON_DEFAULT_SIGHASH` and `ground_p2wpkh` are deprecated: they model Bitcoin segwit spends
+  and now predict an input with an empty script. Use `InputWeightPrediction::new` with the length of
+  the `script_sig`
+- Decoding a `Vec<u8>`, `Box<[u8]>`, `String` or any other vector reads every length up to
+  `MAX_COMPACT_SIZE` (32 MiB) through `consensus_decode` as well as `deserialize`, as Dash Core does;
+  `MAX_VEC_SIZE` (4,000,000) only bounds what is allocated ahead of the data. Before, the streaming
+  path stopped at 4,000,000 bytes and `String` failed above that through both
+- `BlockTransactionsRequest` (`getblocktxn`) decodes as Dash Core does: the index count and every
+  differential are `ReadCompactSize` (32 MiB range), a request of 50,000 indexes is accepted
+  (the in-memory size limit on the count is gone), and the absolute index must not exceed
+  `u16::MAX`, so 65,536 is refused as "differential value overflow". Encoding indexes that are not
+  increasing, or above `u16::MAX` (which Core cannot represent), returns an `InvalidInput` error
+  instead of panicking, wrapping or emitting bytes Core rejects.
+  `PrefilledTransaction` reads its index as a `ReadCompactSize` as well, and `HeaderAndShortIds`
+  refuses more than `u16::MAX` short ids and prefilled transactions together ("indexes overflowed
+  16 bits")
+- A `headers2` message count above `MAX_COMPACT_SIZE` (32 MiB) is refused at the count, as Core's
+  `ReadCompactSize` does, whether the message is read from the network or from a standalone stream
+- ProRegTx, ProUpServTx, ProUpRegTx and ProUpRevTx payloads with version 0 or above 3 are kept
+  raw. Dash Core reads only the version of such a payload and refuses it at validation
+  (`bad-protx-version`). Typed decoding is not validation: it also doesn't check that BLS
+  signatures Core reads eagerly are canonically encoded, which Core requires to extract the
+  payload
+- A `getqrinfo` message with more than 4096 base block hashes fails to decode, as in Dash Core
+- A CbTx whose `bestCLHeightDiff` is over 0x02000000 (Core's `MAX_SIZE`) fails to decode, as in
+  Dash Core
+- **Breaking:** `Work` and `Target` serialize as their bare inner value rather
+  than as a serde newtype struct. The JSON and bincode bytes are unchanged, but
+  serializers that preserve newtypes, such as `serde_test` token streams, see
+  the difference
+- **Breaking:** `dash_spv::chain::ChainWork` wraps `Work`, so `as_bytes()`
+  becomes `to_bytes()` and returns the 32 big-endian bytes by value
+- **Breaking:** `EddsaPkHash` (`PlatformNodeId`) wraps
+  `dash_pkc::eddsa::EddsaPkHash` and converts to and from it with `From`. Its
+  bincode, serde, display and parsing forms are unchanged, but `from_bytes`,
+  `to_bytes` and `as_bytes` are no longer `const fn`
+- Bump the base SDK packages to `dashpay/base-sdk@33fcc59`
+- **Breaking:** `BlockHash` is the X11 hash of the header in every build. It used to be the
+  sha256d hash unless `dashcore`'s `core-block-hash-use-x11` feature was on; the feature is now
+  an empty one, kept so existing manifests resolve. `Reject::hash` becomes `hash_x11::Hash`
+  with it. Code that relied on the sha256d `BlockHash` of a default build, or on
+  `BlockHash::from_raw_hash` with a `sha256d::Hash`, no longer compiles
+- `rdashd` reads its address, transaction and other indexes with much less work, above all for
+  `getaddressbalance` and `getaddresstxids` on addresses with few outputs. An index made by an earlier
+  `rdashd` keeps most of its old files. To give all of it the faster format, build it again: see
+  [Rewriting the databases](rdashd/doc/upgrade.md#rewriting-the-databases)
+
+### Fixed
+
+- `key-wallet` balances stop at `u64::MAX` instead of overflowing when a light client is sent
+  unconfirmed payments worth more than that, and `SelectionStrategy::All` refuses coins worth more
+  than `MAX_MONEY`
+- `hash_x11::Hash::hash` of anything but 80 bytes was wrong: the C library behind it takes a
+  pointer without a length and always read 80 bytes, so shorter inputs read out of bounds and
+  longer ones hashed only a prefix
+- `Transaction::size()` and `weight()` counted the payload length prefix as one byte for
+  payloads of 253 bytes or more
+- `dash-spv` finds the payments between a wallet's birth height and a higher stored anchor when the
+  wallet had already synced past the anchor. It rewinds the wallet and scans it again from its
+  birth, so the balance can read low until the scan is through. A `WalletInterface` that does not
+  implement the new `wallet_birth_height` is not rewound
+- `dash-spv` mempool monitoring fetches mixing transactions announced as `MSG_DSTX` and version 2
+  asset unlocks announced as `MSG_ASSET_UNLOCK` by instance hash, tracks broadcast echoes for both,
+  and settles their `getdata` accounting on `tx` replies
+- `dashcore-rpc` reads more of what Dash Core v24 answers. `get_protx_info` sent the ProTx hash
+  byte-reversed and never found it; `QuorumRotationInfo` looked for names Core does not use.
+  **Breaking** in `dashcore-rpc-json`: `GetWalletInfoResult::time_first_key` and `keypool_oldest`
+  are `None` for a wallet with descriptors, `GetBlockResult::cb_tx` is `None` before DIP3,
+  `QuorumSnapshot::mn_skip_list` is `Vec<i32>`, and `QuorumRotationInfo` has
+  `last_commitment_per_index` instead of `block_hash_list`, and the fourth cycle back as an `Option`
+- On every network but mainnet, a wallet with birth height 0 no longer keeps `dash-spv` from
+  starting at, or going back to, the birth height of the wallets beside it
+- `dashcore-rpc-json` reads Dash Core v24 masternode answers without `-deprecatedrpc=service`:
+  when `service` (or `address`) is absent, `Masternode`, `DMNState`, `QuorumMasternodeListItem`
+  and `DMNStateDiff` fill it from `addresses.core_p2p`.
+  **Breaking** in `dashcore-rpc-json`: `Masternode` and `QuorumMasternodeListItem` gain
+  `addresses: Option<MasternodeAddresses>`, and `LoadWalletResult` gains
+  `warnings: Option<Vec<String>>`
+- `UnloadWalletResult` reads Dash Core v24's `{}` and `{"warnings": [...]}` answers beside the
+  older forms, and `MasternodeDiff::deleted_mns` reads ProTx hashes as Core prints them.
+  **Breaking** in `dashcore-rpc-json`: `UnloadWalletResult` gains `Warnings { warnings: Vec<String> }`,
+  and `MasternodeDiff::deleted_mns` is `Vec<ProTxHash>` instead of `Vec<QuorumMasternodeListItem>`
+- `dash-spv` rejects transactions whose individual or summed output values exceed `MAX_MONEY` both
+  when received from peers in the mempool and in `broadcast_transaction` (with mempool tracking on
+  or off), before applying them to the wallet or sending them
+- `DashSpvClient`'s stop, a quorum lookup, a lock check or a header request could wait forever when
+  the client's masternode or header task ended by itself at the same moment, as after a fail-stop
+
+### Removed
+
+- **Breaking:** `dashcore::blockdata::weight::Weight`, re-exported from `bitcoin-units` (now 0.7.0
+  from crates.io), loses the deprecated `to_vbytes_floor` and `to_vbytes_ceil`; use `to_vb_floor`
+  and `to_vb_ceil`, which return the same values
+
 ## 0.46.1 - 2026-11-23
 
 ### Highlights
@@ -309,7 +565,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Removed
 
 - **Breaking:** remove the `key-wallet-ffi` crate and the `ffi` feature of `dash-network` (#776) @xdustinface
-- **Breaking:** remove the `dash-spv-ffi` crate, the C bindings for the SPV client (#1251) @ZocoLini
 - **Breaking:** remove BIP141 (SegWit) and BIP341 (Taproot) support: the `taproot` module, SegWit
   addresses and scripts, `Wtxid`, `NetworkMessage::WtxidRelay` and version 2 compact blocks. `Witness`
   and BIP144 decoding stay for legacy asset locks (#400) @xdustinface

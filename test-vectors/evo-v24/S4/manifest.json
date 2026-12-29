@@ -1,0 +1,462 @@
+{
+ "blocks": {
+  "prefix_count": 1362,
+  "prefix_sha256": "d43654965ae8d0bc05ffe2fb27d64503ed8881178f0bda21b498284d4a0a3ca0"
+ },
+ "checks": [
+  {
+   "detail": "dashd now 2ad05ccb0951 vs recorded 2ad05ccb0951; tag now 938fba502824 vs recorded 938fba502824; testkit-keys 37a964101044",
+   "id": "C21",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "cuts without exactly manifest+keys: []; other recordings: []; extra: []",
+   "id": "C19",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "no ['-testactivationheight', '-prune', '-llmq', '-dip3params'] in any start",
+   "id": "C1",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "every start has exactly -vbparams=testdummy:-2:9223372036854775807",
+   "id": "C2",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "15 starts: CHAIN set == image_args, every arg classified",
+   "id": "C3",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "T=1362 in [1250, 1435], T + 64 < 1500",
+   "id": "C5",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "tip.time 1417718349 vs block T's header 1417718349; mocktime 1417718350",
+   "id": "C18",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "session_args/image_args clean, spork_address matches",
+   "id": "C23",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "T=1362 >= max[500, 432, 432, 1250] + 111 = 1361; v24 1250",
+   "id": "C24",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "S4 T=1362: inside [1301, 1302, 1303], outside [700, 1205, 1206, 1207]",
+   "id": "C25",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "excluded types in quorum list: []; excluded QcTx: []",
+   "id": "Q1",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "non-null llmq_test 36, llmq_test_platform 36",
+   "id": "Q2",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "completed DIP0024 cycles <= 1362: [528, 552, 576, 600, 624, 648, 672, 696, 720, 744, 768, 792, 816, 840, 864, 888, 912, 936, 960, 984, 1008, 1032, 1056, 1080, 1104, 1128, 1152, 1176, 1200, 1224, 1248, 1272, 1296, 1320, 1344]; incomplete cycles after the first: []",
+   "id": "Q3",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "T + 6 = 1368 (mod 24 = 0); cycle 1344 complete <= T: True",
+   "id": "Q4",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "10 quorums, sk\u00b7G == pk for each (recovered by testkit-keys quorum-sk, re-derived here)",
+   "id": "Q5",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "10 signing-active quorums all in the set",
+   "id": "Q6",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "non-null minable commitments at T: []; finalized and unmined (type, index, base): []",
+   "id": "Q7",
+   "ok": true,
+   "where": "REC"
+  },
+  {
+   "detail": "testdummy in getdeploymentinfo: False; blocks with bit 28: []; llmq_test_v17 quorums: 0",
+   "id": "C4",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "13 registered, 4 evo, 1 banned, 1 with operator reward, 4 external collateral",
+   "id": "C6",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "13 MNs: version 2, basic-scheme operator keys (Core bls fromsecret)",
+   "id": "C7",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "13 operator keys re-derive",
+   "id": "C8",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "every height in [500, 1362] has a valid MN",
+   "id": "C9",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "pool at T=1362: {('pool', 1000): 16, ('pool', 4000): 4, ('small', 10): 64}",
+   "id": "C10",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "credit pool 844.41602936; unlocks (height, index) [(700, 1), (1205, 2), (1206, 3), (1207, 4), (1301, 5), (1302, 6), (1303, 7)]; inside [1301, 1302, 1303], outside [700, 1205, 1206, 1207]",
+   "id": "C11",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "MNHF txs (height, bit): [(650, 13)]; v24_signal_height 650",
+   "id": "C12",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "v24 active at T; transitions at 750, 1000",
+   "id": "C13",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "S4: n/a",
+   "id": "C14",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "evo_shares defined; blocks with bit 14: []; MNHF for it: []",
+   "id": "C15",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "sporks after restart: {'SPORK_19_CHAINLOCKS_ENABLED': 0} set, the rest at their defaults",
+   "id": "C16",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "CbTx CL at T True; blocks with a CbTx CL 839",
+   "id": "C17",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "replay reproduces ['credit pool', 'deployments', 'height', 'merkleRootMNList', 'merkleRootQuorums', 'mnhf signals', 'protx registered', 'protx valid', 'quorum list', 'sporks', 'tip hash'] and verifies the carried CLSIG",
+   "id": "C20",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "era {'dip3_enforcement': 500, 'mn_rr': 432, 'testdummy_start': -2, 'testdummy_timeout': 9223372036854775807, 'v20': 432, 'v24_activation': 1250} reproduced",
+   "id": "C22",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "excluded types in quorum list: []; excluded QcTx: []",
+   "id": "Q1",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "non-null llmq_test 36, llmq_test_platform 36",
+   "id": "Q2",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "completed DIP0024 cycles <= 1362: [528, 552, 576, 600, 624, 648, 672, 696, 720, 744, 768, 792, 816, 840, 864, 888, 912, 936, 960, 984, 1008, 1032, 1056, 1080, 1104, 1128, 1152, 1176, 1200, 1224, 1248, 1272, 1296, 1320, 1344]; incomplete cycles after the first: []",
+   "id": "Q3",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "T + 6 = 1368 (mod 24 = 0); cycle 1344 complete <= T: True",
+   "id": "Q4",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "10 quorums, sk\u00b7G == pk for each",
+   "id": "Q5",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "10 signing-active quorums all in the set",
+   "id": "Q6",
+   "ok": true,
+   "where": "VER"
+  },
+  {
+   "detail": "non-null minable commitments at T: []; finalized and unmined (type, index, base): []",
+   "id": "Q7",
+   "ok": true,
+   "where": "VER"
+  }
+ ],
+ "cut": "S4",
+ "cuts": {
+  "S3": 1396,
+  "S3is": 1396,
+  "S4": 1362,
+  "S5": 1240,
+  "S5a": 990
+ },
+ "dashd_sha256": "2ad05ccb0951bc127d1048bf0bfea0956a968482644ed130f8f59fbfcd732223",
+ "dev": false,
+ "era": {
+  "dip3_enforcement": 500,
+  "mn_rr": 432,
+  "testdummy_start": -2,
+  "testdummy_timeout": 9223372036854775807,
+  "v20": 432,
+  "v24_activation": 1250
+ },
+ "expect": {
+  "best_cl_height": 1361,
+  "cbtx_merkle_root_mn_list": "d7be4918e3aa1464a1aa80bc0bd7c04a4fedaae15ed0594ab1f942fd149f27e1",
+  "cbtx_merkle_root_quorums": "eeb291527901cd4fc9ca0e1956f9850f0971168c00c122f32845d0906757a68d",
+  "credit_pool_balance": 844.41602936,
+  "deployments": {
+   "evo_shares": "defined",
+   "testdummy": "never_active",
+   "v24": "active"
+  },
+  "mn_registered": 13,
+  "mn_valid": 12
+ },
+ "final_state": {
+  "best_hash": "2f414e736707f1704338d17be79f3e81420833d36a5afb1684f5a5c6432a3ffd",
+  "chainlock": {
+   "blockhash": "2f414e736707f1704338d17be79f3e81420833d36a5afb1684f5a5c6432a3ffd",
+   "height": 1362,
+   "signature": "ad0a571d8ac8a355e6c662a5956f344b1708188c9d5298388527454ef4af97ed2d3e39aeffd17b8569460cdedb582b671243772ca79c6e829404c5d72135fa8a69c81f1f6c99c7e5768e92b299e5cd84b0e96844ad0288353d687335ceb2ac1a"
+  },
+  "credit_pool": {
+   "balance": 844.41602936,
+   "blockhash": "2f414e736707f1704338d17be79f3e81420833d36a5afb1684f5a5c6432a3ffd",
+   "currentlimit": 844.41602936,
+   "height": 1362,
+   "window": {
+    "balance": 785.76554572,
+    "blocks": 100,
+    "height": 1262,
+    "unlocked": 3.0
+   }
+  },
+  "deployments": {
+   "bip147": {
+    "active": true,
+    "height": 0,
+    "type": "buried"
+   },
+   "bip34": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "bip65": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "bip66": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "csv": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "dip0001": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "dip0003": {
+    "active": true,
+    "height": 432,
+    "type": "buried"
+   },
+   "dip0008": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "dip0020": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "dip0024": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "evo_shares": {
+    "active": false,
+    "bip9": {
+     "ehf": true,
+     "min_activation_height": 0,
+     "since": 0,
+     "start_time": 0,
+     "status": "defined",
+     "status_next": "defined",
+     "timeout": 9223372036854775807
+    },
+    "type": "bip9"
+   },
+   "mn_rr": {
+    "active": true,
+    "height": 432,
+    "type": "buried"
+   },
+   "realloc": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "v19": {
+    "active": true,
+    "height": 1,
+    "type": "buried"
+   },
+   "v20": {
+    "active": true,
+    "height": 432,
+    "type": "buried"
+   },
+   "v24": {
+    "active": true,
+    "bip9": {
+     "ehf": true,
+     "ehf_height": 650,
+     "min_activation_height": 0,
+     "since": 1250,
+     "start_time": 0,
+     "status": "active",
+     "status_next": "active",
+     "timeout": 9223372036854775807
+    },
+    "height": 1250,
+    "type": "bip9"
+   },
+   "withdrawals": {
+    "active": true,
+    "height": 600,
+    "type": "buried"
+   }
+  },
+  "height": 1362,
+  "mnhf_signals": {
+   "650": [
+    {
+     "bit": 13,
+     "height": 650,
+     "quorum_hash": "38ac5c1b6f20ae987c845e9cc68cf690a418dce05a9506741911ab3a879260b2",
+     "txid": "7a79d4dc0762904fae3dfc9cbdbbc23806149be4b38bc8c309f64c7d3bcc3295"
+    }
+   ]
+  },
+  "protx_registered_sha256": "923f5aaa2db5bf3ab736fa349edf1eb7d093fc98be2bf34e9c23115f807fa210",
+  "protx_valid_sha256": "bdf379dc0bd520bdd23b7d788e0d938b089fac33bd603eb4a3f42b98b397d368",
+  "quorum_list": {
+   "llmq_test": [
+    "25f41559ac478547f49aa375ec79de92c8e468a6dcc13ee762a0ce33fe7ce272",
+    "20c813646532ff44fedca0f30a697039937fcc54d345ad1eff52f0741fb17b16"
+   ],
+   "llmq_test_dip0024": [
+    "25f41559ac478547f49aa375ec79de92c8e468a6dcc13ee762a0ce33fe7ce272",
+    "6bca5c22b273388c33e92c5b66c5f36ea628c8c3341ea38992ab2ef9b4930bb9"
+   ],
+   "llmq_test_platform": [
+    "25f41559ac478547f49aa375ec79de92c8e468a6dcc13ee762a0ce33fe7ce272",
+    "20c813646532ff44fedca0f30a697039937fcc54d345ad1eff52f0741fb17b16"
+   ]
+  },
+  "sporks": {
+   "SPORK_17_QUORUM_DKG_ENABLED": 4070908800,
+   "SPORK_19_CHAINLOCKS_ENABLED": 0,
+   "SPORK_21_QUORUM_ALL_CONNECTED": 4070908800,
+   "SPORK_23_QUORUM_POSE": 4070908800,
+   "SPORK_2_INSTANTSEND_ENABLED": 4070908800
+  }
+ },
+ "format": "bl875-evo-image/1",
+ "image_args": [
+  "-sporkaddr=yj949n1UH6fDhw6HtVE5VMj2iSTaSWBMcW",
+  "-vbparams=testdummy:-2:9223372036854775807"
+ ],
+ "image_sporks": {
+  "SPORK_19_CHAINLOCKS_ENABLED": 0
+ },
+ "keys": {
+  "file": "keys.json",
+  "seed": "cf0a41803ebaf32c82a1d727120a07d6aed765b523e4dfb85ccb13426afcbdae",
+  "sha256": "b0a5be908ee11eaf8cb6efb85226dd72f25d3650ff24f7dfa94b7a09695222bd"
+ },
+ "recorder_commit": "bcfeff08d3ef0c0901282712eb2bb42e5424ad56",
+ "recording": "rec-1",
+ "recording_sha256": "9be66636caeb3b34354f243a5f4618bab8a4d2dcba246a9f63712b16a9d7eaf5",
+ "session_args": [
+  "-checklevel=4",
+  "-regtest",
+  "-sporkaddr=yj949n1UH6fDhw6HtVE5VMj2iSTaSWBMcW",
+  "-vbparams=testdummy:-2:9223372036854775807"
+ ],
+ "spork_address": "yj949n1UH6fDhw6HtVE5VMj2iSTaSWBMcW",
+ "tip": {
+  "hash": "2f414e736707f1704338d17be79f3e81420833d36a5afb1684f5a5c6432a3ffd",
+  "height": 1362,
+  "mocktime": 1417718350,
+  "time": 1417718349
+ },
+ "v24_signal_height": 650
+}

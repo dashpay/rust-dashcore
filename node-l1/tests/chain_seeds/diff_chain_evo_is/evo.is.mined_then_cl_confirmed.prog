@@ -1,0 +1,4 @@
+# S3is: a block of spends, a valid lock on one of its transactions, then a ChainLock on the block removes the lock.
+extend main 1 tx=spends
+islock is_lock_mined 0
+cl main@-0

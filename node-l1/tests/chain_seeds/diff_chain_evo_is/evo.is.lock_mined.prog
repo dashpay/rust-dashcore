@@ -1,0 +1,3 @@
+# S3is: a block of spends, then a valid lock on one of its transactions: class written, stored at the block's height.
+extend main 1 tx=spends
+islock is_lock_mined 0

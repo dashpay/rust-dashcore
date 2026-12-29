@@ -1,14 +1,13 @@
 //! Block storage for persisting full blocks that contain wallet-relevant transactions.
 
-use std::path::PathBuf;
-
 use crate::error::StorageResult;
-use crate::storage::segments::SegmentCache;
-use crate::storage::PersistentStorage;
+use crate::storage::handle::SpvStore;
+use crate::storage::store::{Error as StoreError, Subscriber};
 use crate::types::HashedBlock;
 use async_trait::async_trait;
+use dashcore::consensus::{deserialize, serialize};
 use dashcore::prelude::CoreBlockHeight;
-use tokio::sync::RwLock;
+use dashcore::BlockHash;
 
 /// Trait for block storage operations.
 #[async_trait]
@@ -20,79 +19,144 @@ pub trait BlockStorage: Send + Sync + 'static {
         block: HashedBlock,
     ) -> StorageResult<()>;
 
-    /// Load a single block by height.
+    /// Load a block by height, refusing hash or transaction-merkle mismatches (D54).
     async fn load_block(&self, height: CoreBlockHeight) -> StorageResult<Option<HashedBlock>>;
 
     /// Drop all blocks with `height > target_height`.
     ///
     /// Truncating above the current tip is a no-op, truncating below
-    /// `start_height` drops everything. Changes are applied in-memory and
-    /// flushed on the next `persist`.
-    ///
-    /// The truncation is not durable until the next successful `persist` call.
-    /// A crash between `truncate_above` and `persist` may leave orphaned segment
-    /// files on disk and cause the storage to reopen at the pre-truncation tip.
+    /// `start_height` drops everything. The truncation commits Buffered, with the
+    /// subscriber's locator: a power loss before the next Durable barrier may undo
+    /// it, never in part.
     async fn truncate_above(&mut self, target_height: CoreBlockHeight) -> StorageResult<()>;
+
+    /// The block and height the stored blocks were built on: their locator.
+    async fn locator(&self) -> StorageResult<Option<(BlockHash, CoreBlockHeight)>>;
 }
 
-/// Persistent storage for full blocks using segmented files.
+/// The SPV store's `blocks` subscriber table (wallet-matched blocks), with its locator.
 pub struct PersistentBlockStorage {
-    /// Block storage segments.
-    blocks: RwLock<SegmentCache<HashedBlock>>,
+    store: SpvStore,
 }
 
 impl PersistentBlockStorage {
-    const FOLDER_NAME: &str = "blocks";
-}
+    const SUB: Subscriber = Subscriber::Blocks;
 
-#[async_trait]
-impl PersistentStorage for PersistentBlockStorage {
-    async fn open(storage_path: impl Into<PathBuf> + Send) -> StorageResult<Self> {
-        let storage_path = storage_path.into();
-        let blocks_folder = storage_path.join(Self::FOLDER_NAME);
-
-        tracing::debug!("Opening PersistentBlockStorage from {:?}", blocks_folder);
-
-        let blocks: SegmentCache<HashedBlock> = SegmentCache::load_or_new(&blocks_folder).await?;
-
-        Ok(Self {
-            blocks: RwLock::new(blocks),
-        })
-    }
-
-    async fn persist(&mut self, storage_path: impl Into<PathBuf> + Send) -> StorageResult<()> {
-        let blocks_folder = storage_path.into().join(Self::FOLDER_NAME);
-        tokio::fs::create_dir_all(&blocks_folder).await?;
-        self.blocks.write().await.persist(&blocks_folder).await;
-        Ok(())
+    pub(crate) fn new(store: SpvStore) -> Self {
+        Self {
+            store,
+        }
     }
 }
 
 #[async_trait]
 impl BlockStorage for PersistentBlockStorage {
     async fn store_block(&mut self, height: u32, hashed_block: HashedBlock) -> StorageResult<()> {
-        self.blocks.write().await.store_items_at_height(&[hashed_block], height).await
+        let bytes = serialize(&hashed_block);
+        self.store.run(move |s| s.put_sub(Self::SUB, height, &[&bytes])).await
     }
 
     async fn load_block(&self, height: u32) -> StorageResult<Option<HashedBlock>> {
-        self.blocks.write().await.get_item(height).await
+        self.store
+            .run(move |s| {
+                let Some(bytes) = s.sub_get(Self::SUB, height)? else {
+                    return Ok(None);
+                };
+                let block: HashedBlock = deserialize(&bytes)
+                    .map_err(|e| StoreError::Corrupt(format!("stored block {height}: {e}")))?;
+                if block.block().header.block_hash() != *block.hash() {
+                    return Err(StoreError::Corrupt(format!(
+                        "stored block {height}: header hash mismatch"
+                    )));
+                }
+                if !block.block().check_merkle_root() {
+                    return Err(StoreError::Corrupt(format!(
+                        "stored block {height}: merkle root mismatch"
+                    )));
+                }
+                Ok(Some(block))
+            })
+            .await
     }
 
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()> {
-        self.blocks.write().await.truncate_above(target_height).await
+        self.store.run(move |s| s.truncate_sub(Self::SUB, target_height)).await
+    }
+
+    async fn locator(&self) -> StorageResult<Option<(BlockHash, CoreBlockHeight)>> {
+        self.store.locator(Self::SUB).await
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::error::StorageError;
+    use dashcore::{Address, Block, Network, Transaction};
     use tempfile::TempDir;
 
     use super::*;
 
+    fn three_transactions() -> HashedBlock {
+        let address = Address::dummy(Network::Regtest, 0);
+        let transactions = (0..3).map(|i| Transaction::dummy_coinbase(&address, 50 + i)).collect();
+        let mut block = Block::dummy(100, transactions);
+        block.header.merkle_root = block.compute_merkle_root().unwrap();
+        HashedBlock::from(block)
+    }
+
+    async fn corruption_witness(change_hash: bool) {
+        let temp = TempDir::new().unwrap();
+        let store = SpvStore::open(temp.path()).unwrap();
+        let mut storage = PersistentBlockStorage::new(store.clone());
+        let original = three_transactions();
+        storage.store_block(100, original.clone()).await.unwrap();
+        let loaded = storage.load_block(100).await.unwrap().unwrap();
+        assert_eq!(loaded.block(), original.block());
+        assert_eq!(loaded.hash(), original.hash());
+        let mut bytes = serialize(&original);
+        if change_hash {
+            bytes[0] ^= 1;
+        } else {
+            let mut changed = original.block().clone();
+            changed.txdata[1].output[0].value ^= 1;
+            let mut expected = serialize(original.hash());
+            expected.extend(serialize(&changed));
+            let differences: Vec<_> = bytes
+                .iter()
+                .zip(&expected)
+                .enumerate()
+                .filter_map(|(i, (a, b))| (a != b).then_some(i))
+                .collect();
+            assert_eq!(differences.len(), 1);
+            bytes[differences[0]] ^= 1;
+            assert_eq!(bytes, expected);
+        }
+        let decoded: HashedBlock = deserialize(&bytes).unwrap();
+        if change_hash {
+            assert!(decoded.block().check_merkle_root());
+            assert_ne!(*decoded.hash(), decoded.block().header.block_hash());
+        } else {
+            assert_eq!(*decoded.hash(), decoded.block().header.block_hash());
+            assert!(!decoded.block().check_merkle_root());
+        }
+        store.run(move |s| s.put_sub(Subscriber::Blocks, 100, &[&bytes])).await.unwrap();
+        assert!(matches!(storage.load_block(100).await, Err(StorageError::Corruption(_))));
+    }
+
+    #[tokio::test]
+    async fn a_stored_block_that_is_not_its_stored_hash_is_not_served() {
+        corruption_witness(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_stored_block_with_a_changed_transaction_is_not_served() {
+        corruption_witness(false).await;
+    }
+
     #[tokio::test]
     async fn test_store_and_load_block() {
         let temp_dir = TempDir::new().unwrap();
-        let mut storage = PersistentBlockStorage::open(temp_dir.path()).await.unwrap();
+        let mut storage = PersistentBlockStorage::new(SpvStore::open(temp_dir.path()).unwrap());
 
         let hashed_block = HashedBlock::dummy(100, vec![]);
         storage.store_block(100, hashed_block.clone()).await.unwrap();
@@ -107,13 +171,12 @@ mod tests {
         let hashed_block = HashedBlock::dummy(100, vec![]);
 
         {
-            let mut storage = PersistentBlockStorage::open(temp_dir.path()).await.unwrap();
+            let mut storage = PersistentBlockStorage::new(SpvStore::open(temp_dir.path()).unwrap());
             storage.store_block(100, hashed_block.clone()).await.unwrap();
-            storage.persist(temp_dir.path()).await.unwrap();
         }
 
         {
-            let storage = PersistentBlockStorage::open(temp_dir.path()).await.unwrap();
+            let storage = PersistentBlockStorage::new(SpvStore::open(temp_dir.path()).unwrap());
             let loaded = storage.load_block(100).await.unwrap();
             assert_eq!(loaded, Some(hashed_block));
         }
@@ -122,7 +185,7 @@ mod tests {
     #[tokio::test]
     async fn test_load_nonexistent_block() {
         let temp_dir = TempDir::new().unwrap();
-        let storage = PersistentBlockStorage::open(temp_dir.path()).await.unwrap();
+        let storage = PersistentBlockStorage::new(SpvStore::open(temp_dir.path()).unwrap());
 
         let loaded = storage.load_block(999).await.unwrap();
         assert!(loaded.is_none());
@@ -131,7 +194,7 @@ mod tests {
     #[tokio::test]
     async fn test_truncate_above_wrapper_smoke() {
         let temp_dir = TempDir::new().unwrap();
-        let mut storage = PersistentBlockStorage::open(temp_dir.path()).await.unwrap();
+        let mut storage = PersistentBlockStorage::new(SpvStore::open(temp_dir.path()).unwrap());
 
         for height in 0..5 {
             storage.store_block(height, HashedBlock::dummy(height, vec![])).await.unwrap();
@@ -146,7 +209,7 @@ mod tests {
     #[tokio::test]
     async fn test_returns_none_for_gaps() {
         let temp_dir = TempDir::new().unwrap();
-        let mut storage = PersistentBlockStorage::open(temp_dir.path()).await.unwrap();
+        let mut storage = PersistentBlockStorage::new(SpvStore::open(temp_dir.path()).unwrap());
 
         // Store blocks at non-contiguous height
         let hashed_block_1 = HashedBlock::dummy(100, vec![]);

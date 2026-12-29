@@ -1,0 +1,2 @@
+# S3is: a lock whose input is not its transaction's: class inputs-mismatch.
+islock is_lock_inputs_mismatch 0

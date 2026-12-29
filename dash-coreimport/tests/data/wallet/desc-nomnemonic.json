@@ -1,0 +1,365 @@
+{
+ "core": "/Dash Core:24.0.7/",
+ "descriptors": true,
+ "watch_only": false,
+ "rpc": {
+  "getwalletinfo": {
+   "walletname": "desc-nomnemonic",
+   "walletversion": 120200,
+   "format": "sqlite",
+   "balance": "6.74999550",
+   "coinjoin_balance": "0.00000000",
+   "unconfirmed_balance": "0.00000000",
+   "immature_balance": "0.00000000",
+   "txcount": 5,
+   "keypoolsize": 7,
+   "keypoolsize_hd_internal": 8,
+   "keys_left": 0,
+   "paytxfee": "0.00000000",
+   "private_keys_enabled": true,
+   "avoid_reuse": false,
+   "scanning": false,
+   "descriptors": true,
+   "external_signer": false,
+   "lastprocessedblock": {
+    "hash": "3b2b3f53c8c7a15a09fe26bc9fce3d865841a35b3ca9208a5031dee98967d375",
+    "height": 127
+   }
+  },
+  "getbalances": {
+   "mine": {
+    "trusted": "6.74999550",
+    "untrusted_pending": "0.00000000",
+    "immature": "0.00000000",
+    "coinjoin": "0.00000000"
+   },
+   "lastprocessedblock": {
+    "hash": "3b2b3f53c8c7a15a09fe26bc9fce3d865841a35b3ca9208a5031dee98967d375",
+    "height": 127
+   }
+  },
+  "listunspent": [
+   {
+    "txid": "3b10647ff7dfb9c56a9ed8b622667a7016b2097bdf9b0d46507ef3dda3af8c62",
+    "vout": 1,
+    "address": "yh5ffkVEgu9vU5txBuKq32peNkCLoV6Nwh",
+    "scriptPubKey": "76a914e3bf84f82e0a3667717c0cd76ebb71b2ef3c0e8a88ac",
+    "amount": "0.74999550",
+    "confirmations": 11,
+    "spendable": true,
+    "solvable": true,
+    "desc": "pkh([3442193e/44h/1h/0h/1/1]034734231ade39cedbdd3e435a8aca2764df293d2a4ba1000cc28336d86c52f8e8)#r2wvwep9",
+    "parent_descs": [
+     "pkh(tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp/44h/1h/0h/1/*)#4ptds94q"
+    ],
+    "safe": true,
+    "coinjoin_rounds": -2
+   },
+   {
+    "txid": "2bef1df5fa505500c27c5b89e534250a5aed6dfcc69fa54f7cf74b383d7e8f30",
+    "vout": 0,
+    "address": "ygsPVZKjq9UnmSAMnk2HottanpnZ53X6Pe",
+    "label": "tab\there and % and é",
+    "scriptPubKey": "76a914e16d06699d5faabdde21adffadf5c4700a61e97e88ac",
+    "amount": "1.00000000",
+    "confirmations": 13,
+    "spendable": true,
+    "solvable": true,
+    "desc": "pkh([3442193e/44h/1h/0h/0/2]02d7b677a76ba2936a19f092c396776401742e04f8d11718d0512f2da5d1c04356)#ehqmgq7z",
+    "parent_descs": [
+     "pkh(tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp/44h/1h/0h/0/*)#y4wvds9c"
+    ],
+    "safe": true,
+    "coinjoin_rounds": -2
+   }
+  ],
+  "listlockunspent": [
+   {
+    "txid": "2ad88846a0cf40f805192e25077f4fad7814d5584cea0ea02f868dda35530fcc",
+    "vout": 0
+   }
+  ],
+  "listtransactions": [
+   {
+    "address": "yWq16XLivcRsCLcxWKbKPxJ35XASd4r9RY",
+    "parent_descs": [
+     "pkh(tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp/44h/1h/0h/0/*)#y4wvds9c"
+    ],
+    "category": "receive",
+    "amount": "5.00000000",
+    "label": "",
+    "vout": 0,
+    "abandoned": false,
+    "confirmations": 13,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "28cdceca9e4f8ff2d8b8c5bb7a7830350963c1e4c3821936fdac75161255281d",
+    "blockheight": 115,
+    "blockindex": 3,
+    "blocktime": 1417734187,
+    "txid": "2ad88846a0cf40f805192e25077f4fad7814d5584cea0ea02f868dda35530fcc",
+    "walletconflicts": [],
+    "time": 1417734037,
+    "timereceived": 1417734037
+   },
+   {
+    "address": "yiPYCkYPg3kUsy692T5GBUBeSqKp3Xvhxy",
+    "parent_descs": [
+     "pkh(tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp/44h/1h/0h/0/*)#y4wvds9c"
+    ],
+    "category": "receive",
+    "amount": "2.50000000",
+    "label": "savings",
+    "vout": 0,
+    "abandoned": false,
+    "confirmations": 13,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "28cdceca9e4f8ff2d8b8c5bb7a7830350963c1e4c3821936fdac75161255281d",
+    "blockheight": 115,
+    "blockindex": 2,
+    "blocktime": 1417734187,
+    "txid": "0313592ba8d6220103060b4b6125fa8f18c76e6f5a7d7bd91ac36b6084ea6aae",
+    "walletconflicts": [],
+    "time": 1417734037,
+    "timereceived": 1417734037
+   },
+   {
+    "address": "ygsPVZKjq9UnmSAMnk2HottanpnZ53X6Pe",
+    "parent_descs": [
+     "pkh(tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp/44h/1h/0h/0/*)#y4wvds9c"
+    ],
+    "category": "receive",
+    "amount": "1.00000000",
+    "label": "tab\there and % and é",
+    "vout": 0,
+    "abandoned": false,
+    "confirmations": 13,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "28cdceca9e4f8ff2d8b8c5bb7a7830350963c1e4c3821936fdac75161255281d",
+    "blockheight": 115,
+    "blockindex": 1,
+    "blocktime": 1417734187,
+    "txid": "2bef1df5fa505500c27c5b89e534250a5aed6dfcc69fa54f7cf74b383d7e8f30",
+    "walletconflicts": [],
+    "time": 1417734187,
+    "timereceived": 1417734187
+   },
+   {
+    "address": "yQJc5GoG4cELg8wBVRuJw9fkBWNGFM1sVy",
+    "category": "send",
+    "amount": "-1.25000000",
+    "vout": 1,
+    "fee": "-0.00000225",
+    "confirmations": 12,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "38f00dffff689c5f3fb382d53f22aebadff4054811703070779bc76de1d15adc",
+    "blockheight": 116,
+    "blockindex": 1,
+    "blocktime": 1417734337,
+    "txid": "cd49f2069ffa602ad359fb607c0ee6a273fb2a832f7caafbcaa54da3e48f4f34",
+    "walletconflicts": [],
+    "time": 1417734187,
+    "timereceived": 1417734187,
+    "comment": "rent",
+    "to": "landlord",
+    "abandoned": false
+   },
+   {
+    "address": "yQJc5GoG4cELg8wBVRuJw9fkBWNGFM1sVy",
+    "category": "send",
+    "amount": "-0.50000000",
+    "vout": 0,
+    "fee": "-0.00000225",
+    "confirmations": 11,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "2c7a20ed08c87fc4aeced90448bf711a638f1e64a527cc91492cb64134a6f72f",
+    "blockheight": 117,
+    "blockindex": 1,
+    "blocktime": 1417734487,
+    "txid": "3b10647ff7dfb9c56a9ed8b622667a7016b2097bdf9b0d46507ef3dda3af8c62",
+    "walletconflicts": [],
+    "time": 1417734337,
+    "timereceived": 1417734337,
+    "abandoned": false
+   }
+  ],
+  "listlabels": [
+   "",
+   "savings",
+   "single key",
+   "tab\there and % and é"
+  ],
+  "listdescriptors": {
+   "wallet_name": "desc-nomnemonic",
+   "descriptors": [
+    {
+     "desc": "pkh(038deeaab96c9596bfea764fa97d6bc8b8f5303793ce937cc0806951abfd41314c)#wlwyjdvk",
+     "timestamp": 1,
+     "active": false
+    },
+    {
+     "desc": "pkh([3442193e/44h/1h/0h]tpubDDW4jVEAkwNoHumzePCtQ5FcxXVc8RG8ACszXP1HD1WThkZ19sAoyaNeiXswjTtAKM14zjo8rdhxadti7zuNSfJBMuG68oxQ3Bi1wgo88fD/0/*)#003zzhpf",
+     "timestamp": 1,
+     "active": true,
+     "internal": false,
+     "range": [
+      0,
+      9
+     ],
+     "next": 3,
+     "next_index": 3
+    },
+    {
+     "desc": "pkh([3442193e/44h/1h/0h]tpubDDW4jVEAkwNoHumzePCtQ5FcxXVc8RG8ACszXP1HD1WThkZ19sAoyaNeiXswjTtAKM14zjo8rdhxadti7zuNSfJBMuG68oxQ3Bi1wgo88fD/1/*)#7m5rlz33",
+     "timestamp": 1,
+     "active": true,
+     "internal": true,
+     "range": [
+      0,
+      9
+     ],
+     "next": 2,
+     "next_index": 2
+    }
+   ]
+  },
+  "listdescriptors_secret": {
+   "wallet_name": "desc-nomnemonic",
+   "descriptors": [
+    {
+     "desc": "pkh(cSP458cDvo2QGjQSwJShVHvjfiiNgmtT1XEvuKpZFhZLtdHruqKH)#k2ww5l2l",
+     "timestamp": 1,
+     "active": false
+    },
+    {
+     "desc": "pkh(tprv8ZgxMBicQKsPeDgjzdC36fs6bMjGApWDNLR9erAXMs5skhMv36j9MV5ecvfavji5khqjWaWSFhN3YcCUUdiKH6isR4Pwy3U5y5egddBr16m/44h/1h/0h/0/*)#g49cmw76",
+     "timestamp": 1,
+     "active": true,
+     "internal": false,
+     "range": [
+      0,
+      9
+     ],
+     "next": 3,
+     "next_index": 3
+    },
+    {
+     "desc": "pkh(tprv8ZgxMBicQKsPeDgjzdC36fs6bMjGApWDNLR9erAXMs5skhMv36j9MV5ecvfavji5khqjWaWSFhN3YcCUUdiKH6isR4Pwy3U5y5egddBr16m/44h/1h/0h/1/*)#epqexmwz",
+     "timestamp": 1,
+     "active": true,
+     "internal": true,
+     "range": [
+      0,
+      9
+     ],
+     "next": 2,
+     "next_index": 2
+    }
+   ]
+  },
+  "getaddressinfo": [
+   {
+    "address": "yWq16XLivcRsCLcxWKbKPxJ35XASd4r9RY",
+    "scriptPubKey": "76a91473483d35610ce83e45bae64ea88714dec7d41e9588ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([3442193e/44h/1h/0h/0/0]03d67387cc9a1f7f85b2e41a60e9ae08fc2f4791e8678f540508b4f1fcc469d7a6)#xv8fmh5g",
+    "parent_desc": "pkh([3442193e/44h/1h/0h]tpubDDW4jVEAkwNoHumzePCtQ5FcxXVc8RG8ACszXP1HD1WThkZ19sAoyaNeiXswjTtAKM14zjo8rdhxadti7zuNSfJBMuG68oxQ3Bi1wgo88fD/0/*)#003zzhpf",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "03d67387cc9a1f7f85b2e41a60e9ae08fc2f4791e8678f540508b4f1fcc469d7a6",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1,
+    "hdkeypath": "m/44h/1h/0h/0/0",
+    "hdmasterfingerprint": "3442193e",
+    "labels": [
+     ""
+    ]
+   },
+   {
+    "address": "ydsAQjTLx1nbq5WYZETTpPYBc36X15spWc",
+    "scriptPubKey": "76a914c079b9f51bba39093dd6448e301ee5aa193c6adc88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([c079b9f5]038deeaab96c9596bfea764fa97d6bc8b8f5303793ce937cc0806951abfd41314c)#kqhjjhrc",
+    "parent_desc": "pkh(038deeaab96c9596bfea764fa97d6bc8b8f5303793ce937cc0806951abfd41314c)#wlwyjdvk",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "038deeaab96c9596bfea764fa97d6bc8b8f5303793ce937cc0806951abfd41314c",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1,
+    "hdkeypath": "m",
+    "hdmasterfingerprint": "c079b9f5",
+    "labels": [
+     "single key"
+    ]
+   },
+   {
+    "address": "ygsPVZKjq9UnmSAMnk2HottanpnZ53X6Pe",
+    "scriptPubKey": "76a914e16d06699d5faabdde21adffadf5c4700a61e97e88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([3442193e/44h/1h/0h/0/2]02d7b677a76ba2936a19f092c396776401742e04f8d11718d0512f2da5d1c04356)#ehqmgq7z",
+    "parent_desc": "pkh([3442193e/44h/1h/0h]tpubDDW4jVEAkwNoHumzePCtQ5FcxXVc8RG8ACszXP1HD1WThkZ19sAoyaNeiXswjTtAKM14zjo8rdhxadti7zuNSfJBMuG68oxQ3Bi1wgo88fD/0/*)#003zzhpf",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "02d7b677a76ba2936a19f092c396776401742e04f8d11718d0512f2da5d1c04356",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1,
+    "hdkeypath": "m/44h/1h/0h/0/2",
+    "hdmasterfingerprint": "3442193e",
+    "labels": [
+     "tab\there and % and é"
+    ]
+   },
+   {
+    "address": "yh5ffkVEgu9vU5txBuKq32peNkCLoV6Nwh",
+    "scriptPubKey": "76a914e3bf84f82e0a3667717c0cd76ebb71b2ef3c0e8a88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([3442193e/44h/1h/0h/1/1]034734231ade39cedbdd3e435a8aca2764df293d2a4ba1000cc28336d86c52f8e8)#r2wvwep9",
+    "parent_desc": "pkh([3442193e/44h/1h/0h]tpubDDW4jVEAkwNoHumzePCtQ5FcxXVc8RG8ACszXP1HD1WThkZ19sAoyaNeiXswjTtAKM14zjo8rdhxadti7zuNSfJBMuG68oxQ3Bi1wgo88fD/1/*)#7m5rlz33",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "034734231ade39cedbdd3e435a8aca2764df293d2a4ba1000cc28336d86c52f8e8",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 1,
+    "hdkeypath": "m/44h/1h/0h/1/1",
+    "hdmasterfingerprint": "3442193e",
+    "labels": []
+   },
+   {
+    "address": "yiPYCkYPg3kUsy692T5GBUBeSqKp3Xvhxy",
+    "scriptPubKey": "76a914f218e68f209728c9083e2180ad5c326faf2b4aa988ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([3442193e/44h/1h/0h/0/1]03abb1167d1298f08ed908d67cf0c9e9b312dc46ff6cf8e7ea60f7fda162659120)#za57tk6w",
+    "parent_desc": "pkh([3442193e/44h/1h/0h]tpubDDW4jVEAkwNoHumzePCtQ5FcxXVc8RG8ACszXP1HD1WThkZ19sAoyaNeiXswjTtAKM14zjo8rdhxadti7zuNSfJBMuG68oxQ3Bi1wgo88fD/0/*)#003zzhpf",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "03abb1167d1298f08ed908d67cf0c9e9b312dc46ff6cf8e7ea60f7fda162659120",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1,
+    "hdkeypath": "m/44h/1h/0h/0/1",
+    "hdmasterfingerprint": "3442193e",
+    "labels": [
+     "savings"
+    ]
+   }
+  ]
+ }
+}

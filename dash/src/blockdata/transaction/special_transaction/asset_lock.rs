@@ -46,7 +46,8 @@ pub struct AssetLockPayload {
 }
 
 impl AssetLockPayload {
-    /// Latest spec version of the AssetLock payload.
+    /// The version [`Self::new`] builds, which every network accepts. Dash Core v24 also
+    /// accepts version 2 once V24 is active.
     pub const CURRENT_VERSION: u8 = 1;
 
     /// Create a new AssetLock payload at [`Self::CURRENT_VERSION`].

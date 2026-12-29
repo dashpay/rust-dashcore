@@ -1,0 +1,82 @@
+[package]
+name = "dashd-rpc"
+description = "The Rust Dash node's RPC server: Dash Core's HTTP server, authentication, JSON-RPC dispatch, the control commands and the chain commands"
+publish = false
+# Ports Dash Core code (MIT): httpserver.cpp, httprpc.cpp, rpc/server.cpp, rpc/request.cpp,
+# rpc/util.cpp (RPCHelpMan's checks), rpc/node.cpp (control commands), rpc/blockchain.cpp.
+license = "MIT"
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# CH5-5's live-copy seams (process tests only): `gettxoutsetinfo`'s `livecopy_counters` field.
+# dashd-node's `test-hooks` turns it on; a release build with it on fails to compile (`lib.rs`).
+test-hooks = []
+# ZQ1: Core's ZMQ notifications over a hand-written ZMTP 3.x PUB codec (`zmq`).
+zmq = []
+
+[dependencies]
+dash-dml = { path = "../dash-dml" }
+# Descriptors, signing, PSBTs and `key_io.cpp`.
+dash-signing = { path = "../dash-signing" }
+dash-evo = { path = "../dash-evo" }
+# `ArgsManager`, and Core's `UniValue` reader and writer (`dash_args::univalue`).
+dash-args = { path = "../dash-args" }
+# Names, arguments, help text and whitelist names of every v24 command (AR2).
+dash-rpc-spec = { path = "../dash-rpc-spec" }
+# The chain commands' hashes (`BlockHash`, Core's `GetHex` as its Display).
+dash-primitives = { workspace = true, features = ["std"] }
+# `submitblock`'s block: Core's `DecodeHexBlk` codec and its `BlockValidationState`.
+dash-consensus = { path = "../dash-consensus" }
+dash-cxx-compat = { path = "../dash-cxx-compat" }
+# `getblocktemplate`'s typed request, template and errors (MN1-6's engine).
+dashd-mining = { path = "../dashd-mining" }
+# The proposal answers `getblocktemplate` gives before `TestBlockValidity` (`NotTested`).
+dashd-chainstate = { path = "../dashd-chainstate" }
+# The mixing client's options and states.
+dash-coinjoin = { path = "../dash-coinjoin" }
+# `ParseFixedPoint` (`AmountFromValue`), ported once in `strings`.
+dash-governance = { path = "../dash-governance" }
+# `getnetworkhashps`' chain-work delta: `arith_uint256` and its `getdouble`.
+dash-num = { workspace = true, features = ["std"] }
+# `TxToUniv`'s payload objects: `CService::ToStringAddrPort` for a ProTx's network info, the
+# payloads' hashes as Core prints them (`BaseCodec`), and the BLS schemes they are printed under.
+dash-netaddr = { path = "../dash-netaddr" }
+dash-types = { workspace = true, features = ["codec", "std"] }
+dash-pkc = { workspace = true, features = ["bls"] }
+# The chain a registration's sign string and network fields are made for.
+dash-params = { workspace = true, features = ["std"] }
+# ISO 8601 times, as `dumpwallet` writes them.
+dash-clock = { path = "../dash-clock" }
+# The wallet service the wallet's commands run on (WL2a).
+dashd-wallet-api = { path = "../dashd-wallet-api" }
+# HMAC-SHA256 for `-rpcauth`.
+bitcoin_hashes = { workspace = true, features = ["std"] }
+# `HexStr`: one buffer per string, not one per byte.
+hex-conservative = { workspace = true, features = ["alloc"] }
+# `CKey` data and BIP32's hash output in locked memory (`secure_allocator`), and
+# `getmemoryinfo` (RP1a-3b).
+dashd-lockedpool = { path = "../dashd-lockedpool" }
+# `memory_cleanse` of decoded key bytes.
+zeroize = { workspace = true }
+# The `.cookie` secret, from the process RNG (Core's `GetRandBytes`).
+dashd-random = { path = "../dashd-random" }
+# The HTTP event thread waits on every connection at once (RP0-D7).
+mio = { version = "1", default-features = false, features = ["net", "os-poll"] }
+# Listening sockets with Core's options (IPV6_V6ONLY, SO_REUSEADDR).
+socket2 = "0.6"
+tracing = "0.1"
+
+[dev-dependencies]
+# `testkit::dmn` and `MnList::insert_for_tests`: the tip lists of the `gobject` tests.
+dash-dml = { path = "../dash-dml", features = ["test-utils"] }
+# Core's dash-tx JSON goldens (`TxToUniv`).
+dash-core-vectors = { path = "../test-vectors" }
+# The wallets in memory the wallet commands' tests run on.
+dashd-wallet-api = { path = "../dashd-wallet-api", features = ["fake"] }
+# The TxToUniv fixtures are gzipped JSON lines.
+flate2 = "1"
+tempfile = "3"

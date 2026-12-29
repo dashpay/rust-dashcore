@@ -1,0 +1,2 @@
+# S3: a block whose CbTx carries its parent's ChainLock, one block older (not Core's best lock).
+extend main 1

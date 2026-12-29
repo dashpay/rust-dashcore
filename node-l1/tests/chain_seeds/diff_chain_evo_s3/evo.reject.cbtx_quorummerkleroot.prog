@@ -1,0 +1,6 @@
+# S3: 1 block of spends, then cbtx_quorummerkleroot on the next block, refused with bad-cbtx-quorummerkleroot; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo cbtx_quorummerkleroot
+extend main 1
+extend main 1
+extend main 1

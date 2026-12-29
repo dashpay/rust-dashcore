@@ -3,20 +3,27 @@
 //! Each checkpoint holds its block header and the [`CHECKPOINT_HEADERS`] - 1 headers before
 //! it, so the difficulty of the blocks after it can be checked from the first one on. The
 //! genesis checkpoint is the exception: it holds only the genesis header and is never
-//! encoded, as decoding always reads [`CHECKPOINT_HEADERS`] headers. The checkpoints of
-//! mainnet and testnet are generated from the network by the
-//! `generate-checkpoints` binary into `checkpoints/<network>.json`, which `build.rs` encodes
-//! for embedding.
+//! encoded, as decoding always reads [`CHECKPOINT_HEADERS`] headers. An encoded checkpoint
+//! also carries the absolute chain work at its block, as `dashd` reports it, and decoding
+//! refuses one without it. The checkpoints of mainnet and testnet live in
+//! `checkpoints/<network>.json`, which `build.rs` encodes for embedding. The
+//! `generate-checkpoints` binary writes their headers but not `chain_work`, which is added by
+//! hand with its source recorded in `checkpoints/PROVENANCE.md`.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::sync::LazyLock;
 
+use dash_chain::{AnchorPack, Work};
+use dash_types::Numeric;
 use dashcore::block::Header;
+#[cfg(test)]
 use dashcore::blockdata::constants::genesis_block;
 use dashcore::consensus::{encode, Decodable, Encodable};
 use dashcore::{BlockHash, Network};
 
+use crate::bridge::headers::{block_hash_to_base, header_to_base};
+use crate::client::{chain_setup, ClientConfig};
 use crate::types::HashedBlockHeader;
 
 /// Headers each checkpoint but genesis holds, the checkpoint block last.
@@ -28,12 +35,14 @@ const TESTNET_CHECKPOINTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tes
 // The embedded files are decoded and validated by the tests.
 static MAINNET: LazyLock<CheckpointManager> = LazyLock::new(|| {
     CheckpointManager::new(
-        decode_checkpoints(MAINNET_CHECKPOINTS).expect("embedded checkpoints must decode"),
+        decode_checkpoints(MAINNET_CHECKPOINTS, Network::Mainnet)
+            .expect("embedded checkpoints must decode"),
     )
 });
 static TESTNET: LazyLock<CheckpointManager> = LazyLock::new(|| {
     CheckpointManager::new(
-        decode_checkpoints(TESTNET_CHECKPOINTS).expect("embedded checkpoints must decode"),
+        decode_checkpoints(TESTNET_CHECKPOINTS, Network::Testnet)
+            .expect("embedded checkpoints must decode"),
     )
 });
 static NO_CHECKPOINTS: CheckpointManager = CheckpointManager {
@@ -45,6 +54,8 @@ static NO_CHECKPOINTS: CheckpointManager = CheckpointManager {
 pub struct Checkpoint {
     height: u32,
     headers: Vec<HashedBlockHeader>,
+    chain_work: Option<Work>,
+    network: Option<Network>,
 }
 
 impl Checkpoint {
@@ -58,14 +69,19 @@ impl Checkpoint {
         fits.then_some(Self {
             height,
             headers,
+            chain_work: None,
+            network: None,
         })
     }
 
     /// The genesis block of `network`, alone.
+    #[cfg(test)]
     pub(crate) fn genesis(network: Network) -> Self {
         Self {
             height: 0,
             headers: vec![genesis_block(network).header.into()],
+            chain_work: None,
+            network: Some(network),
         }
     }
 
@@ -93,6 +109,34 @@ impl Checkpoint {
     pub fn start_height(&self) -> u32 {
         self.height + 1 - self.headers.len() as u32
     }
+
+    /// Absolute chain work at the checkpoint block (Core's `chainwork`). Every embedded
+    /// checkpoint but genesis has it; one built with [`Self::new`] does not.
+    pub fn chain_work(&self) -> Option<Work> {
+        self.chain_work
+    }
+
+    /// The checkpoint as a `dash_chain` anchor pack: its block's hash and chain work, and its
+    /// [`CHECKPOINT_HEADERS`] headers oldest first, the checkpoint block last.
+    ///
+    /// `None` without chain work (genesis, or a checkpoint built with [`Self::new`]) and for a
+    /// checkpoint `dash_chain` refuses as a pack because it is below DGW's window: under
+    /// `pow_dgw_height + 24` of its network.
+    pub fn anchor_pack(&self) -> Option<AnchorPack> {
+        let chain_work = self.chain_work?;
+        let params = chain_setup(&ClientConfig::new(self.network?)).ok()?;
+        let dgw_height = params.consensus.pow_dgw_height.to_u32();
+        if u64::from(self.height) < u64::from(dgw_height) + 24 {
+            return None;
+        }
+        let headers: Vec<_> = self.headers.iter().map(|h| header_to_base(h.header())).collect();
+        Some(AnchorPack {
+            height: self.height,
+            hash: block_hash_to_base(self.hash()),
+            chain_work,
+            headers: headers.try_into().ok()?,
+        })
+    }
 }
 
 impl Encodable for Checkpoint {
@@ -101,6 +145,10 @@ impl Encodable for Checkpoint {
         for header in &self.headers {
             len += header.header().consensus_encode(writer)?;
         }
+        let chain_work = self.chain_work.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "checkpoint without chain work")
+        })?;
+        len += chain_work.to_bendian().consensus_encode(writer)?;
         Ok(len)
     }
 }
@@ -111,17 +159,31 @@ impl Decodable for Checkpoint {
         let headers = (0..CHECKPOINT_HEADERS)
             .map(|_| Header::consensus_decode(reader).map(HashedBlockHeader::from))
             .collect::<Result<Vec<_>, _>>()?;
+        let chain_work = Work::from_bendian(<[u8; 32]>::consensus_decode(reader)?);
+        if chain_work == Work::ZERO {
+            return Err(encode::Error::ParseFailed("checkpoint chain work is zero"));
+        }
 
         Self::new(height, headers)
+            .map(|checkpoint| Self {
+                chain_work: Some(chain_work),
+                ..checkpoint
+            })
             .ok_or(encode::Error::ParseFailed("checkpoint height below its headers"))
     }
 }
 
-/// Decode the checkpoints encoded one after another in `bytes`.
-fn decode_checkpoints(mut bytes: &[u8]) -> Result<Vec<Checkpoint>, encode::Error> {
+/// Decode the checkpoints of `network` encoded one after another in `bytes`.
+fn decode_checkpoints(
+    mut bytes: &[u8],
+    network: Network,
+) -> Result<Vec<Checkpoint>, encode::Error> {
     let mut checkpoints = Vec::new();
     while !bytes.is_empty() {
-        checkpoints.push(Checkpoint::consensus_decode(&mut bytes)?);
+        checkpoints.push(Checkpoint {
+            network: Some(network),
+            ..Checkpoint::consensus_decode(&mut bytes)?
+        });
     }
     Ok(checkpoints)
 }
@@ -163,6 +225,10 @@ impl CheckpointManager {
 }
 
 #[cfg(test)]
+#[path = "checkpoint_pack_tests.rs"]
+mod pack_tests;
+
+#[cfg(test)]
 mod tests {
     use test_case::test_case;
 
@@ -171,6 +237,19 @@ mod tests {
 
     fn checkpoints() -> Vec<Checkpoint> {
         [50_000, 100_000, 150_000].map(Checkpoint::dummy).to_vec()
+    }
+
+    fn with_chain_work(checkpoint: Checkpoint, chain_work: Work) -> Checkpoint {
+        Checkpoint {
+            chain_work: Some(chain_work),
+            ..checkpoint
+        }
+    }
+
+    fn encoded(checkpoint: &Checkpoint) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        checkpoint.consensus_encode(&mut bytes).unwrap();
+        bytes
     }
 
     #[test]
@@ -192,28 +271,45 @@ mod tests {
 
     #[test]
     fn encoding_round_trips() {
-        let checkpoints = checkpoints();
-        let mut bytes = Vec::new();
-        for checkpoint in &checkpoints {
-            checkpoint.consensus_encode(&mut bytes).unwrap();
-        }
+        let checkpoints: Vec<Checkpoint> = checkpoints()
+            .into_iter()
+            .map(|c| {
+                let work = Work::from(u64::from(c.height()) << 40);
+                with_chain_work(c, work)
+            })
+            .collect();
+        let bytes: Vec<u8> = checkpoints.iter().flat_map(encoded).collect();
 
-        let decoded = decode_checkpoints(&bytes).unwrap();
+        let decoded = decode_checkpoints(&bytes, Network::Mainnet).unwrap();
 
         assert_eq!(decoded.len(), checkpoints.len());
         for (decoded, checkpoint) in decoded.iter().zip(&checkpoints) {
             assert_eq!(decoded.height(), checkpoint.height());
             assert_eq!(decoded.hash(), checkpoint.hash());
+            assert_eq!(decoded.chain_work(), checkpoint.chain_work());
         }
     }
 
     #[test]
     fn truncated_encoding_is_rejected() {
-        let mut bytes = Vec::new();
-        Checkpoint::dummy(100).consensus_encode(&mut bytes).unwrap();
+        let mut bytes = encoded(&with_chain_work(Checkpoint::dummy(100), Work::from(1u64)));
         bytes.pop();
 
-        assert!(decode_checkpoints(&bytes).is_err());
+        assert!(decode_checkpoints(&bytes, Network::Mainnet).is_err());
+    }
+
+    #[test]
+    fn checkpoint_without_chain_work_is_not_encoded() {
+        let mut bytes = Vec::new();
+
+        assert!(Checkpoint::dummy(100).consensus_encode(&mut bytes).is_err());
+    }
+
+    #[test]
+    fn zero_chain_work_is_rejected() {
+        let bytes = encoded(&with_chain_work(Checkpoint::dummy(100), Work::ZERO));
+
+        assert!(decode_checkpoints(&bytes, Network::Mainnet).is_err());
     }
 
     #[test_case(0, None)]
@@ -244,6 +340,11 @@ mod tests {
         assert!(manager.checkpoints().next().is_some(), "{network} must have checkpoints");
 
         for checkpoint in manager.checkpoints() {
+            assert!(
+                checkpoint.chain_work().is_some(),
+                "checkpoint {} has no chain work",
+                checkpoint.height()
+            );
             let before = checkpoint.height() - CHECKPOINT_HEADERS as u32;
             BlockHeaderValidator::new(network, vec![], before)
                 .validate(checkpoint.headers())
@@ -266,6 +367,43 @@ mod tests {
         );
         assert_eq!(header.time, 1507424630);
         assert_eq!(header.bits.to_consensus(), 0x1a027884);
+    }
+
+    fn on_network(checkpoint: Checkpoint, network: Network) -> Checkpoint {
+        Checkpoint {
+            network: Some(network),
+            ..with_chain_work(checkpoint, Work::from(1u64 << 40))
+        }
+    }
+
+    #[test_case(Network::Mainnet)]
+    #[test_case(Network::Testnet)]
+    fn genesis_and_checkpoints_without_chain_work_have_no_pack(network: Network) {
+        assert!(Checkpoint::genesis(network).anchor_pack().is_none());
+        assert!(Checkpoint::dummy(100_000).anchor_pack().is_none());
+    }
+
+    #[test_case(Network::Mainnet, 34_140)]
+    #[test_case(Network::Testnet, 4_002)]
+    fn packs_start_at_the_top_of_dgw_window(network: Network, dgw_height: u32) {
+        let first = dgw_height + 24;
+
+        assert!(on_network(Checkpoint::dummy(first - 1), network).anchor_pack().is_none());
+        assert!(on_network(Checkpoint::dummy(first), network).anchor_pack().is_some());
+    }
+
+    #[test]
+    fn pack_holds_the_checkpoint_headers_oldest_first() {
+        let checkpoint = on_network(Checkpoint::dummy(100_000), Network::Mainnet);
+
+        let pack = checkpoint.anchor_pack().unwrap();
+
+        assert_eq!(pack.height, 100_000);
+        assert_eq!(pack.hash, block_hash_to_base(checkpoint.hash()));
+        assert_eq!(Some(pack.chain_work), checkpoint.chain_work());
+        for (header, hashed) in pack.headers.iter().zip(checkpoint.headers()) {
+            assert_eq!(*header, header_to_base(hashed.header()));
+        }
     }
 
     #[test_case(Network::Devnet)]

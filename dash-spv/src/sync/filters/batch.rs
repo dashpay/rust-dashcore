@@ -27,13 +27,13 @@ pub(super) struct FiltersBatch {
     pending_blocks: u32,
     /// Wallets that were behind for this batch's height range at scan time —
     /// and therefore need their `synced_height` advanced when the batch
-    /// commits — each mapped to the wallet's `account_generation` at scan
-    /// time. Commit refuses to advance a wallet whose generation has changed
+    /// commits — each mapped to the wallet's `account_generation` and synced height at scan
+    /// time, and to its removal count. Commit refuses a wallet removed or whose generation changed
     /// since the scan: an account added mid-flight means the scan did not test
     /// the new account's scripts, and a rewind mid-flight reopened heights the
     /// scan skipped, so the batch cannot certify coverage for the wallet.
     /// Already-synced wallets must not be touched.
-    scanned_wallets: BTreeMap<WalletId, u64>,
+    scanned_wallets: BTreeMap<WalletId, (u64, u32, u64)>,
     /// Every script and filter element already matched against this batch's
     /// filters, per wallet, as the bytes the filters were queried with.
     tested: HashMap<WalletId, HashSet<Vec<u8>>>,
@@ -67,6 +67,10 @@ impl FiltersBatch {
     /// Ending height of this batch (inclusive).
     pub(super) fn end_height(&self) -> u32 {
         self.end_height
+    }
+    /// The block this batch matched at `height`, if it holds its filter.
+    pub(super) fn block_at(&self, height: u32) -> Option<dashcore::BlockHash> {
+        self.filters.keys().find(|key| key.height() == height).map(|key| *key.hash())
     }
     /// Reference to the loaded filters map of this batch.
     pub(super) fn filters(&self) -> &HashMap<FilterMatchKey, BlockFilter> {
@@ -156,13 +160,13 @@ impl FiltersBatch {
     }
 
     /// Record the wallets that were behind for this batch at scan time, each
-    /// with its `account_generation` snapshot.
-    pub(super) fn set_scanned_wallets(&mut self, wallets: BTreeMap<WalletId, u64>) {
+    /// with its `account_generation`, synced height and removal count.
+    pub(super) fn set_scanned_wallets(&mut self, wallets: BTreeMap<WalletId, (u64, u32, u64)>) {
         self.scanned_wallets = wallets;
     }
-    /// Wallets that were behind at scan time (with their generation snapshot)
+    /// Wallets that were behind at scan time (with generation, synced height and removal count)
     /// and must have their synced_height advanced when this batch commits.
-    pub(super) fn scanned_wallets(&self) -> &BTreeMap<WalletId, u64> {
+    pub(super) fn scanned_wallets(&self) -> &BTreeMap<WalletId, (u64, u32, u64)> {
         &self.scanned_wallets
     }
 }

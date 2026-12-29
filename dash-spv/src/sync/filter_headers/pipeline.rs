@@ -1,17 +1,16 @@
 //! CFHeaders pipeline implementation.
 
-use std::collections::HashMap;
-use std::mem;
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
 
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_filter::{CFHeaders, GetCFHeaders};
 use dashcore::BlockHash;
 
 use crate::error::{SyncError, SyncResult};
-use crate::network::{NetworkManager, SendRequest};
+use crate::network::ledger::RequestRoute;
+use crate::network::{PeerRef, Priority, RequestKey};
 use crate::storage::BlockHeaderStorage;
+use crate::sync::requests::ManagerRequests;
 
 /// Batch size for filter header requests.
 pub(super) const FILTER_HEADERS_BATCH_SIZE: u32 = 2000;
@@ -21,23 +20,14 @@ pub(super) const FILTER_HEADERS_BATCH_SIZE: u32 = 2000;
 pub(super) struct FilterHeadersPipeline {
     /// Wanted batches (stop_hash -> start_height); a batch leaves this map once received.
     batch_starts: HashMap<BlockHash, u32>,
-    /// Whether a batch was added since `send_pending` last declared them all.
-    undeclared: bool,
+    ordered: BTreeSet<(u32, BlockHash)>,
     /// Out-of-order response buffer (start_height -> data).
     buffered: HashMap<u32, CFHeaders>,
+    pub(super) tagged_senders: HashMap<BlockHash, PeerRef>,
     /// Next height to process sequentially.
     next_expected: u32,
     /// Target height for sync.
     target_height: u32,
-    /// Wanted batches below the stored filter headers (stop_hash -> (start_height, end_height)).
-    below_batches: HashMap<BlockHash, (u32, u32)>,
-    /// Received batches below (end_height -> (start_height, data)), kept until the stored
-    /// filter headers reach down to their end.
-    below_buffered: HashMap<u32, (u32, CFHeaders)>,
-    /// End height of the next batch to queue below.
-    below_end: Option<u32>,
-    /// Peer that sent each received batch not yet stored or rejected, by stop hash.
-    senders: HashMap<BlockHash, SocketAddr>,
 }
 
 impl Default for FilterHeadersPipeline {
@@ -51,57 +41,12 @@ impl FilterHeadersPipeline {
     pub(super) fn new() -> Self {
         Self {
             batch_starts: HashMap::new(),
-            undeclared: false,
+            ordered: BTreeSet::new(),
             buffered: HashMap::new(),
+            tagged_senders: HashMap::new(),
             next_expected: 0,
             target_height: 0,
-            below_batches: HashMap::new(),
-            below_buffered: HashMap::new(),
-            below_end: None,
-            senders: HashMap::new(),
         }
-    }
-
-    /// Queue the batches below the stored filter headers, from the one ending at `top`,
-    /// or below the ones queued already, down to the one starting at `lowest`.
-    pub(super) async fn extend_below(
-        &mut self,
-        storage: &impl BlockHeaderStorage,
-        top: u32,
-        lowest: u32,
-    ) -> SyncResult<()> {
-        let mut end = self.below_end.unwrap_or(top);
-        while end > lowest.saturating_sub(1) {
-            let start = lowest.max(end.saturating_sub(FILTER_HEADERS_BATCH_SIZE - 1));
-            let stop_hash =
-                storage.get_header(end).await?.map(|h| *h.hash()).ok_or_else(|| {
-                    SyncError::MissingDependency(format!("Header at height {}", end))
-                })?;
-            self.want_below(stop_hash, start, end);
-            end = start.saturating_sub(1);
-        }
-        self.below_end = Some(end);
-        Ok(())
-    }
-
-    /// Buffer `data` if it answers a wanted batch below. Returns whether it does.
-    pub(super) fn receive_below(&mut self, data: &CFHeaders) -> bool {
-        let Some((start, end)) = self.below_batches.remove(&data.stop_hash) else {
-            return false;
-        };
-        self.below_buffered.insert(end, (start, data.clone()));
-        true
-    }
-
-    /// Start height and data of the received batch below that ends at `end`.
-    pub(super) fn take_below(&mut self, end: u32) -> Option<(u32, CFHeaders)> {
-        self.below_buffered.remove(&end)
-    }
-
-    /// Want the batch `start..=end` below the stored filter headers, whose block at `end` is `stop_hash`.
-    pub(super) fn want_below(&mut self, stop_hash: BlockHash, start: u32, end: u32) {
-        self.below_batches.insert(stop_hash, (start, end));
-        self.undeclared = true;
     }
 
     /// Extend the pipeline to a new target height.
@@ -170,8 +115,9 @@ impl FilterHeadersPipeline {
         target_height: u32,
     ) -> SyncResult<()> {
         self.batch_starts.clear();
+        self.ordered.clear();
         self.buffered.clear();
-        self.senders.clear();
+        self.tagged_senders.clear();
         self.next_expected = start_height;
         self.target_height = target_height;
 
@@ -201,37 +147,26 @@ impl FilterHeadersPipeline {
         Ok(())
     }
 
-    /// Declare every wanted CFHeaders batch; the broker de-duplicates, so re-declaring
-    /// is safe. Returns the number of batches declared.
-    pub(super) async fn send_pending(
-        &mut self,
-        network: &Arc<dyn NetworkManager>,
-    ) -> SyncResult<usize> {
-        let batches: Vec<(BlockHash, u32)> = self
-            .batch_starts
-            .iter()
-            .map(|(stop_hash, start)| (*stop_hash, *start))
-            .chain(self.below_batches.iter().map(|(stop_hash, (start, _))| (*stop_hash, *start)))
-            .collect();
-        if batches.is_empty() {
-            return Ok(0);
+    /// Requests the earliest outstanding batches first so later replies need less buffering.
+    pub(super) fn send_pending(&self, requests: &mut ManagerRequests) -> SyncResult<()> {
+        for &(start_height, stop_hash) in &self.ordered {
+            let key = RequestKey::CfHeaders(stop_hash);
+            if requests.id(&key).is_some() || requests.delayed(&key, RequestRoute::Any) {
+                continue;
+            }
+            let msg = NetworkMessage::GetCFHeaders(GetCFHeaders {
+                filter_type: 0,
+                start_height,
+                stop_hash,
+            });
+            if requests
+                .send(key, start_height, msg, Priority::CfHeaders, RequestRoute::Any)?
+                .is_none()
+            {
+                break;
+            }
         }
-
-        for (stop_hash, start_height) in &batches {
-            network
-                .send(GetCFHeaders {
-                    filter_type: 0u8,
-                    start_height: *start_height,
-                    stop_hash: *stop_hash,
-                })
-                .await;
-        }
-
-        if mem::take(&mut self.undeclared) {
-            tracing::debug!("Declared {} wanted CFHeaders batch(es) to the broker", batches.len());
-        }
-
-        Ok(batches.len())
+        Ok(())
     }
 
     /// Try to match an incoming message to a pipeline response.
@@ -257,6 +192,7 @@ impl FilterHeadersPipeline {
     /// be processed immediately. Returns `None` if buffered for later.
     pub(super) fn receive(&mut self, start_height: u32, data: CFHeaders) -> Option<CFHeaders> {
         self.batch_starts.remove(&data.stop_hash);
+        self.ordered.remove(&(start_height, data.stop_hash));
 
         if start_height == self.next_expected {
             Some(data)
@@ -295,23 +231,16 @@ impl FilterHeadersPipeline {
             .map(|(height, data)| (height, data.stop_hash))
             .collect();
         for (height, hash) in dropped.into_iter().chain([(start_height, stop_hash)]) {
+            self.tagged_senders.remove(&hash);
             self.want(hash, height);
         }
     }
 
-    /// Record `peer` as the sender of the received batch ending at `stop_hash`.
-    pub(super) fn record_sender(&mut self, stop_hash: BlockHash, peer: SocketAddr) {
-        self.senders.insert(stop_hash, peer);
-    }
-
-    /// Returns the peer that sent the batch ending at `stop_hash`, and forgets it.
-    pub(super) fn take_sender(&mut self, stop_hash: &BlockHash) -> Option<SocketAddr> {
-        self.senders.remove(stop_hash)
-    }
-
     fn want(&mut self, stop_hash: BlockHash, start_height: u32) {
-        self.batch_starts.insert(stop_hash, start_height);
-        self.undeclared = true;
+        if let Some(previous) = self.batch_starts.insert(stop_hash, start_height) {
+            self.ordered.remove(&(previous, stop_hash));
+        }
+        self.ordered.insert((start_height, stop_hash));
     }
 }
 
@@ -320,7 +249,9 @@ mod tests {
     use dashcore::hash_types::{FilterHash, FilterHeader};
 
     use super::*;
+    use crate::network::{MessageType, NetworkManager, SubCap};
     use crate::test_utils::MockNetworkManager;
+    use std::sync::Arc;
 
     #[test]
     fn test_cfheaders_pipeline_new() {
@@ -360,7 +291,7 @@ mod tests {
         let stop_hash = BlockHash::all_zeros();
 
         // Mark batch as wanted (by stop_hash)
-        pipeline.batch_starts.insert(stop_hash, 1);
+        pipeline.want(stop_hash, 1);
 
         let cfheaders = CFHeaders {
             filter_type: 0,
@@ -383,7 +314,7 @@ mod tests {
         let stop_hash = BlockHash::all_zeros();
 
         // Mark batch as wanted (by stop_hash)
-        pipeline.batch_starts.insert(stop_hash, 2000);
+        pipeline.want(stop_hash, 2000);
 
         let cfheaders = CFHeaders {
             filter_type: 0,
@@ -447,7 +378,10 @@ mod tests {
 
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
-        assert_eq!(pipeline.send_pending(&network).await.unwrap(), 3);
+        let mut requests = ManagerRequests::default();
+        let kind = MessageType::CfHeaders;
+        let _sub = requests.subscribe(&network, &[kind], SubCap::for_kind(kind)).await;
+        pipeline.send_pending(&mut requests).unwrap();
         let mut reissued: Vec<(u32, BlockHash)> = mock
             .sent_messages()
             .await

@@ -1,0 +1,21 @@
+n=300 random                       rounds=29 fallback=0
+n=300 adversary, low end           rounds=16 fallback=1
+n=300 adversary, high end          rounds=16 fallback=1
+n=300 adversary, either end        rounds=16 fallback=1
+n=300 adversary, either end        rounds=16 fallback=1
+n=300 adversary, either end        rounds=16 fallback=1
+n=300 adversary, either end        rounds=16 fallback=1
+n=1000 random                       rounds=109 fallback=0
+n=1000 adversary, low end           rounds=18 fallback=1
+n=1000 adversary, high end          rounds=18 fallback=1
+n=1000 adversary, either end        rounds=18 fallback=1
+n=1000 adversary, either end        rounds=18 fallback=1
+n=1000 adversary, either end        rounds=18 fallback=1
+n=1000 adversary, either end        rounds=18 fallback=1
+n=5000 random                       rounds=533 fallback=0
+n=5000 adversary, low end           rounds=24 fallback=1
+n=5000 adversary, high end          rounds=24 fallback=1
+n=5000 adversary, either end        rounds=24 fallback=1
+n=5000 adversary, either end        rounds=24 fallback=1
+n=5000 adversary, either end        rounds=24 fallback=1
+n=5000 adversary, either end        rounds=24 fallback=1

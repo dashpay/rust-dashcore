@@ -1,0 +1,24 @@
+{
+  "tip": "0f3d7c1cee0c4a4ef9b77b0a31ced6ef281aad7c773dcec11c31db66521084f4",
+  "height": 452,
+  "consensus": [
+    "-dip3params=2:2",
+    "-testactivationheight=v20@300",
+    "-testactivationheight=mn_rr@300",
+    "-llmqtestinstantsendparams=4:4",
+    "-llmqtestparams=4:4",
+    "-llmqtestplatformparams=4:4",
+    "-vbparams=testdummy:999999999999:999999999999"
+  ],
+  "core_only": [
+    "-tinyblk=1"
+  ],
+  "both": [],
+  "branches": [
+    {
+      "height": 444,
+      "hash": "3e4dff7087edaaab80d059a5d3802dd0c301d67e8d486e4199927aed1fcfe109",
+      "status": "valid-headers"
+    }
+  ]
+}

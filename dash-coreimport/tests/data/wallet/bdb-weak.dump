@@ -1,0 +1,36 @@
+# Wallet dump created by Dash Core v23.1.0
+# * Created on 2014-12-04T23:03:07Z
+# * Best block at time of backup was 115 (30d3c3e4cf2c8cdf394da9a21f5ca3bbb78b501f08dbf77b45d960e6de2cac7e),
+#   mined on 2014-12-04T23:03:07Z
+
+# mnemonic: alter undo step harbor skate color young picture sand chef goat ordinary
+# mnemonic passphrase: 
+
+# HD seed: d831d3feaba6446ebb0cb471a39309d8bd471b128d2c6c6d9331dfe86877ceab1acf93358370c413125dcb816bff0de9c44cc68e0e711918417ff6f5762a8b2b
+
+# extended private masterkey: tprv8ZgxMBicQKsPdLAmRkHDMKCG3BBHRkkPWScibDcpGJKUMSfqp1xuWJkxzHBuTzwYzJ2CkuowcLb997bZfv84GHkHaqudVXd3ZknMWpmkv7s
+# extended public masterkey: tpubD6NzVbkrYhZ4WoCZKPwokirNcChDb5wJ5kDVsjf7ga7sBvvcSQnVgoNqAQyZc9RmupFR5LvPFsAaVD6U9YaTPSP8fW9F9vpisDNrBHmGxqF
+
+# external chain counter: 10
+# internal chain counter: 7
+
+cUHtw49hzhfJw7JyAdzsjqGWACWik6k3nsCBS2QYFwKMgSdX98xh 2014-12-04T22:53:07Z label= # addr=yR3Fbhejkxd9X61mnwZ4LytCgbXKa8WBZP hdkeypath=m/44'/1'/0'/0/0
+cPkQnpScvZH5S7r7PBKrYsqisBpbsRpcFHeUmRrXVyzk2BiXyKfc 2014-12-04T22:53:07Z label= # addr=yUbxKPCS1subfvpMK3ez1ZiWwKRp9oRX1k hdkeypath=m/44'/1'/0'/0/1
+cRqWEv4z3erjhFmnonHfKns3BvHW9HkzQkGdPjLJJxTgmdU1Lpip 2014-12-04T22:53:07Z label= # addr=ygGAg6roNn6ti2bSBSDXHg8EgJKpb4a6wL hdkeypath=m/44'/1'/0'/0/2
+cN8EFqqEZ9nz8VCSDfA6xXs8v67YneGSbUfit7ZTWNMr1H9UuyLV 2014-12-04T22:55:37Z label=savings # addr=yNKyssJWFZKVsVhYnY4KNrbmAX2ygRvZba hdkeypath=m/44'/1'/0'/0/4
+cUPCQse7kvWoZCYtwCoSaQVwnP3NTKpN4n1r6SFjmDxhZRcXM1dh 2014-12-04T22:55:37Z change=1 # addr=yQfPSc5jskovQj25PWkNrkGaF6ETEvvUSt hdkeypath=m/44'/1'/0'/1/2
+cRvKTiWqCQof5E5FwXr5gF3PFXaTEHafQj6duvmxRyeYs69k1uVc 2014-12-04T22:55:37Z change=1 # addr=yS48mfPSTZti4oe6ikehd3djFqn2Mz8w8x hdkeypath=m/44'/1'/0'/1/0
+cSkPjVSTQzy1NyhYW4bf65bTHtyaJG9GkAyWtk5N2XBMWFpvZUxA 2014-12-04T22:55:37Z change=1 # addr=yTCspn5j437WCYKrqcoMXaGmSQNiV59T9U hdkeypath=m/44'/1'/0'/1/1
+cNSoPFwii7dvCUN1WfZYfMRaHrd9PqkTo3GJQMaAAACrq2x77DTY 2014-12-04T22:55:37Z reserve=1 # addr=yTkjxbxWD4V2kUhVBosHRJtzQkLvVj4qeg hdkeypath=m/44'/1'/0'/0/8
+cVq7sGBnm4WHRQrfHkUt24tVxiPWfG9PQ5t8q1zpJuwftNGog4DQ 2014-12-04T22:55:37Z reserve=1 # addr=yV7cJXW6fCV6WJSz6Hqi1fbfu5EgY8us9F hdkeypath=m/44'/1'/0'/0/6
+cV2VQrFs7PgWjXV1W8Sb1GGRutsyq8RcEYYCYr1UQm5Ww7VgJssL 2014-12-04T22:55:37Z reserve=1 # addr=yWP5jWyCXyVxU7F5rBV4yA5Q2yndbWqsHN hdkeypath=m/44'/1'/0'/0/7
+cQuoAP4R71nBvB8aw7q9m6UU3dwCzCcYegXrdzpCyyP59eWDUrEM 2014-12-04T22:55:37Z label=tab%09here%20and%20%25%20and%20%c3%a9 # addr=yd6fJtfFwxUsXVfoJWVAnLQSJo2hiU7yxE hdkeypath=m/44'/1'/0'/0/5
+cRNrwpJaD9iQNGpUFFEkeZfauhXEDypSjG5AAHTiJuJVV4jpZr2q 2014-12-04T22:55:37Z reserve=1 # addr=ydt6t6UX2JF6pHvhEUJ2rSef7Qgq6MiAzD hdkeypath=m/44'/1'/0'/1/4
+cQttUo88MFMYAZ97wvWPMQqQv8ApEbS6Hey7bnvLev3oJyx3KBq5 2014-12-04T22:55:37Z label= # addr=yekJiNsRCdpGY1DSbyufkd9o4wDGYUbZqa hdkeypath=m/44'/1'/0'/0/3
+cU7bS4XfqoMkQWoLBAHroacRkPJWGjuGMKq2ZwoWwfw6VDz5PMGi 2014-12-04T22:55:37Z reserve=1 # addr=yg93xJd1cg6ZJRC91xQh18HWC3xqrARns3 hdkeypath=m/44'/1'/0'/1/5
+cQHCw8UcPUXTaJjUpkBfNC8WRGqqYR2GRySMceRb8qV2JUuJ6A9n 2014-12-04T22:55:37Z change=1 # addr=yiMGLL3uvXYHcbmG9H7vM2WURH9t7v2bkm hdkeypath=m/44'/1'/0'/1/3
+cRyjb6qoSAmN8J8ADdsRVGePSK4UQj7tWVrDTDQZXt3ZY5VbfM3s 2014-12-04T22:58:07Z reserve=1 # addr=yWqteE4i6VAtiSDFD7pBdg5AH6isURPBBx hdkeypath=m/44'/1'/0'/0/9
+cU9AmQhgMP6FymhqyKX2uJkshDA8MAQFjjXNmTQVyBCtjwduxUH1 2014-12-04T23:00:37Z reserve=1 # addr=yLoJfS7AZBuFb3DaXrW6BU9ddXqVGx1Y2N hdkeypath=m/44'/1'/0'/1/6
+
+
+# End of dump

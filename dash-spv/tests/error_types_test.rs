@@ -97,6 +97,7 @@ fn test_network_error_variants() {
             NetworkError::AddressParse("Invalid IP address".to_string()),
             "Address parse error: Invalid IP address",
         ),
+        (NetworkError::Backpressure, "Local message queue is full"),
     ];
 
     for (error, expected_msg) in errors {

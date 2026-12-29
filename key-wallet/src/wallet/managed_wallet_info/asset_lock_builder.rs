@@ -472,8 +472,13 @@ impl ManagedWalletInfo {
     ) -> Result<AssetLockResult, AssetLockError> {
         // Surface watch-only / no-private-key wallets here so we don't reserve
         // a change index before the build can possibly succeed.
-        let root_xpriv =
-            wallet.root_extended_priv_key().map_err(|_| AssetLockError::WatchOnlyWallet)?.clone();
+        let root_xpriv = wallet
+            .root_extended_priv_key()
+            .map_err(|e| match e {
+                crate::Error::InvalidState(locked) => AssetLockError::SigningFailed(locked),
+                _ => AssetLockError::WatchOnlyWallet,
+            })?
+            .clone();
 
         let network = self.network;
 

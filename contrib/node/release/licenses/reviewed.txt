@@ -1,0 +1,49 @@
+# The license texts that someone has read: the text's fingerprint (licenses.py), the licenses it grants in
+# full or "-", and what it is. The fingerprint leaves out the lines that name a copyright holder and no terms.
+95f35d79ea3bab75  Apache-2.0  Apache-2.0
+769f6cd740fe13ac  Apache-2.0  Apache-2.0, https
+ed44d69699f98d45  Apache-2.0  Apache-2.0, https, no appendix
+d33dac9ecd59e324  Apache-2.0  Apache-2.0, https, short appendix
+f45538b138cf9aea  Apache-2.0  Apache-2.0, no appendix
+e87dea5078ce2faa  Apache-2.0  Apache-2.0, no holder line
+2b9bf2ca9902fb87  Apache-2.0 LLVM-exception  Apache-2.0 with the LLVM exception
+2bf9dba5b53ffc8f  Apache-2.0 LLVM-exception  Apache-2.0 with the LLVM exception, holder line
+157493802b49a0c7  Apache-2.0 LLVM-exception  LLVM libc++
+cea3bb52bf1024b5  Apache-2.0 LLVM-exception  LLVM libc++abi
+98581f2a895c6f6e  Apache-2.0 LLVM-exception  LLVM libunwind
+7be8178e4e9d0dea  BSD-2-Clause  BSD-2-Clause
+44acdc736b352546  BSD-2-Clause  BSD-2-Clause, LZ4
+5c7ddc90d48f2f6d  BSD-2-Clause  BSD-2-Clause, xxHash
+9b83d3dee0616d07  BSD-3-Clause  BSD-3-Clause
+a5bb7338f9fd0559  BSD-3-Clause  BSD-3-Clause, LevelDB's in RocksDB
+9704acb0e968f611  BSD-3-Clause  BSD-3-Clause, Zstandard
+561520d982a29826  BSD-3-Clause  BSD-3-Clause, Zstandard's bindings
+cc65957a28f15bbc  BSD-3-Clause  BSD-3-Clause, with its name
+96bdc7f63190fb4b  CC0-1.0  CC0-1.0
+45ab1a2a290e74e8  LGPL-2.1-or-later  LGPL-2.1
+0cf21bdfd1964a97  MIT  MIT
+b23543d4a11ffce6  MIT  MIT (Expat)
+b0ebfe3dd6ed0db2  MIT  MIT twice: Core and sphlib
+4be6805cc401880b  MIT  MIT, after a note on a second holder
+07a0c98d1dbf0062  MIT  MIT, with "including the next paragraph"
+35a446201226de6b  MIT  MIT, with its name
+6c833965e9ca4cf8  MIT  MIT, with its name
+b72a9ac07dd94225  MIT  libm: MIT, and notices of its parts
+85ab8b89ab858f04  MIT BSD-3-Clause  MIT and Intel's BSD-3-Clause
+a181c333030f65eb  MIT-0  MIT-0
+f82071285728ca3e  MPL-2.0+  MPL-2.0
+86bbd354552a0c1a  Rust-standard-library  rustc 1.98.1's page
+53113a39b7925101  Unicode-3.0  Unicode-3.0
+7a4d92cdb11d2549  Unlicense  Unlicense
+1b8c5cd52eceb19a  Zlib  Zlib
+394095a9f5cd403e  -  a choice of MIT and Apache-2.0, no text
+92ef8a1cf3caf7df  -  a choice, no text: linux-raw-sys
+89dc6f8c8ff42ffd  -  a choice, no text: memchr
+d173949bf57df390  -  a choice, no text: rand
+93929751bf85ae51  -  a choice, no text: rand_core
+e4badb4934ead448  -  a choice, no text: rustix
+a146f9f2c990e85e  -  a choice, no text: typenum
+65e2a1d8464d9999  -  a choice, no text: unicode-normalization
+0415375dfd62931c  -  crossbeam-channel: notices of its example and tests
+5998fc8cf72081c1  -  glibc's static parts: the notices
+7c1e73d795bba443  -  glibc: notices of other holders

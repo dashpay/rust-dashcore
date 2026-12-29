@@ -1,0 +1,6 @@
+# S3: a block of spends (plain coins for the operator), a valid asset unlock, then a longer branch from below it takes the tip; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo credit_unlock
+extend main 1
+fork 1 2
+extend main 1

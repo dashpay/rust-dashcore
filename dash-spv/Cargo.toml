@@ -12,22 +12,41 @@ version.workspace = true
 # Core Dash libraries
 dashcore = { workspace = true, features = [
     "serde",
-    "core-block-hash-use-x11",
-    "message_verification",
+    "base-sdk-bridge",
     "bls",
-    "quorum_validation",
     "tokio",
 ] }
 dashcore_hashes = { workspace = true }
+dash-x11 = { path = "../dash-x11" }
+# `bridge`: dashcore <-> base-sdk and dash-consensus conversions (SB0 §5.5, SB12a)
+# X11 by `dash-x11`, which dashcore links already: one X11 in dash-spv (SB12a D23),
+# except on Apple's ARM, where it is base-sdk's (BL-1374).
+dash-consensus = { path = "../dash-consensus", features = ["dash-x11"] }
+dash-num = { workspace = true, features = ["std"] }
+dash-p2p-core = { workspace = true, features = ["std"] }
+# The network (`network::SpvRouter`, SB16).
+dash-p2p = { path = "../dash-p2p", default-features = false }
+dash-pkc = { workspace = true }
+dash-primitives = { workspace = true, features = ["std"] }
+dash-types = { workspace = true, features = ["codec", "std"] }
 dash-network-seeds = { workspace = true }
 key-wallet = { workspace = true }
 key-wallet-manager = { workspace = true }
 git-state = { workspace = true }
+# The SPV store (SB0 §9.5, SB13): dash-chain's header-store seam and row codec, on dash-kv-sqlite.
+# dash-consensus, dash-num, dash-primitives and dash-types are listed with the bridge above.
+dash-chain = { path = "../dash-chain" }
+dash-evo = { path = "../dash-evo" }
+dash-mnlist = { path = "../dash-mnlist" }
+dash-params = { workspace = true, features = ["std"] }
+dash-clock = { path = "../dash-clock" }
+dash-kv = { path = "../dash-kv" }
+dash-kv-sqlite = { path = "../dash-kv-sqlite" }
 
-# BIP324 v2 P2P encrypted transport
-bip324 = { workspace = true, features = ["tokio"] }
+# `legacy-net`'s BIP324 v2 transport; the router's is dash-p2p's.
+bip324 = { workspace = true, features = ["tokio"], optional = true }
 
-# CLI
+# CLI: `MempoolStrategy`'s `clap::ValueEnum` (the binaries live in dash-spv-cli)
 clap = { workspace = true, optional = true }
 
 # Async runtime
@@ -54,16 +73,15 @@ serde_json = { workspace = true }
 
 # Logging
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true, features = [
-    "env-filter",
-], optional = true }
+tracing-subscriber = { workspace = true, optional = true }
 tracing-appender = { version = "0.2", optional = true }
 time = { workspace = true, optional = true }
 
 # Utilities
+parking_lot = "0.12"
 blake3 = { workspace = true }
 rand = { workspace = true }
-hex-conservative = { workspace = true }
+hex-conservative = { workspace = true, features = ["std"] }
 
 # Parallelization
 
@@ -73,12 +91,21 @@ bincode = { workspace = true }
 # Test utilities (optional)
 tempfile = { workspace = true, optional = true }
 dashcore-rpc = { workspace = true, optional = true }
+# The test port picker's probe binds without listening (BL-437); std's TcpListener always listens.
+socket2 = { version = "0.6.5", default-features = false, optional = true }
 
 [build-dependencies]
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# SpvRig, the reference header step the driver is checked against (SB14b PLAN-r1 4.2).
+dash-chain = { path = "../dash-chain", features = ["test-util"] }
+dash-dml = { path = "../dash-dml" }
+dash-mnlist = { path = "../dash-mnlist", features = ["test-util"] }
+# ST3a's power-loss model: the SPV store's crash sweep runs it on FaultyEngine (SB13). It adds
+# modules to dash-kv and no hook to engine code, as in dash-kv-sqlite.
+dash-kv = { path = "../dash-kv", features = ["faulty"] }
 dash-spv = { workspace = true, features = ["test-utils"] }
 dashcore = { workspace = true, features = ["test-utils"] }
 key-wallet = { workspace = true, features = ["test-utils"] }
@@ -87,20 +114,44 @@ criterion = { workspace = true, features = ["async_tokio"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 test-case = { workspace = true }
+# `test-utils`: the router tests read a connection's send queue (`Peer::queued_sends`).
+dash-p2p = { path = "../dash-p2p", default-features = false, features = ["test-utils"] }
+# The masternode open tests read dash-mnlist's gzipped testnet capture.
+flate2 = "1"
+
+[[test]]
+name = "dashd_fault_hooks"
+path = "tests/dashd_fault_hooks/main.rs"
+required-features = ["__fault-hooks"]
+
+# The tests of the old network: the dashd suites, whose `main.rs` names the network, and two of its own.
+[[test]]
+name = "dashd_sync_legacy"
+required-features = ["legacy-net"]
+
+[[test]]
+name = "dashd_masternode_legacy"
+required-features = ["legacy-net"]
+
+[[test]]
+name = "header_dispatch_order"
+required-features = ["legacy-net"]
+
+[[test]]
+name = "v2_transport"
+required-features = ["legacy-net"]
 
 [[bench]]
 name = "storage"
 harness = false
 
-[[bin]]
-name = "dash-spv"
-path = "src/main.rs"
-required-features = ["cli"]
+[[bench]]
+name = "headers"
+harness = false
 
-[[bin]]
-name = "generate-checkpoints"
-path = "src/bin/generate_checkpoints.rs"
-required-features = ["cli"]
+[[bench]]
+name = "open"
+harness = false
 
 [[example]]
 name = "simple_sync"
@@ -114,20 +165,53 @@ required-features = ["logging"]
 name = "spv_with_wallet"
 required-features = ["logging"]
 
+# The bridge's hash-once tests count X11 calls; PF0 measures dash-spv without the counter, so
+# they run only with the (internal) feature, which the gate's feature-tests step turns on, and
+# only in debug builds (a release test run compiles them out). That step runs only the tests
+# whose names match `test-filter` (the bridge's, hash counts included): the main test step
+# already runs every other test, the dashd suites among them (SB12a D14), but
+# `dashd_fault_hooks`, which the features shard runs. The lib tests that arm `__fault-hooks`
+# hooks (`fault_hooks::`, the event monitors' `lag::`) run in this step too, and so do the old
+# network's tests, which exist only with `legacy-net`.
+[package.metadata.gate]
+test-features = ["__fault-hooks", "__x11-count", "legacy-net"]
+test-filter = ["bridge::", "hash_once::", "fault_hooks::", "client::event_handler::tests::lag::", "legacy::"]
+
 [lib]
 name = "dash_spv"
 path = "src/lib.rs"
 
 [features]
-cli = ["logging", "dep:clap", "tokio/rt-multi-thread", "tokio/signal"]
-logging = ["dep:time", "dep:tracing-appender", "dep:tracing-subscriber"]
+# `MempoolStrategy`'s `clap::ValueEnum`, plus `logging`, as upstream's `cli` does. The binaries are in dash-spv-cli.
+cli = ["logging", "dep:clap"]
+# The `logging` module, console output. File logging and RUST_LOG are separate opt-ins below.
+logging = ["dep:tracing-subscriber"]
+# File logging with rotation (tracing-appender). Off by default: log files are a host choice.
+log-file = ["logging", "dep:tracing-appender", "dep:time"]
+# Read the log filter from RUST_LOG when no level is given.
+env-filter = ["logging", "tracing-subscriber/env-filter"]
+# Internal, test-only (the leading `__`): per-thread X11 counts in dashcore_hashes and
+# dash-consensus, for the bridge's hash-once tests (`src/bridge/hash_once_tests.rs`, SB12a).
+# They compile only with debug assertions: a release build emits no counter, all features on.
+__x11-count = ["dash-consensus/__x11-count", "dashcore_hashes/__x11-count"]
+# Internal, test-only: fault hooks a test arms through `dash_spv::fault_hooks`, such as a smaller
+# sync event bus. Inert unless armed; the gate turns it on for the lib tests in `test-filter` and
+# the `dashd_fault_hooks` target, which requires it. The benches fail to build with it.
+__fault-hooks = []
+# The network before `SpvRouter`, `PeerNetworkManager`, for a host that still needs it. It goes
+# away one release after the router became the default (SB16 S8).
+legacy-net = ["dep:bip324"]
+# Empty: the router is always built. Kept for hosts outside this repository that name it.
+router = []
 test-utils = [
     "logging",
+    "log-file",
     "tokio/process",
     "dashcore/test-utils",
     "key-wallet-manager/test-utils",
     "dep:tempfile",
     "dep:dashcore-rpc",
+    "dep:socket2",
     "dashcore-rpc/test-utils",
 ]
 

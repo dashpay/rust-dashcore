@@ -1,12 +1,11 @@
-use dash_spv::client::config::MempoolStrategy;
 use dash_spv::network::NetworkEvent;
 use dash_spv::test_utils::{
-    create_test_wallet, init_test_logging, next_unused_receive_address, retain_test_dir,
-    DashdTestContext, TestChain, TestEventHandler,
+    assert_no_dial_of_the_other_network, create_test_wallet, init_test_logging,
+    next_unused_receive_address, retain_test_dir, DashdTestContext, SuiteNetwork, TestChain,
+    TestEventHandler,
 };
 use dash_spv::{
     client::{ClientConfig, DashSpvClient},
-    network::PeerNetworkManager,
     LoggingGuard, Network, ProgressPercentage, SyncEvent, SyncProgress,
 };
 use dashcore::Txid;
@@ -36,7 +35,7 @@ pub(super) struct TestContext {
     /// ID of the test wallet.
     pub(super) wallet_id: WalletId,
     /// Logging guard to ensure test logging is cleaned up on drop.
-    _log_guard: LoggingGuard,
+    log_guard: Option<LoggingGuard>,
 }
 
 impl TestContext {
@@ -62,7 +61,7 @@ impl TestContext {
 
     fn create(dashd: DashdTestContext) -> Self {
         let storage_dir = TempDir::new().expect("Failed to create temporary directory");
-        let _log_guard = init_test_logging(storage_dir.path().join("logs"));
+        let log_guard = init_test_logging(storage_dir.path().join("logs"));
 
         let client_config = create_test_config(storage_dir.path().to_path_buf(), dashd.addr);
 
@@ -81,7 +80,7 @@ impl TestContext {
             client_config,
             wallet,
             wallet_id,
-            _log_guard,
+            log_guard: Some(log_guard),
         }
     }
     /// Spawns and initializes a new client instance asynchronously.
@@ -89,29 +88,6 @@ impl TestContext {
         create_and_start_client(&self.client_config, Arc::clone(&self.wallet)).await
     }
 
-    /// Spawns an independent client with the given mempool strategy.
-    ///
-    /// Each call creates a fresh wallet (same mnemonic) and a separate storage directory.
-    /// The caller must hold the returned `TempDir` alive for the duration of the test.
-    pub(super) async fn spawn_client(&self, strategy: MempoolStrategy) -> (ClientHandle, TempDir) {
-        self.spawn_client_with(strategy, false).await
-    }
-
-    /// Like [`Self::spawn_client`], with mempool relay turned on during sync when
-    /// `mempool_during_sync` is set.
-    pub(super) async fn spawn_client_with(
-        &self,
-        strategy: MempoolStrategy,
-        mempool_during_sync: bool,
-    ) -> (ClientHandle, TempDir) {
-        let storage = TempDir::new().expect("Failed to create client temp dir");
-        let mut config = create_test_config(storage.path().to_path_buf(), self.dashd.addr)
-            .with_mempool_during_sync(mempool_during_sync);
-        config.mempool_strategy = strategy;
-        let (wallet, _) = create_test_wallet(&self.dashd.wallet.mnemonic, Network::Regtest);
-        let handle = create_and_start_client(&config, wallet).await;
-        (handle, storage)
-    }
     /// Retrieves the total count of transactions across all accounts in the wallet.
     pub(super) async fn transaction_count(&self) -> usize {
         let wallet_read = self.wallet.read().await;
@@ -130,19 +106,6 @@ impl TestContext {
     /// Retrieves an unused receiving address from the wallet.
     pub(super) async fn receive_address(&self) -> dashcore::Address {
         next_unused_receive_address(&self.wallet, &self.wallet_id).await
-    }
-    /// Checks if a transaction with the specified transaction ID (`txid`) exists in the wallet.
-    pub(super) async fn has_transaction(&self, txid: &dashcore::Txid) -> bool {
-        let wallet_read = self.wallet.read().await;
-        let wallet_info =
-            wallet_read.get_wallet_info(&self.wallet_id).expect("Wallet info not found");
-
-        wallet_info
-            .accounts()
-            .all_accounts()
-            .iter()
-            .any(|account| account.transactions().contains_key(txid))
-            || wallet_info.immature_transactions().iter().any(|tx| &tx.txid() == txid)
     }
 
     /// Validate that the context wallet matches the expected baseline from dashd.
@@ -215,14 +178,7 @@ impl TestContext {
             let wr = wallet.read().await;
             wr.get_wallet_balance(wallet_id).expect("Failed to get wallet balance").spendable()
         };
-        let expected_balance: u64 = self
-            .dashd
-            .wallet
-            .utxos
-            .iter()
-            .filter_map(|u| u.get("amount").and_then(|v| v.as_f64()))
-            .map(|dash| (dash * 100_000_000.0).round() as u64)
-            .sum();
+        let expected_balance = self.dashd.wallet.utxo_balance();
 
         assert_eq!(balance, expected_balance, "Wallet balance mismatch");
         tracing::info!(
@@ -235,12 +191,15 @@ impl TestContext {
 
 impl Drop for TestContext {
     fn drop(&mut self) {
+        drop(self.log_guard.take());
         retain_test_dir(self.storage_dir.path(), "spv");
+        let logs = self.storage_dir.path().join("logs");
+        assert_no_dial_of_the_other_network(!env!("CARGO_CRATE_NAME").ends_with("_legacy"), &logs);
     }
 }
 
-/// Type alias for the SPV client used in tests.
-pub(super) type TestClient = DashSpvClient<WalletManager<ManagedWalletInfo>, PeerNetworkManager>;
+/// Type alias for the SPV client used in tests, on the network the test target names.
+pub(super) type TestClient = DashSpvClient<WalletManager<ManagedWalletInfo>, crate::Net>;
 
 /// A `ClientHandle` is a utility structure that manages the state and handles for a `TestClient`
 /// required to interact with the synchronization process and event channels.
@@ -269,6 +228,19 @@ impl ClientHandle {
         tracing::info!("Stopping client...");
         self.client.stop().await;
     }
+
+    /// Stops the SPV client and fails on a failed stop. The router holds the storage until
+    /// `shutdown` returns, so a test that reopens the storage calls that first.
+    pub(super) async fn stop_checked(&mut self) {
+        tracing::info!("Stopping client...");
+        self.client.try_stop().await.expect("client stop failed");
+    }
+
+    /// Shuts the client down and awaits its final saves, before it drops.
+    pub(super) async fn shutdown(self) {
+        tracing::info!("Shutting the client down...");
+        self.client.shutdown().await.expect("client shutdown failed");
+    }
 }
 
 /// Check if a transaction exists in a client's wallet.
@@ -295,14 +267,18 @@ pub(super) async fn create_and_start_client(
     config: &ClientConfig,
     wallet: Arc<RwLock<WalletManager<ManagedWalletInfo>>>,
 ) -> ClientHandle {
-    let network_manager = PeerNetworkManager::new(config).await;
-
+    assert_ne!(
+        std::env::var("SPV_IMPL").as_deref(),
+        Ok("rdashd"),
+        "in-process create_and_start_client called under SPV_IMPL=rdashd \
+         (port the test to SpvUnderTest or add out_under_rdashd!())"
+    );
     let handler = Arc::new(TestEventHandler::new());
     let progress_receiver = handler.subscribe_progress();
     let sync_event_receiver = handler.subscribe_sync_events();
     let network_event_receiver = handler.subscribe_network_events();
 
-    let client = DashSpvClient::new(config.clone(), network_manager, wallet, vec![handler])
+    let client = crate::Net::client(config.clone(), wallet, vec![handler])
         .await
         .expect("Failed to create client");
 
@@ -322,7 +298,10 @@ pub(super) async fn create_and_start_client(
 }
 
 /// Create test client config pointing to a specific peer (exclusive mode).
-fn create_test_config(storage_path: PathBuf, peer_addr: std::net::SocketAddr) -> ClientConfig {
+pub(super) fn create_test_config(
+    storage_path: PathBuf,
+    peer_addr: std::net::SocketAddr,
+) -> ClientConfig {
     let mut config = ClientConfig::regtest().with_storage_path(storage_path).without_masternodes();
     config.add_peer(peer_addr);
     config

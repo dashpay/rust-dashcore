@@ -34,7 +34,6 @@ use core::convert::From;
 use core::{fmt, mem};
 use std::io::Write;
 
-#[cfg(feature = "core-block-hash-use-x11")]
 use hashes::hash_x11;
 use hashes::{Hash, hash160, sha256, sha256d};
 use internals::write_err;
@@ -392,7 +391,7 @@ pub const MAX_VEC_SIZE: usize = 4_000_000;
 
 /// The largest vector or string length a CompactSize may announce: Dash Core's `MAX_SIZE`,
 /// 32 MiB.
-pub(crate) const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
+pub const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
 
 /// Reads a length as Dash Core's `ReadCompactSize` does with its range check: a value above
 /// [`MAX_COMPACT_SIZE`] is an error.
@@ -1005,14 +1004,12 @@ tuple_encode!(T0, T1, T2, T3, T4, T5);
 tuple_encode!(T0, T1, T2, T3, T4, T5, T6);
 tuple_encode!(T0, T1, T2, T3, T4, T5, T6, T7);
 
-#[cfg(feature = "core-block-hash-use-x11")]
 impl Decodable for hash_x11::Hash {
     fn consensus_decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, Error> {
         Ok(Self::from_byte_array(<<Self as Hash>::Bytes>::consensus_decode(r)?))
     }
 }
 
-#[cfg(feature = "core-block-hash-use-x11")]
 impl Encodable for hash_x11::Hash {
     fn consensus_encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<usize, io::Error> {
         self.as_byte_array().consensus_encode(w)

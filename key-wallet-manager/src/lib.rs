@@ -17,6 +17,7 @@ mod error;
 mod events;
 mod matching;
 mod process_block;
+mod secrets;
 mod wallet_interface;
 
 pub use error::WalletError;
@@ -24,12 +25,16 @@ pub use events::{DerivedAddress, WalletEvent};
 pub use matching::{
     check_compact_filters_for_elements, check_compact_filters_shard, FilterMatchKey,
 };
-pub use wallet_interface::{BlockProcessingResult, MempoolTransactionResult, WalletInterface};
+pub use wallet_interface::{
+    BlockProcessingResult, MempoolTransactionResult, RewindKind, WalletInterface,
+};
 
 use dashcore::blockdata::transaction::{OutPoint, Transaction};
+use dashcore::hashes::sha256d;
 use dashcore::prelude::CoreBlockHeight;
-use dashcore::Txid;
-use key_wallet::account::AccountCollection;
+use dashcore::{base58, Txid};
+use key_wallet::account::{Account, AccountCollection, StandardAccountType};
+use key_wallet::bip32::ChildNumber;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::{DerivedAddressInfo, TransactionContext};
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
@@ -135,6 +140,8 @@ pub struct WalletManager<T: WalletInfoInterface + Send + Sync + 'static = Manage
     wallets: BTreeMap<WalletId, Wallet>,
     /// Mutable wallet info indexed by wallet ID
     wallet_infos: BTreeMap<WalletId, T>,
+    /// How many times each wallet id was removed.
+    removals: BTreeMap<WalletId, u64>,
     /// Event sender for wallet events.
     ///
     /// This is a *bounded, lossy* fan-out (capacity
@@ -203,6 +210,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
             network,
             wallets: BTreeMap::new(),
             wallet_infos: BTreeMap::new(),
+            removals: BTreeMap::new(),
             event_sender: broadcast::Sender::new(DEFAULT_WALLET_EVENT_CAPACITY),
             // Persistence delivery is opt-in; the channel is created lazily when
             // a consumer calls `take_persistence_receiver`. See that field's docs.
@@ -282,21 +290,14 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         // This ensures the ManagedAccountCollection is synchronized with the Wallet's accounts
         let managed_info = T::from_wallet(&wallet, birth_height);
 
-        // The wallet already has accounts created according to the provided options
-        let wallet_mut = wallet.clone();
-
-        // Add the account to managed info and generate initial addresses
-        // Note: Address generation would need to be done through proper derivation from the account's xpub
-        // For now, we'll just store the wallet with the account ready
-
-        self.wallets.insert(wallet_id, wallet_mut);
+        self.wallets.insert(wallet_id, wallet);
         self.wallet_infos.insert(wallet_id, managed_info);
         Ok(wallet_id)
     }
 
     /// Create a wallet from mnemonic and return it as serialized bytes
     ///
-    /// This function creates a wallet from a mnemonic phrase and returns it as bincode-serialized bytes.
+    /// This function creates a wallet from a mnemonic phrase and returns it as [`Wallet::backup`] bytes.
     /// It supports downgrading to a public-key-only wallet for security purposes.
     ///
     /// # Arguments
@@ -363,10 +364,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         }
 
         // Serialize the wallet to bytes
-        let serialized_bytes = bincode::encode_to_vec(&final_wallet, bincode::config::standard())
-            .map_err(|e| {
-            WalletError::InvalidParameter(format!("Failed to serialize wallet: {}", e))
-        })?;
+        let serialized_bytes =
+            final_wallet.backup().map_err(|e| WalletError::InvalidParameter(e.to_string()))?;
 
         // Add the wallet to the manager
         let managed_info = T::from_wallet(&final_wallet, birth_height);
@@ -495,9 +494,62 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         Ok(wallet_id)
     }
 
+    /// Import one account-level BIP44 xpub (`m/44'/coin'/0'`) as a watch-only wallet with BIP44
+    /// account 0, so it has an address pool. The version bytes must match this manager's chain:
+    /// xpub for mainnet, tpub for testnet, devnet and regtest. The id is SHA256d of the key's
+    /// 78-byte serialization, so the same key gives the same wallet id on every start.
+    pub fn import_bip44_account_xpub(
+        &mut self,
+        xpub: &str,
+        birth_height: CoreBlockHeight,
+    ) -> Result<WalletId, WalletError> {
+        let raw = base58::decode_check(xpub.trim())
+            .map_err(|e| WalletError::InvalidParameter(format!("Invalid xpub: {e}")))?;
+        let mut key = ExtendedPubKey::decode(&raw)
+            .map_err(|e| WalletError::InvalidParameter(format!("Invalid xpub: {e}")))?;
+        // Decoding gives only Mainnet or Testnet.
+        let mainnet_key = key.network == Network::Mainnet;
+        if mainnet_key != (self.network == Network::Mainnet) {
+            let kind = if mainnet_key {
+                "mainnet (xpub)"
+            } else {
+                "test-chain (tpub)"
+            };
+            return Err(WalletError::InvalidParameter(format!(
+                "the key is a {kind} key and the wallet manager is on {}",
+                self.network
+            )));
+        }
+        let account_0 = ChildNumber::Hardened(ChildIndex::ZERO);
+        if key.depth != 3 || key.child_number != account_0 {
+            return Err(WalletError::InvalidParameter(
+                "the key is not an account-level BIP44 account-0 xpub (m/44'/coin'/0')".to_owned(),
+            ));
+        }
+        key.network = self.network;
+        let account_type = AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        let account = Account::from_xpub(None, account_type, key, self.network)
+            .map_err(|e| WalletError::AccountCreation(e.to_string()))?;
+        let mut accounts = AccountCollection::new();
+        accounts.insert(account).map_err(|e| WalletError::AccountCreation(e.to_owned()))?;
+
+        let wallet_id = sha256d::Hash::hash(&raw).to_byte_array();
+        if self.wallets.contains_key(&wallet_id) {
+            return Err(WalletError::WalletExists(wallet_id));
+        }
+        let wallet = Wallet::new_watch_only(self.network, wallet_id, accounts);
+        let managed_info = T::from_wallet(&wallet, birth_height);
+        self.wallets.insert(wallet_id, wallet);
+        self.wallet_infos.insert(wallet_id, managed_info);
+        Ok(wallet_id)
+    }
+
     /// Import a wallet from serialized bytes
     ///
-    /// Deserializes a wallet from bincode-encoded bytes and adds it to the manager.
+    /// Restores a wallet from serialized bytes and adds it to the manager.
     /// This is useful for restoring wallets from backups or transferring wallets
     /// between systems.
     ///
@@ -507,7 +559,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
     /// tip if no historical scan is desired.
     ///
     /// # Arguments
-    /// * `wallet_bytes` - The bincode-serialized wallet bytes
+    /// * `wallet_bytes` - The bytes that [`Wallet::restore`] reads
     /// * `birth_height` - Birth height for wallet scanning (0 to sync from genesis)
     ///
     /// # Returns
@@ -519,12 +571,9 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         wallet_bytes: &[u8],
         birth_height: CoreBlockHeight,
     ) -> Result<WalletId, WalletError> {
-        // Deserialize the wallet from bincode
-        let wallet: Wallet = bincode::decode_from_slice(wallet_bytes, bincode::config::standard())
-            .map_err(|e| {
-                WalletError::InvalidParameter(format!("Failed to deserialize wallet: {}", e))
-            })?
-            .0;
+        let wallet = Wallet::restore(wallet_bytes).map_err(|e| {
+            WalletError::InvalidParameter(format!("Failed to deserialize wallet: {}", e))
+        })?;
 
         // Compute wallet ID from the wallet's root public key
         let wallet_id = wallet.compute_wallet_id();
@@ -791,6 +840,8 @@ fn current_timestamp() -> u64 {
 
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod test_helpers;
 

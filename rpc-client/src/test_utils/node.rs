@@ -9,10 +9,11 @@ use crate::{Auth, Client, Error as RpcError, RpcApi};
 use dashcore::{Address, Amount, BlockHash, Transaction, Txid};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use socket2::{Domain, Socket, Type};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write as _;
-use std::net::SocketAddr;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::OnceLock;
@@ -24,7 +25,9 @@ use tokio::process::Child;
 use tokio::process::Command;
 use tokio::time::{self, sleep, timeout};
 
-use super::fs_helpers::{copy_dir, copy_to_retain_dir};
+use super::front::{self, Front};
+use super::fs_helpers::retain_test_dir_now;
+use super::imported;
 
 /// Base of the port range used by tests. Sits above the standard Dash regtest
 /// ports (19898/19899) and below the Linux ephemeral range (32768+).
@@ -46,28 +49,181 @@ const _: () = assert!(
 const MAX_PORT_ATTEMPTS: usize = 100;
 
 /// Atomic counter for unique port allocation across parallel tests.
-/// Seeded lazily from the PID
+/// Seeded lazily from the PID and a random offset.
 static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
 
 /// Allocate a unique, available TCP port for test use.
-pub(super) fn find_available_port() -> u16 {
+///
+/// One counter per test process, shared by every harness built on these helpers, so nodes
+/// started by different harnesses in the same test binary never get the same port.
+pub fn find_available_port() -> u16 {
+    // The PID picks a lane, and a random offset within it moves the start, so two processes
+    // whose PIDs share a lane do not walk the same ports.
+    let lane = std::process::id() % u32::from(PORT_LANE_COUNT) * u32::from(PORT_LANE_WIDTH);
+    let start = lane + rand::random::<u32>() % u32::from(PORT_LANE_WIDTH);
     let _ = NEXT_PORT.compare_exchange(
         0,
-        PORT_RANGE_BASE + (std::process::id() % PORT_LANE_COUNT as u32) as u16 * PORT_LANE_WIDTH,
+        PORT_RANGE_BASE + start as u16,
         Ordering::Relaxed,
         Ordering::Relaxed,
     );
 
-    for _ in 0..MAX_PORT_ATTEMPTS {
+    let ports = std::iter::repeat_with(|| {
         let raw = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
         // Keep the counter inside the range no matter how many are allocated.
-        let port = PORT_RANGE_BASE
-            + raw.wrapping_sub(PORT_RANGE_BASE) % (PORT_LANE_WIDTH * PORT_LANE_COUNT);
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
+        PORT_RANGE_BASE + raw.wrapping_sub(PORT_RANGE_BASE) % (PORT_LANE_WIDTH * PORT_LANE_COUNT)
+    });
+    first_free_port(ports.take(MAX_PORT_ATTEMPTS), probe_port).unwrap_or_else(|failure| {
+        let lane_base = PORT_RANGE_BASE + lane as u16;
+        panic!(
+            "{failure}; test process {} started in lane {}-{}",
+            std::process::id(),
+            lane_base,
+            lane_base + PORT_LANE_WIDTH - 1
+        )
+    })
+}
+
+/// The first of `ports` that `probe` finds free, or why none was (BL-742).
+fn first_free_port(
+    ports: impl IntoIterator<Item = u16>,
+    mut probe: impl FnMut(u16) -> std::io::Result<()>,
+) -> Result<u16, PortSearchFailure> {
+    let mut failure = PortSearchFailure::default();
+    for port in ports {
+        let error = match probe(port) {
+            Ok(()) => return Ok(port),
+            Err(error) => error,
+        };
+        failure.first.get_or_insert(port);
+        failure.last = Some(port);
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            failure.in_use += 1;
+            if failure.other == 0 {
+                failure.error = Some((port, error));
+            }
+        } else {
+            failure.other += 1;
+            failure.error = Some((port, error));
         }
     }
-    panic!("failed to find an available port after {} attempts", MAX_PORT_ATTEMPTS);
+    Err(failure)
+}
+
+/// A port search where every probe failed. `error` is the last probe error that was not
+/// `AddrInUse`, or the last `AddrInUse` when every probe met a taken port.
+#[derive(Debug, Default)]
+struct PortSearchFailure {
+    first: Option<u16>,
+    last: Option<u16>,
+    in_use: usize,
+    other: usize,
+    error: Option<(u16, std::io::Error)>,
+}
+
+impl std::fmt::Display for PortSearchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "failed to find an available port after {} attempts", self.in_use + self.other)?;
+        if let (Some(first), Some(last)) = (self.first, self.last) {
+            write!(f, " (first port {first}, last port {last})")?;
+        }
+        write!(f, ": in use {}, other probe errors {}", self.in_use, self.other)?;
+        if let Some((port, error)) = &self.error {
+            write!(f, "; last error on port {port}: {error}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Probes whether `port` is free on 127.0.0.1, where the nodes bind, with a socket that binds
+/// and never listens (BL-437). A listening probe could be inherited by a child spawned on another
+/// thread at that moment and, held until the child's `exec`, keep the node from binding the port. A
+/// bound-only socket with `SO_REUSEADDR` blocks no binder that sets it too (dashd's, rdashd's
+/// and std's `TcpListener` do): on Linux such sockets conflict only when one of them listens.
+/// It still meets a listener on 127.0.0.1 or a wildcard address. `SO_REUSEADDR` is set on Unix
+/// only: on Windows it lets a bind take over a listener. Any error other than `AddrInUse` is the
+/// probe's own failure (a file limit, say), and is returned for the search to name.
+fn probe_port(port: u16) -> std::io::Result<()> {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)).into())
+}
+
+/// Which node implementation the dashd harness runs: the `DASHD_IMPL` switch.
+///
+/// Unset or `dashd` selects Dash Core from `DASHD_PATH`. `rdashd` selects the Rust node from
+/// `RDASHD_PATH`, which must be set: the harness never guesses a binary, so it cannot test a
+/// stale build. rdashd starts on what its own import makes of the fixture chains and their
+/// wallets, with the same arguments as dashd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeImpl {
+    Dashd,
+    Rdashd,
+}
+
+impl NodeImpl {
+    /// The implementation `DASHD_IMPL` selects. Panics on an unknown value.
+    pub fn from_env() -> Self {
+        let value = std::env::var_os("DASHD_IMPL");
+        Self::parse(value.as_ref().map(|v| v.to_string_lossy()).as_deref())
+            .unwrap_or_else(|| panic!("DASHD_IMPL must be `dashd` or `rdashd`, got {value:?}"))
+    }
+
+    /// The implementation a `DASHD_IMPL` value selects: unset, empty or `dashd`, or `rdashd`.
+    pub fn parse(value: Option<&str>) -> Option<Self> {
+        match value {
+            None | Some("") | Some("dashd") => Some(NodeImpl::Dashd),
+            Some("rdashd") => Some(NodeImpl::Rdashd),
+            Some(_) => None,
+        }
+    }
+
+    /// The binary for this implementation, or how to provide one.
+    pub fn binary(self) -> Result<PathBuf, &'static str> {
+        let (var, missing) = match self {
+            NodeImpl::Dashd => ("DASHD_PATH", DASHD_MISSING),
+            NodeImpl::Rdashd => ("RDASHD_PATH", RDASHD_MISSING),
+        };
+        std::env::var_os(var).map(PathBuf::from).ok_or(missing)
+    }
+
+    /// The start of the version line this implementation writes first to debug.log (Core's
+    /// `LogPackageVersion`), which tells the two apart: `<PACKAGE_NAME> version …`.
+    pub fn version_line(self) -> &'static str {
+        match self {
+            NodeImpl::Dashd => "Dash Core version ",
+            NodeImpl::Rdashd => "rdashd version ",
+        }
+    }
+}
+
+const DASHD_MISSING: &str = "DASHD_PATH is not set: run `eval $(python3 contrib/setup-dashd.py)`, \
+     or set SKIP_DASHD_TESTS=1 to skip the dashd tests. In CI, the setup-dashd step in \
+     build-and-test.yml sets it.";
+
+/// There is deliberately no fallback to `target/<profile>/rdashd`: it may be a stale build.
+const RDASHD_MISSING: &str = "RDASHD_PATH is not set. Build rdashd with `cargo build -p rdashd` \
+     and set RDASHD_PATH=$PWD/target/debug/rdashd. The harness never guesses the binary, so it \
+     cannot test a stale build.";
+
+/// Read/write timeout of the harness RPC clients. Core's functional tests allow 60 s; a heavily
+/// loaded host needs more. Past it, jsonrpc's transport sends the same request once more, so a
+/// call that is not idempotent can run twice.
+const RPC_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Core's `RPC_WALLET_NOT_FOUND`: no wallet by that name (or a wallet directory without a
+/// database).
+const RPC_WALLET_NOT_FOUND: i32 = -18;
+/// Core's `RPC_WALLET_ALREADY_LOADED`.
+const RPC_WALLET_ALREADY_LOADED: i32 = -35;
+
+/// The JSON-RPC error code of an error dashd returned, `None` for transport or decode errors.
+fn rpc_error_code(error: &RpcError) -> Option<i32> {
+    match error {
+        RpcError::JsonRpc(JsonRpcError::Rpc(e)) => Some(e.code),
+        _ => None,
+    }
 }
 
 /// What `lsof` reports holding TCP `port`, for a failed bind. Best effort: empty when `lsof` is
@@ -111,7 +267,15 @@ pub struct DashCoreConfig {
     /// RPC port for the node
     pub rpc_port: u16,
     pub extra_args: Vec<String>,
+    /// How long `start` waits for P2P and RPC to answer.
+    pub start_timeout: Duration,
+    /// Which implementation `dashd_path` is: `start` checks the binary's debug.log says so.
+    pub node_impl: NodeImpl,
 }
+
+/// The default [`DashCoreConfig::start_timeout`]. Generous: on a loaded box a regtest node has
+/// taken minutes to start, and a node that exits during start fails at once.
+pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(300);
 
 impl DashCoreConfig {
     /// Create a config for the given test chain variant under `DASHD_TEST_DATA`.
@@ -120,19 +284,15 @@ impl DashCoreConfig {
     /// (e.g. `regtest-40000`, `regtest-200`). Returns `None` if the variant
     /// directory doesn't exist. Panics if env vars are missing.
     pub fn from_env(chain: TestChain) -> Option<Self> {
-        let error = "DASHD_PATH and DASHD_TEST_DATA environment variables are required. \
-             Either run `eval $(python3 contrib/setup-dashd.py)` to set them up, \
-             or set SKIP_DASHD_TESTS=1 to skip these tests. \
-             In CI, the setup-dashd step in build-and-test.yml handles this automatically.";
-        let dashd_path = std::env::var("DASHD_PATH").ok().map(PathBuf::from).expect(error);
+        let node_impl = NodeImpl::from_env();
+        let dashd_path = node_impl.binary().unwrap_or_else(|missing| panic!("{missing}"));
 
-        assert!(
-            dashd_path.exists(),
-            "DASHD_PATH points to a file that does not exist: {}",
-            dashd_path.display()
+        assert!(dashd_path.exists(), "the node binary does not exist: {}", dashd_path.display());
+
+        let base_datadir = std::env::var("DASHD_TEST_DATA").ok().map(PathBuf::from).expect(
+            "DASHD_TEST_DATA is not set: run `eval $(python3 contrib/setup-dashd.py)`, \
+             or set SKIP_DASHD_TESTS=1 to skip the dashd tests",
         );
-
-        let base_datadir = std::env::var("DASHD_TEST_DATA").ok().map(PathBuf::from).expect(error);
         let datadir = base_datadir.join(chain.variant_dir());
 
         if !datadir.exists() {
@@ -146,15 +306,40 @@ impl DashCoreConfig {
             p2p_port: find_available_port(),
             rpc_port: find_available_port(),
             extra_args: Vec::new(),
+            start_timeout: DEFAULT_START_TIMEOUT,
+            node_impl,
         })
+    }
+
+    /// A Dash Core node with no wallet and no extra arguments: a fresh regtest chain when
+    /// `datadir` is empty.
+    pub fn new(dashd_path: PathBuf, datadir: PathBuf, p2p_port: u16, rpc_port: u16) -> Self {
+        Self {
+            dashd_path,
+            datadir,
+            wallet: String::new(),
+            p2p_port,
+            rpc_port,
+            extra_args: Vec::new(),
+            start_timeout: DEFAULT_START_TIMEOUT,
+            node_impl: NodeImpl::Dashd,
+        }
+    }
+
+    pub fn with_start_timeout(mut self, start_timeout: Duration) -> Self {
+        self.start_timeout = start_timeout;
+        self
+    }
+
+    pub fn with_extra_args(mut self, args: Vec<String>) -> Self {
+        self.extra_args.extend(args);
+        self
     }
 }
 
-/// How long a launched dashd has at most to open its P2P port and answer RPC.
-const READY_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a launched dashd may write nothing to its debug.log before its start counts as hung.
-/// Generous, because a loaded CI runner can stall a healthy start with nothing logged.
-const READY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Generous, because a loaded host can stall a healthy start with nothing logged.
+const READY_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often startup checks whether dashd is ready or has exited.
 const READY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 /// How long dashd gets to shut down after RPC `stop` before it is killed.
@@ -165,16 +350,12 @@ const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_START_ATTEMPTS: usize = 3;
 /// Lines of debug.log quoted when dashd fails to start.
 const LOG_TAIL_LINES: usize = 40;
-/// Read/write timeout of the RPC clients `rpc_client_for_wallet` builds. Loading a large wallet
-/// under load can exceed `jsonrpc`'s 15 s default, after which `SimpleHttpTransport` re-sends it.
-const RPC_TIMEOUT: Duration = Duration::from_secs(120);
-const RPC_WALLET_NOT_FOUND: i32 = -18;
-const RPC_WALLET_ALREADY_LOADED: i32 = -35;
 
-fn rpc_error_code(error: &RpcError) -> Option<i32> {
-    match error {
-        RpcError::JsonRpc(JsonRpcError::Rpc(e)) => Some(e.code),
-        _ => None,
+fn log_tail(log: &str, lines: usize) -> String {
+    let all: Vec<&str> = log.lines().collect();
+    match all.len() {
+        0 => "(nothing)".to_string(),
+        len => all[len.saturating_sub(lines)..].join("\n"),
     }
 }
 
@@ -186,16 +367,36 @@ enum BindFailure {
 }
 
 impl BindFailure {
-    /// Finds dashd's error for a failed bind of the P2P port `p2p_port` or of the RPC port in
-    /// the log of one launch.
+    /// Finds dashd's error for a failed bind of the P2P port `p2p_port` or of the RPC port
+    /// `rpc_port` in the log of one launch. Dash Core and rdashd log the same text; Core lines
+    /// are v23.1.0's, the release setup-dashd.py installs.
     ///
     /// dashd also binds its default onion target port (`src/init.cpp:2613-2617`) and exits only
     /// when every bind fails, so a failed P2P bind can leave it running with no P2P listener.
     /// The P2P error is therefore matched by port, and other ports' errors are ignored.
-    fn from_log(log: &str, p2p_port: u16) -> Option<Self> {
-        if log.contains(&format!("Unable to bind to 127.0.0.1:{} ", p2p_port)) {
+    fn from_log(log: &str, p2p_port: u16, rpc_port: u16) -> Option<Self> {
+        const LISTEN_FAILED: &str =
+            "Listening for incoming connections failed (listen returned error";
+        const BOUND: &str = "Bound to 127.0.0.1:";
+        let p2p = p2p_port.to_string();
+        // Core: net.cpp:3820, bound beside another SO_REUSEADDR socket, which listened first. The
+        // line names no address: it is the P2P port's when the last bind before it is (each bind
+        // logs `Bound to` before it listens, net.cpp:3815; v23.1.0's onion bind comes after).
+        let listen_failed = || {
+            log.match_indices(LISTEN_FAILED).any(|(at, _)| {
+                log[..at].rfind(BOUND).is_some_and(|bound| {
+                    log[bound + BOUND.len()..].split(|c: char| !c.is_ascii_digit()).next()
+                        == Some(p2p.as_str())
+                })
+            })
+        };
+        // Core: net.cpp:3809 (rdashd: dashd-net binds.rs)
+        if log.contains(&format!("Unable to bind to 127.0.0.1:{} ", p2p_port)) || listen_failed() {
             Some(Self::P2p)
-        } else if log.contains("Unable to bind any endpoint for RPC server") {
+        } else if log.contains("Unable to bind any endpoint for RPC server")
+            // Core: httpserver.cpp:364 (rdashd: dashd-rpc http/mod.rs)
+            || log.contains(&format!("Binding RPC on address 127.0.0.1 port {} failed.", rpc_port))
+        {
             Some(Self::Rpc)
         } else {
             None
@@ -227,6 +428,9 @@ pub struct DashCoreNode {
     /// Set by the first [`DashCoreNode::start`]; later starts keep their ports.
     started: bool,
     rpc: RpcConnections,
+    /// The rdashd in front of this node ([`DashCoreNode::start_front`]). The calls that act on
+    /// peers act on its peers.
+    front: Option<Front>,
 }
 
 /// Connections to one dashd process, opened on first use and kept. A connection per call leaves a
@@ -240,12 +444,13 @@ struct RpcConnections {
 
 impl DashCoreNode {
     /// Create a new Dash Core node with custom configuration
-    pub(crate) fn with_config(config: DashCoreConfig) -> Self {
+    pub fn with_config(config: DashCoreConfig) -> Self {
         Self {
             config,
             process: None,
             started: false,
             rpc: RpcConnections::default(),
+            front: None,
         }
     }
 
@@ -256,7 +461,13 @@ impl DashCoreNode {
     /// environment variables are missing or the copy fails.
     pub fn on_chain_copy(chain: TestChain, datadir: &Path) -> Option<Self> {
         let mut config = DashCoreConfig::from_env(chain)?;
-        copy_dir(&config.datadir, datadir).expect("failed to copy datadir");
+        imported::copy_fixture(
+            config.node_impl,
+            &config.datadir,
+            datadir,
+            chain.variant_dir(),
+            &[],
+        );
         config.datadir = datadir.to_path_buf();
         config.wallet = String::new();
         Some(Self::with_config(config))
@@ -266,6 +477,12 @@ impl DashCoreNode {
     /// node's RPC helpers use.
     pub fn with_wallet(mut self, name: &str) -> Self {
         self.config.wallet = name.to_string();
+        self
+    }
+
+    /// Appends `dashd` arguments after the defaults, as [`DashCoreConfig::with_extra_args`].
+    pub fn with_extra_args(mut self, args: Vec<String>) -> Self {
+        self.config.extra_args.extend(args);
         self
     }
 
@@ -295,9 +512,14 @@ impl DashCoreNode {
             let log_start = self.debug_log_len();
             let outcome = self.launch().await;
             let log = self.debug_log_since(log_start);
-            let Some(bind_failure) = BindFailure::from_log(&log, self.config.p2p_port) else {
+            let Some(bind_failure) =
+                BindFailure::from_log(&log, self.config.p2p_port, self.config.rpc_port)
+            else {
                 match outcome {
-                    Ok(addr) => return addr,
+                    Ok(addr) => {
+                        self.check_node_impl(&log);
+                        return addr;
+                    }
                     Err(failure) => {
                         // A dashd that timed out still runs; stop it so the retained datadir is
                         // complete. The tail stays the one from before the stop, so shutdown
@@ -335,9 +557,50 @@ impl DashCoreNode {
         }
     }
 
+    /// Stops the node and starts it again on the same datadir and ports.
+    pub async fn restart(&mut self) -> SocketAddr {
+        self.stop_launch().await;
+        self.start().await
+    }
+
+    /// Starts an rdashd that follows this running node, with `extra_args`, waits until it has
+    /// this node's chain, and returns its P2P address. A node that still has the fixture chain
+    /// `chain` lets it start from a synced copy. Its data directory is inside this node's, so it
+    /// is retained and removed with it.
+    pub(super) async fn start_front(
+        &mut self,
+        chain: Option<TestChain>,
+        extra_args: Vec<String>,
+    ) -> SocketAddr {
+        let backend = SocketAddr::from((Ipv4Addr::LOCALHOST, self.config.p2p_port));
+        let tip = self.get_best_block_hash().to_string();
+        let datadir = self.config.datadir.join("front");
+        if let Some(chain) = chain {
+            front::copy_template(chain.variant_dir(), &datadir, backend, &tip).await;
+        }
+        let front = Front::start(datadir, backend, extra_args).await;
+        front.wait_for_tip(&tip, front::FOLLOW_TIMEOUT).await;
+        self.front.insert(front).addr()
+    }
+
+    /// Gives the rdashd in front of this node its sporks.
+    pub(super) async fn relay_sporks_to_front(&self) {
+        self.front.as_ref().expect("a front").relay_sporks(self).await;
+    }
+
+    /// The rdashd in front of this node, if there is one.
+    pub(super) fn front(&self) -> Option<&DashCoreNode> {
+        self.front.as_ref().map(|front| &*front.node)
+    }
+
+    /// The node the client dials: the rdashd in front of this one if there is one, else this node.
+    pub fn dialed(&self) -> &DashCoreNode {
+        self.front().unwrap_or(self)
+    }
+
     /// Stops the launched dashd, if it still runs, and waits for it to exit: through RPC `stop`
     /// when dashd answers it within [`STOP_TIMEOUT`], otherwise by killing it.
-    async fn stop_launch(&mut self) {
+    pub(super) async fn stop_launch(&mut self) {
         let Some(mut process) = self.process.take() else {
             return;
         };
@@ -367,12 +630,17 @@ impl DashCoreNode {
             format!("-port={}", self.config.p2p_port),
             format!("-rpcport={}", self.config.rpc_port),
             "-server=1".to_string(),
+            // Both: `-daemonwait` in a datadir's dash.conf forks on its own. (Dash Core releases
+            // before Bitcoin #21007's backport lack `-daemonwait` and would refuse this.)
             "-daemon=0".to_string(),
+            "-daemonwait=0".to_string(),
             "-fallbackfee=0.00001".to_string(),
             "-rpcbind=127.0.0.1".to_string(),
             "-rpcallowip=127.0.0.1".to_string(),
             "-bind=127.0.0.1".to_string(),
             "-listen=1".to_string(),
+            // No default onion bind or Tor onion service for this test node.
+            "-listenonion=0".to_string(),
             "-txindex=0".to_string(),
             "-addressindex=0".to_string(),
             "-spentindex=0".to_string(),
@@ -382,6 +650,8 @@ impl DashCoreNode {
             "-peerbloomfilters=1".to_string(),
             "-whitelist=127.0.0.1".to_string(),
             "-debug=all".to_string(),
+            // A copied debug.log over 11 MB must not shrink below `log_start`.
+            "-shrinkdebugfile=0".to_string(),
         ];
         if !self.config.wallet.is_empty() {
             args_vec.push(format!("-wallet={}", self.config.wallet));
@@ -408,10 +678,10 @@ impl DashCoreNode {
 
     /// Waits for the P2P port to accept connections and RPC to answer, and notices within one
     /// check interval if dashd exits first. Gives up once debug.log stops growing for
-    /// [`READY_STALL_TIMEOUT`], or after [`READY_TIMEOUT`] in all.
+    /// [`READY_STALL_TIMEOUT`], or after [`DashCoreConfig::start_timeout`] in all.
     async fn wait_for_ready(&mut self) -> Result<(), StartFailure> {
         let p2p_addr = SocketAddr::from(([127, 0, 0, 1], self.config.p2p_port));
-        let result = timeout(READY_TIMEOUT, async {
+        let result = timeout(self.config.start_timeout, async {
             let mut p2p_open = false;
             let mut log_len = self.debug_log_len();
             let mut progressed = time::Instant::now();
@@ -481,11 +751,45 @@ impl DashCoreNode {
         String::from_utf8_lossy(&bytes[start..]).into_owned()
     }
 
+    /// The last `lines` lines of `debug.log` but for the RPC server's own, from its last MiB.
+    pub(super) fn debug_log_tail(&self, lines: usize) -> String {
+        let mut bytes = Vec::new();
+        let _ = fs::File::open(self.debug_log_path()).and_then(|mut log| {
+            log.seek(SeekFrom::Start(self.debug_log_len().saturating_sub(1 << 20)))?;
+            log.read_to_end(&mut bytes)
+        });
+        let noise = ["[libevent]", "[http]", "[rpc]", "HTTP RPC request"];
+        let log = String::from_utf8_lossy(&bytes);
+        let of_node = |l: &&str| !l.trim().is_empty() && !noise.iter().any(|n| l.contains(n));
+        log_tail(&log.lines().filter(of_node).collect::<Vec<_>>().join("\n"), lines)
+    }
+
+    /// Checks that `log`, what a ready launch wrote to debug.log, comes from the implementation
+    /// `DASHD_IMPL` selects: a wrong binary fails the test instead of testing the other node.
+    fn check_node_impl(&self, log: &str) {
+        let version_line = self.config.node_impl.version_line();
+        assert!(
+            !log.is_empty(),
+            "{} wrote nothing to {}",
+            self.config.dashd_path.display(),
+            self.debug_log_path().display()
+        );
+        assert!(
+            log.contains(version_line),
+            "{} is not {:?}: its debug.log has no `{version_line}` line. Check DASHD_PATH and \
+             RDASHD_PATH.",
+            self.config.dashd_path.display(),
+            self.config.node_impl,
+        );
+    }
+
     fn fail_start(&self, failure: StartFailure, attempt: usize, log: &str) -> ! {
-        copy_to_retain_dir(&self.config.datadir, &format!("dashd-{}", self.config.p2p_port));
+        retain_test_dir_now(&self.config.datadir, &format!("dashd-{}", self.config.p2p_port));
         let what = match failure {
             StartFailure::Exited(status) => format!("dashd exited during startup with {}", status),
-            StartFailure::TimedOut => format!("dashd failed to start within {:?}", READY_TIMEOUT),
+            StartFailure::TimedOut => {
+                format!("dashd failed to start within {:?}", self.config.start_timeout)
+            }
             StartFailure::Stalled => {
                 format!(
                     "dashd wrote nothing to debug.log for {:?} during startup",
@@ -496,14 +800,15 @@ impl DashCoreNode {
                 format!("dashd could not bind its {} port", port.name())
             }
         };
-        let lines: Vec<&str> = log.lines().collect();
-        let tail = match lines.len() {
-            0 => "(nothing)".to_string(),
-            len => lines[len.saturating_sub(LOG_TAIL_LINES)..].join("\n"),
-        };
         panic!(
-            "{} (launch {}, P2P port {}, RPC port {}). debug.log from this launch ends with:\n{}",
-            what, attempt, self.config.p2p_port, self.config.rpc_port, tail
+            "{} (launch {}, P2P port {}, RPC port {}, {}). debug.log from this launch ends \
+             with:\n{}",
+            what,
+            attempt,
+            self.config.p2p_port,
+            self.config.rpc_port,
+            self.config.dashd_path.display(),
+            log_tail(log, LOG_TAIL_LINES)
         );
     }
 
@@ -533,6 +838,8 @@ impl DashCoreNode {
             cookie_path.display()
         );
         let cookie = fs::read_to_string(&cookie_path).expect("failed to read rpc cookie");
+        // jsonrpc's 15 s default is shorter than a wallet load can take under load, and on a
+        // read timeout its transport silently sends the same request again.
         SimpleHttpTransport::builder()
             .url(&format!("http://127.0.0.1:{}", self.config.rpc_port))
             .expect("invalid rpc url")
@@ -585,6 +892,8 @@ impl DashCoreNode {
     /// Check if the connected dashd supports `generatetoaddress` (RPC miner).
     ///
     /// Some builds (e.g. Windows release binaries) ship without the RPC miner compiled in.
+    /// Callers skip their tests without one; for rdashd that would pass the suites while testing
+    /// nothing, so a missing miner panics there.
     pub fn supports_mining(&self) -> bool {
         let client = self.rpc_client();
         let addr = Address::dummy(dashcore::Network::Regtest, 0);
@@ -593,6 +902,12 @@ impl DashCoreNode {
             Err(RpcError::JsonRpc(JsonRpcError::Rpc(ref e)))
                 if e.message.contains("not available") =>
             {
+                assert_eq!(
+                    self.config.node_impl,
+                    NodeImpl::Dashd,
+                    "rdashd has no RPC miner ({}); the tests that need one must not be skipped",
+                    e.message
+                );
                 false
             }
             // Any other error (auth, network) still counts as "available" —
@@ -601,11 +916,20 @@ impl DashCoreNode {
         }
     }
 
-    /// Generate blocks to the given address.
+    /// Generate blocks to the given address. The node the client dials has them on return.
     pub fn generate_blocks(&self, count: u64, address: &Address) -> Vec<BlockHash> {
         let client = self.rpc_client();
         let hashes = client.generate_to_address(count, address).expect("failed to generate blocks");
         tracing::info!("Generated {} blocks to {}", count, address);
+        if let (Some(front), Some(tip)) = (&self.front, hashes.last()) {
+            if front.is_network_active() {
+                front.wait_for_block(tip);
+            } else {
+                for hash in &hashes {
+                    front.submit_block(client.get_block_hex(hash).expect("getblock failed"));
+                }
+            }
+        }
         hashes
     }
 
@@ -741,6 +1065,9 @@ impl DashCoreNode {
     /// Connect this dashd node to another dashd node via P2P and wait for the
     /// connection to be established.
     pub async fn connect_to_node(&self, addr: SocketAddr) {
+        if let Some(front) = &self.front {
+            return front.connect_to_node(addr);
+        }
         let client = self.rpc_client();
         client.onetry_node(&addr.to_string()).expect("failed to connect to node");
 
@@ -757,16 +1084,21 @@ impl DashCoreNode {
 
     /// Disconnect a specific peer by address.
     pub fn disconnect_peer(&self, addr: SocketAddr) {
+        if let Some(front) = self.front() {
+            return front.disconnect_peer(addr);
+        }
         let client = self.rpc_client();
         client.disconnect_node(&addr.to_string()).expect("failed to disconnect peer");
         tracing::info!("Disconnected peer {}", addr);
     }
 
-    /// Freezes dashd with `SIGSTOP`, or resumes it with `SIGCONT`. Its sockets stay open, so
-    /// its peers see a silent connection rather than a disconnect.
+    /// Freezes the node the client dials, the rdashd in front of this one if there is one, with
+    /// `SIGSTOP`, or resumes it with `SIGCONT`. Its sockets stay open, so its peers see a silent
+    /// connection rather than a disconnect.
     #[cfg(unix)]
     pub async fn set_paused(&self, paused: bool) {
-        let pid = self.process.as_ref().and_then(Child::id).expect("dashd is not running");
+        let node = self.dialed();
+        let pid = node.process.as_ref().and_then(Child::id).expect("the node is not running");
         let signal = if paused {
             "-STOP"
         } else {
@@ -778,11 +1110,14 @@ impl DashCoreNode {
             .await
             .expect("failed to run kill");
         assert!(status.success(), "kill {signal} {pid} failed: {status}");
-        tracing::info!("Set paused={} on dashd", paused);
+        tracing::info!("Set paused={} on {:?}", paused, node.config.node_impl);
     }
 
     /// Enable or disable all P2P network activity on this node.
     pub fn set_network_active(&self, active: bool) {
+        if let Some(front) = &self.front {
+            return front.set_network_active(active);
+        }
         let client = self.rpc_client();
         client.set_network_active(active).expect("failed to set network active");
         tracing::info!("Set network active={} on dashd", active);
@@ -804,10 +1139,24 @@ impl DashCoreNode {
         client.get_block_hash(height).expect("getblockhash failed")
     }
 
-    /// Mark a block and its descendants invalid, rewinding the chain to its parent.
+    /// Mark a block and its descendants invalid, rewinding the chain to its parent. The node the
+    /// client dials does the same.
     pub fn invalidate_block(&self, hash: &BlockHash) {
         let client = self.rpc_client();
         client.invalidate_block(hash).expect("invalidateblock failed");
+        if let Some(front) = &self.front {
+            front.invalidate_block(hash);
+        }
+    }
+
+    /// Undo [`Self::invalidate_block`]. The node the client dials goes first, so that it is not
+    /// sent a block it still holds invalid.
+    pub fn reconsider_block(&self, hash: &BlockHash) {
+        if let Some(front) = self.front() {
+            front.reconsider_block(hash);
+        }
+        let client = self.rpc_client();
+        client.reconsider_block(hash).expect("reconsiderblock failed");
     }
 
     /// Call getblocktemplate to trigger CreateNewBlock (includes quorum commitments).
@@ -818,6 +1167,9 @@ impl DashCoreNode {
 
     /// Disconnect all currently connected peers.
     pub fn disconnect_all_peers(&self) {
+        if let Some(front) = &self.front {
+            return front.disconnect_all_peers();
+        }
         let client = self.rpc_client();
         let peers = client.get_peer_info().expect("failed to get peer info");
         for peer in &peers {
@@ -828,12 +1180,23 @@ impl DashCoreNode {
         tracing::info!("Disconnected {} peers", peers.len());
     }
 
+    /// Execute an RPC call on the primary wallet, reporting the Core error on failure.
+    pub fn rpc_call(&self, method: &str, params: &[Value]) -> Value {
+        self.rpc_client()
+            .call(method, params)
+            .unwrap_or_else(|e| panic!("{method} {params:?}: {e}"))
+    }
+
     /// Execute an RPC call, returning None on failure instead of panicking.
     ///
     /// Uses the base URL (no wallet path) which works for all non-wallet RPCs.
     /// Useful during DKG orchestration where transient failures are expected.
     pub fn try_rpc_call(&self, method: &str, params: &[serde_json::Value]) -> Option<Value> {
         self.base_client()?.call(method, params).ok()
+    }
+
+    pub fn node_impl(&self) -> NodeImpl {
+        self.config.node_impl
     }
 
     pub fn datadir(&self) -> &Path {
@@ -901,6 +1264,15 @@ impl WalletFile {
 
         let contents = fs::read_to_string(&wallet_path).expect("Failed to read wallet file");
         serde_json::from_str(&contents).expect("Failed to deserialize wallet file")
+    }
+
+    /// The sum of the exported UTXOs in duffs: dashd's spendable balance.
+    pub fn utxo_balance(&self) -> u64 {
+        self.utxos
+            .iter()
+            .filter_map(|u| u.get("amount").and_then(|v| v.as_f64()))
+            .map(|dash| (dash * 100_000_000.0).round() as u64)
+            .sum()
     }
 }
 
@@ -981,12 +1353,99 @@ mod tests {
             p2p_port: 0,
             rpc_port: serve_rpc(connections.clone()),
             extra_args: Vec::new(),
+            start_timeout: DEFAULT_START_TIMEOUT,
+            node_impl: NodeImpl::Dashd,
         });
 
         for _ in 0..5 {
             assert_eq!(call(&node), paths);
         }
         assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    /// Lines as Dash Core v23.1.0 writes them, for a node on P2P 20856 and RPC 20857.
+    #[test]
+    fn lost_port_reads_only_this_nodes_ports() {
+        let node = DashCoreNode::with_config(DashCoreConfig::new(
+            PathBuf::from("dashd"),
+            PathBuf::new(),
+            20856,
+            20857,
+        ));
+        let lost = |log: &str| {
+            BindFailure::from_log(log, node.config.p2p_port, node.config.rpc_port).is_some()
+        };
+        const IN_USE: &str = "on this computer. Dash Core is probably already running.";
+        const LISTEN: &str = "[net:error] Listening for incoming connections failed (listen \
+                              returned error Address already in use (98))";
+
+        assert!(!lost("[libevent] Bound to port 20857 - Awaiting connections ...\n"));
+        assert!(lost(&format!("[net:error] Unable to bind to 127.0.0.1:20856 {IN_USE}\n")));
+        assert!(lost("Binding RPC on address 127.0.0.1 port 20857 failed.\n"));
+        // v23.1.0's onion bind, which a node runs on without.
+        assert!(!lost(&format!(
+            "Bound to 127.0.0.1:20856\n[net:error] Unable to bind to 127.0.0.1:19896 {IN_USE}\n"
+        )));
+        // Other ports that start with this node's.
+        assert!(!lost(&format!("[net:error] Unable to bind to 127.0.0.1:208560 {IN_USE}\n")));
+        assert!(!lost("Binding RPC on address 127.0.0.1 port 208570 failed.\n"));
+
+        // A listen failure counts only after this node's P2P bind.
+        assert!(lost(&format!(
+            "[libevent] Bound to port 20857\nBound to 127.0.0.1:20856\n{LISTEN}\n"
+        )));
+        assert!(!lost(&format!("Bound to 127.0.0.1:20856\nBound to 127.0.0.1:19896\n{LISTEN}\n")));
+        assert!(!lost(&format!("Bound to 127.0.0.1:208560\n{LISTEN}\n")));
+        assert!(!lost(&format!("{LISTEN}\n")));
+    }
+
+    #[test]
+    fn port_search_returns_the_first_free_port() {
+        let mut probed = Vec::new();
+        let found = first_free_port(20000..20010, |port| {
+            probed.push(port);
+            if port < 20002 {
+                Err(std::io::ErrorKind::AddrInUse.into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(found.unwrap(), 20002);
+        assert_eq!(probed, [20000, 20001, 20002]);
+    }
+
+    #[test]
+    fn port_search_failure_names_the_probe_error() {
+        let in_use = || std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let failure = first_free_port(20000..20004, |port| match port {
+            20001 => Err(std::io::Error::other("too many open files")),
+            20002 => Err(std::io::Error::other("no buffer space")),
+            _ => Err(in_use()),
+        })
+        .unwrap_err();
+        assert_eq!((failure.in_use, failure.other), (2, 2));
+        assert_eq!(
+            failure.to_string(),
+            "failed to find an available port after 4 attempts (first port 20000, last port \
+             20003): in use 2, other probe errors 2; last error on port 20002: no buffer space"
+        );
+
+        let failure = first_free_port(20000..20002, |_| Err(in_use())).unwrap_err();
+        let (port, error) = failure.error.as_ref().unwrap();
+        assert_eq!((*port, error.kind()), (20001, std::io::ErrorKind::AddrInUse));
+        assert!(failure.to_string().starts_with(
+            "failed to find an available port after 2 attempts (first port 20000, last port \
+             20001): in use 2, other probe errors 0; last error on port 20001: "
+        ));
+    }
+
+    #[test]
+    fn dashd_impl_selects_the_node() {
+        assert_eq!(NodeImpl::parse(None), Some(NodeImpl::Dashd));
+        assert_eq!(NodeImpl::parse(Some("")), Some(NodeImpl::Dashd));
+        assert_eq!(NodeImpl::parse(Some("dashd")), Some(NodeImpl::Dashd));
+        assert_eq!(NodeImpl::parse(Some("rdashd")), Some(NodeImpl::Rdashd));
+        assert_eq!(NodeImpl::parse(Some("Rdashd")), None);
     }
 
     /// dashd 23.1.0's log lines for a taken P2P port, a taken onion target port and a taken RPC
@@ -1007,6 +1466,8 @@ mod tests {
             p2p_port: 0,
             rpc_port: 0,
             extra_args: Vec::new(),
+            start_timeout: DEFAULT_START_TIMEOUT,
+            node_impl: NodeImpl::Dashd,
         });
         node.process = Some(child);
 
@@ -1023,9 +1484,9 @@ mod tests {
     }
 
     /// A dashd that never gets ready but logs a line every second for `logging` is waited for
-    /// until its log has been silent for `READY_STALL_TIMEOUT`, or until `READY_TIMEOUT`.
+    /// until its log has been silent for `READY_STALL_TIMEOUT`, or until its start timeout.
     #[test_case(READY_STALL_TIMEOUT / 2, StartFailure::Stalled; "log stops")]
-    #[test_case(READY_TIMEOUT, StartFailure::TimedOut; "log keeps growing")]
+    #[test_case(DEFAULT_START_TIMEOUT, StartFailure::TimedOut; "log keeps growing")]
     #[tokio::test(start_paused = true)]
     async fn ready_wait_lasts_while_debug_log_grows(logging: Duration, expected: StartFailure) {
         let datadir = tempfile::tempdir().unwrap();
@@ -1037,6 +1498,8 @@ mod tests {
             p2p_port: 0,
             rpc_port: 0,
             extra_args: Vec::new(),
+            start_timeout: DEFAULT_START_TIMEOUT,
+            node_impl: NodeImpl::Dashd,
         });
         let log_path = node.debug_log_path();
         let started = time::Instant::now();
@@ -1053,7 +1516,7 @@ mod tests {
         let deadline = if expected == StartFailure::Stalled {
             logging - Duration::from_secs(1) + READY_STALL_TIMEOUT
         } else {
-            READY_TIMEOUT
+            DEFAULT_START_TIMEOUT
         };
         assert_eq!(node.wait_for_ready().await, Err(expected));
         let elapsed = started.elapsed();
@@ -1066,10 +1529,10 @@ mod tests {
 
     #[test]
     fn bind_failures_are_read_for_the_node_s_own_ports() {
-        assert_eq!(BindFailure::from_log(P2P_BIND_ERROR, 23411), Some(BindFailure::P2p));
-        assert_eq!(BindFailure::from_log(P2P_BIND_ERROR, 2341), None);
-        assert_eq!(BindFailure::from_log(ONION_BIND_ERROR, 23411), None);
-        assert_eq!(BindFailure::from_log(RPC_BIND_ERROR, 23411), Some(BindFailure::Rpc));
-        assert_eq!(BindFailure::from_log("Done loading\n", 23411), None);
+        assert_eq!(BindFailure::from_log(P2P_BIND_ERROR, 23411, 23414), Some(BindFailure::P2p));
+        assert_eq!(BindFailure::from_log(P2P_BIND_ERROR, 2341, 23414), None);
+        assert_eq!(BindFailure::from_log(ONION_BIND_ERROR, 23411, 23414), None);
+        assert_eq!(BindFailure::from_log(RPC_BIND_ERROR, 23411, 23414), Some(BindFailure::Rpc));
+        assert_eq!(BindFailure::from_log("Done loading\n", 23411, 23414), None);
     }
 }

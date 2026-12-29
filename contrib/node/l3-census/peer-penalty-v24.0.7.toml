@@ -1,0 +1,215 @@
+# What l3-census.py cannot read off Core about the peer score (penalty-sites-v24.0.7.json): which
+# calls a message comes to its class or its score by, which classes it cannot bring there, and which
+# scores the plane peer-penalty leaves out. o10-check fails where a call, a class or a score of the
+# tag has no place here. A call is `<function>#<n>` with the message it scores.
+
+# Where mapBlockSource, which says who sent a block, is found or erased, as `<find|erase>
+# <function>#<n>`; an emplace is one of the calls below. BlockChecked finds the sender, scores it and
+# erases it. ProcessBlock erases it after ProcessNewBlock, if the block was not new.
+touches = ["find BlockChecked#1", "erase BlockChecked#1", "erase ProcessBlock#1"]
+
+# The functions whose whole text was read, each by its text's hash: the ones a score goes through,
+# and ProcessBlock, which erases the sender. Nothing in them changes a score but the guards the scan
+# reads, and that a peer which is gone gets none. Read one again where o10-check says that it changed.
+# Not noticed elsewhere in net_processing.cpp: a new condition around one of the calls, a score
+# written without Misbehaving, and a change to MaybeDiscourageAndDisconnect. Read their diff at a
+# move of the tag.
+[read]
+Misbehaving = "14d9312e1a3dc423"
+MaybePunishNodeForBlock = "e75970e593a06a0c"
+MaybePunishNodeForTx = "d77598829b0ceb1d"
+BlockChecked = "e8ef6f8c25b4a402"
+ProcessBlock = "ecc1b1342b0f8bd8"
+
+# An entry of the block's or the transaction's classes: `calls` are the ones from the message to the
+# switch. What they pass for `via_compact_block` is read from the scan.
+[[entry]]
+name = "block"
+calls = ["MaybePunishNodeForBlock BlockChecked#1", "mapBlockSource.emplace ProcessMessage#2"]
+
+[[entry]]
+name = "cmpctblock header"
+calls = ["MaybePunishNodeForBlock ProcessMessage#1"]
+
+# A compact block whose sender is asked for nothing, as the block is in flight from others or the
+# sender has its most blocks in flight.
+[[entry]]
+name = "cmpctblock body"
+calls = ["MaybePunishNodeForBlock BlockChecked#1", "mapBlockSource.emplace ProcessMessage#1"]
+
+# A compact block that was asked about: filled by its transactions, or at once with none missing.
+[[entry]]
+name = "blocktxn"
+calls = [
+    "MaybePunishNodeForBlock BlockChecked#1",
+    "mapBlockSource.emplace ProcessCompactBlockTxns#1",
+    "ProcessCompactBlockTxns ProcessMessage#1",
+    "ProcessCompactBlockTxns ProcessMessage#2",
+]
+
+[[entry]]
+name = "headers"
+calls = ["MaybePunishNodeForBlock ProcessHeadersMessage#1", "ProcessHeadersMessage ProcessMessage#2"]
+
+[[entry]]
+name = "headers2"
+calls = ["MaybePunishNodeForBlock ProcessHeadersMessage#1", "ProcessHeadersMessage ProcessMessage#2"]
+
+[[entry]]
+name = "cmpctblock header as headers"
+calls = ["MaybePunishNodeForBlock ProcessHeadersMessage#1", "ProcessHeadersMessage ProcessMessage#1"]
+
+[[entry]]
+name = "tx"
+calls = ["MaybePunishNodeForTx ProcessMessage#1"]
+
+[[entry]]
+name = "orphan"
+calls = ["MaybePunishNodeForTx ProcessOrphanTx#1"]
+
+# A score of its own: the messages it is an entry of. `calls` are the ones of the function it is in
+# that no entry above has.
+[[score]]
+call = "SendBlockTransactions#1: getblocktxn with out-of-bounds tx indices"
+entries = ["getblocktxn"]
+calls = ["SendBlockTransactions ProcessMessage#1", "SendBlockTransactions ProcessMessage#2"]
+
+[[score]]
+call = "HandleFewUnconnectingHeaders#1: %d non-connecting headers"
+entries = ["headers", "headers2"]
+calls = ["HandleFewUnconnectingHeaders ProcessHeadersMessage#1"]
+
+[[score]]
+call = "ProcessHeadersMessage#1: invalid header received"
+entries = ["headers", "headers2"]
+
+[[score]]
+call = "ProcessHeadersMessage#2: non-continuous headers sequence"
+entries = ["headers", "headers2"]
+
+[[score]]
+call = "ProcessCompactBlockTxns#1: previous compact block reconstruction attempt failed"
+entries = ["blocktxn"]
+
+[[score]]
+call = "ProcessCompactBlockTxns#2: invalid compact block/non-matching block transactions"
+entries = ["blocktxn"]
+
+[[score]]
+call = "ProcessMessage#7: invalid compact block"
+entries = ["cmpctblock"]
+
+[[score]]
+call = "ProcessMessage#9: mutated block"
+entries = ["block"]
+
+# Pairs no case can show, `classes` at `entries`. A class nothing in Core gives needs no row. `lock`
+# marks the classes that need a ChainLock or an InstantSend lock.
+[[left_out]]
+entries = ["block", "cmpctblock header", "cmpctblock body", "blocktxn", "headers", "headers2"]
+classes = ["BLOCK_CHAINLOCK"]
+lock = true
+why = "needs a ChainLock (validation.cpp:2546, validation.cpp:4649, validation.cpp:4677, validation.cpp:4729) or an InstantSend lock (validation.cpp:2843)"
+
+[[left_out]]
+entries = ["tx", "orphan"]
+classes = ["TX_CONFLICT_LOCK"]
+lock = true
+why = "needs an InstantSend lock (validation.cpp:910)"
+
+[[left_out]]
+entries = ["tx", "orphan"]
+classes = ["TX_NO_MEMPOOL"]
+why = "needs a chainstate without a mempool (validation.cpp:4944-4946)"
+
+[[left_out]]
+entries = ["orphan"]
+classes = ["TX_MISSING_INPUTS"]
+why = "needs an orphan that lacks an input past net_processing.cpp:3411"
+
+[[left_out]]
+entries = ["block"]
+classes = ["BLOCK_MUTATED"]
+why = "needs a mutated block past net_processing.cpp:5395-5400"
+
+[[left_out]]
+entries = ["cmpctblock body", "blocktxn"]
+classes = ["BLOCK_MUTATED"]
+why = "needs a mutated block past blockencodings.cpp:211-213"
+
+[[left_out]]
+entries = ["cmpctblock header", "headers", "headers2"]
+classes = ["BLOCK_MUTATED"]
+why = "needs a block's transactions (validation.cpp:4363, validation.cpp:4373, validation.cpp:4387)"
+
+[[left_out]]
+entries = ["cmpctblock header", "headers", "headers2"]
+classes = ["BLOCK_RESULT_UNSET"]
+why = "needs a block to connect (validation.cpp:2877, validation.cpp:2892)"
+
+[[left_out]]
+entries = ["cmpctblock header"]
+classes = ["BLOCK_MISSING_PREV"]
+why = "needs an unknown previous block past net_processing.cpp:5099-5106"
+
+[[left_out]]
+entries = ["headers", "headers2"]
+classes = ["BLOCK_MISSING_PREV"]
+why = "needs an unknown previous block past net_processing.cpp:3344-3354"
+
+[[left_out]]
+entries = ["cmpctblock body"]
+classes = ["BLOCK_CACHED_INVALID"]
+why = "needs a failed block past net_processing.cpp:5114-5119"
+
+[[left_out]]
+entries = ["cmpctblock body", "blocktxn"]
+classes = ["BLOCK_INVALID_HEADER", "BLOCK_MISSING_PREV", "BLOCK_INVALID_PREV", "BLOCK_TIME_FUTURE", "BLOCK_CHECKPOINT"]
+why = "needs a header not in the index (validation.cpp:4636-4652) past net_processing.cpp:5114-5119"
+
+[[left_out]]
+entries = ["cmpctblock header as headers"]
+classes = ["*"]
+why = "needs a failed block or a header not in the index (validation.cpp:4636-4652) past net_processing.cpp:5114-5119"
+
+# Scores that are not a block's, a header's or a transaction's.
+[[out_of_scope]]
+why = "a message's size or count"
+calls = [
+    "ProcessMessage#3: %s message size = %u",
+    "ProcessMessage#4: inv message size = %u",
+    "ProcessMessage#5: getdata message size = %u",
+    "ProcessMessage#8: headers message size = %u",
+    "ProcessMessage#21: notfound message size = %u",
+]
+
+[[out_of_scope]]
+why = "a bloom filter message"
+calls = [
+    "ProcessMessage#10: misformatted bloom filter. peer=%d error=%s",
+    "ProcessMessage#11: too-large bloom filter",
+    "ProcessMessage#12: bad filteradd message. peer=%d error=%s",
+    "ProcessMessage#13: bad filteradd message",
+]
+
+[[out_of_scope]]
+why = "one of Dash's own messages, or a devnet's name"
+calls = [
+    "PostProcessMessage#1: result.m_error->message",
+    "ProcessMessage#1: wrong-devnet-name",
+    "ProcessMessage#2: wrong-devnet-name",
+    "ProcessMessage#6: invalid dstx",
+    "ProcessMessage#14: strError",
+    "ProcessMessage#15: received not-requested mnlistdiff. peer=%d",
+    "ProcessMessage#16: malformed getqrinfo received. peer=%d error=%s",
+    "ProcessMessage#17: strError",
+    "ProcessMessage#18: malformed spork received. peer=%d error=%s",
+    "ProcessMessage#19: invalid spork received. peer=%d",
+    "ProcessMessage#20: received not-requested quorumrotationinfo. peer=%d",
+    "ProcessMessage#22: unrequested clsig",
+    "PeerMisbehaving#1: message",
+]
+
+[[out_of_scope]]
+why = "the unit tests' hook"
+calls = ["the class body#1: "]

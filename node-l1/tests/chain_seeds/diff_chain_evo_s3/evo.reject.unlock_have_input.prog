@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then an asset unlock with an input, refused with bad-assetunlocktx-have-input; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo unlock_have_input
+extend main 1
+extend main 1

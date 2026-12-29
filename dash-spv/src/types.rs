@@ -27,10 +27,8 @@ pub struct HashedBlockHeader {
 }
 
 impl HashedBlockHeader {
-    /// Pair a header with a known, trusted hash without recomputing it from the header.
-    ///
-    /// The caller guarantees the hash is correct. This is used for hashes computed by the
-    /// network decoder.
+    /// Pair a header with a trusted hash without recomputing it.
+    /// The caller guarantees correctness; stored pairs are re-hashed when read.
     pub(crate) fn with_trusted_hash(header: BlockHeader, hash: BlockHash) -> Self {
         Self {
             header,
@@ -81,14 +79,22 @@ impl Encodable for HashedBlockHeader {
     }
 }
 
+/// Decodes from a finite reader, so `consensus_decode` adds one `Take` around both fields
+/// and a slice decodes with none.
 impl Decodable for HashedBlockHeader {
     #[inline]
-    fn consensus_decode<R: std::io::Read + ?Sized>(
+    fn consensus_decode_from_finite_reader<R: std::io::Read + ?Sized>(
         reader: &mut R,
     ) -> Result<Self, dashcore::consensus::encode::Error> {
+        let header = BlockHeader::consensus_decode_from_finite_reader(reader)?;
+        let computed = header.block_hash();
+        let hash = BlockHash::consensus_decode_from_finite_reader(reader)?;
+        if computed != hash {
+            return Err(dashcore::consensus::encode::Error::ParseFailed("header hash mismatch"));
+        }
         Ok(Self {
-            header: BlockHeader::consensus_decode(reader)?,
-            hash: BlockHash::consensus_decode(reader)?,
+            header,
+            hash,
         })
     }
 }
@@ -101,6 +107,15 @@ pub struct HashedBlock {
 }
 
 impl HashedBlock {
+    /// Pair a block with a known, trusted hash without recomputing it from the header: the hash
+    /// of a block `dash-consensus` already hashed (`bridge::headers::block_from_consensus`).
+    pub(crate) fn with_trusted_hash(block: Block, hash: BlockHash) -> Self {
+        Self {
+            hash,
+            block,
+        }
+    }
+
     /// Get a reference to the cached block hash.
     pub fn hash(&self) -> &BlockHash {
         &self.hash
@@ -256,5 +271,50 @@ impl UnconfirmedTransaction {
             return 0.0;
         }
         self.fee.to_sat() as f64 / self.size as f64
+    }
+}
+
+/// Consistent snapshot of the processed tip and header tip read from the header store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessedTip {
+    pub height: u32,
+    pub header_tip: u32,
+    pub hash: dash_primitives::BlockHash,
+    pub header: dash_primitives::BlockHeader,
+    pub chain_work: String,
+    pub median_time_past: i64,
+}
+
+/// Header entry read from the header store with confirmations, chain work and MTP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderInfo {
+    pub hash: dash_primitives::BlockHash,
+    pub header: dash_primitives::BlockHeader,
+    pub height: u32,
+    pub confirmations: i32,
+    pub median_time_past: i64,
+    pub chain_work: String,
+    pub next: Option<dash_primitives::BlockHash>,
+    pub chainlock: bool,
+    pub is_active: bool,
+}
+
+#[cfg(test)]
+mod integrity_tests {
+    use super::*;
+    use dashcore::consensus::{deserialize, serialize};
+
+    #[test]
+    fn a_serialized_pair_with_a_wrong_hash_does_not_decode() {
+        let pair = HashedBlockHeader::from(BlockHeader::dummy(5));
+        let mut bytes = serialize(&pair);
+        let decoded: HashedBlockHeader = deserialize(&bytes).unwrap();
+        assert_eq!(decoded.header(), pair.header());
+        assert_eq!(decoded.hash(), pair.hash());
+        bytes[80] ^= 1;
+        assert!(matches!(
+            deserialize::<HashedBlockHeader>(&bytes),
+            Err(dashcore::consensus::encode::Error::ParseFailed("header hash mismatch"))
+        ));
     }
 }

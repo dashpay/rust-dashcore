@@ -3,8 +3,11 @@
 
 [graph]
 # The bench is an internal tool, and its optional profilers pull in crates the
-# shipped crates never use.
+# shipped crates never use. The layer rules (contrib/node/check-layers.py)
+# still follow its edges.
 exclude = ["dash-spv-bench"]
+# Optional dependencies count too, so the bans see edges behind features.
+all-features = true
 
 [advisories]
 version = 2
@@ -13,6 +16,8 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 ignore = [
     # serde_cbor is unmaintained but only used in fuzz targets
     "RUSTSEC-2021-0127",
+    # chrono is unmaintained (no safe upgrade). Since #1428 replaced it with time, nothing in the graph uses it and cargo-deny reports this entry as not detected; kept until its removal is approved.
+    "RUSTSEC-2026-0543",
 ]
 
 [licenses]
@@ -48,9 +53,9 @@ deny = [
     { crate = "bitcoin-bech32", deny-multiple-versions = true },
     { crate = "bitcoin-consensus-encoding", deny-multiple-versions = true },
     { crate = "bitcoin-crypto", deny-multiple-versions = true },
+    { crate = "bitcoin_hashes", deny-multiple-versions = true },
     { crate = "bitcoin-primitives", deny-multiple-versions = true },
     { crate = "bitcoin-units", deny-multiple-versions = true },
-    { crate = "bitcoin_hashes", deny-multiple-versions = true },
     { crate = "hex-conservative", deny-multiple-versions = true },
     # base-sdk crates should never desync or tear between versions
     { crate = "dash-num", deny-multiple-versions = true },
@@ -69,5 +74,7 @@ skip = [
 
 [sources]
 unknown-registry = "deny"
-unknown-git = "warn"
+unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# The node program's base SDK fork (docs/node-program/BASE-SDK-FORK.md).
+allow-git = ["https://github.com/PastaPastaPasta/base-sdk"]

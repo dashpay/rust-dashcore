@@ -16,6 +16,28 @@ use dash_pow::X11;
 
 use crate::{FromSliceError, HashEngine as _};
 
+/// A per-thread count of X11 computations, so a consumer's tests can show a header is hashed
+/// once. Internal and test-only: the `__x11-count` feature, and only in debug builds, so no
+/// release build emits it.
+#[cfg(all(feature = "__x11-count", debug_assertions))]
+#[doc(hidden)]
+pub mod x11_calls {
+    use std::cell::Cell;
+
+    std::thread_local! {
+        static CALLS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record() {
+        CALLS.with(|c| c.set(c.get() + 1));
+    }
+
+    /// X11 computations on this thread so far.
+    pub fn count() -> u64 {
+        CALLS.with(Cell::get)
+    }
+}
+
 /// Output of the X11 hash function.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -42,6 +64,8 @@ impl Hash {
 
     /// Finalizes a hash engine to produce a hash.
     pub fn from_engine(e: HashEngine) -> Self {
+        #[cfg(all(feature = "__x11-count", debug_assertions))]
+        x11_calls::record();
         Hash(e.hasher.finalize().into())
     }
 
@@ -163,6 +187,40 @@ mod tests {
     use test_case::test_case;
 
     use crate::{hash_x11, HashEngine};
+
+    /// The mainnet and testnet genesis headers and the hashes Dash Core's `chainparams.cpp`
+    /// asserts (`dash-x11/tests/data/known-hashes.json`, whose PROVENANCE.md says where each
+    /// comes from).
+    const GENESIS: [(&str, &str); 2] = [
+        (
+            "010000000000000000000000000000000000000000000000000000000000000000000000c762a6567f3cc092f0684bb62b7e00a84890b990f07cc71a6bb58d64b98e02e0022ddb52f0ff0f1ec23fb901",
+            "00000ffd590b1485b3caadc19b22e6379c733355108f107a430458cdf3407ab6",
+        ),
+        (
+            "010000000000000000000000000000000000000000000000000000000000000000000000c762a6567f3cc092f0684bb62b7e00a84890b990f07cc71a6bb58d64b98e02e0dee1e352f0ff0f1ec3c927e6",
+            "00000bafbc94add76cb75e2ec92894837288a481e5c005f6563d91623bf8bc2c",
+        ),
+    ];
+
+    #[test]
+    fn genesis_hashes() {
+        for (raw, want) in GENESIS {
+            let raw: [u8; 80] = hex_conservative::decode_to_array(raw).unwrap();
+            assert_eq!(hash_x11::Hash::hash(&raw).to_string(), want);
+        }
+    }
+
+    /// `dash-pow` gives the portable `dash-x11` code's digest for the lengths X11's BLAKE stage
+    /// treats differently (empty, one block, two final blocks, many blocks).
+    #[test]
+    fn matches_dash_x11_portable_code() {
+        let input: Vec<u8> = (0..300u32).map(|i| (i * 7 + 3) as u8).collect();
+        for len in [0, 1, 80, 111, 112, 128, 129, 300] {
+            let data = &input[..len];
+            let want = dash_x11::Implementation::standard().x11(data);
+            assert_eq!(hash_x11::Hash::hash(data).to_byte_array(), want, "{len} bytes");
+        }
+    }
 
     #[test_case(&[], hex!("51b572209083576ea221c27e62b4e22063257571ccb6cc3dc3cd17eb67584eba"); "empty")]
     #[test_case(&hex!("020000002cc0081be5039a54b686d24d5d8747ee9770d9973ec1ace02e5c0500000000008d7139724b11c52995db4370284c998b9114154b120ad3486f1a360a1d4253d310d40e55b8f70a1be8e32300"), hex!("f29c0f286fd8071669286c6987eb941181134ff5f3978bf89f34070000000000"); "header")]

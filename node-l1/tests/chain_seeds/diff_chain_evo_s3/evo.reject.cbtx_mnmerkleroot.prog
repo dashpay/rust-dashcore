@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then the cbtx_mnmerkleroot operator's block, refused with bad-cbtx-mnmerkleroot; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo cbtx_mnmerkleroot
+extend main 1
+extend main 1

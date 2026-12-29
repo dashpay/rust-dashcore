@@ -16,6 +16,8 @@ mod dashpay_contact_gap_limit_tests;
 
 mod edge_case_tests;
 
+mod finality_floor_tests;
+
 mod integration_tests;
 
 mod keep_finalized_transactions_tests;
@@ -25,6 +27,8 @@ mod loser_sweep_credit_tests;
 mod locked_outpoints_tests;
 
 mod managed_account_collection_tests;
+
+mod masternode_key_tests;
 
 mod observed_spent_outpoints_tests;
 
@@ -43,6 +47,8 @@ mod transaction_tests;
 mod truncate_above_tests;
 
 mod spent_outpoints_tests;
+
+mod synced_checkpoint_tests;
 
 mod unit_variant_wallet_tests;
 

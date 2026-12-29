@@ -1,0 +1,2 @@
+# S3: blocks up to the budget window's first height (1400), which pays over the reward.
+extend main 4

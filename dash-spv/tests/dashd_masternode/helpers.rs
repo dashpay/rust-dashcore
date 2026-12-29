@@ -1,21 +1,27 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use dash_spv::test_utils::{BlockHeaderStorage, MasternodeListEngine};
-use dash_spv::{MasternodesProgress, SyncEvent, SyncProgress, SyncState};
+use dash_mnlist::{ListView, QuorumState};
+use dash_spv::client::mn_status::MnStatus;
+use dash_spv::test_utils::{Bounds, DashCoreNode, SpvStore, Subscriber};
+use dash_spv::{FilterHeadersProgress, MasternodesProgress, SyncEvent, SyncProgress, SyncState};
+use dash_types::Numeric;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
+use dashcore::sml::llmq_type::LLMQType;
 use dashcore::Txid;
 use key_wallet::transaction_checking::TransactionContext;
 use key_wallet_manager::WalletEvent;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
 use tokio::time;
 
 use super::setup::{TestContext, SYNC_TIMEOUT};
 
-/// Files under each top-level entry of the storage at `root`, a top-level file counting as one.
+/// What the storage at `root` holds after a shutdown: the SPV store's headers and filter headers
+/// (reopening the store, which the client must have released; its headers live in
+/// `block_headers/`, SB14) and the files under each other top-level entry, a top-level file
+/// counting as one.
 pub(super) fn storage_snapshot(root: &Path) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -23,13 +29,25 @@ pub(super) fn storage_snapshot(root: &Path) -> BTreeMap<String, usize> {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "spv" || name == "block_headers" {
+            continue;
+        }
         let files = if path.is_dir() {
             walkdir_count(&path)
         } else {
             1
         };
-        counts.insert(entry.file_name().to_string_lossy().into_owned(), files);
+        counts.insert(name, files);
     }
+    if !root.join("block_headers").exists() {
+        return counts;
+    }
+    let store = SpvStore::open(root).expect("the SPV store reopens after a shutdown");
+    let rows = |b: Bounds| b.lo.zip(b.hi).map_or(0, |(lo, hi)| (hi - lo + 1) as usize);
+    let view = store.view();
+    counts.insert("spv/headers".into(), rows(view.active));
+    counts.insert("spv/filter_headers".into(), rows(view.sub(Subscriber::FilterHeaders)));
     counts
 }
 
@@ -51,11 +69,9 @@ fn walkdir_count(dir: &Path) -> usize {
 }
 
 pub(super) const EXPECTED_STORAGE: &[(&str, &str)] = &[
-    ("block_headers", "headers synced to the tip"),
-    ("filter_headers", "filter headers synced to the tip"),
-    ("metadata", "sync checkpoints"),
+    ("spv/headers", "headers synced to the tip"),
+    ("spv/filter_headers", "filter headers synced to the tip"),
     ("version.json", "the storage version system"),
-    ("masternodes", "the masternode engine snapshot this session stored"),
 ];
 
 pub(super) fn assert_storage_persisted(snapshot: &BTreeMap<String, usize>, what: &str) {
@@ -66,7 +82,7 @@ pub(super) fn assert_storage_persisted(snapshot: &BTreeMap<String, usize>, what:
         .collect();
     assert!(
         missing.is_empty(),
-        "{what}: {} storage director{} empty or absent after a clean shutdown:\n{}\n\nstorage holds {snapshot:?}",
+        "{what}: {} storage entr{} empty or absent after a clean shutdown:\n{}\n\nstorage holds {snapshot:?}",
         missing.len(),
         if missing.len() == 1 { "y is" } else { "ies are" },
         missing.join("\n"),
@@ -98,44 +114,102 @@ pub(super) async fn mine_dkg_cycle_and_wait(
     sync_event_receiver: &mut broadcast::Receiver<SyncEvent>,
     baseline_height: u32,
 ) -> u32 {
-    ctx.mn_ctx.mine_dkg_cycle().expect("DKG cycle should succeed");
+    ctx.blocking(|mn| mn.mine_dkg_cycle()).await.expect("DKG cycle should succeed");
     wait_for_mn_state_event_above(sync_event_receiver, baseline_height, SYNC_TIMEOUT).await
 }
 
-/// Assert every rotated quorum across all stored cycles is `Verified`.
-pub(super) fn assert_all_rotated_quorums_verified<H: BlockHeaderStorage>(
-    engine: &MasternodeListEngine<H>,
-) {
-    for (cycle_key, cycle_quorums) in engine.rotated_quorums_per_cycle() {
-        for (idx, entry) in cycle_quorums {
-            assert!(
-                matches!(entry.verified, LLMQEntryVerificationStatus::Verified),
-                "Rotated quorum (cycle_key={}, idx={}, hash={}) should be Verified, got {}",
-                cycle_key,
-                idx,
-                entry.quorum_entry.quorum_hash,
-                entry.verified
-            );
+/// The quorums of `llmq_type` in `list`, with their states.
+pub(super) fn quorums_of(
+    list: &ListView,
+    llmq_type: LLMQType,
+) -> impl Iterator<
+    Item = &(std::sync::Arc<dash_consensus::primitives::P2pCommitment>, Option<QuorumState>),
+> {
+    list.quorums.iter().filter(move |(q, _)| q.llmq_type().to_base() == u8::from(llmq_type))
+}
+
+/// Assert every rotated quorum in the owner's newest list is `Verified`.
+pub(super) fn assert_all_rotated_quorums_verified(list: &ListView) {
+    for (q, state) in quorums_of(list, LLMQType::LlmqtypeTestDIP0024) {
+        assert!(
+            matches!(state, Some(QuorumState::Verified(_))),
+            "Rotated quorum (index={:?}, hash={}) at list {} should be Verified, got {state:?}",
+            q.quorum_index(),
+            block_hash(q.quorum_hash().as_bytes()),
+            list.height,
+        );
+    }
+}
+
+fn block_hash(bytes: &[u8; 32]) -> dashcore::BlockHash {
+    dashcore::BlockHash::from_byte_array(*bytes)
+}
+
+/// The heights of the rotation cycles `list` holds, each its index-0 quorum's block on `node`,
+/// ascending.
+pub(super) fn rotated_cycle_heights(list: &ListView, node: &DashCoreNode) -> Vec<u32> {
+    let mut heights: Vec<u32> = quorums_of(list, LLMQType::LlmqtypeTestDIP0024)
+        .filter(|(q, _)| q.quorum_index() == Some(0))
+        .map(|(q, _)| {
+            let hash = block_hash(q.quorum_hash().as_bytes()).to_string();
+            let header = node.try_rpc_call("getblockheader", &[hash.into()]);
+            header.and_then(|h| h["height"].as_u64()).expect("getblockheader") as u32
+        })
+        .collect();
+    heights.sort_unstable();
+    heights.dedup();
+    heights
+}
+
+/// [`rotated_cycle_heights`] on the controller, from the blocking pool.
+pub(super) async fn cycle_heights(ctx: &mut TestContext, list: &ListView) -> Vec<u32> {
+    let list = list.clone();
+    ctx.blocking(move |mn| rotated_cycle_heights(&list, &mn.controller)).await
+}
+
+/// Waits until the owner's newest list holds a rotation cycle above `min_cycle_height`, every
+/// rotated quorum `Verified`, and returns the list's height.
+pub(super) async fn wait_for_rotated_cycle_above(
+    status: &mut watch::Receiver<MnStatus>,
+    ctx: &mut TestContext,
+    min_cycle_height: u32,
+    timeout_secs: u64,
+) -> u32 {
+    let deadline = time::Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        let list = status.borrow_and_update().snapshot.list.clone();
+        if let Some(list) = list {
+            let mut rotated = quorums_of(&list, LLMQType::LlmqtypeTestDIP0024);
+            let verified = rotated.all(|(_, s)| matches!(s, Some(QuorumState::Verified(_))));
+            let newest = cycle_heights(ctx, &list).await.last().copied();
+            if verified && newest.is_some_and(|h| h > min_cycle_height) {
+                tracing::info!(
+                    "list {} holds a verified rotation cycle at {newest:?}",
+                    list.height
+                );
+                return list.height;
+            }
+        }
+        match time::timeout_at(deadline, status.changed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => panic!("the masternode owner stopped"),
+            Err(_) => panic!(
+                "Timeout waiting for a verified rotation cycle above height {min_cycle_height}: {:?}",
+                status.borrow().snapshot.list.as_ref().map(|l| l.height)
+            ),
         }
     }
 }
 
-/// Wait for masternode sync to reach Synced state.
-pub(super) async fn wait_for_masternode_sync(
+/// Waits until `pick` picks something out of the client's progress, and returns it.
+async fn wait_for_progress<T>(
     progress_receiver: &mut watch::Receiver<SyncProgress>,
     timeout_secs: u64,
-) -> MasternodesProgress {
-    {
-        let progress = progress_receiver.borrow_and_update();
-        if let Ok(mn_progress) = progress.masternodes() {
-            if mn_progress.state() == SyncState::Synced {
-                tracing::info!(
-                    "Masternode sync already complete at height {}",
-                    mn_progress.current_height()
-                );
-                return mn_progress.clone();
-            }
-        }
+    what: &str,
+    pick: impl Fn(&SyncProgress) -> Option<T>,
+) -> T {
+    if let Some(picked) = pick(&progress_receiver.borrow_and_update()) {
+        return picked;
     }
 
     let timeout = time::sleep(Duration::from_secs(timeout_secs));
@@ -145,29 +219,42 @@ pub(super) async fn wait_for_masternode_sync(
         tokio::select! {
             _ = &mut timeout => {
                 let progress = progress_receiver.borrow();
-                panic!(
-                    "Timeout waiting for masternode sync. Current progress: {:?}",
-                    progress
-                );
+                panic!("Timeout waiting for {what}. Current progress: {:?}", progress);
             }
             result = progress_receiver.changed() => {
                 if result.is_err() {
                     panic!("Progress channel closed");
                 }
-                let progress = progress_receiver.borrow_and_update().clone();
-
-                if let Ok(mn_progress) = progress.masternodes() {
-                    if mn_progress.state() == SyncState::Synced {
-                        tracing::info!(
-                            "Masternode sync complete at height {}",
-                            mn_progress.current_height()
-                        );
-                        return mn_progress.clone();
-                    }
+                if let Some(picked) = pick(&progress_receiver.borrow_and_update()) {
+                    return picked;
                 }
             }
         }
     }
+}
+
+/// Wait for masternode sync to reach Synced state.
+pub(super) async fn wait_for_masternode_sync(
+    progress_receiver: &mut watch::Receiver<SyncProgress>,
+    timeout_secs: u64,
+) -> MasternodesProgress {
+    let progress = wait_for_progress(progress_receiver, timeout_secs, "masternode sync", |p| {
+        p.masternodes().ok().filter(|m| m.state() == SyncState::Synced).cloned()
+    })
+    .await;
+    tracing::info!("Masternode sync complete at height {}", progress.current_height());
+    progress
+}
+
+/// Wait for filter-header sync to reach Synced state.
+pub(super) async fn wait_for_filter_headers_sync(
+    progress_receiver: &mut watch::Receiver<SyncProgress>,
+    timeout_secs: u64,
+) -> FilterHeadersProgress {
+    wait_for_progress(progress_receiver, timeout_secs, "filter-header sync", |p| {
+        p.filter_headers().ok().filter(|f| f.state() == SyncState::Synced).cloned()
+    })
+    .await
 }
 
 /// Wait for the MasternodeStateUpdated sync event.
@@ -203,67 +290,6 @@ pub(super) async fn wait_for_mn_state_event_above(
                     }
                     Ok(SyncEvent::MasternodeStateUpdated { height, .. }) => {
                         tracing::debug!("MasternodeStateUpdated at height {} (waiting for > {})", height, min_height);
-                        continue;
-                    }
-                    Ok(_) => continue,
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!("Event receiver lagged by {} messages", n);
-                        continue;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        panic!("Sync event channel closed");
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Wait for a `MasternodeStateUpdated` event that carries a `QRInfoFeedResult`
-/// whose `stored_cycle_height` is above `min_cycle_height` and which reports
-/// `all_fully_verified()`: every served rotated quorum settled as `Verified` and
-/// quorums of that cycle were stored in `rotated_quorums_per_cycle`. The cycle can
-/// still lack a slot whose served quorum is of an older cycle. Use this when a
-/// test needs the SPV to hold a post-rotation cycle, for example before verifying
-/// a post-rotation InstantSend lock.
-pub(super) async fn wait_for_mn_state_with_stored_cycle_above(
-    event_receiver: &mut broadcast::Receiver<SyncEvent>,
-    min_cycle_height: u32,
-    timeout_secs: u64,
-) -> u32 {
-    let timeout = time::sleep(Duration::from_secs(timeout_secs));
-    tokio::pin!(timeout);
-
-    loop {
-        tokio::select! {
-            _ = &mut timeout => {
-                panic!(
-                    "Timeout waiting for MasternodeStateUpdated carrying a fully-verified rotation cycle above height {}",
-                    min_cycle_height
-                );
-            }
-            result = event_receiver.recv() => {
-                match result {
-                    Ok(SyncEvent::MasternodeStateUpdated {
-                        height,
-                        qr_info_result: Some(ref s),
-                    }) if s.all_fully_verified()
-                        && matches!(s.stored_cycle_height, Some(h) if h > min_cycle_height) =>
-                    {
-                        tracing::info!(
-                            "MasternodeStateUpdated at height {} with fully-verified stored_cycle_height={:?}",
-                            height,
-                            s.stored_cycle_height,
-                        );
-                        return height;
-                    }
-                    Ok(SyncEvent::MasternodeStateUpdated { height, qr_info_result }) => {
-                        tracing::debug!(
-                            "MasternodeStateUpdated at height {} (waiting for stored cycle > {}, got {:?})",
-                            height,
-                            min_cycle_height,
-                            qr_info_result.as_ref().map(|r| (r.stored_cycle_height, r.fully_verified_count, r.rotated_quorum_count)),
-                        );
                         continue;
                     }
                     Ok(_) => continue,
@@ -466,10 +492,7 @@ pub(super) async fn wait_for_wallet_tx_chainlocked(
 
 /// Wait for a wallet event about `txid` whose `TransactionContext` matches `pred`.
 ///
-/// Returns the matching context. Matches both `TransactionDetected` (first-time
-/// seen, predicate runs against `record.context`) and `TransactionInstantLocked`
-/// (subsequent IS-lock application, synthesized as `InstantSend(lock)` so the
-/// same predicate works).
+/// Returns the matching context. Single-txid form of [`wait_for_wallet_txs_status`].
 pub(super) async fn wait_for_wallet_tx_status<F>(
     event_receiver: &mut broadcast::Receiver<WalletEvent>,
     txid: Txid,
@@ -479,37 +502,42 @@ pub(super) async fn wait_for_wallet_tx_status<F>(
 where
     F: Fn(&TransactionContext) -> bool,
 {
+    wait_for_wallet_txs_status(event_receiver, &[txid], pred, timeout_secs).await.remove(0)
+}
+
+/// Wait until every txid has a wallet event whose `TransactionContext` matches `pred`, in any
+/// order, and return the contexts in `txids` order.
+///
+/// Matches both `TransactionDetected` (first-time seen, predicate runs against
+/// `record.context`) and `TransactionInstantLocked` (subsequent IS-lock application,
+/// synthesized as `InstantSend(lock)` so the same predicate works). Events for other txids
+/// are skipped.
+pub(super) async fn wait_for_wallet_txs_status<F>(
+    event_receiver: &mut broadcast::Receiver<WalletEvent>,
+    txids: &[Txid],
+    pred: F,
+    timeout_secs: u64,
+) -> Vec<TransactionContext>
+where
+    F: Fn(&TransactionContext) -> bool,
+{
+    let mut found: HashMap<Txid, TransactionContext> = HashMap::new();
     let timeout = time::sleep(Duration::from_secs(timeout_secs));
     tokio::pin!(timeout);
 
-    loop {
+    while found.len() < txids.len() {
         tokio::select! {
             _ = &mut timeout => {
-                panic!("Timeout waiting for wallet event for txid {}", txid);
+                let pending: Vec<_> = txids.iter().filter(|t| !found.contains_key(*t)).collect();
+                panic!("Timeout waiting for wallet event for txids {:?}", pending);
             }
             result = event_receiver.recv() => {
-                match result {
-                    Ok(WalletEvent::TransactionDetected { record, .. })
-                        if record.txid == txid && pred(&record.context) =>
-                    {
-                        tracing::info!(
-                            "Wallet TransactionDetected(txid={}, context={})",
-                            txid, record.context
-                        );
-                        return record.context.clone();
+                let (txid, status) = match result {
+                    Ok(WalletEvent::TransactionDetected { record, .. }) => {
+                        (record.txid, record.context.clone())
                     }
-                    Ok(WalletEvent::TransactionInstantLocked { txid: event_txid, instant_lock, .. })
-                        if event_txid == txid =>
-                    {
-                        let status = TransactionContext::InstantSend(instant_lock);
-                        if pred(&status) {
-                            tracing::info!(
-                                "Wallet TransactionInstantLocked(txid={}, status={})",
-                                txid, status
-                            );
-                            return status;
-                        }
-                        continue;
+                    Ok(WalletEvent::TransactionInstantLocked { txid, instant_lock, .. }) => {
+                        (txid, TransactionContext::InstantSend(instant_lock))
                     }
                     Ok(other) => {
                         tracing::debug!("Ignoring wallet event: {}", other);
@@ -522,10 +550,49 @@ where
                     Err(broadcast::error::RecvError::Closed) => {
                         panic!("Wallet event channel closed");
                     }
+                };
+                if txids.contains(&txid) && !found.contains_key(&txid) && pred(&status) {
+                    tracing::info!("Wallet event matched (txid={}, context={})", txid, status);
+                    found.insert(txid, status);
                 }
             }
         }
     }
+    txids.iter().map(|txid| found.remove(txid).expect("every txid was found")).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn wallet_txs_status_takes_the_txids_in_any_order() {
+    let txid = |n: u8| Txid::from_byte_array([n; 32]);
+    let locked = |n: u8| WalletEvent::TransactionInstantLocked {
+        wallet_id: [0; 32],
+        txid: txid(n),
+        instant_lock: InstantLock {
+            txid: txid(n),
+            ..InstantLock::default()
+        },
+        balance: Default::default(),
+        account_balances: BTreeMap::new(),
+    };
+    let (tx, mut rx) = broadcast::channel(8);
+    for n in [2, 9, 3, 1] {
+        tx.send(locked(n)).unwrap();
+    }
+    let contexts = wait_for_wallet_txs_status(
+        &mut rx,
+        &[txid(1), txid(2), txid(3)],
+        |ctx| matches!(ctx, TransactionContext::InstantSend(_)),
+        5,
+    )
+    .await;
+    let locked_txids: Vec<_> = contexts
+        .iter()
+        .map(|ctx| match ctx {
+            TransactionContext::InstantSend(lock) => lock.txid,
+            other => panic!("not an InstantSend context: {}", other),
+        })
+        .collect();
+    assert_eq!(locked_txids, [txid(1), txid(2), txid(3)]);
 }
 
 /// Wait for `InstantSendProgress::valid()` to reach at least `min_valid`.

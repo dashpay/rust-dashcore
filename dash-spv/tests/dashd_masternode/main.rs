@@ -10,6 +10,11 @@
 
 mod helpers;
 mod setup;
+mod tests_bip37;
 mod tests_chainlock;
 mod tests_instantsend;
+mod tests_rdashd;
+mod tests_restart;
 mod tests_sync;
+
+type Net = dash_spv::network::SpvRouter;

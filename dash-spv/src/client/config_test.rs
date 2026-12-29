@@ -2,7 +2,9 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::client::config::{ClientConfig, MempoolStrategy};
+    use crate::client::config::{
+        chainlocks_enabled_from_default, default_chainlocks_enabled, ClientConfig, MempoolStrategy,
+    };
     use crate::client::devnet::DevnetConfig;
     use crate::network::MAX_USER_AGENT_LEN;
     use crate::types::ValidationMode;
@@ -14,6 +16,7 @@ mod tests {
     use dashcore::Network;
     use std::net::SocketAddr;
     use std::path::PathBuf;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     #[test]
@@ -26,6 +29,7 @@ mod tests {
         assert!(config.enable_filters);
         assert!(config.enable_masternodes);
         assert_eq!(config.max_peers, 3);
+        assert_eq!(config.chainlocks_enabled, None);
 
         // Mempool defaults
         assert!(config.enable_mempool_tracking);
@@ -34,6 +38,26 @@ mod tests {
         assert!(config.fetch_mempool_transactions);
 
         assert!(config.devnet.is_none());
+    }
+
+    #[test]
+    fn chainlock_defaults_match_network_policy() {
+        assert_eq!(default_chainlocks_enabled(Network::Mainnet), None);
+        assert_eq!(default_chainlocks_enabled(Network::Testnet), Some(true));
+        assert_eq!(default_chainlocks_enabled(Network::Devnet), Some(true));
+        assert_eq!(default_chainlocks_enabled(Network::Regtest), None);
+    }
+
+    #[test]
+    fn chainlock_assumption_log_only_applies_to_default_on() {
+        assert!(chainlocks_enabled_from_default(&ClientConfig::testnet()));
+        assert!(chainlocks_enabled_from_default(
+            &ClientConfig::new(Network::Devnet).with_devnet(DevnetConfig::new("alpha"),)
+        ));
+        assert!(!chainlocks_enabled_from_default(&ClientConfig::regtest()));
+        assert!(!chainlocks_enabled_from_default(
+            &ClientConfig::testnet().with_chainlocks_enabled(Some(true))
+        ));
     }
 
     #[test]
@@ -225,6 +249,17 @@ mod tests {
         let result = config.validate();
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("reservation_sweep_ttl_secs must be > 0"));
+    }
+
+    #[test]
+    fn test_validation_rejects_zero_quorum_lookup_timeout() {
+        let config = ClientConfig {
+            quorum_lookup_timeout: Duration::ZERO,
+            ..Default::default()
+        };
+
+        let result = config.validate();
+        assert!(result.unwrap_err().contains("quorum_lookup_timeout must be > 0"));
     }
 
     #[test]

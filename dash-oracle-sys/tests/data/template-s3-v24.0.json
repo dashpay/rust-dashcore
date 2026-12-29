@@ -1,0 +1,44 @@
+{
+ "args": [
+  "-checklevel=4",
+  "-sporkaddr=yj949n1UH6fDhw6HtVE5VMj2iSTaSWBMcW",
+  "-vbparams=testdummy:-2:9223372036854775807",
+  "-fastprune",
+  "-sporkkey=cP4EKFyJsHT39LDqgdcB43Y3YXjNyjb5Fuas1GQSeAtjnZWmZEQK",
+  "-dbcache=300",
+  "-par=1"
+ ],
+ "comment": "getblocktemplate on the S3 cut, empty mempool: dash-oracle-sys/scripts/gen-template-s3.py",
+ "core": "/Dash Core:24.0.7/",
+ "cut": "S3",
+ "dashd_sha256": "bb066ae4a07eb3681f766bfe2f29443527b58ddb49b82cb3875f6c0db6776d5e",
+ "image_sporks": {
+  "SPORK_19_CHAINLOCKS_ENABLED": 0
+ },
+ "manifest_sha256": "b7d5fea3cdd6babc9d989e033878021a8f2a962861fa0cd304757fbc6902f733",
+ "mocktime": 1417722117,
+ "pin": "v24.0",
+ "template": {
+  "bits": "207fffff",
+  "coinbase_payload": "040075050000e1279f14fd42f9b14a59d05ee1aaed4f4ac0d70bbc80aaa16414aae31849bed76702ec38198dead30c0217616bc48822fb9e04e3200960718fcb6077b68b883401a893010284f530775314ab943ff15368400493e889e1bf9b50d89f9d2db68abc86e98cd45a8ee22f553d74ccf3a716a50a59096d7c8233abbfd6d0acb0d4a2d6b63ffd994729d8dd5a2560c5f16a32a2b2a1d984a83c4ce0c1e0dc606505a647250f9221140000000000000000000000000000000000000000000000000000000000000000000000",
+  "coinbasevalue": 205304206,
+  "curtime": 1417722117,
+  "height": 1397,
+  "masternode": [
+   {
+    "amount": 57741807,
+    "payee": "",
+    "script": "6a"
+   },
+   {
+    "amount": 96236347,
+    "payee": "yWfmwxtKAJvoToNAmpQsWtzjWQfmFfuaEj",
+    "script": "76a914718985388229d1243c066eab84b1255ec5af1dec88ac"
+   }
+  ],
+  "previousblockhash": "77a64ded9a86d5213187f4cd417af400e7b4c676aabd568e460d3f25cedfb7f4",
+  "superblock": [],
+  "version": 536870912
+ },
+ "transactions": []
+}

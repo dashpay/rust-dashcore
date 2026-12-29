@@ -1,15 +1,20 @@
+use crate::client::chain::{ChainSub, SubItem};
 use crate::error::SyncResult;
-use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
+use crate::network::PeerRef;
+use crate::network::{
+    Inbound, InboundMessage, MessageType, Misbehaviour, NetworkManager, RequestKey, SubCap,
+    Subscription, CFHEADERS_RESP_BYTES,
+};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filter_headers::pipeline::FilterHeadersPipeline;
 use crate::sync::progress::ProgressPercentage;
+use crate::sync::requests::initial_requests;
+use crate::sync::sync_manager::ensure_not_started;
 use crate::sync::{
     FilterHeadersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
 use crate::SyncError;
 use async_trait::async_trait;
-use dashcore::network::message::NetworkMessage;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 #[async_trait]
@@ -34,38 +39,92 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
         &[MessageType::CfHeaders]
     }
 
+    async fn subscription(&mut self, network: &Arc<dyn NetworkManager>) -> Option<Subscription> {
+        let cap = SubCap::for_kind(MessageType::CfHeaders);
+        // The pipeline fills this flow bound, including batches waiting for a connection.
+        assert!(cap.requests.get() >= initial_requests(CFHEADERS_RESP_BYTES));
+        Some(self.requests.subscribe(network, &[MessageType::CfHeaders], cap).await)
+    }
+
+    async fn handle_capped(
+        &mut self,
+        item: Inbound,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        match item {
+            Inbound::Message {
+                peer,
+                msg,
+                request,
+            } => {
+                if let Some(tag) = request {
+                    if !self.requests.received(&tag, network.as_ref()) {
+                        return Ok(vec![]);
+                    }
+                    if let dashcore::network::message::NetworkMessage::CFHeaders(batch) = &**msg {
+                        if batch.filter_hashes.is_empty() {
+                            network.misbehaving(&peer, Misbehaviour::InvalidCfHeaders);
+                            self.requests.retry_after_failure(tag.member, Some(peer.id()));
+                            return Ok(vec![]);
+                        }
+                        self.pipeline.tagged_senders.insert(batch.stop_hash, peer.clone());
+                    }
+                }
+                return self.handle_message(peer, Arc::unwrap_or_clone(msg), network).await;
+            }
+            Inbound::RequestFailed(failure, _) => self.requests.failed(failure, None),
+            Inbound::CreditAvailable => {}
+        }
+        self.pipeline.send_pending(&mut self.requests)?;
+        Ok(vec![])
+    }
+
     fn on_disconnect(&mut self) {
+        self.requests.reset();
         self.pipeline = FilterHeadersPipeline::default();
         self.checkpoint_start_height = None;
-        self.block_headers_synced = false;
+    }
+
+    async fn start_sync(
+        &mut self,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        ensure_not_started(self.state(), self.identifier())?;
+        self.set_state(SyncState::WaitForEvents);
+        let mut events = vec![SyncEvent::SyncStart {
+            identifier: self.identifier(),
+        }];
+        // The block-header task may have caught up after this disconnect and
+        // emitted its completion before this task got to the disconnect. That
+        // event has been handled and will not come again, so resume from it
+        // here rather than wait for it.
+        if self.block_headers_synced(network.disconnects()) {
+            let tip = self.progress.block_header_tip_height();
+            events.extend(self.handle_new_headers(tip, network).await?);
+        }
+        Ok(events)
     }
 
     async fn handle_message(
         &mut self,
-        peer: SocketAddr,
+        _peer: PeerRef,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
-        // Released whatever comes of the reply: a reply that matches nothing must not leave
-        // its key settled, and a batch still wanted is declared again.
-        if let NetworkMessage::CFHeaders(cfheaders) = &*msg {
-            network.release_request(RequestKey::CfHeaders(cfheaders.stop_hash)).await;
-            if self.pipeline.receive_below(cfheaders) {
-                self.pipeline.record_sender(cfheaders.stop_hash, peer);
-                return self.store_lower_batches(network).await;
-            }
-        }
-
         // Match response to get start height
         let Some((start_height, cfheaders)) = self.pipeline.match_response(&msg) else {
             if self.pipeline.is_complete() {
-                if let Some(event) = self.try_complete_sync() {
+                if let Some(event) = self.try_complete_sync(network.disconnects()) {
                     return Ok(vec![event]);
                 }
             }
             return Ok(vec![]);
         };
-        self.pipeline.record_sender(cfheaders.stop_hash, peer);
+
+        // An untagged reply can supply a wanted batch before its routed peer answers.
+        if !self.pipeline.tagged_senders.contains_key(&cfheaders.stop_hash) {
+            self.requests.cancel(&RequestKey::CfHeaders(cfheaders.stop_hash));
+        }
 
         let mut events = Vec::new();
 
@@ -74,19 +133,32 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             // In order - process it, then any buffered batches that become ready
             let mut ready_batches = vec![(start_height, data)];
             while let Some((height, data)) = ready_batches.pop() {
-                let sender = self.pipeline.take_sender(&data.stop_hash);
-                let Some(count) = self.process_cfheaders(&data, height).await? else {
-                    tracing::warn!(
-                        "Rejected CFHeaders batch at {} from {:?}, requesting it again",
-                        height,
-                        sender
-                    );
-                    if let Some(sender) = sender {
-                        network.ban_peer(sender).await;
+                let sender = self.pipeline.tagged_senders.remove(&data.stop_hash);
+                let key = RequestKey::CfHeaders(data.stop_hash);
+                let count = match self.process_cfheaders(&data, height).await? {
+                    Ok(Some(count)) => count,
+                    Ok(None) => {
+                        let tip = self.header_storage.read().await.get_tip_height().await;
+                        events.extend(self.replan(tip.unwrap_or(0), network).await?);
+                        break;
                     }
-                    self.pipeline.requeue_rejected(height, data.stop_hash);
-                    break;
+                    Err(rejected) => {
+                        tracing::warn!(
+                            "Rejected CFHeaders batch at {}, requesting it again: {}",
+                            height,
+                            rejected.reason
+                        );
+                        if let Some(sender) = sender {
+                            if rejected.by_sender {
+                                network.misbehaving(&sender, Misbehaviour::InvalidCfHeaders);
+                            }
+                            self.requests.retry_after_failure(key, Some(sender.id()));
+                        }
+                        self.pipeline.requeue_rejected(height, data.stop_hash);
+                        break;
+                    }
                 };
+                self.requests.cancel(&key);
                 if count == 0 {
                     return Err(SyncError::Network(
                         "CFHeaders batch contained no headers".to_string(),
@@ -120,10 +192,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             );
         }
 
-        self.pipeline.send_pending(network).await?;
+        self.pipeline.send_pending(&mut self.requests)?;
 
         if self.pipeline.is_complete() {
-            if let Some(event) = self.try_complete_sync() {
+            if let Some(event) = self.try_complete_sync(network.disconnects()) {
                 events.push(event);
             }
         }
@@ -139,8 +211,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
         match event {
             SyncEvent::BlockHeaderSyncComplete {
                 tip_height,
+                connection_epoch,
             } => {
-                self.block_headers_synced = true;
+                self.header_gate.record(*connection_epoch, network.disconnects());
                 self.handle_new_headers(*tip_height, network).await
             }
             SyncEvent::BlockHeadersStored {
@@ -151,8 +224,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
     }
 
     async fn tick(&mut self, network: &Arc<dyn NetworkManager>) -> SyncResult<Vec<SyncEvent>> {
-        self.extend_down().await?;
-        self.pipeline.send_pending(network).await?;
+        self.pipeline.send_pending(&mut self.requests)?;
 
         // Re-read the block-header tip and extend from here if it moved.
         //
@@ -183,5 +255,17 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
 
     fn progress(&self) -> SyncManagerProgress {
         SyncManagerProgress::FilterHeaders(self.progress.clone())
+    }
+
+    fn take_chain_sub(&mut self) -> Option<ChainSub> {
+        self.chain.take()
+    }
+
+    async fn handle_chain_item(
+        &mut self,
+        item: SubItem,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        self.on_chain_item(item, network).await
     }
 }

@@ -1,0 +1,20 @@
+# Wallet dump created by Dash Core v24.0.7
+# * Created on 2014-12-04T23:03:07Z
+# * Best block at time of backup was 115 (7ffa182aa156a243b5b71af9e2cce83aca9588fb8f6da77ad2cbefecd0bd1e25),
+#   mined on 2014-12-04T23:03:07Z
+
+cVZ7j1iwrMeiaGrzQjgKTXy3eXLFXZSsB9DNmVECxJPsuFsDrKKq 2014-12-04T22:55:37Z label=savings # addr=yRRV3FbM7RcvoesuEfmwYjPFaLTpNrB3P5
+cVSx87MKct2DqRtPVUhpPTcmfRGmeBCJ711by29JGSr2UUg9XFYi 2014-12-04T22:55:37Z label= # addr=yRZbQxQ61NJpLhRsdfQoVjmMtzHM6nrDJE
+cS9tDvcD4QCnKDAWRc6AZBSpsZ3AeShDsFKJAUMLjutY6y4xKSLC 2014-12-04T22:55:37Z change=1 # addr=yW9PrxnLwBageaBrCqRTELE61zaZBQTTas
+cUcHi4MFakmPi3vw9PnAdNokuNGsnX1B1Fvjd71MSCc6Ckp3QBcE 2014-12-04T22:55:37Z change=1 # addr=yYr95nEquhKQc11irmWrBcLkUHBFiX7PHi
+cRDXBzGjGbMHxxEwppFj6b2Vtofdq8Y6SVQUmHxJ3vvSsEGZxoDQ 2014-12-04T22:55:37Z label=tab%09here%20and%20%25%20and%20%c3%a9 # addr=yfLnrBXA9BDXpseJHJTEjwaPL6txq7g9x6
+cSPPvj5AdQNtGR1E3RaQThPbWaLsSDVVf8vJZ4MbvpjMsrTUEfiT 2014-12-04T22:55:37Z change=1 # addr=yiw6yMHFjawYvaLuZjgZPbqP3fb1uTedFT
+cQuomMns1zaGFf4bpycsE6sur6zbLUznSE6MgTRy8KSoS3F4WUrv 2014-12-04T22:58:07Z change=1 # addr=yeMmHRBx6tRes4W5DNXqwomzsT6uaKZbyo
+cNejkDSYWKEj6x2m74bL4LsiiWjpGR3PormeKHq2f9WrCPfahYtA 2014-12-04T23:00:37Z reserve=1 # addr=yMBe1QB4zhjdYFMRPpcFY4dFjdd5jtLM6Y
+cRcCVJtz8MtdgwmrYs8takNKhC1Z8RCjkyyuftqvMyqyFEK3GeBU 2014-12-04T23:00:37Z reserve=1 # addr=yUtzziZHtaqyaGkjK3ijviv5nrJe4t9kpC
+cPram9aSi79oDEiGWqJZEtX4QoUVoYgyxaTqJsVT2CTrymsHeMGD 2014-12-04T23:00:37Z reserve=1 # addr=yXUF41SW9daQzcacsSKvWwHdVsp8HrvWih
+cPuXNx3mbhmw5Tasoo89ZSE9hiN1TAfuk5AkoEoBbBgzi4sKB4yS 2014-12-04T23:00:37Z change=1 # addr=ygaxv49ti5QvwztVwtmA7fMoG2FBacc1X3
+cTS3iEvsW2sFRqknYy27NbFBEjtByjqUiHPex2nHYHVEaZSyznuG 2014-12-04T23:00:37Z reserve=1 # addr=yhCNnvpHd3a42A3QEdooGjD5MCGEUnEUpx
+
+
+# End of dump

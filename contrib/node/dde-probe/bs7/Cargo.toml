@@ -1,0 +1,49 @@
+# Standalone tool, not a workspace member: BS7's differential helpers. It
+# links the base-sdk fork pinned by the root (BS7 is merged into it), through
+# the [patch] below, which repeats the root's table as in cs2-diff and adds
+# dash-p2p-core, and, with the `oracle` feature, the O1 oracle for the
+# in-process `tx` and `block` targets. Build from a copy of rust-dashcore
+# (`git archive HEAD`), like ../oracle, so dash-oracle-sys finds its workspace.
+# The `oracle` feature also links CS0's dash-consensus.
+[package]
+name = "bs7-tool"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+oracle = ["dep:dash-oracle-sys", "dep:dash-consensus"]
+
+[dependencies]
+dash-p2p = { path = "../../../../dash-p2p" }
+dash-p2p-transport = { path = "../../../../dash-p2p-transport" }
+hex = "0.4"
+serde_json = "1"
+dash-p2p-core = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", features = ["std", "serde"] }
+dash-primitives = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", features = ["std", "serde"] }
+dash-types = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", features = ["std", "serde"] }
+dash-pkc = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", features = ["std"] }
+dash-oracle-sys = { path = "../../../../dash-oracle-sys", features = ["oracle"], optional = true }
+dash-consensus = { path = "../../../../dash-consensus", optional = true }
+
+# On x86_64 hosts without the CPU features they need, dash-pkc's BLS (ADX) and dash-pow's X11
+# (x86-64-v3 and AES), reached through dash-primitives, build only `portable`, as in the root's
+# crates. This tool runs on x86_64 hosts only, beside the Core oracle.
+[target.'cfg(all(target_arch = "x86_64", not(target_feature = "adx")))'.dependencies]
+dash-pkc = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", features = ["portable"] }
+
+[target.'cfg(all(target_arch = "x86_64", not(all(target_feature = "aes", target_feature = "avx", target_feature = "avx2", target_feature = "bmi1", target_feature = "bmi2", target_feature = "f16c", target_feature = "fma", target_feature = "lzcnt", target_feature = "movbe", target_feature = "xsave"))))'.dependencies]
+dash-pow = { git = "https://github.com/dashpay/base-sdk", rev = "f748a78f34053c73602a0ba663d03e51def55eed", features = ["portable"] }
+
+# The root Cargo.toml's table (which has dash-p2p-core too); keep them equal.
+[patch."https://github.com/dashpay/base-sdk"]
+dash-num = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-params = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-pkc = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-pow = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-primitives = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-script = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-types = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }
+dash-p2p-core = { git = "https://github.com/PastaPastaPasta/base-sdk", rev = "dc29d71d4263dea3584eeef69912b52a1d2073b2" }

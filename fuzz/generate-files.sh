@@ -28,6 +28,7 @@ cargo-fuzz = true
 [dependencies]
 honggfuzz = { version = "0.5", default-features = false }
 dashcore = { path = "../dash", features = [ "serde" ] }
+dash-coreimport = { path = "../dash-coreimport" }
 
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = "1.0"

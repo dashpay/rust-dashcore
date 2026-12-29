@@ -1,0 +1,3 @@
+# S3is: a valid lock written, then a lock taking its first input: class conflicting, with the written lock listed.
+islock is_lock_unmined 0
+islock is_lock_conflicting_input 0

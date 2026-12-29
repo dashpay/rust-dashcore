@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then a coinbase with a lock signature with its infinity flag set, refused with bad-cbtx-payload; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo cbtx_cl_sig_encoding
+extend main 1
+extend main 1

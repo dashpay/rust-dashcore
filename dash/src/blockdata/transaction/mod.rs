@@ -40,7 +40,9 @@ use hashes::{HashEngine, sha256d};
 
 use crate::blockdata::constants::WITNESS_SCALE_FACTOR;
 use crate::blockdata::script::Script;
-use crate::blockdata::transaction::special_transaction::asset_unlock::qualified_asset_unlock::AssetUnlockPayload;
+use crate::blockdata::transaction::special_transaction::asset_unlock::qualified_asset_unlock::{
+    ASSET_UNLOCK_PAYLOAD_SIZE, ASSET_UNLOCK_QUORUM_INFO_SIZE, ASSET_UNLOCK_STABLE_TXID_VERSION,
+};
 pub use crate::blockdata::transaction::special_transaction::{TransactionPayload, TransactionType};
 use crate::blockdata::transaction::txin::TxIn;
 use crate::blockdata::transaction::txout::TxOut;
@@ -125,31 +127,12 @@ impl<E> EncodeSigningDataResult<E> {
 
 /// A Dash transaction, which describes an authenticated movement of coins.
 ///
-/// If any inputs have nonempty witnesses, the entire transaction is serialized
-/// in the post-BIP141 Segwit format which includes a list of witnesses. If all
-/// inputs have empty witnesses, the transaction is serialized in the pre-BIP141
-/// format.
-///
-/// There is one major exception to this: to avoid deserialization ambiguity,
-/// if the transaction has no inputs, it is serialized in the BIP141 style.
-///
-/// The specific ambiguity is that Segwit uses the flag bytes `0001` where an old
-/// serializer would read the number of transaction inputs. The old serializer
-/// would interpret this as "no inputs, one output", which means the transaction
-/// is invalid, and simply reject it. Segwit further specifies that this encoding
-/// should *only* be used when some input has a nonempty witness; that is,
-/// witness-less transactions should be encoded in the traditional format.
-///
-/// However, in protocols where transactions may legitimately have 0 inputs, e.g.
-/// when parties are cooperatively funding a transaction, the "00 means Segwit"
-/// heuristic does not work. Since Segwit requires such a transaction be encoded
-/// in the original transaction format (since it has no inputs and therefore
-/// no input witnesses), a traditionally encoded transaction may have the `0001`
-/// Segwit flag in it, which confuses most Segwit parsers including the one in
-/// Bitcoin Core.
-///
-/// We therefore deviate from the spec by always using the Segwit witness encoding
-/// for 0-input transactions, which results in unambiguously parseable transactions.
+/// The serialization is Dash Core's: the version and type, the inputs, the outputs, the lock time
+/// and, for a special transaction, its payload. Dash has no BIP141/BIP144 serialization, so
+/// there is no marker or flag and a transaction is never written or read with witnesses: the
+/// `witness` of an input is not part of the encoding. A transaction without inputs is
+/// serialized like any other, and a `00 01` after the version reads as no inputs and one output
+/// (an invalid transaction, which a node rejects when it checks it).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 #[cfg_attr(feature = "bincode", derive(Encode))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -162,7 +145,9 @@ pub struct Transaction {
     pub input: Vec<TxIn>,
     /// List of transaction outputs.
     pub output: Vec<TxOut>,
-    /// Special Transaction Payload
+    /// Special Transaction Payload. As in Dash Core (`HasExtraPayloadField`), it is only
+    /// serialized when `version` is a special transaction version (3 or more) and the type isn't
+    /// classic: a payload set on a lower version is left out of the encoding and the txid.
     #[cfg_attr(feature = "serde", serde(deserialize_with = "deserialize_payload"))]
     pub special_transaction_payload: Option<TransactionPayload>,
 }
@@ -238,43 +223,85 @@ impl Transaction {
         cloned_tx.txid().into()
     }
 
-    /// Computes the txid. Witnesses are not hashed.
+    /// Computes the txid: the double SHA-256 of the consensus serialization, which has no witness
+    /// data.
     ///
-    /// For an asset unlock with payload version 2 or higher the quorum signing info is zeroed
-    /// before hashing, as Core does, so every re-signed instance of one withdrawal shares one
-    /// txid. [`Self::instance_hash`] tells those instances apart.
+    /// For an asset unlock with a version 2+ payload, the txid excludes the quorum signing info
+    /// (`requestedHeight`, `quorumHash`, `quorumSig`, the last 132 serialized bytes), so every
+    /// re-signed instance of one withdrawal shares one txid. See [`Self::instance_hash`] for the
+    /// hash of the full serialization.
+    ///
+    /// This is the rule of Dash Core v24, which applies it to the bytes whether or not the V24
+    /// deployment is active (see [`Self::has_stable_txid`]). Dash Core before v24 (v23.1.8, for
+    /// one) hashes the full serialization of every transaction, so for these transactions its
+    /// txid is [`Self::instance_hash`]; it also rejects asset unlock payloads above version 1, so
+    /// they only occur on chains where V24 is active.
+    ///
+    /// # Panics
+    ///
+    /// If the special payload can't be encoded, which only a payload built in code can hit (a
+    /// version 3 ProRegTx without `net_info`, a CbTx version 4 without its asset unlock root, ...):
+    /// decoded transactions always encode.
     pub fn txid(&self) -> Txid {
         if !self.has_stable_txid() {
             return self.instance_hash();
         }
-        let mut bytes = Vec::new();
-        self.encode_txid_data(&mut bytes).expect("vecs don't error");
-        let quorum_info_start = bytes.len() - AssetUnlockPayload::QUORUM_INFO_SIZE;
-        bytes[quorum_info_start..].fill(0);
-        Txid::from_raw_hash(sha256d::Hash::hash(&bytes))
+        let mut buf = Vec::with_capacity(self.size());
+        self.encode_without_witness(&mut buf).expect("vectors don't error");
+        let quorum_info_start = buf.len() - ASSET_UNLOCK_QUORUM_INFO_SIZE;
+        buf[quorum_info_start..].fill(0);
+        Txid::from_raw_hash(sha256d::Hash::hash(&buf))
     }
 
-    /// The hash of the full serialization, without witnesses. It equals [`Self::txid`] except
-    /// for asset unlocks with payload version 2 or higher, which are relayed by this hash.
+    /// Computes the hash of the full serialization (without witnesses), Core's
+    /// `GetInstanceHash()`. It equals the txid except for version 2+ asset unlocks, where it
+    /// tells re-signed instances of one withdrawal apart. Core announces those by this hash
+    /// (`MSG_ASSET_UNLOCK`), derives compact block short IDs from it and commits to it in the
+    /// coinbase `merkleRootAssetUnlocks`. It is also the txid Dash Core before v24 computes.
+    ///
+    /// The quorum signs a withdrawal over the instance hash of the transaction with an empty
+    /// `quorumSig`, not over the txid: anything that signs or verifies a version 2 asset unlock
+    /// must use this hash.
+    ///
+    /// # Panics
+    ///
+    /// Like [`Self::txid`], if the special payload can't be encoded.
     pub fn instance_hash(&self) -> Txid {
         let mut enc = sha256d::Hash::engine();
-        self.encode_txid_data(&mut enc).expect("engines don't error");
+        self.encode_without_witness(&mut enc).expect("engines don't error");
         Txid::from_raw_hash(enc.finalize())
     }
 
-    /// Whether the txid excludes the quorum signing info of an asset unlock payload.
-    ///
-    /// Judged from the payload bytes, as Core does, so a payload kept raw counts too.
-    fn has_stable_txid(&self) -> bool {
-        let Some(payload) = &self.special_transaction_payload else {
-            return false;
-        };
-        if (self.version as i16) < 3 || payload.get_type() != TransactionType::AssetUnlock {
+    /// Whether the txid excludes the quorum signing info: a special transaction version, type
+    /// asset unlock and a 145-byte payload whose version byte is at least 2. Like Dash Core v24
+    /// (`IsAssetUnlockWithStableTxid`), this looks at the bytes only, not at whether the V24
+    /// deployment is active.
+    pub fn has_stable_txid(&self) -> bool {
+        if !self.has_special_payload() {
             return false;
         }
-        let bytes = encode::serialize(payload);
-        bytes.len() == AssetUnlockPayload::SIZE
-            && bytes[0] >= AssetUnlockPayload::STABLE_TXID_VERSION
+        match &self.special_transaction_payload {
+            Some(TransactionPayload::AssetUnlockPayloadType(payload)) => {
+                payload.base.version >= ASSET_UNLOCK_STABLE_TXID_VERSION
+            }
+            Some(TransactionPayload::RawPayloadType(9, bytes)) => {
+                bytes.len() == ASSET_UNLOCK_PAYLOAD_SIZE
+                    && bytes[0] >= ASSET_UNLOCK_STABLE_TXID_VERSION
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the version is a special transaction version (3 or more as a signed 16-bit
+    /// integer, Core's `IsSpecialTxVersion()`).
+    pub fn is_special_version(&self) -> bool {
+        is_special_version(self.version)
+    }
+
+    /// Whether the payload section is serialized: a special version with a non-zero type
+    /// (Core's `HasExtraPayloadField()`).
+    fn has_special_payload(&self) -> bool {
+        self.is_special_version() && self.tx_type().to_u16() != 0
     }
 
     /// Encodes the version and the transaction type as one 32-bit field, as Core does.
@@ -282,28 +309,34 @@ impl Transaction {
         &self,
         w: &mut W,
     ) -> Result<usize, io::Error> {
-        // Core writes `nVersion | (nType << 16)` with a signed 16-bit `nVersion`, so a negative
-        // version sign-extends and overwrites the type with `0xffff`.
-        let tx_type = if (self.version as i16) < 0 {
-            u16::MAX
-        } else {
-            self.tx_type().to_u16()
-        };
-        Ok(self.version.consensus_encode(w)? + tx_type.consensus_encode(w)?)
+        let n32bit_version = u32::from(self.version) | (u32::from(self.tx_type().to_u16()) << 16);
+        n32bit_version.consensus_encode(w)
     }
 
-    fn encode_txid_data<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<(), io::Error> {
-        self.consensus_encode_version_and_type(w)?;
-        self.input.consensus_encode(w)?;
-        self.output.consensus_encode(w)?;
-        self.lock_time.consensus_encode(w)?;
-        if let Some(payload) = self.payload_section() {
-            let mut buf = Vec::new();
-            payload.consensus_encode(&mut buf)?;
-            // this is so we get the size of the payload
-            buf.consensus_encode(w)?;
+    /// Writes the payload section: the length-prefixed payload of a special transaction.
+    /// Also used by the legacy sighash, which serializes the same section.
+    pub(crate) fn encode_special_payload<W: io::Write + ?Sized>(
+        &self,
+        w: &mut W,
+    ) -> Result<usize, io::Error> {
+        match &self.special_transaction_payload {
+            Some(payload) if self.has_special_payload() => {
+                let mut buf = Vec::with_capacity(payload.size());
+                payload.consensus_encode(&mut buf)?;
+                buf.consensus_encode(w)
+            }
+            _ => Ok(0),
         }
-        Ok(())
+    }
+
+    /// Writes the serialization without witnesses (Dash Core's serialization).
+    fn encode_without_witness<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<usize, io::Error> {
+        let mut len = self.consensus_encode_version_and_type(w)?;
+        len += self.input.consensus_encode(w)?;
+        len += self.output.consensus_encode(w)?;
+        len += self.lock_time.consensus_encode(w)?;
+        len += self.encode_special_payload(w)?;
+        Ok(len)
     }
 
     /// Get the transaction type. If a classical transaction this would be 0.
@@ -400,17 +433,8 @@ impl Transaction {
         InputsHash::from_raw_hash(enc.finalize())
     }
 
-    /// Returns the "weight" of this transaction, as defined by BIP141.
-    ///
-    /// For transactions with an empty witness, this is simply the consensus-serialized size times
-    /// four. For transactions with a witness, this is the non-witness consensus-serialized size
-    /// multiplied by three plus the with-witness consensus-serialized size.
-    ///
-    /// For transactions with no inputs, this function will return a value 2 less than the actual
-    /// weight of the serialized transaction. The reason is that zero-input transactions, post-segwit,
-    /// cannot be unambiguously serialized; we make a choice that adds two extra bytes. For more
-    /// details see [BIP 141](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki)
-    /// which uses a "input count" of `0x00` as a `marker` for a Segwit-encoded transaction.
+    /// Returns the "weight" of this transaction: the consensus-serialized size times four, as
+    /// witnesses are never serialized.
     #[inline]
     pub fn weight(&self) -> Weight {
         Weight::from_wu(self.scaled_size(WITNESS_SCALE_FACTOR) as u64)
@@ -485,18 +509,14 @@ impl Transaction {
     }
 
     /// Internal utility function for size/weight functions.
+    ///
+    /// Witnesses are never serialized, so every byte counts `scale_factor` times.
     fn scaled_size(&self, scale_factor: usize) -> usize {
-        let mut input_weight = 0;
-        let mut inputs_with_witnesses = 0;
+        let mut input_size = 0;
         for input in &self.input {
-            input_weight += scale_factor
-                * (32 + 4 + 4 + // outpoint (32+4) + nSequence
+            input_size += 32 + 4 + 4 + // outpoint (32+4) + nSequence
                 VarInt(input.script_sig.len() as u64).len() +
-                input.script_sig.len());
-            if !input.witness.is_empty() {
-                inputs_with_witnesses += 1;
-                input_weight += input.witness.serialized_len();
-            }
+                input.script_sig.len();
         }
         let mut output_size = 0;
         for output in &self.output {
@@ -515,38 +535,25 @@ impl Transaction {
                 // lock_time
                 4 +
                 special_tx_len;
-        if inputs_with_witnesses == 0 {
-            non_input_size * scale_factor + input_weight
-        } else {
-            non_input_size * scale_factor + input_weight + self.input.len() - inputs_with_witnesses
-                + 2
-        }
+        (non_input_size + input_size) * scale_factor
     }
 
-    /// Returns the serialized length of the special transaction payload section, length
-    /// prefix included, or 0 when there is none.
+    /// Returns the length of the serialized payload section (payload and length prefix), if
+    /// any.
     pub fn special_transaction_len(&self) -> usize {
-        match self.payload_section() {
-            None => 0,
-            Some(payload) => {
+        match self.special_transaction_payload.as_ref() {
+            // A non-special-version type kept on a special version still gets an empty
+            // payload section (a zero length prefix).
+            Some(TransactionPayload::ClassicalWithNonStandardVersionTypeBytesPayloadType(_))
+                if self.has_special_payload() =>
+            {
+                1
+            }
+            Some(payload) if self.has_special_payload() => {
                 let size = payload.size();
                 VarInt(size as u64).len() + size
             }
-        }
-    }
-
-    /// The payload written after `lock_time`, if any.
-    ///
-    /// As in Dash Core, only transactions from version 3 have a payload section, the
-    /// condition the decoder uses too. Pre-DIP-0002 transactions have none on the wire,
-    /// not even a length prefix.
-    fn payload_section(&self) -> Option<&TransactionPayload> {
-        match &self.special_transaction_payload {
-            Some(TransactionPayload::ClassicalWithNonStandardVersionTypeBytesPayloadType(_)) => {
-                None
-            }
-            Some(payload) if self.version as i16 >= 3 => Some(payload),
-            _ => None,
+            _ => 0,
         }
     }
 
@@ -607,67 +614,7 @@ impl Transaction {
 
 impl Encodable for Transaction {
     fn consensus_encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<usize, io::Error> {
-        let mut len = 0;
-        len += self.consensus_encode_version_and_type(w)?;
-        // To avoid serialization ambiguity, no inputs means we use BIP141 serialization (see
-        // `Transaction` docs for full explanation).
-        let mut have_witness = self.input.is_empty();
-        for input in &self.input {
-            if !input.witness.is_empty() {
-                have_witness = true;
-                break;
-            }
-        }
-        // Forcing have_witness to false for special transaction types that legitimately have no inputs.
-        // Dash Core doesn't support BIP141 SegWit.
-        if self.tx_type() == TransactionType::AssetUnlock {
-            have_witness = false;
-        }
-        if self.tx_type() == TransactionType::QuorumCommitment {
-            have_witness = false;
-        }
-        if self.tx_type() == TransactionType::MnhfSignal {
-            have_witness = false;
-        }
-        if self.tx_type() == TransactionType::Coinbase {
-            have_witness = false;
-        }
-        if matches!(self.tx_type(), TransactionType::Unknown(_)) {
-            have_witness = false;
-        }
-        if !have_witness {
-            len += self.input.consensus_encode(w)?;
-            len += self.output.consensus_encode(w)?;
-        } else {
-            len += 0u8.consensus_encode(w)?;
-            len += 1u8.consensus_encode(w)?;
-            len += self.input.consensus_encode(w)?;
-            len += self.output.consensus_encode(w)?;
-            for input in &self.input {
-                len += input.witness.consensus_encode(w)?;
-            }
-        }
-        len += self.lock_time.consensus_encode(w)?;
-        len += self.encode_special_payload(w)?;
-        Ok(len)
-    }
-}
-
-impl Transaction {
-    /// Writes the special transaction payload section that follows `lock_time`: the payload
-    /// with its length prefix, or nothing when the transaction has no payload section.
-    pub(crate) fn encode_special_payload<W: io::Write + ?Sized>(
-        &self,
-        w: &mut W,
-    ) -> Result<usize, io::Error> {
-        let mut len = 0;
-        if let Some(payload) = self.payload_section() {
-            let mut buf = Vec::new();
-            payload.consensus_encode(&mut buf)?;
-            // this is so we get the size of the payload
-            len += buf.consensus_encode(w)?;
-        }
-        Ok(len)
+        self.encode_without_witness(w)
     }
 }
 
@@ -675,145 +622,82 @@ impl Decodable for Transaction {
     fn consensus_decode_from_finite_reader<R: io::Read + ?Sized>(
         r: &mut R,
     ) -> Result<Self, encode::Error> {
-        let version = u16::consensus_decode_from_finite_reader(r)?;
-        let special_transaction_type_u16 = u16::consensus_decode(r)?;
-        // Core reads the version as an `int16_t` and a payload only from version 3.
-        let special_transaction_type = if version as i16 >= 3 {
+        // One 32-bit integer: a signed 16-bit version and a 16-bit type (DIP-0002).
+        let n32bit_version = u32::consensus_decode_from_finite_reader(r)?;
+        let version = n32bit_version as u16;
+        let special_transaction_type_u16 = (n32bit_version >> 16) as u16;
+        let special_transaction_type = if special_transaction_type_u16 == 0 {
+            TransactionType::Classic
+        } else if is_special_version(version) {
             // Keep types we don't know as raw payloads, so a block carrying a newer special
             // transaction type still decodes.
             TransactionType::try_from(special_transaction_type_u16)
                 .unwrap_or(TransactionType::Unknown(special_transaction_type_u16))
-        } else if special_transaction_type_u16 == 0 {
-            TransactionType::Classic
         } else {
-            // Below version 3 transactions are logically Classic, but at least one mainnet
-            // tx put non-zero bytes in the type slot. Preserve the raw u16 so
-            // consensus_encode/txid keep matching the on-chain bytes. A negative version is
-            // the exception: `consensus_encode_version_and_type` writes `0xffff` as Core does.
+            // Core reads no payload below a special version: such transactions are logically
+            // Classic, but at least one mainnet tx put non-zero bytes in the type slot. Preserve
+            // the raw u16 so consensus_encode/txid keep matching the on-chain bytes.
             TransactionType::ClassicalWithNonStandardVersionTypeBytes(special_transaction_type_u16)
         };
+        // Dash Core's serialization has no segwit marker or flag (no BIP144): the inputs, then the
+        // outputs, whether or not there are any inputs.
         let input = Vec::<TxIn>::consensus_decode_from_finite_reader(r)?;
-        // BIP144 form, still read for the asset locks Dash Platform has accepted (see `Witness`).
-        let mut segwit = input.is_empty();
-        // Forcing segwit to false for special transaction types that legitimately have no inputs.
-        // Dash Core doesn't support BIP141 SegWit.
-        if special_transaction_type == TransactionType::AssetUnlock {
-            segwit = false;
-        }
-        if special_transaction_type == TransactionType::QuorumCommitment {
-            segwit = false;
-        }
-        if special_transaction_type == TransactionType::MnhfSignal {
-            segwit = false;
-        }
-        if special_transaction_type == TransactionType::Coinbase {
-            segwit = false;
-        }
-        if matches!(special_transaction_type, TransactionType::Unknown(_)) {
-            segwit = false;
-        }
-        if segwit {
-            let segwit_flag = u8::consensus_decode_from_finite_reader(r)?;
-            match segwit_flag {
-                // BIP144 input witnesses
-                1 => {
-                    let mut input = Vec::<TxIn>::consensus_decode_from_finite_reader(r)?;
-                    let output = Vec::<TxOut>::consensus_decode_from_finite_reader(r)?;
-                    for txin in input.iter_mut() {
-                        txin.witness = Decodable::consensus_decode_from_finite_reader(r)?;
-                    }
-                    if !input.is_empty() && input.iter().all(|input| input.witness.is_empty()) {
-                        Err(encode::Error::ParseFailed("witness flag set but no witnesses present"))
-                    } else {
-                        Ok(Transaction {
-                            version,
-                            input,
-                            output,
-                            lock_time: Decodable::consensus_decode_from_finite_reader(r)?,
-                            special_transaction_payload: special_transaction_type
-                                .consensus_decode(r)?,
-                        })
-                    }
-                }
-                // We don't support anything else
-                x => Err(encode::Error::UnsupportedSegwitFlag(x)),
-            }
-            // non-segwit
-        } else {
-            Ok(Transaction {
-                version,
-                input,
-                output: Decodable::consensus_decode_from_finite_reader(r)?,
-                lock_time: Decodable::consensus_decode_from_finite_reader(r)?,
-                special_transaction_payload: special_transaction_type.consensus_decode(r)?,
-            })
-        }
+        Ok(Transaction {
+            version,
+            input,
+            output: Decodable::consensus_decode_from_finite_reader(r)?,
+            lock_time: Decodable::consensus_decode_from_finite_reader(r)?,
+            special_transaction_payload: special_transaction_type.consensus_decode(r)?,
+        })
     }
+}
+
+/// Whether `version` is a special transaction version: 3 or more as a signed 16-bit integer.
+fn is_special_version(version: u16) -> bool {
+    version as i16 >= 3
 }
 
 /// Weight prediction of an individual input.
 ///
 /// This helper type collects information about an input to be used in [`predict_weight`] function.
 /// It can only be created using the [`new`](InputWeightPrediction::new) function.
+///
+/// Dash has no segregated witness: a transaction serializes its inputs and outputs and nothing
+/// else (`CTransaction` in `primitives/transaction.h`), so the weight of an input is four times the
+/// size of its outpoint, script and sequence, whatever witness data is passed in.
 #[derive(Copy, Clone, Debug)]
 pub struct InputWeightPrediction {
     script_size: usize,
-    witness_size: usize,
 }
 
 impl InputWeightPrediction {
-    /// Computes the prediction for a single input.
+    /// Computes the prediction for a single input from the length of its `script_sig`.
+    ///
+    /// The lengths of the witness elements are accepted for compatibility and ignored: Dash does
+    /// not serialize witnesses, so they add nothing to the weight.
     pub fn new<T>(input_script_len: usize, witness_element_lengths: T) -> Self
     where
         T: IntoIterator,
         T::Item: Borrow<usize>,
     {
-        let (count, total_size) =
-            witness_element_lengths.into_iter().fold((0, 0), |(count, total_size), elem_len| {
-                let elem_len = *elem_len.borrow();
-                let elem_size = elem_len + VarInt(elem_len as u64).len();
-                (count + 1, total_size + elem_size)
-            });
-        let witness_size = if count > 0 {
-            total_size + VarInt(count as u64).len()
-        } else {
-            0
-        };
+        let _ = witness_element_lengths;
         let script_size = input_script_len + VarInt(input_script_len as u64).len();
 
         InputWeightPrediction {
             script_size,
-            witness_size,
         }
     }
 
     /// Computes the prediction for a single input in `const` context.
     ///
-    /// *Important: only available in Rust 1.46+*
-    ///
     /// This is a `const` version of [`new`](Self::new) which only allows slices due to current Rust
-    /// limitations around `const fn`. Because of these limitations it may be less efficient than
-    /// `new` and thus is intended to be only used in `const` context.
+    /// limitations around `const fn`. The witness element lengths are ignored, as in `new`.
     pub const fn from_slice(input_script_len: usize, witness_element_lengths: &[usize]) -> Self {
-        let mut i = 0;
-        let mut total_size = 0;
-        // for loops not supported in const fn
-        while i < witness_element_lengths.len() {
-            let elem_len = witness_element_lengths[i];
-            let elem_size = elem_len + VarInt(elem_len as u64).len();
-            total_size += elem_size;
-            i += 1;
-        }
-        let witness_size = if !witness_element_lengths.is_empty() {
-            total_size + VarInt(witness_element_lengths.len() as u64).len()
-        } else {
-            0
-        };
+        let _ = witness_element_lengths;
         let script_size = input_script_len + VarInt(input_script_len as u64).len();
 
         InputWeightPrediction {
             script_size,
-            witness_size,
         }
     }
 }
@@ -821,7 +705,8 @@ impl InputWeightPrediction {
 /// Predicts the weight of a to-be-constructed transaction.
 ///
 /// This function computes the weight of a transaction which is not fully known. All that is needed
-/// is the lengths of scripts and witness elements.
+/// is the lengths of the scripts. The result is four times the serialized size, which is what
+/// [`Transaction::weight`] returns for the finished transaction; Dash serializes no witnesses.
 ///
 /// # Arguments
 ///
@@ -830,17 +715,19 @@ impl InputWeightPrediction {
 /// * `output_script_lens` - an iterator which returns the length of `script_pubkey` of each output
 ///   of the to-be-constructed transaction.
 ///
-/// Note that lengths of the scripts and witness elements must be non-serialized, IOW *without* the
-/// preceding compact size. The length of preceding compact size is computed and added inside the
-/// function for convenience.
+/// Note that lengths of the scripts must be non-serialized, IOW *without* the preceding compact
+/// size. The length of preceding compact size is computed and added inside the function for
+/// convenience.
+///
+/// The size of a special transaction payload is not predicted: add it to the result.
 ///
 /// # Usage
 ///
 /// When signing a transaction one doesn't know the signature before knowing the transaction fee and
 /// the transaction fee is not known before knowing the transaction size which is not known before
 /// knowing the signature. This apparent dependency cycle can be broken by knowing the length of the
-/// signature without knowing the contents of the signature e.g., we know all Schnorr signatures
-/// are 64 bytes long.
+/// signature without knowing the contents of the signature e.g., we know the length of a compact
+/// ECDSA signature.
 ///
 /// Additionally, some protocols may require calculating the amounts before knowing various parts
 /// of the transaction (assuming their length is known).
@@ -862,16 +749,10 @@ where
     I: IntoIterator<Item = InputWeightPrediction>,
     O: IntoIterator<Item = usize>,
 {
-    let (input_count, partial_input_weight, inputs_with_witnesses) = inputs.into_iter().fold(
-        (0, 0, 0),
-        |(count, partial_input_weight, inputs_with_witnesses), prediction| {
-            (
-                count + 1,
-                partial_input_weight + prediction.script_size * 4 + prediction.witness_size,
-                inputs_with_witnesses + (prediction.witness_size > 0) as usize,
-            )
-        },
-    );
+    let (input_count, input_scripts_size) =
+        inputs.into_iter().fold((0, 0), |(count, scripts_size), prediction| {
+            (count + 1, scripts_size + prediction.script_size)
+        });
     let (output_count, output_scripts_size) = output_script_lens.into_iter().fold(
         (0, 0),
         |(output_count, total_scripts_size), script_len| {
@@ -879,43 +760,34 @@ where
             (output_count + 1, total_scripts_size + script_size)
         },
     );
-    predict_weight_internal(
-        input_count,
-        partial_input_weight,
-        inputs_with_witnesses,
-        output_count,
-        output_scripts_size,
-    )
+    predict_weight_internal(input_count, input_scripts_size, output_count, output_scripts_size)
 }
 
 const fn predict_weight_internal(
     input_count: usize,
-    partial_input_weight: usize,
-    inputs_with_witnesses: usize,
+    input_scripts_size: usize,
     output_count: usize,
     output_scripts_size: usize,
 ) -> Weight {
-    let input_weight = partial_input_weight + input_count * 4 * (32 + 4 + 4);
+    let input_size = input_scripts_size + input_count * (32 + 4 + 4);
     let output_size = 8 * output_count + output_scripts_size;
-    let non_input_size =
+    let size =
         // version:
         4 +
             // count varints:
             VarInt(input_count as u64).len() +
             VarInt(output_count as u64).len() +
+            input_size +
             output_size +
             // lock_time
             4;
-    let weight = if inputs_with_witnesses == 0 {
-        non_input_size * 4 + input_weight
-    } else {
-        non_input_size * 4 + input_weight + input_count - inputs_with_witnesses + 2
-    };
-    Weight::from_wu(weight as u64)
+    Weight::from_wu((size * 4) as u64)
 }
 
 #[cfg(test)]
 mod tests {
+
+    use hashes::Hash;
 
     use super::*;
     use crate::blockdata::constants::WITNESS_SCALE_FACTOR;
@@ -923,7 +795,7 @@ mod tests {
     use crate::blockdata::transaction::special_transaction::provider_update_share::ProviderUpdateSharePayload;
     use crate::blockdata::transaction::special_transaction::provider_update_shared_registrar::ProviderUpdateSharedRegistrarPayload;
     use crate::bls_sig_utils::BLSPublicKey;
-    use crate::consensus::encode::{deserialize, serialize};
+    use crate::consensus::encode::{deserialize, deserialize_partial, serialize};
     use crate::crypto::ecdsa::EcdsaRecSignature;
     use crate::hash_types::PubkeyHash;
     use crate::internal_macros::hex;
@@ -975,75 +847,136 @@ mod tests {
         assert_eq!(realtx.strippedsize(), tx_bytes.len());
     }
 
+    /// Dash has no BIP144: a witness in memory never reaches the wire, whatever the transaction
+    /// looks like.
     #[test]
-    fn test_segwit_transaction() {
-        let tx_bytes = hex!(
-            "02000000000101595895ea20179de87052b4046dfe6fd515860505d6511a9004cf12a1f93cac7c01000000\
-            00ffffffff01deb807000000000017a9140f3444e271620c736808aa7b33e370bd87cb5a078702483045022\
-            100fb60dad8df4af2841adc0346638c16d0b8035f5e3f3753b88db122e70c79f9370220756e6633b17fd271\
-            0e626347d28d60b0a2d6cbb41de51740644b9fb3ba7751040121028fa937ca8cba2197a37c007176ed89410\
-            55d3bcb8627d085e94553e62f057dcc00000000"
-        );
-        let tx: Result<Transaction, _> = deserialize(&tx_bytes);
-        assert!(tx.is_ok());
-        let realtx = tx.unwrap();
-        // All these tests aren't really needed because if they fail, the hash check at the end
-        // will also fail. But these will show you where the failure is so I'll leave them in.
-        assert_eq!(realtx.version, 2);
-        assert_eq!(realtx.input.len(), 1);
-        // In particular this one is easy to get backward -- in dash hashes are encoded
-        // as little-endian 256-bit numbers rather than as data strings.
-        assert_eq!(
-            format!("{:x}", realtx.input[0].previous_output.txid),
-            "7cac3cf9a112cf04901a51d605058615d56ffe6d04b45270e89d1720ea955859".to_string()
-        );
-        assert_eq!(realtx.input[0].previous_output.vout, 1);
-        assert_eq!(realtx.output.len(), 1);
-        assert_eq!(realtx.lock_time, 0);
-
-        assert_eq!(
-            format!("{:x}", realtx.txid()),
-            "f5864806e3565c34d1b41e716f72609d00b55ea5eac5b924c9719a842ef42206".to_string()
-        );
-        const EXPECTED_WEIGHT: Weight = Weight::from_wu(442);
-        assert_eq!(realtx.check_weight(), EXPECTED_WEIGHT);
-        assert_eq!(realtx.size(), tx_bytes.len());
-        assert_eq!(realtx.vsize(), 111);
-        // Since
-        //     size   =                        stripped_size + witness_size
-        //     weight = WITNESS_SCALE_FACTOR * stripped_size + witness_size
-        // then,
-        //     stripped_size = (weight - size) / (WITNESS_SCALE_FACTOR - 1)
-        let expected_strippedsize =
-            (EXPECTED_WEIGHT.to_wu() as usize - tx_bytes.len()) / (WITNESS_SCALE_FACTOR - 1);
-        assert_eq!(realtx.strippedsize(), expected_strippedsize);
-        // Construct a transaction without the witness data.
-        let mut tx_without_witness = realtx;
-        tx_without_witness.input.iter_mut().for_each(|input| input.witness.clear());
-        assert_eq!(
-            tx_without_witness.check_weight().to_wu() as usize,
-            expected_strippedsize * WITNESS_SCALE_FACTOR
-        );
-        assert_eq!(tx_without_witness.size(), expected_strippedsize);
-        assert_eq!(tx_without_witness.vsize(), expected_strippedsize);
-        assert_eq!(tx_without_witness.strippedsize(), expected_strippedsize);
+    fn witness_is_never_serialized() {
+        let input_with_witness = |witness: Witness| TxIn {
+            previous_output: OutPoint::new(Txid::from_byte_array([7; 32]), 1),
+            script_sig: ScriptBuf::new(),
+            sequence: 0xffff_fffe,
+            witness,
+        };
+        let witness = Witness::from_slice(&[vec![1u8, 2, 3], vec![4u8; 33]]);
+        let output = vec![TxOut {
+            value: 50_000,
+            script_pubkey: ScriptBuf::from_bytes(vec![0x51]),
+        }];
+        for inputs in [
+            vec![input_with_witness(witness.clone())],
+            vec![input_with_witness(Witness::new()), input_with_witness(witness.clone())],
+            vec![],
+        ] {
+            let mut tx = Transaction {
+                version: 2,
+                lock_time: 0,
+                input: inputs,
+                output: output.clone(),
+                special_transaction_payload: None,
+            };
+            let with_witness = serialize(&tx);
+            assert_eq!(tx.size(), with_witness.len());
+            assert_eq!(tx.vsize(), with_witness.len());
+            tx.input.iter_mut().for_each(|input| input.witness.clear());
+            let without_witness = serialize(&tx);
+            assert_eq!(with_witness, without_witness);
+            // version, input count, ...: no 0x00 marker and 0x01 flag after the version
+            let expected_count = tx.input.len() as u8;
+            assert_eq!(with_witness[4], expected_count);
+            assert_eq!(tx.size(), with_witness.len());
+            assert_eq!(tx.instance_hash(), tx.txid());
+            // And it reads back as the transaction without witnesses.
+            assert_eq!(deserialize::<Transaction>(&with_witness).unwrap(), tx);
+        }
     }
 
-    // Txids come from Dash Core's `decoderawtransaction`. Each is the hash of `core_prefix`
-    // followed by the body, which is how Core re-serializes the transaction.
-    #[test_case("00000000", "00000000", "9b7c56736423e75d639f682da7c9c4bf361ac2ff8f8d2f8910d9b2bd235aa0a4"; "version 0")]
-    #[test_case("ffff0000", "ffffffff", "189a3513dfd68d0690f9df57ea75becb4f11cf131bc52062937c71e607cce320"; "version 0xffff")]
-    #[test_case("ffff2a00", "ffffffff", "189a3513dfd68d0690f9df57ea75becb4f11cf131bc52062937c71e607cce320"; "version 0xffff with type bytes")]
-    #[test_case("feff0000", "feffffff", "54b620358ea89d4462b43f35b17390fde53f1e42a018b6d8ea44862236cf8faa"; "version 0xfffe")]
-    #[test_case("00803412", "0080ffff", "d880b6c7fb308681f4635fd3dd702b385702143c12c815407d9ef13ec368405d"; "version 0x8000 with type bytes")]
-    #[test_case("0180ffff", "0180ffff", "5ee78961752d2cbce4baf0d97d18b377502a09647b5dc3bbdf63b75949b18f00"; "version 0x8001 with type 0xffff")]
-    fn test_transaction_version(wire_prefix: &str, core_prefix: &str, core_txid: &str) {
+    #[test]
+    fn a_transaction_without_inputs_weighs_four_times_its_size() {
+        // Version 1, no inputs, no outputs, lock time 0. The old BIP144 reading took the two zero
+        // bytes for a marker and flag; the weight came out eight units short.
+        let bytes = hex!("01000000000000000000");
+        let tx: Transaction = deserialize(&bytes).unwrap();
+        assert!(tx.input.is_empty() && tx.output.is_empty());
+        assert_eq!(serialize(&tx), bytes);
+        assert_eq!(tx.size(), 10);
+        assert_eq!(tx.weight().to_wu(), 40);
+        assert_eq!(tx.check_weight().to_wu(), 40);
+    }
+
+    #[test]
+    fn predicted_weight_equals_weight_whatever_the_witness() {
+        let output = vec![
+            TxOut {
+                value: 1,
+                script_pubkey: ScriptBuf::from(vec![0x51; 25]),
+            },
+            TxOut {
+                value: 2,
+                script_pubkey: ScriptBuf::from(vec![0x52; 300]),
+            },
+        ];
+        let input = |script_len: usize, witness: &[&[u8]]| TxIn {
+            previous_output: OutPoint::default(),
+            script_sig: ScriptBuf::from(vec![0x53; script_len]),
+            sequence: 0xffff_fffe,
+            witness: Witness::from_slice(witness),
+        };
+        for inputs in [
+            vec![],
+            vec![input(0, &[])],
+            vec![input(107, &[]), input(0, &[&[1u8; 72], &[2u8; 33]])],
+            vec![input(300, &[&[3u8; 1000]]), input(252, &[&[4u8; 5], &[5u8; 0], &[6u8; 70000]])],
+        ] {
+            let tx = Transaction {
+                version: 2,
+                lock_time: 0,
+                input: inputs,
+                output: output.clone(),
+                special_transaction_payload: None,
+            };
+            let serialized = serialize(&tx).len();
+            let predicted = predict_weight(
+                tx.input.iter().map(|txin| {
+                    InputWeightPrediction::new(
+                        txin.script_sig.len(),
+                        txin.witness.iter().map(|elem| elem.len()),
+                    )
+                }),
+                tx.output.iter().map(|txout| txout.script_pubkey.len()),
+            );
+            assert_eq!(predicted, tx.weight());
+            assert_eq!(predicted.to_wu() as usize, 4 * serialized);
+            // The const constructor ignores the witness too.
+            let lens: Vec<Vec<usize>> = tx
+                .input
+                .iter()
+                .map(|txin| txin.witness.iter().map(|e| e.len()).collect())
+                .collect();
+            let from_slice = predict_weight(
+                tx.input.iter().zip(&lens).map(|(txin, lens)| {
+                    InputWeightPrediction::from_slice(txin.script_sig.len(), lens)
+                }),
+                tx.output.iter().map(|txout| txout.script_pubkey.len()),
+            );
+            assert_eq!(from_slice, predicted);
+        }
+    }
+
+    // Txids come from Dash Core v24.0.0-rc.5's `decoderawtransaction`, which re-serializes the
+    // version and type as they were read.
+    #[test_case("00000000", "9b7c56736423e75d639f682da7c9c4bf361ac2ff8f8d2f8910d9b2bd235aa0a4"; "version 0")]
+    #[test_case("ffff0000", "b1c1c8c5d5b5a566d522f9e77b0cb7231fbafc452ca55229f57ae5cc5d68a841"; "version 0xffff")]
+    #[test_case("ffff2a00", "612290566eb1c4c61cb768449d250ef8397c114bf428824eba84c8787467d413"; "version 0xffff with type bytes")]
+    #[test_case("feff0000", "e9690b6a65e55242a6f8839bbbe6cadd877eddb13cf3cc504f19be5699ef34ad"; "version 0xfffe")]
+    #[test_case("00803412", "7176cbc9f953efc2831a19fc7714a414c15da634e408bbdb352b123f91139eef"; "version 0x8000 with type bytes")]
+    #[test_case("0180ffff", "5ee78961752d2cbce4baf0d97d18b377502a09647b5dc3bbdf63b75949b18f00"; "version 0x8001 with type 0xffff")]
+    fn test_transaction_version(wire_prefix: &str, core_txid: &str) {
         let body = "0100000000000000000000000000000000000000000000000000000000000000000000000000ffffffff0100f2052a01000000434104678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5fac00000000";
         let wire = hex!(&format!("{wire_prefix}{body}"));
         let tx: Transaction = deserialize(&wire).unwrap();
         assert_eq!(tx.version, u16::from_le_bytes([wire[0], wire[1]]));
 
-        assert_eq!(serialize(&tx), hex!(&format!("{core_prefix}{body}")));
+        assert_eq!(serialize(&tx), wire);
         assert_eq!(tx.txid(), core_txid.parse::<Txid>().unwrap());
     }
 
@@ -1336,9 +1269,17 @@ mod tests {
 
     #[test]
     fn tx_no_input_deserialization() {
+        // Dash Core's serialization of a transaction with no input and one output: the input
+        // count 00, the output count 01, the output, the lock time. There is no marker and flag.
         let tx_bytes = hex_conservative::decode_to_vec(
-            "010000000001000100e1f505000000001976a9140389035a9225b3839e2bbf32d826a1e222031fd888ac00000000"
-        ).unwrap();
+            "01000000\
+             00\
+             01\
+             00e1f50500000000\
+             1976a9140389035a9225b3839e2bbf32d826a1e222031fd888ac\
+             00000000",
+        )
+        .unwrap();
         let tx: Transaction = deserialize(&tx_bytes).expect("deserialize tx");
 
         assert_eq!(tx.input.len(), 0);
@@ -1346,6 +1287,185 @@ mod tests {
 
         let reser = serialize(&tx);
         assert_eq!(tx_bytes, reser);
+    }
+
+    #[test]
+    fn non_special_version_with_type_bits_has_no_payload() {
+        // Core reads a payload only from version 3: a version 2 transaction with type bits set
+        // is a plain transaction whose type bytes must be kept for its txid.
+        let classic = Transaction {
+            special_transaction_payload: None,
+            ..unknown_special_tx(vec![TxIn::default()])
+        };
+        let mut bytes = serialize(&Transaction {
+            version: 2,
+            ..classic.clone()
+        });
+        bytes[2] = 0x05;
+        let next = serialize(&classic);
+        let mut stream = bytes.clone();
+        stream.extend(&next);
+
+        let mut cursor = io::Cursor::new(&stream);
+        let decoded = Transaction::consensus_decode(&mut cursor).unwrap();
+        assert_eq!(decoded.tx_type(), TransactionType::ClassicalWithNonStandardVersionTypeBytes(5));
+        assert!(!decoded.is_special_version());
+        assert_eq!(Transaction::consensus_decode(&mut cursor).unwrap(), classic);
+        assert_eq!(cursor.position() as usize, stream.len());
+        assert_eq!(serialize(&decoded), bytes);
+        assert_eq!(decoded.txid(), Txid::from_raw_hash(sha256d::Hash::hash(&bytes)));
+        assert_eq!(decoded.size(), bytes.len());
+    }
+
+    #[test]
+    fn special_payload_is_read_through_its_length_prefix() {
+        use crate::transaction::special_transaction::coinbase::CoinbasePayload;
+
+        let coinbase = CoinbasePayload {
+            version: 2,
+            height: 1,
+            merkle_root_masternode_list: crate::hash_types::MerkleRootMasternodeList::all_zeros(),
+            merkle_root_quorums: crate::hash_types::MerkleRootQuorums::all_zeros(),
+            best_cl_height: None,
+            best_cl_signature: None,
+            asset_locked_amount: None,
+            merkle_root_asset_unlocks: None,
+        };
+        let tx = Transaction {
+            special_transaction_payload: Some(TransactionPayload::CoinbasePayloadType(coinbase)),
+            ..unknown_special_tx(vec![TxIn::default()])
+        };
+        assert_eq!(deserialize::<Transaction>(&serialize(&tx)).unwrap(), tx);
+
+        // Payloads that don't decode exactly as their type (a trailing byte, a payload version
+        // this crate doesn't know) are kept raw; the stream stays aligned and the bytes and txid
+        // are preserved.
+        let mut with_trailing_byte = serialize(tx.special_transaction_payload.as_ref().unwrap());
+        with_trailing_byte.push(0xff);
+        let mut truncated_payload = serialize(tx.special_transaction_payload.as_ref().unwrap());
+        truncated_payload.truncate(truncated_payload.len() - 32);
+        for (tx_type, raw) in [(5, with_trailing_byte), (2, vec![0x04, 0x00, 0x01, 0x02])] {
+            let raw_tx = Transaction {
+                special_transaction_payload: Some(TransactionPayload::RawPayloadType(
+                    tx_type,
+                    raw.clone(),
+                )),
+                ..tx.clone()
+            };
+            let bytes = serialize(&raw_tx);
+            let mut stream = bytes.clone();
+            stream.extend(serialize(&tx));
+            let mut cursor = io::Cursor::new(&stream);
+            let decoded = Transaction::consensus_decode(&mut cursor).unwrap();
+            assert_eq!(decoded.tx_type().to_u16(), tx_type);
+            assert_eq!(decoded, raw_tx);
+            assert_eq!(Transaction::consensus_decode(&mut cursor).unwrap(), tx);
+            assert_eq!(cursor.position() as usize, stream.len());
+            assert_eq!(decoded.txid(), Txid::from_raw_hash(sha256d::Hash::hash(&bytes)));
+        }
+        // A CbTx version 2 cut short of its quorum root no longer decodes as one either.
+        let mut truncated = tx.clone();
+        truncated.special_transaction_payload =
+            Some(TransactionPayload::RawPayloadType(5, truncated_payload));
+        let decoded: Transaction = deserialize(&serialize(&truncated)).unwrap();
+        assert_eq!(decoded, truncated);
+    }
+
+    #[test]
+    fn size_matches_encoding_for_type_bytes_kept_on_a_special_version() {
+        let mut tx = unknown_special_tx(vec![TxIn::default()]);
+        tx.special_transaction_payload =
+            Some(TransactionPayload::ClassicalWithNonStandardVersionTypeBytesPayloadType(5));
+        assert_eq!(tx.size(), serialize(&tx).len());
+    }
+
+    #[test]
+    fn size_and_weight_leave_out_witnesses_special_transactions_do_not_serialize() {
+        let mut input = TxIn::default();
+        input.witness.push([1, 2, 3]);
+        let mut tx = unknown_special_tx(vec![input]);
+        tx.special_transaction_payload = Some(TransactionPayload::RawPayloadType(13, vec![7]));
+        let encoded = serialize(&tx);
+        assert_eq!(tx.size(), encoded.len());
+        assert_eq!(tx.weight(), Weight::from_wu(4 * encoded.len() as u64));
+    }
+
+    #[test]
+    fn size_counts_the_whole_payload_length_prefix() {
+        let mut tx = unknown_special_tx(vec![TxIn::default()]);
+        tx.special_transaction_payload = Some(TransactionPayload::RawPayloadType(13, vec![7; 300]));
+        assert_eq!(tx.size(), serialize(&tx).len());
+        assert_eq!(tx.special_transaction_len(), 3 + 300);
+    }
+
+    fn asset_unlock_tx(payload_version: u8, quorum_sig: [u8; 96]) -> Transaction {
+        use crate::bls_sig_utils::BLSSignature;
+        use crate::transaction::special_transaction::asset_unlock::qualified_asset_unlock::AssetUnlockPayload;
+        use crate::transaction::special_transaction::asset_unlock::request_info::AssetUnlockRequestInfo;
+        use crate::transaction::special_transaction::asset_unlock::unqualified_asset_unlock::AssetUnlockBasePayload;
+
+        Transaction {
+            version: 3,
+            lock_time: 0,
+            input: vec![],
+            output: vec![TxOut {
+                value: 100_000,
+                script_pubkey: ScriptBuf::new_op_return(&[0xab; 4]),
+            }],
+            special_transaction_payload: Some(TransactionPayload::AssetUnlockPayloadType(
+                AssetUnlockPayload {
+                    base: AssetUnlockBasePayload {
+                        version: payload_version,
+                        index: 801,
+                        fee: 70_000,
+                    },
+                    request_info: AssetUnlockRequestInfo {
+                        request_height: 968,
+                        quorum_hash: Hash::from_byte_array([0x5f; 32]),
+                    },
+                    quorum_sig: BLSSignature::from(quorum_sig),
+                },
+            )),
+        }
+    }
+
+    #[test]
+    fn asset_unlock_v2_txid_excludes_quorum_signing_info() {
+        let tx = asset_unlock_tx(2, [0xac; 96]);
+        let bytes = serialize(&tx);
+        let mut stable = bytes.clone();
+        let len = stable.len();
+        stable[len - 132..].fill(0);
+        assert!(tx.has_stable_txid());
+        assert_eq!(tx.txid(), Txid::from_raw_hash(sha256d::Hash::hash(&stable)));
+        assert_eq!(tx.instance_hash(), Txid::from_raw_hash(sha256d::Hash::hash(&bytes)));
+        assert_ne!(tx.instance_hash(), tx.txid());
+
+        // A re-signed instance keeps the txid but not the instance hash.
+        let resigned = asset_unlock_tx(2, [0xbd; 96]);
+        assert_eq!(resigned.txid(), tx.txid());
+        assert_ne!(resigned.instance_hash(), tx.instance_hash());
+
+        // The rule looks at the payload bytes, so it holds for an undecoded payload too.
+        let raw = Transaction {
+            special_transaction_payload: Some(TransactionPayload::RawPayloadType(
+                9,
+                serialize(tx.special_transaction_payload.as_ref().unwrap()),
+            )),
+            ..tx.clone()
+        };
+        assert_eq!(raw.txid(), tx.txid());
+
+        // Version 1 payloads and non-special versions hash the full serialization.
+        let v1 = asset_unlock_tx(1, [0xac; 96]);
+        assert!(!v1.has_stable_txid());
+        assert_eq!(v1.txid(), Txid::from_raw_hash(sha256d::Hash::hash(&serialize(&v1))));
+        let non_special = Transaction {
+            version: 2,
+            ..tx
+        };
+        assert!(!non_special.has_stable_txid());
+        assert_eq!(non_special.txid(), non_special.instance_hash());
     }
 
     #[test]
@@ -1368,45 +1488,6 @@ mod tests {
 
     #[test]
     fn test_txid() {
-        // segwit tx from Liquid integration tests, txid/hash from Core decoderawtransaction
-        let tx_bytes = hex!(
-            "01000000000102ff34f95a672bb6a4f6ff4a7e90fa8c7b3be7e70ffc39bc99be3bda67942e836c00000000\
-             23220020cde476664d3fa347b8d54ef3aee33dcb686a65ced2b5207cbf4ec5eda6b9b46e4f414d4c934ad8\
-             1d330314e888888e3bd22c7dde8aac2ca9227b30d7c40093248af7812201000000232200200af6f6a071a6\
-             9d5417e592ed99d256ddfd8b3b2238ac73f5da1b06fc0b2e79d54f414d4c0ba0c8f505000000001976a914\
-             dcb5898d9036afad9209e6ff0086772795b1441088ac033c0f000000000017a914889f8c10ff2bd4bb9dab\
-             b68c5c0d700a46925e6c87033c0f000000000017a914889f8c10ff2bd4bb9dabb68c5c0d700a46925e6c87\
-             033c0f000000000017a914889f8c10ff2bd4bb9dabb68c5c0d700a46925e6c87033c0f000000000017a914\
-             889f8c10ff2bd4bb9dabb68c5c0d700a46925e6c87033c0f000000000017a914889f8c10ff2bd4bb9dabb6\
-             8c5c0d700a46925e6c87033c0f000000000017a914889f8c10ff2bd4bb9dabb68c5c0d700a46925e6c8703\
-             3c0f000000000017a914889f8c10ff2bd4bb9dabb68c5c0d700a46925e6c87033c0f000000000017a91488\
-             9f8c10ff2bd4bb9dabb68c5c0d700a46925e6c87033c0f000000000017a914889f8c10ff2bd4bb9dabb68c\
-             5c0d700a46925e6c87033c0f000000000017a914889f8c10ff2bd4bb9dabb68c5c0d700a46925e6c870500\
-             47304402200380b8663e727d7e8d773530ef85d5f82c0b067c97ae927800a0876a1f01d8e2022021ee611e\
-             f6507dfd217add2cd60a8aea3cbcfec034da0bebf3312d19577b8c290147304402207bd9943ce1c2c5547b\
-             120683fd05d78d23d73be1a5b5a2074ff586b9c853ed4202202881dcf435088d663c9af7b23efb3c03b9db\
-             c0c899b247aa94a74d9b4b3c84f501483045022100ba12bba745af3f18f6e56be70f8382ca8e107d1ed5ce\
-             aa3e8c360d5ecf78886f022069b38ebaac8fe6a6b97b497cbbb115f3176f7213540bef08f9292e5a72de52\
-             de01695321023c9cd9c6950ffee24772be948a45dc5ef1986271e46b686cb52007bac214395a2102756e27\
-             cb004af05a6e9faed81fd68ff69959e3c64ac8c9f6cd0e08fd0ad0e75d2103fa40da236bd82202a985a910\
-             4e851080b5940812685769202a3b43e4a8b13e6a53ae050048304502210098b9687b81d725a7970d1eee91\
-             ff6b89bc9832c2e0e3fb0d10eec143930b006f02206f77ce19dc58ecbfef9221f81daad90bb4f468df3912\
-             12abc4f084fe2cc9bdef01483045022100e5479f81a3ad564103da5e2ec8e12f61f3ac8d312ab68763c1dd\
-             d7bae94c20610220789b81b7220b27b681b1b2e87198897376ba9d033bc387f084c8b8310c8539c2014830\
-             45022100aa1cc48a2d256c0e556616444cc08ae4959d464e5ffff2ae09e3550bdab6ce9f02207192d5e332\
-             9a56ba7b1ead724634d104f1c3f8749fe6081e6233aee3e855817a016953210260de9cc68658c61af984e3\
-             ab0281d17cfca1cc035966d335f474932d5e6c5422210355fbb768ce3ce39360277345dbb5f376e706459e\
-             5a2b5e0e09a535e61690647021023222ceec58b94bd25925dd9743dae6b928737491bd940fc5dd7c6f5d5f\
-             2adc1e53ae00000000"
-        );
-        let tx: Transaction = deserialize(&tx_bytes).unwrap();
-
-        assert_eq!(
-            format!("{:x}", tx.txid()),
-            "9652aa62b0e748caeec40c4cb7bc17c6792435cc3dfe447dd1ca24f912a1c6ec"
-        );
-        assert_eq!(tx.check_weight(), Weight::from_wu(2718));
-
         // non-segwit tx from my mempool
         let tx_bytes = hex!(
             "01000000010c7196428403d8b0c88fcb3ee8d64f56f55c8973c9ab7dd106bb4f3527f5888d000000006a47\
@@ -1432,18 +1513,19 @@ mod tests {
         serde_round_trip!(tx);
     }
 
-    // Test decoding transaction `4be105f158ea44aec57bf12c5817d073a712ab131df6f37786872cfc70734188`
-    // from testnet, which is the first BIP144-encoded transaction I encountered.
+    // Transaction `4be105f158ea44aec57bf12c5817d073a712ab131df6f37786872cfc70734188` from Bitcoin
+    // testnet, the first BIP144-encoded transaction encountered. Dash Core has no BIP144: `00 01`
+    // after the version is no inputs and one output, never a marker and a flag, so the witness
+    // never comes out of these bytes.
     #[test]
-    #[cfg(feature = "serde")]
-    fn test_segwit_tx_decode() {
+    fn bip144_encoding_is_not_read_as_segwit() {
         let tx_bytes = hex_conservative::decode_to_vec("010000000001010000000000000000000000000000000000000000000000000000000000000000ffffffff3603da1b0e00045503bd5704c7dd8a0d0ced13bb5785010800000000000a636b706f6f6c122f4e696e6a61506f6f6c2f5345475749542fffffffff02b4e5a212000000001976a914876fbb82ec05caa6af7a3b5e5a983aae6c6cc6d688ac0000000000000000266a24aa21a9edf91c46b49eb8a29089980f02ee6b57e7d63d33b18b4fddac2bcd7db2a39837040120000000000000000000000000000000000000000000000000000000000000000000000000").unwrap();
-        let tx: Transaction = deserialize(&tx_bytes).unwrap();
-        assert_eq!(tx.weight(), Weight::from_wu(780));
-        serde_round_trip!(tx);
-
-        let consensus_encoded = serialize(&tx);
-        assert_eq!(consensus_encoded, tx_bytes);
+        // Read as Core reads it: no inputs, one output, then bytes that are not a lock time.
+        assert!(deserialize::<Transaction>(&tx_bytes).is_err());
+        let (tx, used) = deserialize_partial::<Transaction>(&tx_bytes).unwrap();
+        assert!(tx.input.is_empty());
+        assert_eq!(tx.output.len(), 1);
+        assert!(used < tx_bytes.len());
     }
 
     #[test]

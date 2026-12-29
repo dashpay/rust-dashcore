@@ -1,5 +1,4 @@
-use dash_spv::ProgressPercentage;
-use dashcore::{Address, Amount, Network};
+use dashcore::{Address, Amount, Network, OutPoint};
 use key_wallet::ChildIndex;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -7,17 +6,17 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 
 use super::helpers::{
-    build_and_sign, count_wallet_transactions, get_spendable_balance, wait_for_mempool_tx,
-    wait_for_sync, wait_for_wallet_synced, EMPTY_MNEMONIC, SECONDARY_MNEMONIC,
+    build_and_sign, coins_owned_by_records, owned_outputs, wait_for_mempool_tx, wait_for_sync,
+    wait_for_wallet_synced, EMPTY_MNEMONIC, SECONDARY_MNEMONIC,
 };
-use super::setup::{create_and_start_client, ClientHandle, TestContext};
+use super::setup::{create_and_start_client, TestContext};
+use super::sut::{Spawn, SpvUnderTest};
 use dash_spv::test_utils::{create_test_wallet, TestChain};
 use dashcore::PublicKey;
 use key_wallet::account::ManagedAccountTrait;
 use key_wallet::bip32::{ChildNumber, ExtendedPrivKey};
 use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
 use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::balance::WalletCoreBalance;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
 use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
@@ -25,7 +24,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::ManagedAccountType;
-use key_wallet_manager::WalletManager;
+use key_wallet_manager::{WalletEvent, WalletManager};
 use std::collections::BTreeSet;
 
 /// Verify incremental sync works by generating blocks after initial sync.
@@ -43,11 +42,11 @@ async fn test_sync_then_generate_blocks() {
     }
 
     tracing::info!("Starting initial sync");
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("client");
+    client.wait_synced(ctx.dashd.initial_height).await;
 
-    let initial_balance = ctx.spendable_balance().await;
-    let initial_tx_count = ctx.transaction_count().await;
+    let initial_balance = client.balance().await.spendable;
+    let initial_tx_count = client.transaction_count().await;
     tracing::info!(
         "Initial state: height={}, balance={}, tx_count={}",
         ctx.dashd.initial_height,
@@ -58,18 +57,18 @@ async fn test_sync_then_generate_blocks() {
     let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
 
     // Generate a single block containing a wallet transaction
-    let receive_address = ctx.receive_address().await;
+    let receive_address = client.receive_address().await;
     let send_amount = Amount::from_sat(100_000_000);
     let txid = ctx.dashd.node.send_to_address(&receive_address, send_amount);
     tracing::info!("Sent {} to SPV wallet, txid: {}", send_amount, txid);
 
     ctx.dashd.node.generate_blocks(1, &miner_address);
     let height_after_one = ctx.dashd.initial_height + 1;
-    wait_for_sync(&mut client_handle.progress_receiver, height_after_one).await;
+    client.wait_synced(height_after_one).await;
 
     // Verify the transaction was detected and balance reflects fees
-    assert!(ctx.has_transaction(&txid).await, "SPV wallet should contain transaction {}", txid);
-    let balance_after_tx = ctx.spendable_balance().await;
+    assert!(client.has_transaction(&txid).await, "SPV wallet should contain transaction {}", txid);
+    let balance_after_tx = client.balance().await.spendable;
     assert!(
         balance_after_tx < initial_balance,
         "Balance should decrease by fees: initial={}, after_tx={}",
@@ -82,11 +81,11 @@ async fn test_sync_then_generate_blocks() {
     // Generate a batch of blocks and verify sync reaches the expected height
     ctx.dashd.node.generate_blocks(5, &miner_address);
     let expected_final_height = ctx.dashd.initial_height + 6;
-    wait_for_sync(&mut client_handle.progress_receiver, expected_final_height).await;
+    client.wait_synced(expected_final_height).await;
 
-    client_handle.stop().await;
-    let final_height = client_handle.client.progress().await.headers().unwrap().current_height();
-    let final_tx_count = ctx.transaction_count().await;
+    let stopped = client.stop().await;
+    let final_height = stopped.progress.headers;
+    let final_tx_count = stopped.transaction_count;
 
     assert_eq!(final_height, expected_final_height, "Header height mismatch");
     assert!(
@@ -118,15 +117,15 @@ async fn test_multiple_transactions_in_single_block() {
 
     // Initial sync to chain tip
     tracing::info!("Starting initial sync");
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("client");
+    client.wait_synced(ctx.dashd.initial_height).await;
 
-    let baseline_tx_count = ctx.transaction_count().await;
-    let baseline_balance = ctx.spendable_balance().await;
+    let baseline_tx_count = client.transaction_count().await;
+    let baseline_balance = client.balance().await.spendable;
     tracing::info!("Baseline: tx_count={}, balance={}", baseline_tx_count, baseline_balance);
 
     // Send 3 transactions of different amounts to the SPV wallet
-    let receive_address = ctx.receive_address().await;
+    let receive_address = client.receive_address().await;
     let amounts =
         [Amount::from_sat(50_000_000), Amount::from_sat(75_000_000), Amount::from_sat(120_000_000)];
     let mut txids = Vec::new();
@@ -142,11 +141,11 @@ async fn test_multiple_transactions_in_single_block() {
     let expected_height = ctx.dashd.initial_height + 1;
 
     // Wait for SPV to sync the new block
-    wait_for_sync(&mut client_handle.progress_receiver, expected_height).await;
+    client.wait_synced(expected_height).await;
 
     // Verify all 3 transactions are in the wallet
-    let final_tx_count = ctx.transaction_count().await;
-    let final_balance = ctx.spendable_balance().await;
+    let final_tx_count = client.transaction_count().await;
+    let final_balance = client.balance().await.spendable;
 
     assert_eq!(
         final_tx_count,
@@ -165,7 +164,7 @@ async fn test_multiple_transactions_in_single_block() {
     assert!(fees_paid < 1_000_000, "Total fees ({}) should be reasonable", fees_paid);
 
     for txid in &txids {
-        assert!(ctx.has_transaction(txid).await, "Wallet should contain transaction {}", txid);
+        assert!(client.has_transaction(txid).await, "Wallet should contain transaction {}", txid);
     }
 
     tracing::info!(
@@ -176,6 +175,7 @@ async fn test_multiple_transactions_in_single_block() {
         final_balance,
         fees_paid
     );
+    client.shutdown().await;
 }
 
 /// Verify that transactions sent one per block over several blocks are each detected
@@ -192,11 +192,11 @@ async fn test_multiple_transactions_across_blocks() {
 
     // Initial sync to chain tip
     tracing::info!("Starting initial sync");
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("client");
+    client.wait_synced(ctx.dashd.initial_height).await;
 
-    let baseline_tx_count = ctx.transaction_count().await;
-    let baseline_balance = ctx.spendable_balance().await;
+    let baseline_tx_count = client.transaction_count().await;
+    let baseline_balance = client.balance().await.spendable;
     tracing::info!("Baseline: tx_count={}, balance={}", baseline_tx_count, baseline_balance);
 
     // Send 1 tx per block, 3 iterations
@@ -207,7 +207,7 @@ async fn test_multiple_transactions_across_blocks() {
     let mut txids = Vec::new();
 
     for (i, amount) in amounts.iter().enumerate() {
-        let receive_address = ctx.receive_address().await;
+        let receive_address = client.receive_address().await;
         let txid = ctx.dashd.node.send_to_address(&receive_address, *amount);
         tracing::info!("Iteration {}: sent {} to SPV wallet, txid: {}", i, amount, txid);
         txids.push(txid);
@@ -215,9 +215,9 @@ async fn test_multiple_transactions_across_blocks() {
         ctx.dashd.node.generate_blocks(1, &miner_address);
         current_height += 1;
 
-        wait_for_sync(&mut client_handle.progress_receiver, current_height).await;
+        client.wait_synced(current_height).await;
 
-        let tx_count = ctx.transaction_count().await;
+        let tx_count = client.transaction_count().await;
         assert_eq!(
             tx_count,
             baseline_tx_count + i + 1,
@@ -230,7 +230,7 @@ async fn test_multiple_transactions_across_blocks() {
     }
 
     // Final verification
-    let final_balance = ctx.spendable_balance().await;
+    let final_balance = client.balance().await.spendable;
 
     // Internal transfers: only fees are deducted
     assert!(
@@ -241,7 +241,7 @@ async fn test_multiple_transactions_across_blocks() {
     assert!(fees_paid < 1_000_000, "Total fees ({}) should be reasonable", fees_paid);
 
     for txid in &txids {
-        assert!(ctx.has_transaction(txid).await, "Wallet should contain transaction {}", txid);
+        assert!(client.has_transaction(txid).await, "Wallet should contain transaction {}", txid);
     }
 
     tracing::info!(
@@ -252,6 +252,7 @@ async fn test_multiple_transactions_across_blocks() {
         final_balance,
         fees_paid
     );
+    client.shutdown().await;
 }
 
 const MEMPOOL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -308,24 +309,117 @@ async fn test_burst_payment_beyond_gap_window_synced_from_scratch() {
 
     // Only now create the wallet and start the client, so discovery has to
     // climb the whole burst during the historical scan.
-    let (wallet, wallet_id) = create_test_wallet(EMPTY_MNEMONIC, Network::Regtest);
-    let mut client_handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
-    wait_for_sync(&mut client_handle.progress_receiver, funded_height).await;
-    wait_for_wallet_synced(&wallet, &wallet_id, funded_height).await;
+    let mut client = ctx.spawn(Spawn::mnemonic(EMPTY_MNEMONIC)).await.expect("client");
+    client.wait_synced(funded_height).await;
+    client.wait_wallet_synced(funded_height).await;
 
+    assert_eq!(client.transaction_count().await, 1, "burst tx {} must be discovered", burst_txid);
     assert_eq!(
-        count_wallet_transactions(&wallet, &wallet_id).await,
-        1,
-        "burst tx {} must be discovered",
-        burst_txid
-    );
-    assert_eq!(
-        get_spendable_balance(&wallet, &wallet_id).await,
+        client.balance().await.spendable,
         burst as u64 * per_output.to_sat(),
         "every burst output must be credited, not only those inside the initial gap window"
     );
 
+    client.shutdown().await;
+}
+
+/// One transaction pays a receive address inside the gap window (NEAR) and one
+/// past every window the wallet has yet (PAST). The next block pays an address
+/// (MOVER) only NEAR's extension reaches, and that payment moves the window
+/// over PAST. Both blocks are mined before the client starts, so they sit in
+/// one filter processing batch: the scan derives PAST's script while
+/// processing MOVER's block, re-tests the uncommitted batch, and re-applies
+/// the first block.
+/// key-wallet must then re-emit the first transaction's record, grown by
+/// PAST's output, under `BlockProcessed.updated` (dashpay/rust-dashcore#714),
+/// so a consumer storing the event stream owns every coin the wallet holds.
+///
+/// A batch that has already committed is never re-tested, so an output
+/// revealed only after that is not found at all; this test does not cover it.
+/// Regtest has no ChainLocks either, so neither does it cover a block the
+/// wallet recorded as chainlocked; key-wallet's unit tests cover that case.
+#[tokio::test]
+async fn test_rescan_re_emits_a_record_grown_past_its_first_window() {
+    out_under_rdashd!();
+    let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
+        return;
+    };
+    if !ctx.dashd.supports_mining {
+        eprintln!("Skipping test (dashd RPC miner not available)");
+        return;
+    }
+
+    let gap = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
+    let (near, mover, past) = (5, gap, 2 * gap - 5);
+    let addresses = derive_external_addresses(EMPTY_MNEMONIC, past as u32 + 1);
+    let (near_amount, past_amount, mover_amount) = (50_000_000, 25_000_000, 12_500_000);
+    let near_and_past = ctx.dashd.node.send_many(&[
+        (addresses[near].clone(), Amount::from_sat(near_amount)),
+        (addresses[past].clone(), Amount::from_sat(past_amount)),
+    ]);
+    let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
+    ctx.dashd.node.generate_blocks(1, &miner_address);
+    ctx.dashd.node.send_to_address(&addresses[mover], Amount::from_sat(mover_amount));
+    ctx.dashd.node.generate_blocks(1, &miner_address);
+    let tip = ctx.dashd.initial_height + 2;
+
+    let (wallet, wallet_id) = create_test_wallet(EMPTY_MNEMONIC, Network::Regtest);
+    let mut events = wallet.write().await.take_persistence_receiver().expect("first consumer");
+    let mut client_handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
+    wait_for_sync(&mut client_handle.progress_receiver, tip).await;
+    wait_for_wallet_synced(&wallet, &wallet_id, tip).await;
     client_handle.stop().await;
+
+    let wallet_read = wallet.read().await;
+    let info = wallet_read.get_wallet_info(&wallet_id).expect("wallet info");
+    assert_eq!(info.balance().spendable(), near_amount + past_amount + mover_amount);
+
+    let mut first_sightings = Vec::new();
+    let mut corrections = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            WalletEvent::TransactionDetected {
+                record,
+                ..
+            } => first_sightings.push(*record),
+            WalletEvent::BlockProcessed {
+                inserted,
+                updated,
+                ..
+            } => {
+                first_sightings.extend(inserted);
+                corrections.extend(updated);
+            }
+            _ => {}
+        }
+    }
+    let first = first_sightings
+        .iter()
+        .find(|r| r.txid == near_and_past)
+        .expect("the NEAR/PAST transaction is recorded");
+    let past_vout = first
+        .transaction
+        .output
+        .iter()
+        .position(|o| o.script_pubkey == addresses[past].script_pubkey())
+        .expect("the transaction pays PAST");
+    let past_coin = OutPoint::new(near_and_past, past_vout as u32);
+    assert!(
+        !owned_outputs(first).any(|o| o == past_coin),
+        "PAST is outside the first window, so its first sighting cannot own it"
+    );
+    assert!(
+        corrections
+            .iter()
+            .any(|r| r.txid == near_and_past && owned_outputs(r).any(|o| o == past_coin)),
+        "the rescan re-emits the record owning PAST"
+    );
+
+    let held: BTreeSet<OutPoint> = info.utxos().into_iter().map(|u| u.outpoint).collect();
+    let mut stored = first_sightings;
+    stored.extend(corrections);
+    assert_eq!(coins_owned_by_records(&stored), held);
+    client_handle.shutdown().await;
 }
 
 async fn reserve_first_address(mnemonic: &str) -> Address {
@@ -351,6 +445,7 @@ async fn reserve_first_address(mnemonic: &str) -> Address {
 /// the resulting mempool change UTXO before its parent confirms.
 #[tokio::test]
 async fn test_spend_change_balance() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -400,7 +495,7 @@ async fn test_spend_change_balance() {
         .await
         .expect("detect tx_b");
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// Two transactions built from the same wallet before either is broadcast must
@@ -414,6 +509,7 @@ async fn test_spend_change_balance() {
 /// not that the two builds are scheduled concurrently.
 #[tokio::test]
 async fn test_concurrent_builds_do_not_double_spend() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -468,13 +564,14 @@ async fn test_concurrent_builds_do_not_double_spend() {
         .expect("detect tx_b");
     assert_eq!(detected_b, tx_b.txid());
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// Spend an incoming mempool UTXO (we own the output, none of the inputs)
 /// before it confirms.
 #[tokio::test]
 async fn test_spend_incoming_balance() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -509,7 +606,7 @@ async fn test_spend_incoming_balance() {
         .await
         .expect("detect spend");
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// Drain every UTXO of one account into another account of the same wallet.
@@ -518,6 +615,7 @@ async fn test_spend_incoming_balance() {
 /// `SelectionStrategy::All` (spend every UTXO; single output = total - fee, no change)
 #[tokio::test]
 async fn test_drain_account_into_another() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -618,7 +716,7 @@ async fn test_drain_account_into_another() {
     assert_eq!(balance(AccountTypePreference::BIP44), FUNDING * 3 - FEE);
     assert_eq!(utxos(AccountTypePreference::BIP44), 1);
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 const COINBASE_MATURITY: u64 = 100;
@@ -632,36 +730,32 @@ async fn mining_context() -> Option<TestContext> {
     Some(ctx)
 }
 
-async fn wallet_balance(ctx: &TestContext) -> WalletCoreBalance {
-    ctx.wallet.read().await.get_wallet_balance(&ctx.wallet_id).expect("wallet balance")
-}
-
 /// Mine a coinbase to the wallet and bury it under `COINBASE_MATURITY` blocks
 /// paid to the separate mining wallet. Returns the balance before the coinbase
 /// and the immature balance carrying it.
-async fn bury_wallet_coinbase(ctx: &TestContext, handle: &mut ClientHandle) -> (u64, u64) {
-    let baseline = wallet_balance(ctx).await;
+async fn bury_wallet_coinbase(ctx: &TestContext, client: &mut dyn SpvUnderTest) -> (u64, u64) {
+    let baseline = client.balance().await;
 
-    let reward_address = ctx.receive_address().await;
+    let reward_address = client.receive_address().await;
     ctx.dashd.node.generate_blocks(1, &reward_address);
     let reward_height = ctx.dashd.initial_height + 1;
-    wait_for_sync(&mut handle.progress_receiver, reward_height).await;
+    client.wait_synced(reward_height).await;
 
-    let immature = wallet_balance(ctx).await.immature();
+    let immature = client.balance().await.immature;
     assert!(
-        immature > baseline.immature(),
+        immature > baseline.immature,
         "coinbase should be immature at its own height: {} -> {}",
-        baseline.immature(),
+        baseline.immature,
         immature
     );
 
     let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
     ctx.dashd.node.generate_blocks(COINBASE_MATURITY, &miner_address);
     let mature_height = reward_height + COINBASE_MATURITY as u32;
-    wait_for_sync(&mut handle.progress_receiver, mature_height).await;
-    wait_for_wallet_synced(&ctx.wallet, &ctx.wallet_id, mature_height).await;
+    client.wait_synced(mature_height).await;
+    client.wait_wallet_synced(mature_height).await;
 
-    (baseline.spendable(), immature)
+    (baseline.spendable, immature)
 }
 
 /// A coinbase must mature once it is `COINBASE_MATURITY` blocks deep, even when
@@ -671,21 +765,21 @@ async fn test_coinbase_matures_without_later_wallet_activity() {
     let Some(ctx) = mining_context().await else {
         return;
     };
-    let mut handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut handle.progress_receiver, ctx.dashd.initial_height).await;
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("client");
+    client.wait_synced(ctx.dashd.initial_height).await;
 
-    let (spendable_before, immature) = bury_wallet_coinbase(&ctx, &mut handle).await;
+    let (spendable_before, immature) = bury_wallet_coinbase(&ctx, &mut *client).await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while wallet_balance(&ctx).await.immature() != 0 && tokio::time::Instant::now() < deadline {
+    while client.balance().await.immature != 0 && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    let balance = wallet_balance(&ctx).await;
-    handle.stop().await;
+    let balance = client.balance().await;
+    client.stop().await;
 
-    assert_eq!(balance.immature(), 0, "buried coinbase is still immature");
-    assert_eq!(balance.spendable(), spendable_before + immature, "matured coinbase is unspendable");
+    assert_eq!(balance.immature, 0, "buried coinbase is still immature");
+    assert_eq!(balance.spendable, spendable_before + immature, "matured coinbase is unspendable");
 }
 
 /// The control: the same chain, plus a later block paying the wallet. It is the
@@ -696,20 +790,20 @@ async fn test_coinbase_matures_when_a_later_block_touches_the_wallet() {
     let Some(ctx) = mining_context().await else {
         return;
     };
-    let mut handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut handle.progress_receiver, ctx.dashd.initial_height).await;
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("client");
+    client.wait_synced(ctx.dashd.initial_height).await;
 
-    let (spendable_before, immature) = bury_wallet_coinbase(&ctx, &mut handle).await;
+    let (spendable_before, immature) = bury_wallet_coinbase(&ctx, &mut *client).await;
 
-    let address = ctx.receive_address().await;
+    let address = client.receive_address().await;
     ctx.dashd.node.generate_blocks(1, &address);
     let height = ctx.dashd.initial_height + COINBASE_MATURITY as u32 + 2;
-    wait_for_sync(&mut handle.progress_receiver, height).await;
-    wait_for_wallet_synced(&ctx.wallet, &ctx.wallet_id, height).await;
+    client.wait_synced(height).await;
+    client.wait_wallet_synced(height).await;
 
-    let balance = wallet_balance(&ctx).await;
-    handle.stop().await;
+    let balance = client.balance().await;
+    client.stop().await;
 
-    assert!(balance.immature() > 0, "the newest coinbase is immature");
-    assert_eq!(balance.spendable(), spendable_before + immature, "matured coinbase is unspendable");
+    assert!(balance.immature > 0, "the newest coinbase is immature");
+    assert_eq!(balance.spendable, spendable_before + immature, "matured coinbase is unspendable");
 }

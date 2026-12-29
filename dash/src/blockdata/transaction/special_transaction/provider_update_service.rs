@@ -45,7 +45,7 @@ use crate::consensus::{Decodable, Encodable, encode};
 use crate::hash_types::{InputsHash, SpecialTransactionPayloadHash, Txid};
 use crate::platform_node_id::PlatformNodeId;
 use crate::sml::masternode_list_entry::MasternodeNetInfo;
-use crate::sml::masternode_list_entry::net_info::ExtNetInfo;
+use crate::sml::masternode_list_entry::net_info::{CoreStream, ExtNetInfo};
 use crate::{ScriptBuf, VarInt, io};
 
 /// ProTx version constants
@@ -204,6 +204,15 @@ impl Encodable for ProviderUpdateServicePayload {
 
 impl Decodable for ProviderUpdateServicePayload {
     fn consensus_decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, encode::Error> {
+        // Decoding the extended net info can leave bytes to be read again (see `CoreStream`).
+        CoreStream::decode(r, Self::decode_fields)
+    }
+}
+
+impl ProviderUpdateServicePayload {
+    fn decode_fields<R: io::Read + ?Sized>(
+        r: &mut CoreStream<'_, R>,
+    ) -> Result<Self, encode::Error> {
         let version = u16::consensus_decode(r)?;
 
         // Version validation like C++ SERIALIZE_METHODS

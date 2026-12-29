@@ -1,6 +1,6 @@
 //! Simple header synchronization example.
 
-use dash_spv::network::PeerNetworkManager;
+use dash_spv::network::RouterDeps;
 use dash_spv::{init_console_logging, ClientConfig, DashSpvClient, LevelFilter};
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
@@ -19,22 +19,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .without_filters() // Skip filter sync for this example
         .without_masternodes(); // Skip masternode sync for this example
 
-    // Create network manager
-    let network_manager = PeerNetworkManager::new(&config).await;
-
     // Create wallet manager
     let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
 
     // Create the client
-    let client = DashSpvClient::new(config, network_manager, wallet, vec![]).await?;
+    let client = DashSpvClient::with_router(config, RouterDeps::new(), wallet, vec![]).await?;
 
     println!("Starting header synchronization...");
 
-    client.run().await?;
-
-    // Sync in the background until Ctrl-C.
-    tokio::signal::ctrl_c().await?;
-    client.stop().await;
+    // Sync in the background until Ctrl-C. The shutdown runs after an error too.
+    let ran: Result<(), Box<dyn std::error::Error>> = async {
+        client.run().await?;
+        Ok(tokio::signal::ctrl_c().await?)
+    }
+    .await;
+    let shut = client.shutdown().await;
+    ran?;
+    shut?;
 
     println!("Done!");
     Ok(())

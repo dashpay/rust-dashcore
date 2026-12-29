@@ -1,0 +1,12 @@
+#!/bin/sh
+# import-core < dash.conf: rdashd's own data directory, from Dash Core's in the same volume. It needs no network.
+# It takes the settings of the dash.conf dashmate wrote, but not the operator key, and nothing that would let rdashd
+# listen or announce the evonode's address: with them, rdashd can also sync beside dashd.
+set -eu
+umask 077
+conf="$HOME/rdashd-import.conf"
+sed '/^\(masternodeblsprivkey\|externalip\|bind\)=/d' > "$conf"
+[ -s "$conf" ] || { echo "import-core: give it dashmate's dash.conf as standard input" >&2; exit 1; }
+[ -d "$HOME/.rdashcore" ] || mkdir "$HOME/.rdashcore"
+exec rdashd -datadir="$HOME/.rdashcore" -conf="$conf" -importcoredatadir="$HOME/.dashcore" \
+    -stopafterblockimport -connect=0 -listen=0 -server=0 "$@"

@@ -1,0 +1,451 @@
+{
+ "core": "/Dash Core:24.0.7/",
+ "descriptors": true,
+ "watch_only": false,
+ "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+ "mnemonic_passphrase": "",
+ "wallet_passphrase": "",
+ "rpc": {
+  "getwalletinfo": {
+   "walletname": "desc-migrated",
+   "walletversion": 120200,
+   "format": "sqlite",
+   "balance": "6.74999550",
+   "coinjoin_balance": "0.00000000",
+   "unconfirmed_balance": "0.00000000",
+   "immature_balance": "0.00000000",
+   "txcount": 5,
+   "keypoolsize": 4,
+   "keypoolsize_hd_internal": 4,
+   "keys_left": 0,
+   "paytxfee": "0.00000000",
+   "private_keys_enabled": true,
+   "avoid_reuse": false,
+   "scanning": false,
+   "descriptors": true,
+   "external_signer": false,
+   "lastprocessedblock": {
+    "hash": "3b2b3f53c8c7a15a09fe26bc9fce3d865841a35b3ca9208a5031dee98967d375",
+    "height": 127
+   }
+  },
+  "getbalances": {
+   "mine": {
+    "trusted": "6.74999550",
+    "untrusted_pending": "0.00000000",
+    "immature": "0.00000000",
+    "coinjoin": "0.00000000"
+   },
+   "lastprocessedblock": {
+    "hash": "3b2b3f53c8c7a15a09fe26bc9fce3d865841a35b3ca9208a5031dee98967d375",
+    "height": 127
+   }
+  },
+  "listunspent": [
+   {
+    "txid": "be877bced37ba310d8f9c6da6a9e555536986a46f310119daedde864fae11541",
+    "vout": 0,
+    "address": "yXdosqAQzsofLSYBiA5mWpgmQRyfKf7EJN",
+    "label": "",
+    "scriptPubKey": "76a9147c226c9ddd9584e866435d8ea0ce16c9d04905b488ac",
+    "amount": "5.00000000",
+    "confirmations": 3,
+    "spendable": true,
+    "solvable": true,
+    "desc": "pkh([b8688df1/44h/1h/0h/0/0]02080faab833c4787baabac2eb47f64a2654f92a1b70ca8dc2f09679179ac362a1)#00jnstv8",
+    "parent_descs": [
+     "combo(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/0/*)#ac3u8trj",
+     "pkh(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/0/*)#ytw64l7t"
+    ],
+    "safe": true,
+    "coinjoin_rounds": -2
+   },
+   {
+    "txid": "70442925ce665a99a482ea913e1dadf2c186d6ce2cf6f3c6e94c7733312f0640",
+    "vout": 0,
+    "address": "yjGiynRMn6Q3D92zmqrRVdXhHSuc432cJN",
+    "scriptPubKey": "76a914fbc71c4192a093d141b2e8c8dd85a39e27c5222d88ac",
+    "amount": "0.49999775",
+    "confirmations": 1,
+    "spendable": true,
+    "solvable": true,
+    "desc": "pkh([b8688df1/44h/1h/0h/1/1]034def8d61b431f1a8e0b9d82d696cf4156fada5d731bf6322bb406d4ce7616994)#h2tzq6f2",
+    "parent_descs": [
+     "combo(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/1/*)#vv5a67n2",
+     "pkh(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/1/*)#4ltmg2wn"
+    ],
+    "safe": true,
+    "coinjoin_rounds": -2
+   }
+  ],
+  "listlockunspent": [
+   {
+    "txid": "8e26f2b5a9d9c9cb573e9b56598a54aabbb615e3e090d0699ad4a343989b5bd9",
+    "vout": 0
+   }
+  ],
+  "listtransactions": [
+   {
+    "address": "yXdosqAQzsofLSYBiA5mWpgmQRyfKf7EJN",
+    "parent_descs": [
+     "combo(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/0/*)#ac3u8trj",
+     "pkh(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/0/*)#ytw64l7t"
+    ],
+    "category": "receive",
+    "amount": "5.00000000",
+    "label": "",
+    "vout": 0,
+    "abandoned": false,
+    "confirmations": 3,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "3325f18dd20684001bc55129bf1895dd1d939415e6fa92b8dfc5a594f8646b82",
+    "blockheight": 125,
+    "blockindex": 1,
+    "blocktime": 1417735687,
+    "txid": "be877bced37ba310d8f9c6da6a9e555536986a46f310119daedde864fae11541",
+    "walletconflicts": [],
+    "time": 1417735537,
+    "timereceived": 1417735537
+   },
+   {
+    "address": "yLYprFXH7G1JokbWvHUJ2Sm2cgAR7cfHj2",
+    "parent_descs": [
+     "combo(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/0/*)#ac3u8trj",
+     "pkh(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/0/*)#ytw64l7t"
+    ],
+    "category": "receive",
+    "amount": "2.50000000",
+    "label": "savings",
+    "vout": 1,
+    "abandoned": false,
+    "confirmations": 3,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "3325f18dd20684001bc55129bf1895dd1d939415e6fa92b8dfc5a594f8646b82",
+    "blockheight": 125,
+    "blockindex": 3,
+    "blocktime": 1417735687,
+    "txid": "1290a3a9117dc3496add7ef413c78a3f4478f7884963310d64397ded123277ea",
+    "walletconflicts": [],
+    "time": 1417735537,
+    "timereceived": 1417735537
+   },
+   {
+    "address": "yf55JuKg3tcyQpyPvjPbk41AzDh6jYSivQ",
+    "parent_descs": [
+     "combo(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/0/*)#ac3u8trj",
+     "pkh(tpubD6NzVbkrYhZ4XEL1MCwGahqKiHxdJnC47P7pqLjPqE3QBEmcNa3S2RjJK8L9dtuhEZ2jwiQFqvYFZ3VvxYrsNTdzA1iUHJ31KD1oYotu39U/44h/1h/0h/0/*)#ytw64l7t"
+    ],
+    "category": "receive",
+    "amount": "1.00000000",
+    "label": "tab\there and % and é",
+    "vout": 0,
+    "abandoned": false,
+    "confirmations": 3,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "3325f18dd20684001bc55129bf1895dd1d939415e6fa92b8dfc5a594f8646b82",
+    "blockheight": 125,
+    "blockindex": 2,
+    "blocktime": 1417735687,
+    "txid": "ec9bbe71e3a5da568209b509557a0621e9cad98bff2f20e8ff8e13baf5d86a86",
+    "walletconflicts": [],
+    "time": 1417735537,
+    "timereceived": 1417735537
+   },
+   {
+    "address": "yQJc5GoG4cELg8wBVRuJw9fkBWNGFM1sVy",
+    "category": "send",
+    "amount": "-1.25000000",
+    "vout": 1,
+    "fee": "-0.00000225",
+    "confirmations": 2,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "0b17083d3811dd8af48bcefceb6ed9069ba4f01c7056daf857f1a7c3c350530b",
+    "blockheight": 126,
+    "blockindex": 1,
+    "blocktime": 1417735837,
+    "txid": "8e26f2b5a9d9c9cb573e9b56598a54aabbb615e3e090d0699ad4a343989b5bd9",
+    "walletconflicts": [],
+    "time": 1417735687,
+    "timereceived": 1417735687,
+    "comment": "rent",
+    "to": "landlord",
+    "abandoned": false
+   },
+   {
+    "address": "yQJc5GoG4cELg8wBVRuJw9fkBWNGFM1sVy",
+    "category": "send",
+    "amount": "-0.50000000",
+    "vout": 1,
+    "fee": "-0.00000225",
+    "confirmations": 1,
+    "instantlock": false,
+    "instantlock_internal": false,
+    "chainlock": false,
+    "blockhash": "3b2b3f53c8c7a15a09fe26bc9fce3d865841a35b3ca9208a5031dee98967d375",
+    "blockheight": 127,
+    "blockindex": 1,
+    "blocktime": 1417735987,
+    "txid": "70442925ce665a99a482ea913e1dadf2c186d6ce2cf6f3c6e94c7733312f0640",
+    "walletconflicts": [],
+    "time": 1417735837,
+    "timereceived": 1417735837,
+    "abandoned": false
+   }
+  ],
+  "listlabels": [
+   "",
+   "loose",
+   "savings",
+   "tab\there and % and é"
+  ],
+  "listdescriptors": {
+   "wallet_name": "desc-migrated",
+   "descriptors": [
+    {
+     "desc": "combo([b8688df1/44h/1h/0h]tpubDDXmzanE4ragV7mFXXoudwnPccbZmBGtKiWMp7CQS4MGycMLLiPThrf8pqPsrTjWHG3a84AV12XukZpLMjrgqzD9JuvFxwn2ChUm78vSrKE/0/*)#hgvsdl8j",
+     "timestamp": 0,
+     "active": false,
+     "range": [
+      0,
+      6
+     ],
+     "next": 0,
+     "next_index": 0
+    },
+    {
+     "desc": "combo([b8688df1/44h/1h/0h]tpubDDXmzanE4ragV7mFXXoudwnPccbZmBGtKiWMp7CQS4MGycMLLiPThrf8pqPsrTjWHG3a84AV12XukZpLMjrgqzD9JuvFxwn2ChUm78vSrKE/1/*)#xuf3s2h2",
+     "timestamp": 0,
+     "active": false,
+     "range": [
+      0,
+      5
+     ],
+     "next": 2,
+     "next_index": 2
+    },
+    {
+     "desc": "combo([ff12b2e9]02d815fc36510b3e3602b0c45fd03da05bcb0841b09f2e1e2e81737a411c964e26)#fhkp32qa",
+     "timestamp": 1,
+     "active": false
+    },
+    {
+     "desc": "pkh([b8688df1/44h/1h/0h]tpubDDXmzanE4ragV7mFXXoudwnPccbZmBGtKiWMp7CQS4MGycMLLiPThrf8pqPsrTjWHG3a84AV12XukZpLMjrgqzD9JuvFxwn2ChUm78vSrKE/0/*)#nskc49x7",
+     "timestamp": 1417735837,
+     "active": true,
+     "internal": false,
+     "range": [
+      0,
+      10
+     ],
+     "next": 7,
+     "next_index": 7
+    },
+    {
+     "desc": "pkh([b8688df1/44h/1h/0h]tpubDDXmzanE4ragV7mFXXoudwnPccbZmBGtKiWMp7CQS4MGycMLLiPThrf8pqPsrTjWHG3a84AV12XukZpLMjrgqzD9JuvFxwn2ChUm78vSrKE/1/*)#zynegskx",
+     "timestamp": 1417735837,
+     "active": true,
+     "internal": true,
+     "range": [
+      0,
+      9
+     ],
+     "next": 6,
+     "next_index": 6
+    },
+    {
+     "desc": "pkh([b8688df1/9h/1h/4h/0h]tpubDFgewShQRHpgq87RdSuAyVbSL5jwEWmQSnQduiVRwB9zsXU9Rb3bXg2eWVQHteZuEmD5n31Db8UvF9gRuNwNAxa8ocQpKfKoLwURUKtYBjD/0/*)#y6jjjwlc",
+     "timestamp": 1417735837,
+     "active": false,
+     "coinjoin": true,
+     "range": [
+      0,
+      3
+     ],
+     "next": 0,
+     "next_index": 0
+    }
+   ]
+  },
+  "listdescriptors_secret": {
+   "wallet_name": "desc-migrated",
+   "descriptors": [
+    {
+     "desc": "combo([ff12b2e9]cVNQHcV5equapCA7cZDBEiQwoRK8V7ww7vLPC4CCRpGgzqFXssu4)#5y5sst66",
+     "timestamp": 1,
+     "active": false
+    },
+    {
+     "desc": "combo(tprv8ZgxMBicQKsPdmJDTZGgBJBD9GSh9T19Y5X3Yph6QxF1LkWqkBDqqw7S8zrEB3KK8MV5eEv5TsyqbMM937JryFRftXC6rDoXtVohzzQovoo/44h/1h/0h/0/*)#xevh9mp9",
+     "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+     "mnemonicpassphrase": "",
+     "timestamp": 0,
+     "active": false,
+     "range": [
+      0,
+      6
+     ],
+     "next": 0,
+     "next_index": 0
+    },
+    {
+     "desc": "combo(tprv8ZgxMBicQKsPdmJDTZGgBJBD9GSh9T19Y5X3Yph6QxF1LkWqkBDqqw7S8zrEB3KK8MV5eEv5TsyqbMM937JryFRftXC6rDoXtVohzzQovoo/44h/1h/0h/1/*)#hdfkcw3a",
+     "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+     "mnemonicpassphrase": "",
+     "timestamp": 0,
+     "active": false,
+     "range": [
+      0,
+      5
+     ],
+     "next": 2,
+     "next_index": 2
+    },
+    {
+     "desc": "pkh(tprv8ZgxMBicQKsPdmJDTZGgBJBD9GSh9T19Y5X3Yph6QxF1LkWqkBDqqw7S8zrEB3KK8MV5eEv5TsyqbMM937JryFRftXC6rDoXtVohzzQovoo/44h/1h/0h/0/*)#ljlc8q4t",
+     "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+     "mnemonicpassphrase": "",
+     "timestamp": 1417735837,
+     "active": true,
+     "internal": false,
+     "range": [
+      0,
+      10
+     ],
+     "next": 7,
+     "next_index": 7
+    },
+    {
+     "desc": "pkh(tprv8ZgxMBicQKsPdmJDTZGgBJBD9GSh9T19Y5X3Yph6QxF1LkWqkBDqqw7S8zrEB3KK8MV5eEv5TsyqbMM937JryFRftXC6rDoXtVohzzQovoo/44h/1h/0h/1/*)#wx6e649n",
+     "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+     "mnemonicpassphrase": "",
+     "timestamp": 1417735837,
+     "active": true,
+     "internal": true,
+     "range": [
+      0,
+      9
+     ],
+     "next": 6,
+     "next_index": 6
+    },
+    {
+     "desc": "pkh(tprv8ZgxMBicQKsPdmJDTZGgBJBD9GSh9T19Y5X3Yph6QxF1LkWqkBDqqw7S8zrEB3KK8MV5eEv5TsyqbMM937JryFRftXC6rDoXtVohzzQovoo/9h/1h/4h/0h/0/*)#0j97z4j5",
+     "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+     "mnemonicpassphrase": "",
+     "timestamp": 1417735837,
+     "active": false,
+     "coinjoin": true,
+     "range": [
+      0,
+      3
+     ],
+     "next": 0,
+     "next_index": 0
+    }
+   ]
+  },
+  "getaddressinfo": [
+   {
+    "address": "yLYprFXH7G1JokbWvHUJ2Sm2cgAR7cfHj2",
+    "scriptPubKey": "76a9140287c5dae446098d8533a29b98c6a1f1552c4ead88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([b8688df1/44h/1h/0h/0/1]023627f4960d8be11215084a712942395b32b89f6abd933eb3dba4299fa756d733)#wl8n96ep",
+    "parent_desc": "combo([b8688df1/44h/1h/0h]tpubDDXmzanE4ragV7mFXXoudwnPccbZmBGtKiWMp7CQS4MGycMLLiPThrf8pqPsrTjWHG3a84AV12XukZpLMjrgqzD9JuvFxwn2ChUm78vSrKE/0/*)#hgvsdl8j",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "023627f4960d8be11215084a712942395b32b89f6abd933eb3dba4299fa756d733",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 0,
+    "hdkeypath": "m/44h/1h/0h/0/1",
+    "hdmasterfingerprint": "b8688df1",
+    "labels": [
+     "savings"
+    ]
+   },
+   {
+    "address": "yXdosqAQzsofLSYBiA5mWpgmQRyfKf7EJN",
+    "scriptPubKey": "76a9147c226c9ddd9584e866435d8ea0ce16c9d04905b488ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([b8688df1/44h/1h/0h/0/0]02080faab833c4787baabac2eb47f64a2654f92a1b70ca8dc2f09679179ac362a1)#00jnstv8",
+    "parent_desc": "combo([b8688df1/44h/1h/0h]tpubDDXmzanE4ragV7mFXXoudwnPccbZmBGtKiWMp7CQS4MGycMLLiPThrf8pqPsrTjWHG3a84AV12XukZpLMjrgqzD9JuvFxwn2ChUm78vSrKE/0/*)#hgvsdl8j",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "02080faab833c4787baabac2eb47f64a2654f92a1b70ca8dc2f09679179ac362a1",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 0,
+    "hdkeypath": "m/44h/1h/0h/0/0",
+    "hdmasterfingerprint": "b8688df1",
+    "labels": [
+     ""
+    ]
+   },
+   {
+    "address": "yf55JuKg3tcyQpyPvjPbk41AzDh6jYSivQ",
+    "scriptPubKey": "76a914cdb29605ce775b73aebabd766e868c3b45b834d288ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([b8688df1/44h/1h/0h/0/2]0281ac40363a1e4467c5eb098ff2b43c0a07488624a7cfb8c285898b2c9e3b40ac)#0mwguxn3",
+    "parent_desc": "combo([b8688df1/44h/1h/0h]tpubDDXmzanE4ragV7mFXXoudwnPccbZmBGtKiWMp7CQS4MGycMLLiPThrf8pqPsrTjWHG3a84AV12XukZpLMjrgqzD9JuvFxwn2ChUm78vSrKE/0/*)#hgvsdl8j",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "0281ac40363a1e4467c5eb098ff2b43c0a07488624a7cfb8c285898b2c9e3b40ac",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 0,
+    "hdkeypath": "m/44h/1h/0h/0/2",
+    "hdmasterfingerprint": "b8688df1",
+    "labels": [
+     "tab\there and % and é"
+    ]
+   },
+   {
+    "address": "yjGiynRMn6Q3D92zmqrRVdXhHSuc432cJN",
+    "scriptPubKey": "76a914fbc71c4192a093d141b2e8c8dd85a39e27c5222d88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([b8688df1/44h/1h/0h/1/1]034def8d61b431f1a8e0b9d82d696cf4156fada5d731bf6322bb406d4ce7616994)#h2tzq6f2",
+    "parent_desc": "combo([b8688df1/44h/1h/0h]tpubDDXmzanE4ragV7mFXXoudwnPccbZmBGtKiWMp7CQS4MGycMLLiPThrf8pqPsrTjWHG3a84AV12XukZpLMjrgqzD9JuvFxwn2ChUm78vSrKE/1/*)#xuf3s2h2",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "034def8d61b431f1a8e0b9d82d696cf4156fada5d731bf6322bb406d4ce7616994",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 0,
+    "hdkeypath": "m/44h/1h/0h/1/1",
+    "hdmasterfingerprint": "b8688df1",
+    "labels": []
+   },
+   {
+    "address": "yja9ZLhQHS3qoWYL1RMmVqKX87uRywVSq5",
+    "scriptPubKey": "76a914ff12b2e975d204f15ec8c218fe82c4718682f5ad88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([ff12b2e9]02d815fc36510b3e3602b0c45fd03da05bcb0841b09f2e1e2e81737a411c964e26)#uwxuc90u",
+    "parent_desc": "combo([ff12b2e9]02d815fc36510b3e3602b0c45fd03da05bcb0841b09f2e1e2e81737a411c964e26)#fhkp32qa",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "02d815fc36510b3e3602b0c45fd03da05bcb0841b09f2e1e2e81737a411c964e26",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1,
+    "hdkeypath": "m",
+    "hdmasterfingerprint": "ff12b2e9",
+    "labels": [
+     "loose"
+    ]
+   }
+  ]
+ }
+}

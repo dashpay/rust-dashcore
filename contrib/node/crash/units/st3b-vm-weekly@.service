@@ -1,0 +1,26 @@
+[Unit]
+Description=ST3b VM-level power-loss weekly: component %i (PLAN-ST3b-S7 §2.4)
+
+# One component of the week (%i: v-ibd-ext4, v-reorg-xfs, ...), started in turn by
+# st3b-vm-weekly.service after it built everything: weekly-vm.sh --component reads the week's
+# binaries, guest and seed from the out dir the driver recorded, and holds
+# /work/scratch/st3b/weekly-vm/guest.lock while its guest runs (one guest at a time). Killed at its
+# timeout, it writes a `TIMEOUT <component>` row to the summary and the ledger first. Each
+# component's TimeoutStartSec is in its drop-in (st3b-vm-weekly@<component>.service.d/), with the
+# routine week's kill counts for the W-40k components (S8): (kills x wall per counted kill + the
+# tail, the sync to the tip after the last kill) x 1.5 + the 600 s guest-lock wait, the arithmetic
+# in each (S7 r2 N7).
+[Service]
+Type=oneshot
+Environment=TMPDIR=/work/scratch/st3b/tmp
+WorkingDirectory=/work/scratch/st3b/weekly-vm
+ExecStart=/work/scratch/st3b/weekly-vm/checkout/contrib/node/crash/weekly-vm.sh --component %i
+# A harness stopped by a signal never unwinds: its guest's shell kills QEMU once the run lock is
+# free, and the sweep (with the week's own st3b-crash) removes the container.
+ExecStopPost=/work/scratch/st3b/weekly-vm/checkout/contrib/node/crash/weekly-vm.sh --sweep
+Nice=10
+IOSchedulingClass=idle
+CPUWeight=25
+MemoryMax=16G
+TimeoutStartSec=10min
+TimeoutStopSec=5min

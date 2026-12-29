@@ -855,6 +855,7 @@ impl AddressPool {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::mnemonic::Mnemonic;

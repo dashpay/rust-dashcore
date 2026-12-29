@@ -10,7 +10,7 @@ use std::fmt;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::prelude::CoreBlockHeight;
-use dashcore::{OutPoint, PublicKey, Txid};
+use dashcore::{BlockHash, OutPoint, PublicKey, Txid};
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::address_pool::{AddressPoolType, PublicKeyType};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
@@ -319,6 +319,16 @@ pub enum WalletEvent {
     /// transactions with any UTXO they created, move the unconfirmed ones back
     /// to the mempool with their UTXOs, mark the restored coins unspent, and
     /// lower its synced height to `height` when it is above it.
+    ///
+    /// A [`RewindKind::Open`](crate::RewindKind::Open) rewind below the wallet's
+    /// finality floor resets the wallet to its birth instead: `height` is then
+    /// `birth_height - 1`. Every mined transaction goes, finalized ones
+    /// included, and so do the applied ChainLock, the synced locator, the
+    /// finality floor and the observed spends, so a consumer must save the
+    /// wallet's metadata again. The unmined transactions stay, as a truncation
+    /// keeps them: with their UTXOs, the coins they spend still spent, and
+    /// their InstantSend locks. An InstantSend-locked transaction from a block
+    /// stays as unconfirmed.
     ChainTruncated {
         /// ID of the affected wallet.
         wallet_id: WalletId,
@@ -332,6 +342,11 @@ pub enum WalletEvent {
         unconfirmed_txids: Vec<Txid>,
         /// Coins the removed transactions spent, unspent again.
         restored_outpoints: Vec<OutPoint>,
+        /// Whether this is the open reset to birth rather than a truncation.
+        /// With `reset` the consumer must also drop its saved ChainLock
+        /// marker, locator and finality floor, and save the wallet's metadata
+        /// again.
+        reset: bool,
         /// Wallet balance after the truncation.
         balance: WalletCoreBalance,
         /// Post-event balance **snapshots** for accounts whose balance
@@ -392,11 +407,17 @@ pub enum WalletEvent {
     /// committed a batch covering blocks up to `height`. No records or
     /// balance — consumers persist this as a checkpoint atomically with
     /// any records/balance from prior `BlockProcessed` events in the batch.
+    /// The checkpoint is `height` and `locator` together: a host persists
+    /// both as one value.
     SyncHeightAdvanced {
         /// ID of the affected wallet.
         wallet_id: WalletId,
         /// New scanned height for the wallet.
         height: CoreBlockHeight,
+        /// The block locator now stored with the checkpoint: the checkpoint
+        /// block's hash first, as Core's `LocatorEntries` builds it. Empty
+        /// after a height-only advance, which clears the stored locator.
+        locator: Vec<BlockHash>,
     },
     /// A chainlock was applied to the wallet: its
     /// `last_applied_chain_lock` metadata advanced (strictly forward by
@@ -541,16 +562,18 @@ impl fmt::Display for WalletEvent {
                 txids,
                 unconfirmed_txids,
                 restored_outpoints,
+                reset,
                 balance,
                 account_balances,
                 ..
             } => write!(
                 f,
-                "ChainTruncated(height={}, removed={}, unconfirmed={}, restored={}, balance={}, account_balances={})",
+                "ChainTruncated(height={}, removed={}, unconfirmed={}, restored={}, reset={}, balance={}, account_balances={})",
                 height,
                 txids.len(),
                 unconfirmed_txids.len(),
                 restored_outpoints.len(),
+                reset,
                 balance,
                 format_account_balances(account_balances),
             ),

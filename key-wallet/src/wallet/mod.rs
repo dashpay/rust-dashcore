@@ -3,25 +3,40 @@
 //! This module provides comprehensive wallet functionality including
 //! multiple accounts, seed management, and transaction coordination.
 
+#[cfg(feature = "bincode")]
+mod account_check;
 pub mod accounts;
 pub mod backup;
 pub mod balance;
+#[cfg(feature = "bincode")]
+pub(crate) mod codec;
+pub mod encrypted;
+#[cfg(feature = "encryption")]
+pub mod encryption;
+#[cfg(feature = "bincode")]
+pub mod file;
 pub mod helper;
+pub mod imported;
 pub mod initialization;
+#[cfg(feature = "bincode")]
+pub mod key_check;
+mod lock;
 pub mod managed_wallet_info;
+pub mod masternode;
 pub mod metadata;
 pub mod root_extended_keys;
 pub mod stats;
 
 pub use self::balance::WalletCoreBalance;
+use self::encrypted::{EncryptedWallet, SecretKind};
+use self::imported::ImportedKeys;
 pub use self::managed_wallet_info::ManagedWalletInfo;
 use self::root_extended_keys::{RootExtendedPrivKey, RootExtendedPubKey};
 use crate::account::account_collection::AccountCollection;
-use crate::mnemonic::Mnemonic;
+use crate::mnemonic::{Mnemonic, WalletMnemonic};
+use crate::secret::Passphrase;
 use crate::seed::Seed;
 use crate::Network;
-#[cfg(feature = "bincode")]
-use bincode_derive::{Decode, Encode};
 use core::fmt;
 use dashcore_hashes::sha256;
 use hex_conservative::DisplayHex;
@@ -30,9 +45,14 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 /// Type of wallet based on how it was created
+///
+/// The bincode codec is hand-written (`wallet/codec.rs`) with a fixed tag per
+/// variant; reordering or appending variants never changes the bytes. Variants from
+/// [`MnemonicWithPassphrase`](Self::MnemonicWithPassphrase) on exist only in the
+/// versioned wallet file (`Wallet::to_bytes`, `Wallet::backup`); the `bincode` encoding of a
+/// [`Wallet`] and serde refuse them.
 #[derive(Debug, Clone, Zeroize)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "bincode", derive(Encode, Decode))]
 pub enum WalletType {
     /// Standard mnemonic wallet without passphrase
     Mnemonic {
@@ -63,6 +83,31 @@ pub enum WalletType {
     /// needed for address generation and transaction tracking.
     /// [`Wallet::wallet_id`] identifies the wallet — see [`Wallet::new_watch_only`].
     WatchOnly,
+    /// A mnemonic with a non-empty passphrase, or any Dash Core-mode mnemonic. A
+    /// [`WalletMnemonic::Bip39`] with an empty passphrase is [`WalletType::Mnemonic`]
+    /// (the codec refuses it here).
+    ///
+    /// Not serialisable through serde: serialising fails and deserialising never
+    /// produces it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    MnemonicWithPassphrase {
+        mnemonic: WalletMnemonic,
+        passphrase: Passphrase,
+        root_extended_private_key: RootExtendedPrivKey,
+    },
+    /// Can hold secret keys but has no seed (Core `createwallet blank=true`): only what is
+    /// imported into it. Made by [`Wallet::new_seedless`]; [`Wallet::upgrade_to_hd`] adds a
+    /// seed.
+    ///
+    /// Not serialisable through serde, like [`MnemonicWithPassphrase`](Self::MnemonicWithPassphrase).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    Seedless,
+    /// One of the types that can hold secret keys, encrypted. Made by `Wallet::encrypt`
+    /// (feature `encryption`).
+    ///
+    /// Not serialisable through serde, like [`MnemonicWithPassphrase`](Self::MnemonicWithPassphrase).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    Encrypted(Box<EncryptedWallet>),
 }
 
 /// Complete wallet implementation
@@ -70,18 +115,47 @@ pub enum WalletType {
 /// This is an immutable wallet structure that only changes when accounts are added.
 /// Mutable metadata like name, description, and sync status are stored separately
 /// in ManagedWalletInfo.
+///
+/// The bincode codec is hand-written (`wallet/codec.rs`); it writes the same bytes
+/// the derive did.
+///
+/// The `serde` and `bincode` encodings depend on the `bls` and `eddsa` features: another build can
+/// read the accounts wrongly. To store a wallet, use `Wallet::to_bytes` and `Wallet::from_bytes`.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "bincode", derive(Encode, Decode))]
 pub struct Wallet {
     /// Network this wallet is associated with
     pub network: Network,
-    /// Unique wallet ID (SHA256 hash of root public key)
+    /// Unique wallet ID: a hash of the root public key ([`Wallet::compute_wallet_id`]), or the
+    /// ID the wallet was given
     pub wallet_id: [u8; 32],
     /// Wallet type (mnemonic, mnemonic with passphrase, or watch-only)
     pub wallet_type: WalletType,
     /// All accounts organized by network
     pub accounts: AccountCollection,
+    /// Never written through serde: serialising a wallet that has any fails.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_deserializing,
+            skip_serializing_if = "ImportedKeys::is_empty",
+            serialize_with = "imported::refuse_serde"
+        )
+    )]
+    imported: ImportedKeys,
+    /// The wallet was given its ID instead of deriving it from a root key, and keeps it when it
+    /// gets a root key. Refused by serde like `imported`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_deserializing,
+            skip_serializing_if = "core::ops::Not::not",
+            serialize_with = "imported::refuse_serde"
+        )
+    )]
+    stored_id: bool,
 }
 
 /// Wallet scan result
@@ -151,11 +225,27 @@ impl Wallet {
     /// stored root private key), this recomputes the id from that key. For the
     /// [`WalletType::WatchOnly`] and [`WalletType::ExternalSignable`] unit
     /// variants there is no root key on hand, so the id fed in at construction
-    /// time (`self.wallet_id`) is returned as-is.
+    /// time (`self.wallet_id`) is returned as-is. So is the ID of a
+    /// [`WalletType::Seedless`] wallet, also after [`Wallet::upgrade_to_hd`].
     pub fn compute_wallet_id(&self) -> [u8; 32] {
+        if self.keeps_id() {
+            return self.wallet_id;
+        }
         match &self.wallet_type {
-            WalletType::WatchOnly | WalletType::ExternalSignable => self.wallet_id,
-            _ => Self::compute_wallet_id_from_root_extended_pub_key(
+            WalletType::WatchOnly | WalletType::ExternalSignable | WalletType::Seedless => {
+                self.wallet_id
+            }
+            WalletType::Mnemonic {
+                ..
+            }
+            | WalletType::Seed {
+                ..
+            }
+            | WalletType::ExtendedPrivKey(_)
+            | WalletType::MnemonicWithPassphrase {
+                ..
+            }
+            | WalletType::Encrypted(_) => Self::compute_wallet_id_from_root_extended_pub_key(
                 &self
                     .root_extended_pub_key_cow()
                     .expect("signing wallet types always have a root public key"),
@@ -164,8 +254,20 @@ impl Wallet {
         }
     }
 
+    /// Whether the wallet keeps a given ID once it has a root key.
+    pub(crate) fn keeps_id(&self) -> bool {
+        self.stored_id
+            || match &self.wallet_type {
+                WalletType::Encrypted(encrypted) => encrypted.kind == SecretKind::Seedless,
+                wallet_type => matches!(wallet_type, WalletType::Seedless),
+            }
+    }
+
+    /// Drops every secret: the wallet becomes [`WalletType::ExternalSignable`], and imported
+    /// secret keys become watched public keys.
     pub fn downgrade_to_external_signable(&mut self) {
         self.wallet_type = WalletType::ExternalSignable;
+        self.imported.drop_secrets();
     }
 
     /// Domain-separation tag appended (with the network discriminant) when a
@@ -229,6 +331,7 @@ impl fmt::Display for Wallet {
 impl Zeroize for Wallet {
     fn zeroize(&mut self) {
         self.wallet_type.zeroize();
+        self.imported.zeroize();
     }
 }
 
@@ -238,7 +341,41 @@ impl Drop for Wallet {
     }
 }
 
+/// Wipes every secret-bearing variant.
+impl Drop for WalletType {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+// `Wallet`, `WalletType` and the secret types that later wallet types embed must
+// keep these traits (a derived `Decode` on a containing type also needs
+// `BorrowDecode`); checked by every `cargo check --lib` under that build's features.
+const _: () = {
+    const fn assert_core<T: Clone + fmt::Debug + Zeroize>() {}
+    #[cfg(feature = "bincode")]
+    const fn assert_codec<
+        T: bincode::Encode + bincode::Decode<()> + for<'de> bincode::BorrowDecode<'de, ()>,
+    >() {
+    }
+    assert_core::<crate::secret::SecretBytes>();
+    assert_core::<crate::mnemonic::DashCoreMnemonic>();
+    assert_core::<WalletMnemonic>();
+    assert_core::<EncryptedWallet>();
+    assert_core::<WalletType>();
+    assert_core::<Wallet>();
+    #[cfg(feature = "bincode")]
+    {
+        assert_codec::<crate::secret::SecretBytes>();
+        assert_codec::<crate::mnemonic::DashCoreMnemonic>();
+        assert_codec::<WalletMnemonic>();
+        assert_codec::<WalletType>();
+        assert_codec::<Wallet>();
+    }
+};
+
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::account::account_collection::AccountCollection;
@@ -860,5 +997,87 @@ mod tests {
         let external =
             Wallet::new_external_signable(Network::Mainnet, stored_id, AccountCollection::new());
         assert_eq!(external.compute_wallet_id(), stored_id);
+    }
+
+    /// `Drop for WalletType` is `zeroize()`; check what `zeroize()` wipes in each
+    /// secret-bearing variant (no test reads freed memory).
+    #[test]
+    fn test_wallet_type_zeroize_wipes_secrets() {
+        const PHRASE: &str =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        let mnemonic = Mnemonic::from_phrase(PHRASE).unwrap();
+        let seed = Seed::new(*mnemonic.to_seed(""));
+        let root = RootExtendedPrivKey::new_master(seed.as_slice()).unwrap();
+        // secp256k1's `non_secure_erase` leaves the key at [1; 32].
+        let assert_root_wiped = |root: &RootExtendedPrivKey| {
+            assert_eq!(*root.root_private_key.to_bytes(), [1u8; 32]);
+            assert_eq!(root.root_chain_code.as_ref(), &[0u8; 32]);
+        };
+
+        let mut wallet_type = WalletType::Mnemonic {
+            mnemonic,
+            root_extended_private_key: root.clone(),
+        };
+        wallet_type.zeroize();
+        let WalletType::Mnemonic {
+            mnemonic,
+            root_extended_private_key,
+        } = &wallet_type
+        else {
+            panic!("variant changed");
+        };
+        let remaining = mnemonic.phrase();
+        assert!(PHRASE.split(' ').all(|word| !remaining.split(' ').any(|w| w == word)));
+        assert_root_wiped(root_extended_private_key);
+
+        let mut wallet_type = WalletType::Seed {
+            seed,
+            root_extended_private_key: root.clone(),
+        };
+        wallet_type.zeroize();
+        let WalletType::Seed {
+            seed,
+            root_extended_private_key,
+        } = &wallet_type
+        else {
+            panic!("variant changed");
+        };
+        assert_eq!(seed.as_slice(), &[0u8; 64]);
+        assert_root_wiped(root_extended_private_key);
+
+        let mut wallet_type = WalletType::ExtendedPrivKey(root.clone());
+        wallet_type.zeroize();
+        let WalletType::ExtendedPrivKey(root_extended_private_key) = &wallet_type else {
+            panic!("variant changed");
+        };
+        assert_root_wiped(root_extended_private_key);
+
+        for compat in
+            [crate::mnemonic::MnemonicCompat::Bip39, crate::mnemonic::MnemonicCompat::DashCore]
+        {
+            let mut wallet_type = WalletType::MnemonicWithPassphrase {
+                mnemonic: WalletMnemonic::parse(PHRASE, compat).unwrap(),
+                passphrase: Passphrase::from_slice(b"hunter2"),
+                root_extended_private_key: root.clone(),
+            };
+            wallet_type.zeroize();
+            let WalletType::MnemonicWithPassphrase {
+                mnemonic,
+                passphrase,
+                root_extended_private_key,
+            } = &wallet_type
+            else {
+                panic!("variant changed");
+            };
+            let remaining = match mnemonic {
+                WalletMnemonic::Bip39(m) => m.phrase().to_string(),
+                WalletMnemonic::DashCore(m) => {
+                    String::from_utf8_lossy(m.phrase().expose()).into_owned()
+                }
+            };
+            assert!(PHRASE.split(' ').all(|word| !remaining.split(' ').any(|w| w == word)));
+            assert!(passphrase.is_empty());
+            assert_root_wiped(root_extended_private_key);
+        }
     }
 }

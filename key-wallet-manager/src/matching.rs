@@ -36,6 +36,13 @@ impl FilterMatchKey {
 ///
 /// Entries with `key.height() <= min_height` are skipped. Pass `0` to test
 /// every filter in the input.
+///
+/// With `parallel-filters`, the filters are matched in parallel only when the
+/// call runs on a rayon pool's thread (inside the caller's
+/// `ThreadPool::install`), and serially elsewhere: rayon's global pool is never
+/// built, so the host bounds the threads (SB0 §7, DEC-112 O5). dash-spv
+/// matches on its own tokio tasks and never calls this from a rayon thread, so
+/// the parallel path serves only hosts that do (dash-spv-bench, for one).
 pub fn check_compact_filters_for_elements(
     input: &HashMap<FilterMatchKey, BlockFilter>,
     script_pubkeys: &[ScriptBuf],
@@ -81,7 +88,7 @@ pub fn check_compact_filters_shard(
     };
 
     #[cfg(feature = "parallel-filters")]
-    if shards == 1 {
+    if shards == 1 && rayon::current_thread_index().is_some() {
         return input.into_par_iter().filter_map(match_filter).collect();
     }
 

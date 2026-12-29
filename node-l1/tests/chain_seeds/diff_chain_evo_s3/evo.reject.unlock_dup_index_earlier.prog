@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then an asset unlock at the newest index the chain mined, refused with bad-assetunlock-duplicated-index; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo unlock_dup_index_earlier
+extend main 1
+extend main 1

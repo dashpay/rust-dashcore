@@ -56,6 +56,7 @@ use crate::consensus::{Decodable, Encodable, encode};
 use crate::crypto::ecdsa::ECDSA_REC_SIG_LEN;
 use crate::hash_types::SpecialTransactionPayloadHash;
 use crate::io;
+use crate::prelude::*;
 
 pub mod asset_lock;
 pub mod asset_unlock;
@@ -106,9 +107,7 @@ pub enum TransactionPayload {
     /// A pseudo-payload that carries the raw `nTxType` u16 read from a pre-DIP-0002
     /// transaction (`version == 0`). Older transactions on the chain were free to put
     /// arbitrary bytes in the type slot; we keep the original value here so that
-    /// `consensus_encode` and `txid` round-trip the on-wire bytes for a non-negative version.
-    /// A negative version writes `0xffff` instead, as Core does
-    /// (see `Transaction::consensus_encode_version_and_type`).
+    /// `consensus_encode` and `txid` continue to round-trip the on-wire bytes faithfully.
     /// This variant has no payload section on the wire.
     ClassicalWithNonStandardVersionTypeBytesPayloadType(u16),
     /// The raw payload of a special transaction this crate can't decode, together with its
@@ -340,6 +339,50 @@ impl TransactionPayload {
         }
     }
 
+    /// Convenience method that assumes the payload to be a provider dissolve payload to get it
+    /// easier.
+    /// Errors if it is not a provider dissolve payload.
+    pub fn to_provider_dissolve_payload(self) -> Result<ProviderDissolvePayload, encode::Error> {
+        if let ProviderDissolvePayloadType(payload) = self {
+            Ok(payload)
+        } else {
+            Err(encode::Error::WrongSpecialTransactionPayloadConversion {
+                expected: ProviderDissolve,
+                actual: self.get_type(),
+            })
+        }
+    }
+
+    /// Convenience method that assumes the payload to be a provider update share payload to get
+    /// it easier.
+    /// Errors if it is not a provider update share payload.
+    pub fn to_update_share_payload(self) -> Result<ProviderUpdateSharePayload, encode::Error> {
+        if let ProviderUpdateSharePayloadType(payload) = self {
+            Ok(payload)
+        } else {
+            Err(encode::Error::WrongSpecialTransactionPayloadConversion {
+                expected: ProviderUpdateShare,
+                actual: self.get_type(),
+            })
+        }
+    }
+
+    /// Convenience method that assumes the payload to be a provider update shared registrar
+    /// payload to get it easier.
+    /// Errors if it is not a provider update shared registrar payload.
+    pub fn to_update_shared_registrar_payload(
+        self,
+    ) -> Result<ProviderUpdateSharedRegistrarPayload, encode::Error> {
+        if let ProviderUpdateSharedRegistrarPayloadType(payload) = self {
+            Ok(payload)
+        } else {
+            Err(encode::Error::WrongSpecialTransactionPayloadConversion {
+                expected: ProviderUpdateSharedRegistrar,
+                actual: self.get_type(),
+            })
+        }
+    }
+
     /// Convenience method that assumes the payload to be a MNHF signal payload to get it
     /// easier.
     /// Errors if it is not a MNHF signal payload.
@@ -395,10 +438,8 @@ pub enum TransactionType {
     /// the operator and voting keys
     ProviderUpdateSharedRegistrar,
     /// A pre-DIP-0002 Classic transaction (`version == 0`) whose on-wire `nTxType`
-    /// bytes were non-zero. The wrapped value is the original u16 read from the wire.
-    /// Serialization re-emits it verbatim for a non-negative version. A negative version
-    /// writes `0xffff` instead, as Core does
-    /// (see `Transaction::consensus_encode_version_and_type`).
+    /// bytes were non-zero. The wrapped value is the original u16 read from the wire,
+    /// which must be re-emitted verbatim during serialization to preserve the txid.
     ClassicalWithNonStandardVersionTypeBytes(u16),
     /// A special transaction type this crate does not know. The wrapped value is the
     /// on-wire `nTxType`; the payload is kept as raw bytes.
@@ -424,7 +465,7 @@ impl Debug for TransactionType {
                 write!(f, "Provider Update Shared Registrar Transaction")
             }
             ClassicalWithNonStandardVersionTypeBytes(raw) => {
-                write!(f, "Classic Transaction (pre-DIP-0002, raw type bytes 0x{raw:04x})")
+                write!(f, "Classic Transaction (non-special version, raw type bytes 0x{raw:04x})")
             }
             Unknown(raw) => write!(f, "Unknown Special Transaction (type {raw})"),
         }
@@ -448,7 +489,7 @@ impl Display for TransactionType {
             ProviderUpdateShare => write!(f, "Provider Update Share"),
             ProviderUpdateSharedRegistrar => write!(f, "Provider Update Shared Registrar"),
             ClassicalWithNonStandardVersionTypeBytes(raw) => {
-                write!(f, "Classic (pre-DIP-0002, raw 0x{raw:04x})")
+                write!(f, "Classic (non-special version, raw 0x{raw:04x})")
             }
             Unknown(raw) => write!(f, "Unknown ({raw})"),
         }
@@ -520,7 +561,22 @@ impl TransactionType {
         }
     }
 
-    /// Decodes the payload based on the transaction type.
+    /// Decodes the payload section of a transaction of this type.
+    ///
+    /// Like Core's `vExtraPayload`, the payload of a special transaction is read through its
+    /// length prefix, so the stream stays aligned whatever the payload holds. It is then parsed
+    /// as the typed payload of this type, which must consume it exactly and re-encode to the
+    /// same bytes; otherwise (unknown type, newer payload version, non-canonical encoding) the
+    /// raw bytes are kept as [`TransactionPayload::RawPayloadType`] so that the transaction
+    /// still re-encodes to the same bytes and txid.
+    ///
+    /// A typed payload is not a valid one, and the typed decoding differs from Core's payload
+    /// extraction (`GetTxPayload`) for payloads Core then refuses: Core extracts a ProTx payload of
+    /// an unknown version holding nothing but the version (refused as `bad-protx-version`) and a
+    /// ProRegTx with a masternode type other than 0 and 1, which stay raw here; and Core fails the
+    /// extraction of a BLS signature or key it reads eagerly (signatures of ProUpServTx,
+    /// ProUpRevTx and MNHF signals, `bestCLSignature`, `quorumSig`, quorum commitments) unless the
+    /// bytes are all zero or a canonical encoding, which this crate doesn't check.
     pub fn consensus_decode<R: io::Read + ?Sized>(
         self,
         d: &mut R,
@@ -586,9 +642,16 @@ pub trait SpecialTransactionBasePayloadEncodable {
     /// Encode the payload with a well-defined format.
     /// Returns the number of bytes written on success.
     ///
-    /// The only errors returned are errors propagated from the writer.
+    /// Errors come from the writer, or from a payload built in code that can't be encoded (a
+    /// version 3 ProTx without `net_info` or payouts, a share count that doesn't match the join
+    /// signatures, ...).
     fn base_payload_data_encode<W: io::Write>(&self, writer: W) -> Result<usize, io::Error>;
 
     /// The hash of the base payload special transaction data.
+    ///
+    /// # Panics
+    ///
+    /// If the payload can't be encoded (see [`Self::base_payload_data_encode`]). Decoded
+    /// payloads always encode.
     fn base_payload_hash(&self) -> SpecialTransactionPayloadHash;
 }

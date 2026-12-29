@@ -439,6 +439,11 @@ impl ManagedWalletInfo {
             None
         };
         if let Some(height) = block_height {
+            // A chain-locked block settles spends and drops finalized records
+            // in the accounts below.
+            if context.is_chain_locked() {
+                self.raise_finality_floor(height);
+            }
             self.record_observed_spends(tx, height);
         }
 
@@ -4369,6 +4374,48 @@ mod tests {
 
         let again = ctx.check_transaction(&tx, in_block(100, 1)).await;
         assert!(again.updated_records.is_empty());
+    }
+
+    /// One transaction paying more consecutive receive addresses than the gap
+    /// window holds — a self-split, a batch payout to fresh invoices. The
+    /// outputs to the first addresses extend the window over the rest, so
+    /// the record emitted on first sight must already own every output, in
+    /// every context, without waiting for the filter rescan to re-deliver
+    /// the block.
+    #[tokio::test]
+    async fn test_transaction_paying_past_the_gap_window_is_recorded_whole() {
+        let block = BlockInfo::new(500, BlockHash::from_slice(&[5u8; 32]).unwrap(), 1_700_000_000);
+        for context in [
+            TransactionContext::Mempool,
+            TransactionContext::InBlock(block),
+            TransactionContext::InChainLockedBlock(block),
+        ] {
+            let mut ctx = TestWalletContext::new_random();
+            let addresses = bip44_receive_addresses(&ctx, DEFAULT_EXTERNAL_GAP_LIMIT * 2 + 5);
+            let tx = paying(1, &addresses.iter().collect::<Vec<_>>(), 10_000);
+            let total = 10_000 * addresses.len() as u64;
+
+            let result = ctx.check_transaction(&tx, context.clone()).await;
+
+            assert_eq!(result.total_received, total, "{context}: every output is ours");
+            assert_eq!(result.new_records.len(), 1, "{context}");
+            let record = &result.new_records[0];
+            assert_eq!(owned_output_count(record), addresses.len(), "{context}: record");
+            assert_eq!(record.net_amount, total as i64, "{context}: record net");
+            assert_eq!(
+                ctx.bip44_account().utxos.len(),
+                addresses.len(),
+                "{context}: every output is credited"
+            );
+            let new_scripts: BTreeSet<ScriptBuf> =
+                result.new_addresses.iter().map(|d| d.info.address.script_pubkey()).collect();
+            assert!(
+                addresses[DEFAULT_EXTERNAL_GAP_LIMIT as usize..]
+                    .iter()
+                    .all(|a| new_scripts.contains(&a.script_pubkey())),
+                "{context}: the window extension is reported for the filter rescan"
+            );
+        }
     }
 
     /// An account that matches a known transaction only at its InstantSend

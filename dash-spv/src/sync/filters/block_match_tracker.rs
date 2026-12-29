@@ -186,7 +186,8 @@ impl BlockMatchTracker {
 
     /// Records the pass of the block for the `wallets` it is in flight or already recorded
     /// for, and returns its number with the block's `(height, batch_start)` once no wallet
-    /// waits for it. A pass queued over a rescan reset is neither, and may predate the scan.
+    /// waits for it. A pass of an earlier scan never reaches this: the caller drops a report from
+    /// an earlier scan.
     pub(super) fn report_pass(
         &mut self,
         height: u32,
@@ -219,6 +220,12 @@ impl BlockMatchTracker {
             return None;
         }
         self.blocks_remaining.remove(hash).map(|block| (block.height, block.batch_start))
+    }
+
+    /// The wallets the in-flight block `hash` still waits for.
+    #[cfg(test)]
+    pub(super) fn awaiting(&self, hash: &BlockHash) -> Option<BTreeSet<WalletId>> {
+        self.blocks_remaining.get(hash).map(|block| block.awaiting.clone())
     }
 
     /// The number of the last pass that applied the block at `key` to `wallet_id`.

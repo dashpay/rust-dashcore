@@ -2,6 +2,7 @@
 //! ordinary sends never spend them, and anything else locked by hand. See
 //! [`ManagedWalletInfo::locked_outpoints`](crate::wallet::ManagedWalletInfo::locked_outpoints).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use dashcore::address::NetworkUnchecked;
@@ -676,8 +677,7 @@ async fn a_coin_locked_ahead_arrives_locked_without_a_balance_refresh() {
     assert!(ctx.managed_wallet.get_spendable_utxos().is_empty());
 }
 
-/// A caller driving one account directly rebuilds the coin without the
-/// wallet's lock set at hand: the coin keeps the lock flag it had.
+/// Account-level confirmation without wallet views preserves the coin's lock.
 #[tokio::test]
 async fn confirming_a_transaction_on_one_account_keeps_the_coin_lock() {
     let mut ctx = TestWalletContext::new_random();
@@ -692,11 +692,14 @@ async fn confirming_a_transaction_on_one_account_keeps_the_coin_lock() {
         .accounts
         .get_by_account_type_match_mut(&account_match.account_type_match)
         .expect("BIP44 account");
-    account.confirm_transaction(
+    account.confirm_transaction_with_observed_spends(
         &funding,
         &account_match,
         block(100),
         TransactionRouter::classify_transaction(&funding),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
     );
 
     let utxo = &ctx.bip44_account().utxos[&coin];

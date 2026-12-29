@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then a version 2 coinbase with no CbTx, refused with bad-cb-type; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo cb_type_not_cbtx
+extend main 1
+extend main 1

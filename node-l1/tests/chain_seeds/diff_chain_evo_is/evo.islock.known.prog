@@ -1,0 +1,3 @@
+# S3is: a valid lock written, then the same lock again: class known.
+islock is_lock_unmined 0
+islock is_lock_known 0

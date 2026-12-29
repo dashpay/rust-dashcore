@@ -35,6 +35,7 @@
 //! * `unstable` - enables unstable features for testing.
 //! * `rand` - (dependency), makes it more convenient to generate random values.
 //! * `bincode` - (dependency), implements bincode serialization and deserialization.
+//! * `base-sdk-bridge` - enables `bridge`, the conversions to and from base-sdk's types.
 //! * `serde` - (dependency), implements `serde`-based serialization and deserialization.
 //!
 
@@ -71,6 +72,10 @@ pub use dashcore_crypto::eddsa;
 extern crate serde;
 extern crate core;
 
+// base-sdk's `dash-params`, under the path name the sources use; W crates build on it directly,
+// not on the node's dash-chainparams (POL-3c).
+extern crate bsdk_params as dash_params;
+
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
@@ -90,6 +95,8 @@ pub mod bip152;
 pub mod bip158;
 pub mod blockdata;
 pub mod bloom;
+#[cfg(feature = "base-sdk-bridge")]
+pub mod bridge;
 pub mod consensus;
 // Private until we either make this a crate or flatten it - still to be decided.
 pub mod bls_sig_utils;

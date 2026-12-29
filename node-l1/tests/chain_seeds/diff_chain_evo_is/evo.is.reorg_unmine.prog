@@ -1,0 +1,4 @@
+# S3is: a block of spends, a valid lock on one of its transactions, then a longer branch from below the block takes the tip: the lock is stored unmined.
+extend main 1 tx=spends
+islock is_lock_mined 0
+fork 1 2

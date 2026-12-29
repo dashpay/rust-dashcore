@@ -1,0 +1,9 @@
+[package]
+name = "prod"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Control (vii): the planted bugs of dashd-chainstate and dash-dml reached through dashd-node's, on a normal edge.
+[dependencies]
+dashd-node = { path = "../dashd-node", features = ["planted-bugs"] }

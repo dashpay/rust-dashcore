@@ -1,0 +1,3 @@
+# S3is: a valid lock written, then another lock for its txid on other inputs: class same-txid.
+islock is_lock_unmined 0
+islock is_lock_same_txid 0

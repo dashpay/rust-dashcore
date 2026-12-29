@@ -1,7 +1,6 @@
 //! Wallet backup and restore functionality
 //!
-//! This module provides serialization and deserialization methods for wallets
-//! using bincode for efficient binary storage.
+//! A backup is the wallet file (`wallet/file.rs`), the same whatever features the build has.
 
 use crate::wallet::Wallet;
 #[cfg(feature = "bincode")]
@@ -9,6 +8,10 @@ use crate::Error;
 
 impl Wallet {
     /// Create a backup of this wallet
+    ///
+    /// The bytes are those of [`Wallet::to_bytes`]. Unless the wallet is encrypted, they hold its
+    /// secrets (mnemonic, seed, keys) in clear: store them only somewhere as protected as the keys
+    /// themselves.
     ///
     /// # Returns
     /// A `Vec<u8>` containing the serialized wallet data
@@ -27,11 +30,17 @@ impl Wallet {
     /// ```
     #[cfg(feature = "bincode")]
     pub fn backup(&self) -> Result<Vec<u8>, Error> {
-        bincode::encode_to_vec(self, bincode::config::standard())
-            .map_err(|e| Error::Serialization(format!("Failed to backup wallet: {}", e)))
+        self.to_bytes()
     }
 
     /// Restore a wallet from a backup
+    ///
+    /// Reads what [`Wallet::from_bytes`] does: also the backups of older versions, which were
+    /// `bincode`-encoded [`Wallet`]s, of builds with any features. [`Wallet::wrong_keys`] finds a
+    /// damaged key.
+    ///
+    /// Those older backups do not say how long they are. One that was cut can read as a wallet
+    /// without its last accounts, so compare its length where that is known.
     ///
     /// # Arguments
     /// * `backup_data` - The serialized wallet data
@@ -48,9 +57,7 @@ impl Wallet {
     /// ```
     #[cfg(feature = "bincode")]
     pub fn restore(backup_data: &[u8]) -> Result<Self, Error> {
-        bincode::decode_from_slice(backup_data, bincode::config::standard())
-            .map(|(wallet, _)| wallet)
-            .map_err(|e| Error::Serialization(format!("Failed to restore wallet: {}", e)))
+        Self::from_bytes(backup_data)
     }
 }
 

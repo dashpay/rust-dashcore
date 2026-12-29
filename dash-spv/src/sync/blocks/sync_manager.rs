@@ -1,5 +1,11 @@
+use super::pipeline::MAX_DECLARED_AHEAD;
+use crate::client::chain::{ChainSub, SubItem};
 use crate::error::{StorageError, SyncResult};
-use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
+use crate::network::PeerRef;
+use crate::network::{
+    Inbound, InboundMessage, MessageType, Misbehaviour, NetworkManager, RequestKey, SubCap,
+    Subscription,
+};
 use crate::storage::{BlockHeaderStorage, BlockStorage};
 use crate::sync::sync_manager::ensure_not_started;
 use crate::sync::{
@@ -12,7 +18,6 @@ use async_trait::async_trait;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::{FilterMatchKey, WalletId, WalletInterface};
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 #[async_trait]
@@ -35,6 +40,42 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
         &[MessageType::Block]
     }
 
+    async fn subscription(&mut self, network: &Arc<dyn NetworkManager>) -> Option<Subscription> {
+        let cap = SubCap::for_kind(MessageType::Block);
+        assert!(cap.requests.get() >= MAX_DECLARED_AHEAD + 4);
+        Some(self.pipeline.requests.subscribe(network, self.wanted_message_types(), cap).await)
+    }
+
+    async fn handle_capped(
+        &mut self,
+        item: Inbound,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        match item {
+            Inbound::Message {
+                peer,
+                msg,
+                request,
+            } => {
+                if let Some(tag) = request {
+                    if !self.pipeline.requests.received(&tag, network.as_ref()) {
+                        if let NetworkMessage::Block(block) = &**msg {
+                            if BlockValidator::new().validate(&HashedBlock::from(block)).is_err() {
+                                network.misbehaving(&peer, Misbehaviour::InvalidBlock);
+                            }
+                        }
+                        return Ok(vec![]);
+                    }
+                }
+                return self.handle_message(peer, Arc::unwrap_or_clone(msg), network).await;
+            }
+            Inbound::RequestFailed(failure, _) => self.pipeline.requests.failed(failure, None),
+            Inbound::CreditAvailable => {}
+        }
+        self.send_pending()?;
+        Ok(vec![])
+    }
+
     async fn start_sync(
         &mut self,
         _network: &Arc<dyn NetworkManager>,
@@ -52,6 +93,7 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
         // drains. Otherwise wait for BlocksNeeded / FiltersSyncComplete events.
         if !self.pipeline.is_complete() {
             self.set_state(SyncState::Syncing);
+            self.pipeline.send_pending()?;
         } else {
             self.set_state(SyncState::WaitForEvents);
         }
@@ -60,11 +102,13 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
 
     /// Keep the whole pipeline across a disconnect: dropping it would make
     /// `FiltersManager` re-track the same blocks and leak `pending_blocks` counters.
-    fn on_disconnect(&mut self) {}
+    fn on_disconnect(&mut self) {
+        self.pipeline.requests.reset();
+    }
 
     async fn handle_message(
         &mut self,
-        peer: SocketAddr,
+        peer: PeerRef,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
@@ -73,13 +117,16 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
         };
 
         let hashed_block = HashedBlock::from(block);
-        // Released before validation, so `send_pending` requests an invalid block again.
-        network.release_request(RequestKey::Block(*hashed_block.hash())).await;
 
         if let Err(e) = BlockValidator::new().validate(&hashed_block) {
-            tracing::warn!("Invalid block {} from {}: {}", hashed_block.hash(), peer, e);
-            network.ban_peer(peer).await;
-            self.pipeline.send_pending(network).await?;
+            tracing::warn!("Invalid block {} from {}: {}", hashed_block.hash(), peer.addr(), e);
+            network.misbehaving(&peer, Misbehaviour::InvalidBlock);
+            let key = RequestKey::Block(*hashed_block.hash());
+            if self.pipeline.wants(hashed_block.hash()) || self.pipeline.requests.id(&key).is_some()
+            {
+                self.pipeline.requests.prefer_other(key, peer.id());
+            }
+            self.send_pending()?;
             return Ok(vec![]);
         }
 
@@ -110,19 +157,21 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
 
         self.progress.add_downloaded(1);
 
-        // No `send_pending` here: the wanted blocks are already declared and the
-        // broker paces them out as capacity frees.
-        self.process_buffered_blocks().await
+        let events = self.process_buffered_blocks().await?;
+        // Taking this block in freed a place in the window: declare the next one.
+        self.send_pending()?;
+        Ok(events)
     }
 
     async fn handle_sync_event(
         &mut self,
         event: &SyncEvent,
-        network: &Arc<dyn NetworkManager>,
+        _network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
         // React to BlocksNeeded events
         if let SyncEvent::BlocksNeeded {
             blocks,
+            scan,
         } = event
         {
             if blocks.is_empty() {
@@ -135,8 +184,20 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
 
             let block_storage = self.block_storage.read().await;
             for (key, wallets) in blocks {
+                let block = (key.height(), *key.hash());
+                if let Some(stall) = self.stalled.get_mut(&block) {
+                    if stall.retry_at.is_some() {
+                        stall.wallets.extend(wallets);
+                        stall.scan = stall.scan.max(*scan);
+                    }
+                    continue;
+                }
                 // Check if block is already stored (from previous sync)
-                if let Some(hashed_block) = block_storage.load_block(key.height()).await? {
+                let stored = block_storage.load_block(key.height()).await.unwrap_or_else(|e| {
+                    tracing::warn!("Downloading block at height {} again: {}", key.height(), e);
+                    None
+                });
+                if let Some(hashed_block) = stored {
                     if hashed_block.hash() != key.hash() {
                         tracing::warn!(
                             "Stored block hash mismatch at height {}. expected: {}, got: {} ",
@@ -151,7 +212,12 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
                         ))));
                     }
                     // Block loaded from storage, add to pipeline for processing
-                    self.pipeline.add_from_storage(hashed_block, key.height(), wallets.clone());
+                    self.pipeline.add_from_storage(
+                        hashed_block,
+                        key.height(),
+                        wallets.clone(),
+                        *scan,
+                    );
                     self.progress.add_from_storage(1);
                     continue;
                 }
@@ -162,13 +228,12 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
             drop(block_storage);
 
             // Queue all blocks that need downloading
-            let newly_wanted = self.pipeline.queue(to_download);
+            let newly_wanted = self.pipeline.queue(to_download, *scan);
             self.progress.add_requested(newly_wanted as u32);
 
-            self.progress.set_state(SyncState::Syncing);
-
-            if self.pipeline.has_pending_requests() {
-                self.send_pending(network).await?;
+            if self.state() != SyncState::WaitingForConnections {
+                self.progress.set_state(SyncState::Syncing);
+                self.pipeline.send_pending()?;
             }
 
             // Process any blocks we loaded from storage
@@ -198,10 +263,28 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
     }
 
     async fn tick(&mut self, _network: &Arc<dyn NetworkManager>) -> SyncResult<Vec<SyncEvent>> {
+        self.retry_stalled().await?;
+        // Refills a place freed with no declaration after it, e.g. by a block taken in
+        // whose handling then failed.
+        self.send_pending()?;
         self.process_buffered_blocks().await
     }
 
     fn progress(&self) -> SyncManagerProgress {
-        SyncManagerProgress::Blocks(self.progress.clone())
+        let mut progress = self.progress.clone();
+        progress.stalled_height = self.stalled.keys().next().map(|key| key.0);
+        SyncManagerProgress::Blocks(progress)
+    }
+
+    fn take_chain_sub(&mut self) -> Option<ChainSub> {
+        self.chain.take()
+    }
+
+    async fn handle_chain_item(
+        &mut self,
+        item: SubItem,
+        _network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        self.on_chain_item(item).await
     }
 }

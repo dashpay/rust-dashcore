@@ -1,0 +1,10 @@
+# S3: 5 blocks of spends, then qc_missing on the next block, refused with bad-qc-missing; then the chain goes on.
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+mutate_evo qc_missing
+extend main 1
+extend main 1
+extend main 1

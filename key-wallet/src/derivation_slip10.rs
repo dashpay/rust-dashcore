@@ -13,9 +13,10 @@ use std::error;
 
 use dashcore::eddsa::{EddsaPkBytes, EddsaPublicKey, EddsaSecretKey, EddsaSkBytes};
 use dashcore::Network;
-use dashcore_hashes::{hash160, sha512, Hash, HashEngine, Hmac, HmacEngine};
+use dashcore_hashes::{hash160, sha512, Hash, HashEngine, HmacEngine};
 #[cfg(feature = "serde")]
 use serde;
+use zeroize::Zeroizing;
 
 // Re-export ChainCode, Fingerprint and ChildNumber from bip32
 use crate::bip32::{ChainCode, ChildIndex, ChildNumber, Fingerprint};
@@ -86,8 +87,7 @@ impl ExtendedEd25519PrivKey {
 
         let mut hmac_engine: HmacEngine<sha512::HashEngine> = HmacEngine::new(b"ed25519 seed");
         hmac_engine.input(seed);
-        let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
-        let hmac_bytes = hmac_result.as_byte_array();
+        let hmac_bytes = Zeroizing::new(*hmac_engine.finalize().as_byte_array());
 
         // First 32 bytes are the private key seed
         let private_key =
@@ -139,8 +139,7 @@ impl ExtendedEd25519PrivKey {
         hmac_engine.input(self.private_key.as_bytes());
         hmac_engine.input(&u32::from(child).to_be_bytes());
 
-        let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
-        let hmac_bytes = hmac_result.as_byte_array();
+        let hmac_bytes = Zeroizing::new(*hmac_engine.finalize().as_byte_array());
 
         // First 32 bytes become the new private key seed
         let private_key =

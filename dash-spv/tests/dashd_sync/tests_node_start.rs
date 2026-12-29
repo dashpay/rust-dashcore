@@ -61,6 +61,7 @@ async fn assert_listens_on_p2p_port(node: &DashCoreNode) {
     ignore = "dashd sets SO_REUSEADDR, which on Windows lets it bind over the held listener"
 )]
 async fn start_moves_to_fresh_ports_when_its_p2p_port_is_taken() {
+    out_under_rdashd!();
     let Some(mut t) = minimal_node() else {
         return;
     };
@@ -76,6 +77,7 @@ async fn start_moves_to_fresh_ports_when_its_p2p_port_is_taken() {
 
 #[tokio::test]
 async fn start_moves_to_fresh_ports_when_its_rpc_port_is_taken() {
+    out_under_rdashd!();
     let Some(mut t) = minimal_node() else {
         return;
     };
@@ -91,6 +93,7 @@ async fn start_moves_to_fresh_ports_when_its_rpc_port_is_taken() {
 
 #[tokio::test]
 async fn start_fails_at_once_when_dashd_exits_for_another_reason() {
+    out_under_rdashd!();
     let Some(mut t) = minimal_node() else {
         return;
     };

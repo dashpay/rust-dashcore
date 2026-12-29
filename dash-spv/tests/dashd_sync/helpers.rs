@@ -2,8 +2,9 @@ use dash_spv::network::NetworkEvent;
 use dash_spv::test_utils::DashCoreNode;
 use dash_spv::{ProgressPercentage, SyncEvent, SyncProgress, SyncState};
 use dashcore::address::NetworkUnchecked;
-use dashcore::{Address, Txid};
+use dashcore::{Address, OutPoint, Txid};
 use key_wallet::account::ManagedAccountTrait;
+use key_wallet::managed_account::transaction_record::{OutputRole, TransactionRecord};
 use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::transaction_builder::{
     BuilderError, TransactionBuilder,
@@ -13,7 +14,7 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::ChildIndex;
 use key_wallet_manager::WalletEvent;
 use key_wallet_manager::{WalletId, WalletManager};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -162,6 +163,7 @@ pub(super) async fn wait_for_wallet_synced(
             Ok(Ok(WalletEvent::SyncHeightAdvanced {
                 wallet_id: id,
                 height,
+                ..
             })) if id == *wallet_id => {
                 synced = height;
                 if synced >= target {
@@ -203,7 +205,7 @@ pub(super) fn is_progress_event(event: &SyncEvent) -> bool {
 /// Wait for a specific network event, returning true if seen within the timeout.
 pub(super) async fn wait_for_network_event(
     receiver: &mut broadcast::Receiver<NetworkEvent>,
-    predicate: impl Fn(&NetworkEvent) -> bool,
+    mut predicate: impl FnMut(&NetworkEvent) -> bool,
     max_wait: Duration,
 ) -> bool {
     let deadline = tokio::time::sleep(max_wait);
@@ -232,6 +234,8 @@ pub(super) struct PeerTracker {
     pub(super) listed: Option<HashSet<SocketAddr>>,
     /// Whether a `PeersUpdated` with no peers arrived since the last `reset_lists`.
     pub(super) emptied: bool,
+    /// The `PeerConnected` events since the last `reset_lists`.
+    pub(super) connected: usize,
 }
 
 impl PeerTracker {
@@ -241,6 +245,7 @@ impl PeerTracker {
             match receiver.try_recv() {
                 Ok(NetworkEvent::PeerConnected(addr)) => {
                     self.peers.insert(addr);
+                    self.connected += 1;
                 }
                 Ok(NetworkEvent::PeerDisconnected(addr)) => {
                     self.peers.remove(&addr);
@@ -254,6 +259,12 @@ impl PeerTracker {
                     self.emptied |= listed.is_empty();
                     self.listed = Some(listed);
                 }
+                Ok(NetworkEvent::SubscriberStalled {
+                    ..
+                })
+                | Ok(NetworkEvent::PinnedPeerFailing {
+                    ..
+                }) => {}
                 Err(broadcast::error::TryRecvError::Empty) => return,
                 Err(e) => panic!("network events lost: {e}"),
             }
@@ -264,6 +275,7 @@ impl PeerTracker {
     pub(super) fn reset_lists(&mut self) {
         self.listed = None;
         self.emptied = false;
+        self.connected = 0;
     }
 }
 
@@ -322,16 +334,6 @@ pub(super) async fn wait_for_mempool_synced(
                 }
             }
         }
-    }
-}
-
-/// Assert that no mempool `TransactionDetected` event arrives within the given duration.
-pub(super) async fn assert_no_mempool_tx(
-    receiver: &mut broadcast::Receiver<WalletEvent>,
-    wait: Duration,
-) {
-    if let Some(txid) = wait_for_mempool_tx(receiver, wait).await {
-        panic!("Unexpected TransactionDetected event with txid: {}", txid);
     }
 }
 
@@ -426,107 +428,26 @@ pub(super) async fn run_disconnect_loop(
 
     client_handle.stop().await;
     ctx.assert_synced(&client_handle.client.progress().await).await;
+    client_handle.shutdown().await;
 }
 
-/// Wait for two clients to sync to the target height concurrently.
-pub(super) async fn wait_for_sync_both(
-    a: &mut ClientHandle,
-    b: &mut ClientHandle,
-    target_height: u32,
-) {
-    tokio::join!(
-        wait_for_sync(&mut a.progress_receiver, target_height),
-        wait_for_sync(&mut b.progress_receiver, target_height),
-    );
+/// The outpoints of every output `record` owns.
+pub(super) fn owned_outputs(record: &TransactionRecord) -> impl Iterator<Item = OutPoint> + '_ {
+    record
+        .output_details
+        .iter()
+        .filter(|d| matches!(d.role, OutputRole::Received | OutputRole::Change))
+        .map(|d| OutPoint::new(record.txid, d.index))
 }
 
-/// Wait for a mempool transaction event from two clients concurrently.
-/// Asserts both detect the same txid.
-pub(super) async fn wait_for_mempool_tx_both(
-    a: &mut ClientHandle,
-    b: &mut ClientHandle,
-    timeout: Duration,
-) -> Option<Txid> {
-    let (r_a, r_b) = tokio::join!(
-        wait_for_mempool_tx(&mut a.wallet_event_receiver, timeout),
-        wait_for_mempool_tx(&mut b.wallet_event_receiver, timeout),
-    );
-    match (r_a, r_b) {
-        (Some(txid_a), Some(txid_b)) => {
-            assert_eq!(txid_a, txid_b, "Clients detected different txids");
-            Some(txid_a)
-        }
-        (None, None) => None,
-        (a, b) => panic!("Strategy mismatch: client_a={:?}, client_b={:?}", a, b),
-    }
-}
-
-/// Collect N mempool transaction events from two clients concurrently.
-/// Asserts both detect the same set of txids.
-pub(super) async fn wait_for_mempool_txs_both(
-    a: &mut ClientHandle,
-    b: &mut ClientHandle,
-    count: usize,
-    timeout: Duration,
-) -> HashSet<Txid> {
-    async fn collect_n(
-        receiver: &mut broadcast::Receiver<WalletEvent>,
-        count: usize,
-        timeout: Duration,
-    ) -> HashSet<Txid> {
-        let mut txids = HashSet::new();
-        for _ in 0..count {
-            let txid = wait_for_mempool_tx(receiver, timeout)
-                .await
-                .expect("Expected TransactionDetected event");
-            txids.insert(txid);
-        }
-        txids
-    }
-
-    let (txids_a, txids_b) = tokio::join!(
-        collect_n(&mut a.wallet_event_receiver, count, timeout),
-        collect_n(&mut b.wallet_event_receiver, count, timeout),
-    );
-    assert_eq!(txids_a, txids_b, "Clients detected different txid sets");
-    txids_a
-}
-
-/// Wait for both clients to reach mempool Synced state.
-pub(super) async fn wait_for_mempool_synced_both(a: &mut ClientHandle, b: &mut ClientHandle) {
-    let (r_a, r_b) = tokio::join!(
-        wait_for_mempool_synced(&mut a.progress_receiver),
-        wait_for_mempool_synced(&mut b.progress_receiver),
-    );
-    assert!(r_a, "Client A: expected mempool to reach Synced state");
-    assert!(r_b, "Client B: expected mempool to reach Synced state");
-}
-
-/// Assert that neither client receives a mempool transaction event within the given duration.
-pub(super) async fn assert_no_mempool_tx_both(
-    a: &mut ClientHandle,
-    b: &mut ClientHandle,
-    wait: Duration,
-) {
-    tokio::join!(
-        assert_no_mempool_tx(&mut a.wallet_event_receiver, wait),
-        assert_no_mempool_tx(&mut b.wallet_event_receiver, wait),
-    );
-}
-
-/// Wait for a network event on both clients concurrently.
-pub(super) async fn wait_for_network_event_both(
-    a: &mut ClientHandle,
-    b: &mut ClientHandle,
-    predicate: impl Fn(&NetworkEvent) -> bool + Clone,
-    max_wait: Duration,
-) -> bool {
-    let pred_clone = predicate.clone();
-    let (r_a, r_b) = tokio::join!(
-        wait_for_network_event(&mut a.network_event_receiver, predicate, max_wait),
-        wait_for_network_event(&mut b.network_event_receiver, pred_clone, max_wait),
-    );
-    r_a && r_b
+/// The coins a store rebuilds from emitted records: every output a record
+/// owns, minus every outpoint a recorded transaction spends.
+pub(super) fn coins_owned_by_records(records: &[TransactionRecord]) -> BTreeSet<OutPoint> {
+    let spent: BTreeSet<OutPoint> = records
+        .iter()
+        .flat_map(|r| r.transaction.input.iter().map(|i| i.previous_output))
+        .collect();
+    records.iter().flat_map(owned_outputs).filter(|outpoint| !spent.contains(outpoint)).collect()
 }
 
 /// Build and sign a payment of `amount` to `destination` from account 0.

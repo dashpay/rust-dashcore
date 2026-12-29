@@ -29,15 +29,20 @@ pub enum WalletError {
     TransactionBuild(String),
     /// Insufficient funds
     InsufficientFunds,
-    /// A truncation below a wallet's applied ChainLock, whose blocks are final
+    /// A truncation below the height up to which a wallet's blocks are final
     TruncateBelowChainLock {
         /// The wallet that refused the truncation
         wallet_id: WalletId,
         /// The height asked to truncate above
         height: u32,
-        /// The height of the wallet's applied ChainLock
+        /// The height up to which the wallet's blocks are final: its refusal
+        /// floor, which is at or above its applied ChainLock. A record written
+        /// before the floor existed reports its applied ChainLock's height,
+        /// not its open reset floor
         chain_locked: u32,
     },
+    /// The wallet implementation does not support the operation
+    Unsupported(String),
 }
 
 impl core::fmt::Display for WalletError {
@@ -63,12 +68,9 @@ impl core::fmt::Display for WalletError {
                 for byte in wallet_id.iter() {
                     write!(f, "{:02x}", byte)?;
                 }
-                write!(
-                    f,
-                    " above {}: blocks up to the ChainLock at {} are final",
-                    height, chain_locked
-                )
+                write!(f, " above {}: blocks up to {} are final", height, chain_locked)
             }
+            WalletError::Unsupported(what) => write!(f, "unsupported: {}", what),
         }
     }
 }

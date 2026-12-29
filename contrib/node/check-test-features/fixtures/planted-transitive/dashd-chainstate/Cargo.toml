@@ -1,0 +1,11 @@
+[package]
+name = "dashd-chainstate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+planted-bugs = ["dash-dml/planted-bugs"]
+
+[dependencies]
+dash-dml = { path = "../dash-dml" }

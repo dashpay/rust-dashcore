@@ -32,21 +32,84 @@ use crate::{BlockHash, io};
 // Re-export NODE_HEADERS_COMPRESSED for convenience
 pub const NODE_HEADERS_COMPRESSED: ServiceFlags = ServiceFlags::NODE_HEADERS_COMPRESSED;
 
-/// Version of the protocol as appearing in network message headers
-/// This constant is used to signal to other peers which features you support.
-/// Increasing it implies that your software also supports every feature prior to this version.
-/// Doing so without support may lead to you incorrectly banning other peers or other peers banning you.
-/// These are the features required for each version:
-/// 70015 - Support receiving invalid compact blocks from a peer without banning them
-/// 70014 - Support compact block messages `sendcmpct`, `cmpctblock`, `getblocktxn` and `blocktxn`
-/// 70013 - Support `feefilter` message
-/// 70012 - Support `sendheaders` message and announce new blocks via headers rather than inv
-/// 70011 - Support NODE_BLOOM service flag and don't support bloom filter messages if it is not set
-/// 70002 - Support `reject` message
-/// 70001 - Support bloom filter messages `filterload`, `filterclear` `filteradd`, `merkleblock` and FILTERED_BLOCK inventory type
-/// 60002 - Support `mempool` message
-/// 60001 - Support `pong` message and nonce in `ping` message
-pub const PROTOCOL_VERSION: u32 = 70237;
+// The protocol-version constants below are Dash Core v24's `src/version.h`, name for name and in
+// its order. `dash/tests/core_v24_protocol_tables.rs` checks them against the extracted table.
+
+/// Version of the protocol as appearing in network message headers (Dash Core v24's
+/// `PROTOCOL_VERSION`).
+///
+/// This constant is used to signal to other peers which features you support. Increasing it
+/// implies that your software also supports every feature prior to this version, up to the
+/// feature gates listed below. Doing so without support may lead to you incorrectly banning other
+/// peers or other peers banning you.
+pub const PROTOCOL_VERSION: u32 = 70242;
+
+/// Initial protocol version, to be increased after version/verack negotiation.
+pub const INIT_PROTO_VERSION: u32 = 209;
+
+/// Peers older than this protocol version are disconnected.
+pub const MIN_PEER_PROTO_VERSION: u32 = 70221;
+
+/// Minimum protocol version of a masternode to accept in DKGs.
+pub const MIN_MASTERNODE_PROTO_VERSION: u32 = 70242;
+
+/// Protocol version that introduced `addrv2` (BIP155).
+pub const ADDRV2_PROTO_VERSION: u32 = 70223;
+
+/// Protocol version that introduced the BLS scheme.
+pub const BLS_SCHEME_PROTO_VERSION: u32 = 70225;
+
+/// Protocol version that introduced the masternode type.
+pub const DMN_TYPE_PROTO_VERSION: u32 = 70227;
+
+/// Protocol version that introduced versioned simplified masternode list entries.
+pub const SMNLE_VERSIONED_PROTO_VERSION: u32 = 70228;
+
+/// Protocol version that settled the field order of `mnlistdiff`'s version.
+pub const MNLISTDIFF_VERSION_ORDER: u32 = 70229;
+
+/// Protocol version that added chain locks to `mnlistdiff`.
+pub const MNLISTDIFF_CHAINLOCKS_PROTO_VERSION: u32 = 70230;
+
+/// Protocol version from which legacy ISLOCK messages and their inventory type were dropped.
+pub const NO_LEGACY_ISLOCK_PROTO_VERSION: u32 = 70231;
+
+/// Protocol version that added the inventory type for `dsq` messages
+/// ([`Inventory::Dsq`](crate::network::message_blockdata::Inventory::Dsq)).
+pub const DSQ_INV_VERSION: u32 = 70234;
+
+/// Protocol version from which `headers2` may carry 8000 headers instead of 2000.
+pub const INCREASE_MAX_HEADERS2_VERSION: u32 = 70235;
+
+/// Protocol version that introduced the BIP324 v2 transport with Dash's short message IDs
+/// (128-167).
+pub const BIP324_DASH_BASELINE_VERSION: u32 = 70235;
+
+/// Protocol version that changed the behavior of `qrinfo`.
+pub const EFFICIENT_QRINFO_VERSION: u32 = 70236;
+
+/// Protocol version from which the `cycleHash` of an `isdlock` is its quorum's base block.
+pub const ISDLOCK_CYCLEHASH_UPDATE_VERSION: u32 = 70237;
+
+/// Protocol version that introduced the `platformban` message.
+pub const PLATFORM_BAN_VERSION: u32 = 70238;
+
+/// Protocol version that banned re-propagation of old `qfcommit` enforcement.
+pub const QFCOMMIT_STALE_REPROP_BAN_VERSION: u32 = 70239;
+
+/// Protocol version that gave `platformban` the v2 short ID 168.
+pub const PLATFORMBAN_V2_SHORT_ID_VERSION: u32 = 70240;
+
+/// Protocol version from which CoinJoin `dsa` messages carry a flags field (denomination
+/// promotion/demotion sessions, Dash Core v24).
+pub const COINJOIN_REBALANCE_VERSION: u32 = 70241;
+
+/// Protocol version from which version 2 asset unlocks are announced by instance hash with the
+/// `MSG_ASSET_UNLOCK` inventory type ([`Inventory::AssetUnlock`]); peers below it are announced
+/// the txid as a plain transaction (Dash Core v24).
+///
+/// [`Inventory::AssetUnlock`]: crate::network::message_blockdata::Inventory::AssetUnlock
+pub const ASSET_UNLOCK_INV_VERSION: u32 = 70242;
 
 /// Mainnet height from which Dash HD/BIP39 wallets could first exist on chain.
 ///
@@ -92,9 +155,7 @@ impl ServiceFlags {
     /// clients.
     pub const NETWORK: ServiceFlags = ServiceFlags(1 << 0);
 
-    /// BLOOM means the node is capable and willing to handle bloom-filtered connections.  Dash
-    /// Core nodes used to support this by default, without advertising this bit, but no longer do
-    /// as of protocol version 70011 (= NO_BLOOM_VERSION)
+    /// BLOOM means the node is capable and willing to handle bloom-filtered connections.
     pub const BLOOM: ServiceFlags = ServiceFlags(1 << 2);
 
     /// COMPACT_FILTERS means the node will service basic block filter requests.
@@ -102,19 +163,24 @@ impl ServiceFlags {
     pub const COMPACT_FILTERS: ServiceFlags = ServiceFlags(1 << 6);
 
     /// NETWORK_LIMITED means the same as NODE_NETWORK with the limitation of only serving the last
-    /// 288 (2 day) blocks.
+    /// 288 blocks.
     /// See BIP159 for details on how this is implemented.
     pub const NETWORK_LIMITED: ServiceFlags = ServiceFlags(1 << 10);
 
-    /// NODE_HEADERS_COMPRESSED means the node supports compressed block headers as defined in DIP-0025.
+    /// HEADERS_COMPRESSED means the node supports compressed block headers as defined in DIP-0025.
     /// This allows for more efficient header synchronization by compressing headers from 80 bytes
     /// to as low as 37 bytes using stateful compression techniques.
-    pub const NODE_HEADERS_COMPRESSED: ServiceFlags = ServiceFlags(1 << 11);
+    pub const HEADERS_COMPRESSED: ServiceFlags = ServiceFlags(1 << 11);
 
-    /// P2P_V2 means the node supports the BIP324 v2 transport.
+    /// Core's name for [`Self::HEADERS_COMPRESSED`] (`NODE_HEADERS_COMPRESSED`).
+    pub const NODE_HEADERS_COMPRESSED: ServiceFlags = Self::HEADERS_COMPRESSED;
+
+    /// P2P_V2 means the node supports the BIP324 transport.
     pub const P2P_V2: ServiceFlags = ServiceFlags(1 << 12);
 
-    // NOTE: When adding new flags, remember to update `service_flag_name` accordingly.
+    // NOTE: When adding new flags, remember to update `service_flag_name` accordingly. The set of
+    // flags is Dash Core v24's `ServiceFlags` enum (src/protocol.h): bits 1 (GETUTXO) and 3
+    // (WITNESS) of the Bitcoin flags are not Dash flags and render as unknown.
 
     /// Add [ServiceFlags] together.
     ///
@@ -141,19 +207,25 @@ impl ServiceFlags {
     pub fn as_u64(self) -> u64 {
         self.0
     }
+
+    /// The flags as human readable strings, one per set bit from the lowest, exactly as Dash
+    /// Core's `serviceFlagsToStr` returns them (`NETWORK`, `BLOOM`, ..., `UNKNOWN[2^N]` for a
+    /// bit that is not a Dash flag). No set bit gives an empty vector.
+    pub fn to_strings(self) -> Vec<String> {
+        (0..u64::BITS).filter(|bit| self.0 & (1 << bit) != 0).map(service_flag_name).collect()
+    }
 }
 
-/// Dash Core's `serviceFlagToStr` name for the flag `1 << bit`, or `None` for a bit that is not
-/// a Dash flag (Core names it `UNKNOWN[2^N]`).
-fn service_flag_name(bit: u32) -> Option<&'static str> {
-    match ServiceFlags(1 << bit) {
-        ServiceFlags::NETWORK => Some("NETWORK"),
-        ServiceFlags::BLOOM => Some("BLOOM"),
-        ServiceFlags::COMPACT_FILTERS => Some("COMPACT_FILTERS"),
-        ServiceFlags::NETWORK_LIMITED => Some("NETWORK_LIMITED"),
-        ServiceFlags::NODE_HEADERS_COMPRESSED => Some("HEADERS_COMPRESSED"),
-        ServiceFlags::P2P_V2 => Some("P2P_V2"),
-        _ => None,
+/// Dash Core's `serviceFlagToStr` for the flag `1 << bit`.
+fn service_flag_name(bit: u32) -> String {
+    match 1 << bit {
+        f if f == ServiceFlags::NETWORK.0 => "NETWORK".to_string(),
+        f if f == ServiceFlags::BLOOM.0 => "BLOOM".to_string(),
+        f if f == ServiceFlags::COMPACT_FILTERS.0 => "COMPACT_FILTERS".to_string(),
+        f if f == ServiceFlags::NETWORK_LIMITED.0 => "NETWORK_LIMITED".to_string(),
+        f if f == ServiceFlags::HEADERS_COMPRESSED.0 => "HEADERS_COMPRESSED".to_string(),
+        f if f == ServiceFlags::P2P_V2.0 => "P2P_V2".to_string(),
+        _ => format!("UNKNOWN[2^{}]", bit),
     }
 }
 
@@ -176,18 +248,7 @@ impl fmt::Display for ServiceFlags {
         if *self == ServiceFlags::NONE {
             return write!(f, "ServiceFlags(NONE)");
         }
-        f.write_str("ServiceFlags(")?;
-        let set_bits = (0..u64::BITS).filter(|bit| self.0 & (1 << bit) != 0);
-        for (i, bit) in set_bits.enumerate() {
-            if i > 0 {
-                f.write_str("|")?;
-            }
-            match service_flag_name(bit) {
-                Some(name) => f.write_str(name)?,
-                None => write!(f, "UNKNOWN[2^{}]", bit)?,
-            }
-        }
-        f.write_str(")")
+        write!(f, "ServiceFlags({})", self.to_strings().join("|"))
     }
 }
 
@@ -256,7 +317,7 @@ mod tests {
             ServiceFlags::BLOOM,
             ServiceFlags::COMPACT_FILTERS,
             ServiceFlags::NETWORK_LIMITED,
-            ServiceFlags::NODE_HEADERS_COMPRESSED,
+            ServiceFlags::HEADERS_COMPRESSED,
             ServiceFlags::P2P_V2,
         ];
 
@@ -283,11 +344,8 @@ mod tests {
         // Core's names, in bit order; bits that are not Dash flags are UNKNOWN[2^N].
         assert_eq!("ServiceFlags(NONE)", ServiceFlags::NONE.to_string());
         assert_eq!("ServiceFlags(BLOOM)", ServiceFlags::BLOOM.to_string());
-        let flag =
-            ServiceFlags::BLOOM | ServiceFlags::NETWORK | ServiceFlags::NODE_HEADERS_COMPRESSED;
+        let flag = ServiceFlags::BLOOM | ServiceFlags::NETWORK | ServiceFlags::HEADERS_COMPRESSED;
         assert_eq!("ServiceFlags(NETWORK|BLOOM|HEADERS_COMPRESSED)", flag.to_string());
-        let flag = ServiceFlags::P2P_V2 | ServiceFlags::BLOOM | ServiceFlags::NETWORK;
-        assert_eq!("ServiceFlags(NETWORK|BLOOM|P2P_V2)", flag.to_string());
         let flag = ServiceFlags::NETWORK | 0xf0.into();
         assert_eq!(
             "ServiceFlags(NETWORK|UNKNOWN[2^4]|UNKNOWN[2^5]|COMPACT_FILTERS|UNKNOWN[2^7])",
@@ -296,6 +354,12 @@ mod tests {
         let flag =
             ServiceFlags::NETWORK | ServiceFlags::from(1 << 40) | ServiceFlags::from(1 << 63);
         assert_eq!("ServiceFlags(NETWORK|UNKNOWN[2^40]|UNKNOWN[2^63])", flag.to_string());
+        // Bitcoin's GETUTXO (bit 1) and WITNESS (bit 3) are not Dash flags.
+        assert_eq!(ServiceFlags::from(0b1010).to_strings(), ["UNKNOWN[2^1]", "UNKNOWN[2^3]"]);
+        assert!(ServiceFlags::NONE.to_strings().is_empty());
+        assert_eq!(ServiceFlags::NODE_HEADERS_COMPRESSED, ServiceFlags::HEADERS_COMPRESSED);
+        let flag = ServiceFlags::P2P_V2 | ServiceFlags::BLOOM | ServiceFlags::NETWORK;
+        assert_eq!("ServiceFlags(NETWORK|BLOOM|P2P_V2)", flag.to_string());
         // Every Dash flag has a Core name.
         for f in all.iter() {
             assert!(!f.to_string().contains("UNKNOWN"), "{:x} has no name", f);

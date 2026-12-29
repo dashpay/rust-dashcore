@@ -1348,6 +1348,7 @@ async fn test_update_wallet_synced_height_emits_event_per_wallet() {
             WalletEvent::SyncHeightAdvanced {
                 wallet_id,
                 height,
+                ..
             } => Some((wallet_id, height)),
             _ => None,
         })
@@ -1381,11 +1382,13 @@ async fn test_truncate_above_emits_chain_truncated_per_wallet() {
             txids,
             unconfirmed_txids,
             restored_outpoints,
+            reset,
             balance,
             account_balances,
         } => {
             assert_eq!(*wid, wallet_id);
             assert_eq!(*height, 100);
+            assert!(!reset, "the global truncate is no reset");
             assert_eq!(txids, &vec![spend.txid()]);
             assert!(unconfirmed_txids.is_empty());
             assert_eq!(restored_outpoints, &vec![OutPoint::new(funding.txid(), 0)]);
@@ -1451,6 +1454,118 @@ async fn test_truncate_above_below_a_chain_lock_changes_no_wallet() {
     }
 }
 
+/// Two wallets processed and synced to 200. The one whose id sorts last has a ChainLock floor at
+/// 100, so a batch reaches the other wallet first. Returns the floored wallet, then the other.
+fn two_wallets_one_locked_at_100() -> (WalletManager<ManagedWalletInfo>, WalletId, WalletId) {
+    let (mut manager, first_id, _addr) = setup_manager_with_wallet();
+    let second_id = manager
+        .create_wallet_from_mnemonic(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            0,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+    let (other_id, locked_id) = (first_id.min(second_id), first_id.max(second_id));
+    let ids: Vec<_> = manager.wallet_infos.keys().copied().collect();
+    assert_eq!(ids, [other_id, locked_id], "the floored wallet is reached last");
+    manager.get_wallet_info_mut(&locked_id).unwrap().apply_chain_lock(ChainLock::dummy(100));
+    for wallet_id in [locked_id, other_id] {
+        manager.update_wallet_last_processed_height(&wallet_id, 200);
+        manager.update_wallet_synced_height(&wallet_id, 200);
+    }
+    (manager, locked_id, other_id)
+}
+
+/// The synced heights of `ids`, in order.
+fn synced_heights(manager: &WalletManager<ManagedWalletInfo>, ids: &[WalletId]) -> Vec<u32> {
+    ids.iter().map(|id| manager.get_wallet_info(id).unwrap().synced_height()).collect()
+}
+
+/// A batch rewind with any wallet below its floor, whether owed that height
+/// or reached by `all_above`, refuses for that wallet and changes none.
+#[tokio::test]
+async fn test_a_batch_rewind_refused_by_any_wallet_changes_no_wallet() {
+    let (mut manager, locked_id, other_id) = two_wallets_one_locked_at_100();
+    let mut rx = manager.subscribe_events();
+    let owing_both = BTreeMap::from([(other_id, 150), (locked_id, 99)]);
+    let owing_other = BTreeMap::from([(other_id, 150)]);
+    for (all_above, owed) in [(None, &owing_both), (Some(99), &owing_other)] {
+        match manager.rewind_wallets_above(all_above, owed) {
+            Err(WalletError::TruncateBelowChainLock {
+                wallet_id,
+                height: 99,
+                chain_locked: 100,
+            }) => assert_eq!(wallet_id, locked_id),
+            other => panic!("expected TruncateBelowChainLock, got {other:?}"),
+        }
+        assert!(drain_events(&mut rx).is_empty(), "a refused rewind emits nothing");
+        assert_eq!(synced_heights(&manager, &[locked_id, other_id]), [200, 200]);
+    }
+}
+
+/// Each wallet is truncated once, at the lower of its own height and
+/// `all_above`, with one `ChainTruncated` at that height.
+#[tokio::test]
+async fn test_a_batch_rewind_truncates_each_wallet_once_at_its_own_height() {
+    let (mut manager, locked_id, other_id) = two_wallets_one_locked_at_100();
+    let mut rx = manager.subscribe_events();
+    let owed = BTreeMap::from([(other_id, 150), (locked_id, 190)]);
+    manager.rewind_wallets_above(Some(180), &owed).expect("rewinds");
+    let mut truncated: Vec<_> = drain_events(&mut rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            WalletEvent::ChainTruncated {
+                wallet_id,
+                height,
+                ..
+            } => Some((wallet_id, height)),
+            _ => None,
+        })
+        .collect();
+    truncated.sort();
+    let mut expected = vec![(locked_id, 180), (other_id, 150)];
+    expected.sort();
+    assert_eq!(truncated, expected);
+    assert_eq!(synced_heights(&manager, &[locked_id, other_id]), [180, 150]);
+}
+
+/// A wallet with nothing above its height is left as it is, whatever its
+/// floor, and an owed wallet not managed here is skipped: no event.
+#[tokio::test]
+async fn test_a_batch_rewind_leaves_a_wallet_with_nothing_above_its_height() {
+    let (mut manager, locked_id, other_id) = two_wallets_one_locked_at_100();
+    let mut rx = manager.subscribe_events();
+    let unknown: WalletId = [0xee; 32];
+    let owed = BTreeMap::from([(locked_id, 200), (unknown, 10)]);
+    manager.rewind_wallets_above(None, &owed).expect("nothing to rewind");
+    assert!(drain_events(&mut rx).is_empty());
+    assert_eq!(synced_heights(&manager, &[locked_id, other_id]), [200, 200]);
+    manager.rewind_wallets_above(None, &BTreeMap::new()).expect("nothing owed");
+    assert!(drain_events(&mut rx).is_empty());
+}
+
+/// An implementation relying on the default makes one `truncate_above` at
+/// the lowest height given, which here lowers every wallet; none for none.
+#[tokio::test]
+async fn test_default_batch_rewind_is_one_truncate_at_the_lowest_height() {
+    use crate::test_utils::{MockWalletState, MultiMockWallet};
+    let (owing, other): (WalletId, WalletId) = ([1; 32], [2; 32]);
+    let mut wallet = MultiMockWallet::new();
+    for id in [owing, other] {
+        wallet.insert_wallet(
+            id,
+            MockWalletState {
+                synced_height: 200,
+                ..MockWalletState::default()
+            },
+        );
+    }
+    wallet.rewind_wallets_above(None, &BTreeMap::new()).expect("nothing owed");
+    assert_eq!([owing, other].map(|id| wallet.wallet_synced_height(&id)), [200, 200]);
+    wallet.rewind_wallets_above(Some(180), &BTreeMap::from([(owing, 150)])).expect("truncates");
+    assert_eq!([owing, other].map(|id| wallet.wallet_synced_height(&id)), [150, 150]);
+}
+
 #[tokio::test]
 async fn test_update_wallet_synced_height_does_not_re_emit_when_unchanged() {
     let (mut manager, wallet_id, _addr) = setup_manager_with_wallet();
@@ -1476,6 +1591,994 @@ async fn test_update_wallet_synced_height_does_not_re_emit_when_unchanged() {
         "no SyncHeightAdvanced should fire when height went backwards, got {:?}",
         events
     );
+}
+
+// ---------------------------------------------------------------------------
+// Synced checkpoint locators
+// ---------------------------------------------------------------------------
+
+fn locator(tip: u8) -> Vec<BlockHash> {
+    (0..4).map(|step| BlockHash::from_byte_array([tip - step; 32])).collect()
+}
+
+/// The checkpoints carried by the `SyncHeightAdvanced` events in `events`.
+fn advanced_checkpoints(
+    events: &[WalletEvent],
+) -> Vec<(WalletId, CoreBlockHeight, Vec<BlockHash>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            WalletEvent::SyncHeightAdvanced {
+                wallet_id,
+                height,
+                locator,
+            } => Some((*wallet_id, *height, locator.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn test_synced_checkpoint_stores_height_and_locator_together() {
+    let (mut manager, wallet_id, _addr) = setup_manager_with_wallet();
+    assert_eq!(manager.wallet_synced_locator(&wallet_id), Some(Vec::new()));
+    let mut rx = manager.subscribe_events();
+
+    manager.update_wallet_synced_checkpoint(&wallet_id, 120, locator(120));
+
+    assert_eq!(manager.wallet_synced_height(&wallet_id), 120);
+    assert_eq!(manager.wallet_synced_locator(&wallet_id), Some(locator(120)));
+    assert_eq!(
+        advanced_checkpoints(&drain_events(&mut rx)),
+        vec![(wallet_id, 120, locator(120))],
+        "the event carries the stored locator"
+    );
+}
+
+#[tokio::test]
+async fn test_synced_checkpoint_at_or_below_the_current_height_changes_nothing() {
+    let (mut manager, wallet_id, _addr) = setup_manager_with_wallet();
+    manager.update_wallet_synced_checkpoint(&wallet_id, 120, locator(120));
+    let mut rx = manager.subscribe_events();
+
+    for height in [120, 110] {
+        manager.update_wallet_synced_checkpoint(&wallet_id, height, locator(height as u8));
+        assert_eq!(manager.wallet_synced_height(&wallet_id), 120);
+        assert_eq!(manager.wallet_synced_locator(&wallet_id), Some(locator(120)));
+    }
+    assert_no_events(&mut rx);
+}
+
+#[tokio::test]
+async fn test_synced_height_advance_clears_the_locator() {
+    let (mut manager, wallet_id, _addr) = setup_manager_with_wallet();
+    manager.update_wallet_synced_checkpoint(&wallet_id, 120, locator(120));
+    let mut rx = manager.subscribe_events();
+
+    manager.update_wallet_synced_height(&wallet_id, 130);
+
+    assert_eq!(manager.wallet_synced_height(&wallet_id), 130);
+    assert_eq!(manager.wallet_synced_locator(&wallet_id), Some(Vec::new()));
+    assert_eq!(
+        advanced_checkpoints(&drain_events(&mut rx)),
+        vec![(wallet_id, 130, Vec::new())],
+        "the event carries the cleared locator"
+    );
+}
+
+#[tokio::test]
+async fn test_synced_checkpoint_of_an_unknown_wallet() {
+    let (mut manager, _wallet_id, _addr) = setup_manager_with_wallet();
+    let unknown: WalletId = [0xee; 32];
+    let mut rx = manager.subscribe_events();
+
+    manager.update_wallet_synced_checkpoint(&unknown, 120, locator(120));
+
+    assert_eq!(manager.wallet_synced_locator(&unknown), None);
+    assert_no_events(&mut rx);
+}
+
+// ---------------------------------------------------------------------------
+// Per-wallet rewind
+// ---------------------------------------------------------------------------
+
+const BIRTH: CoreBlockHeight = 50;
+const BIRTH_SEED: CoreBlockHeight = BIRTH - 1;
+const OTHER_MNEMONIC: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+/// What a rewind may change in one wallet.
+#[derive(Debug, PartialEq)]
+struct WalletState {
+    chain_lock: Option<CoreBlockHeight>,
+    txids: BTreeSet<Txid>,
+    utxos: BTreeSet<OutPoint>,
+    synced_height: CoreBlockHeight,
+    last_processed_height: CoreBlockHeight,
+    locator: Vec<BlockHash>,
+    finality_floor: CoreBlockHeight,
+    balance: u64,
+}
+
+fn wallet_state(manager: &WalletManager<ManagedWalletInfo>, wallet_id: &WalletId) -> WalletState {
+    let info = manager.get_wallet_info(wallet_id).expect("wallet info");
+    WalletState {
+        chain_lock: info.last_applied_chain_lock().map(|chain_lock| chain_lock.block_height),
+        txids: info.transaction_history().iter().map(|record| record.txid).collect(),
+        utxos: info.utxos().iter().map(|utxo| utxo.outpoint).collect(),
+        synced_height: info.synced_height(),
+        last_processed_height: info.last_processed_height(),
+        locator: info.synced_locator().to_vec(),
+        finality_floor: info.finality_floor(),
+        balance: info.balance().total(),
+    }
+}
+
+fn external_spend_of(funding: &Transaction) -> Transaction {
+    Transaction {
+        version: 2,
+        lock_time: 0,
+        input: vec![TxIn {
+            previous_output: OutPoint::new(funding.txid(), 0),
+            script_sig: ScriptBuf::new(),
+            sequence: u32::MAX,
+            witness: Witness::default(),
+        }],
+        output: vec![TxOut {
+            value: TX_AMOUNT - 1_000,
+            script_pubkey: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x77; 20])),
+        }],
+        special_transaction_payload: None,
+    }
+}
+
+/// Deliver a block of `txdata` at `height` to `wallet_id` only.
+async fn deliver(
+    manager: &mut WalletManager<ManagedWalletInfo>,
+    wallet_id: &WalletId,
+    txdata: Vec<Transaction>,
+    height: CoreBlockHeight,
+) -> Block {
+    let block = make_block(txdata, height as u8, 1000 + height);
+    let wallets = BTreeSet::from([*wallet_id]);
+    manager.process_block_for_wallets(&block, block.block_hash(), height, &wallets).await;
+    block
+}
+
+/// Add a wallet born at `BIRTH`, funded at 100 and spent to an external
+/// address at 105. Returns the wallet, its funding block, the funding and the
+/// spend.
+async fn add_funded_and_spent(
+    manager: &mut WalletManager<ManagedWalletInfo>,
+    mnemonic: &str,
+) -> (WalletId, Block, Transaction, Transaction) {
+    let wallet_id = manager
+        .create_wallet_from_mnemonic(
+            mnemonic,
+            BIRTH,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+        )
+        .expect("wallet");
+    let addr = manager
+        .get_wallet_info(&wallet_id)
+        .expect("wallet info")
+        .monitored_addresses()
+        .first()
+        .cloned()
+        .expect("an address");
+    let funding = create_tx_paying_to(&addr, mnemonic.len() as u8);
+    let spend = external_spend_of(&funding);
+    let funding_block = deliver(manager, &wallet_id, vec![funding.clone()], 100).await;
+    deliver(manager, &wallet_id, vec![spend.clone()], 105).await;
+    assert_eq!(wallet_state(manager, &wallet_id).balance, 0);
+    (wallet_id, funding_block, funding, spend)
+}
+
+async fn funded_and_spent(
+) -> (WalletManager<ManagedWalletInfo>, WalletId, Block, Transaction, Transaction) {
+    let mut manager = WalletManager::new(Network::Testnet);
+    let (wallet_id, funding_block, funding, spend) =
+        add_funded_and_spent(&mut manager, TEST_MNEMONIC).await;
+    (manager, wallet_id, funding_block, funding, spend)
+}
+
+/// The single `ChainTruncated` in `events`, as (wallet, height, txids,
+/// restored outpoints, balance).
+fn only_truncation(
+    events: &[WalletEvent],
+) -> (WalletId, CoreBlockHeight, Vec<Txid>, Vec<OutPoint>, u64) {
+    let truncations: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            WalletEvent::ChainTruncated {
+                wallet_id,
+                height,
+                txids,
+                restored_outpoints,
+                balance,
+                ..
+            } => Some((
+                *wallet_id,
+                *height,
+                txids.clone(),
+                restored_outpoints.clone(),
+                balance.total(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(truncations.len(), 1, "one ChainTruncated expected, got {events:?}");
+    truncations.into_iter().next().unwrap()
+}
+
+/// The `reset` flag of the single `ChainTruncated` in `events`.
+fn truncation_reset(events: &[WalletEvent]) -> bool {
+    let resets: Vec<bool> = events
+        .iter()
+        .filter_map(|event| match event {
+            WalletEvent::ChainTruncated {
+                reset,
+                ..
+            } => Some(*reset),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resets.len(), 1, "one ChainTruncated expected, got {events:?}");
+    resets[0]
+}
+
+fn sorted(mut txids: Vec<Txid>) -> Vec<Txid> {
+    txids.sort_unstable();
+    txids
+}
+
+#[tokio::test]
+async fn test_live_rewind_below_the_wallets_chain_lock_changes_nothing() {
+    let (mut manager, wallet_id, _, _, _) = funded_and_spent().await;
+    manager.update_wallet_synced_checkpoint(&wallet_id, 105, locator(105));
+    manager.apply_chain_lock(ChainLock::dummy(103));
+    let before = wallet_state(&manager, &wallet_id);
+    assert_eq!(before.chain_lock, Some(103));
+    let mut rx = manager.subscribe_events();
+
+    match manager.rewind_wallet_above(&wallet_id, 101, RewindKind::Live) {
+        Err(WalletError::TruncateBelowChainLock {
+            wallet_id: refused,
+            height: 101,
+            chain_locked: 103,
+        }) => assert_eq!(refused, wallet_id),
+        other => panic!("expected TruncateBelowChainLock, got {other:?}"),
+    }
+
+    assert_eq!(wallet_state(&manager, &wallet_id), before);
+    assert_no_events(&mut rx);
+}
+
+/// A live rewind is refused below the finality floor, not only below the
+/// applied ChainLock: a noted lock pruned the observed spend at 101, which a
+/// truncation could not undo.
+#[tokio::test]
+async fn test_live_rewind_below_the_floor_above_the_chain_lock_changes_nothing() {
+    let (mut manager, wallet_id, _, _, _) = funded_and_spent().await;
+    manager.note_chain_lock_height(120);
+    manager.update_wallet_last_processed_height(&wallet_id, 120);
+    manager.update_wallet_synced_checkpoint(&wallet_id, 120, locator(120));
+    let before = wallet_state(&manager, &wallet_id);
+    assert_eq!(before.chain_lock, None);
+    let mut rx = manager.subscribe_events();
+
+    match manager.rewind_wallet_above(&wallet_id, 102, RewindKind::Live) {
+        Err(WalletError::TruncateBelowChainLock {
+            wallet_id: refused,
+            height: 102,
+            chain_locked: 120,
+        }) => assert_eq!(refused, wallet_id),
+        other => panic!("expected TruncateBelowChainLock at the floor, got {other:?}"),
+    }
+
+    assert_eq!(wallet_state(&manager, &wallet_id), before);
+    assert_no_events(&mut rx);
+}
+
+#[tokio::test]
+async fn test_live_rewind_at_the_wallets_chain_lock_truncates_and_keeps_the_locator() {
+    let (mut manager, wallet_id, _, funding, spend) = funded_and_spent().await;
+    manager.update_wallet_synced_checkpoint(&wallet_id, 105, locator(105));
+    manager.apply_chain_lock(ChainLock::dummy(100));
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 100, RewindKind::Live).expect("rewinds");
+
+    let events = drain_events(&mut rx);
+    let restored = OutPoint::new(funding.txid(), 0);
+    assert_eq!(
+        only_truncation(&events),
+        (wallet_id, 100, vec![spend.txid()], vec![restored], TX_AMOUNT)
+    );
+    assert!(!truncation_reset(&events), "a live truncate is no reset");
+    let state = wallet_state(&manager, &wallet_id);
+    assert_eq!(state.chain_lock, Some(100));
+    assert_eq!(state.synced_height, 100);
+    assert_eq!(state.locator, locator(105), "the locator stays until the next checkpoint");
+    assert_eq!(state.utxos, BTreeSet::from([restored]));
+}
+
+/// The rewind reads and changes one wallet: another wallet's ChainLock above
+/// the height neither refuses it nor is touched.
+#[tokio::test]
+async fn test_live_rewind_touches_only_the_named_wallet() {
+    let (mut manager, locked_id, _, _, _) = funded_and_spent().await;
+    manager
+        .get_wallet_info_mut(&locked_id)
+        .expect("wallet")
+        .apply_chain_lock(ChainLock::dummy(110));
+    let (unlocked_id, _, funding, spend) = add_funded_and_spent(&mut manager, OTHER_MNEMONIC).await;
+    let locked_before = wallet_state(&manager, &locked_id);
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&unlocked_id, 102, RewindKind::Live).expect("rewinds");
+
+    let restored = OutPoint::new(funding.txid(), 0);
+    assert_eq!(
+        only_truncation(&drain_events(&mut rx)),
+        (unlocked_id, 102, vec![spend.txid()], vec![restored], TX_AMOUNT)
+    );
+    assert_eq!(wallet_state(&manager, &unlocked_id).last_processed_height, 102);
+    assert_eq!(wallet_state(&manager, &locked_id), locked_before);
+    assert_eq!(locked_before.chain_lock, Some(110));
+}
+
+/// Rewind rule 1: what a wallet holds from blocks above the height goes, and
+/// nothing mined at or below it.
+#[tokio::test]
+async fn test_rewind_drops_only_what_lies_above_the_height() {
+    let (mut manager, wallet_id, _, funding, spend) = funded_and_spent().await;
+    let addr = manager.get_wallet_info(&wallet_id).unwrap().monitored_addresses()[1].clone();
+    let late = create_tx_paying_to(&addr, 0xa6);
+    deliver(&mut manager, &wallet_id, vec![late.clone()], 106).await;
+    assert!(wallet_state(&manager, &wallet_id).utxos.contains(&OutPoint::new(late.txid(), 0)));
+
+    manager.rewind_wallet_above(&wallet_id, 102, RewindKind::Live).expect("rewinds");
+
+    let state = wallet_state(&manager, &wallet_id);
+    let funded = OutPoint::new(funding.txid(), 0);
+    assert_eq!(state.utxos, BTreeSet::from([funded]), "spent above: unspent; funded above: gone");
+    assert_eq!(state.txids, BTreeSet::from([funding.txid()]));
+    assert!(!state.txids.contains(&spend.txid()));
+    assert_eq!(state.balance, TX_AMOUNT);
+}
+
+/// An implementation relying on the defaults truncates every wallet for a
+/// live rewind and refuses an open one.
+#[tokio::test]
+async fn test_default_rewind_is_the_global_truncate_for_live_only() {
+    use crate::test_utils::{MockWallet, MOCK_WALLET_ID};
+    let mut wallet = MockWallet::new();
+    wallet.update_wallet_synced_checkpoint(&MOCK_WALLET_ID, 200, locator(200));
+    assert_eq!(wallet.wallet_synced_height(&MOCK_WALLET_ID), 200);
+    assert_eq!(wallet.wallet_synced_locator(&MOCK_WALLET_ID), None);
+
+    wallet.rewind_wallet_above(&MOCK_WALLET_ID, 100, RewindKind::Live).expect("truncates");
+    assert_eq!(wallet.wallet_synced_height(&MOCK_WALLET_ID), 100);
+
+    match wallet.rewind_wallet_above(&MOCK_WALLET_ID, 50, RewindKind::Open) {
+        Err(WalletError::Unsupported(_)) => {}
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+    assert_eq!(wallet.wallet_synced_height(&MOCK_WALLET_ID), 100);
+}
+
+#[tokio::test]
+async fn test_rewind_of_an_unknown_wallet() {
+    let (mut manager, _, _) = setup_manager_with_wallet();
+    let unknown: WalletId = [0xee; 32];
+    for kind in [RewindKind::Live, RewindKind::Open] {
+        match manager.rewind_wallet_above(&unknown, 10, kind) {
+            Err(WalletError::WalletNotFound(id)) => assert_eq!(id, unknown),
+            other => panic!("expected WalletNotFound, got {other:?}"),
+        }
+    }
+}
+
+/// The wallet is back at its birth seed, empty, with no ChainLock, locator or
+/// floor, and one `ChainTruncated` at the seed names what it dropped.
+fn assert_reset_to_birth(
+    manager: &WalletManager<ManagedWalletInfo>,
+    wallet_id: &WalletId,
+    events: &[WalletEvent],
+    dropped: Vec<Txid>,
+) {
+    assert_eq!(
+        wallet_state(manager, wallet_id),
+        WalletState {
+            chain_lock: None,
+            txids: BTreeSet::new(),
+            utxos: BTreeSet::new(),
+            synced_height: BIRTH_SEED,
+            last_processed_height: BIRTH_SEED,
+            locator: Vec::new(),
+            finality_floor: 0,
+            balance: 0,
+        }
+    );
+    assert_eq!(only_truncation(events), (*wallet_id, BIRTH_SEED, sorted(dropped), Vec::new(), 0));
+    assert!(truncation_reset(events), "the event marks the reset");
+}
+
+/// The spend lies in a chain-locked block above the height, so its coin is
+/// settled and a truncation could not give it back: the open rewind resets
+/// the wallet, and the new chain's blocks leave the coin unspent.
+#[tokio::test]
+async fn test_open_rewind_below_a_locked_spend_resets_to_birth() {
+    let (mut manager, wallet_id, funding_block, funding, spend) = funded_and_spent().await;
+    manager.apply_chain_lock(ChainLock::dummy(110));
+    manager.update_wallet_last_processed_height(&wallet_id, 110);
+    manager.update_wallet_synced_checkpoint(&wallet_id, 110, locator(110));
+    assert_eq!(wallet_state(&manager, &wallet_id).finality_floor, 110);
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 100, RewindKind::Open).expect("rewinds");
+
+    let events = drain_events(&mut rx);
+    assert_reset_to_birth(&manager, &wallet_id, &events, vec![funding.txid(), spend.txid()]);
+
+    let wallets = BTreeSet::from([wallet_id]);
+    manager
+        .process_block_for_wallets(&funding_block, funding_block.block_hash(), 100, &wallets)
+        .await;
+    deliver(&mut manager, &wallet_id, Vec::new(), 101).await;
+    let state = wallet_state(&manager, &wallet_id);
+    assert_eq!(state.utxos, BTreeSet::from([OutPoint::new(funding.txid(), 0)]));
+    assert_eq!(state.balance, TX_AMOUNT);
+}
+
+#[tokio::test]
+async fn test_open_rewind_below_the_floor_resets_without_activity_above() {
+    let mut manager = WalletManager::<ManagedWalletInfo>::new(Network::Testnet);
+    let wallet_id = manager
+        .create_wallet_from_mnemonic(
+            TEST_MNEMONIC,
+            BIRTH,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+        )
+        .expect("wallet");
+    manager.update_wallet_last_processed_height(&wallet_id, 100);
+    manager.update_wallet_synced_checkpoint(&wallet_id, 100, locator(100));
+    manager.apply_chain_lock(ChainLock::dummy(110));
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 99, RewindKind::Open).expect("rewinds");
+
+    assert_reset_to_birth(&manager, &wallet_id, &drain_events(&mut rx), Vec::new());
+}
+
+/// A manager with one wallet born at `BIRTH`, at its seeded heights.
+fn new_wallet_at_birth() -> (WalletManager<ManagedWalletInfo>, WalletId) {
+    let mut manager = WalletManager::<ManagedWalletInfo>::new(Network::Testnet);
+    let wallet_id = manager
+        .create_wallet_from_mnemonic(
+            TEST_MNEMONIC,
+            BIRTH,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+        )
+        .expect("wallet");
+    assert_eq!(manager.wallet_synced_height(&wallet_id), BIRTH_SEED);
+    (manager, wallet_id)
+}
+
+/// BL-1141: a new wallet has applied nothing until it processes a block, and
+/// again after an open rewind resets it to its birth.
+#[tokio::test]
+async fn test_wallet_applied_blocks_follows_the_processed_blocks() {
+    let (mut manager, wallet_id) = new_wallet_at_birth();
+    assert!(!manager.wallet_applied_blocks(&wallet_id), "a new wallet");
+
+    deliver(&mut manager, &wallet_id, Vec::new(), 100).await;
+    assert!(manager.wallet_applied_blocks(&wallet_id), "after a processed block");
+
+    manager.update_wallet_synced_checkpoint(&wallet_id, 100, locator(100));
+    manager.apply_chain_lock(ChainLock::dummy(110));
+    manager.rewind_wallet_above(&wallet_id, 99, RewindKind::Open).expect("rewinds");
+    assert_eq!(wallet_state(&manager, &wallet_id).last_processed_height, BIRTH_SEED);
+    assert!(!manager.wallet_applied_blocks(&wallet_id), "after the reset to birth");
+}
+
+/// BL-1139: a wallet's applied height is its last processed height or its
+/// checkpoint, if higher: the seed at birth - 1, a processed block's height,
+/// and that height still after an added account lowered the checkpoint. `MAX`
+/// for an unknown wallet.
+#[tokio::test]
+async fn test_wallet_applied_height_follows_the_processed_blocks() {
+    let (mut manager, wallet_id) = new_wallet_at_birth();
+    assert_eq!(manager.wallet_applied_height(&wallet_id), BIRTH_SEED, "a new wallet");
+
+    deliver(&mut manager, &wallet_id, Vec::new(), 100).await;
+    manager.update_wallet_synced_checkpoint(&wallet_id, 100, locator(100));
+    assert_eq!(manager.wallet_applied_height(&wallet_id), 100, "after a processed block");
+
+    let account_type = AccountType::Standard {
+        index: ChildIndex::new_const(1),
+        standard_account_type: StandardAccountType::BIP44Account,
+    };
+    manager.create_account(&wallet_id, account_type, None).expect("account");
+    assert_eq!(manager.wallet_synced_height(&wallet_id), BIRTH_SEED, "the new account's reset");
+    assert_eq!(manager.wallet_applied_height(&wallet_id), 100, "after the new account's reset");
+
+    assert_eq!(manager.wallet_applied_height(&[0xee; 32]), u32::MAX, "an unknown wallet");
+}
+
+#[tokio::test]
+async fn test_wallet_applied_blocks_of_an_unknown_or_birth_zero_wallet() {
+    let (manager, wallet_id, _addr) = setup_manager_with_wallet();
+    assert_eq!(manager.wallet_synced_height(&wallet_id), 0);
+    assert!(manager.wallet_applied_blocks(&wallet_id), "a wallet born at 0");
+    assert!(manager.wallet_applied_blocks(&[0xee; 32]), "an unknown wallet");
+}
+
+/// BL-1154: a wallet's block records are the blocks above its checkpoint that hold one of its
+/// records, and its last applied ChainLock's block when that is above the checkpoint too. A
+/// ChainLock drops the records it covers unless the wallet keeps finalized transactions. A
+/// mempool record has no block and is not one. None for an unknown wallet.
+#[tokio::test]
+async fn test_wallet_block_records_are_the_blocks_above_the_checkpoint() {
+    let (mut manager, wallet_id) = new_wallet_at_birth();
+    let addr = manager.monitored_addresses()[0].clone();
+    deliver(&mut manager, &wallet_id, vec![create_tx_paying_to(&addr, 1)], 100).await;
+    let paid = deliver(&mut manager, &wallet_id, vec![create_tx_paying_to(&addr, 2)], 102).await;
+    let last = deliver(&mut manager, &wallet_id, Vec::new(), 103).await;
+    manager.update_wallet_synced_checkpoint(&wallet_id, 101, locator(101));
+    manager.process_mempool_transaction(&create_tx_paying_to(&addr, 3), None).await;
+    let unconfirmed = manager.get_wallet_info(&wallet_id).unwrap().transaction_history();
+    assert!(unconfirmed.iter().any(|r| r.context == TransactionContext::Mempool));
+    let paid = (102, paid.block_hash());
+    assert_eq!(manager.wallet_block_records(&wallet_id), BTreeSet::from([paid]), "records");
+
+    manager.apply_chain_lock(ChainLock::dummy(101));
+    assert_eq!(manager.wallet_block_records(&wallet_id), BTreeSet::from([paid]), "at 101");
+
+    manager.apply_chain_lock(ChainLock {
+        block_hash: last.block_hash(),
+        ..ChainLock::dummy(103)
+    });
+    let mut wanted = BTreeSet::from([(103, last.block_hash())]);
+    if cfg!(feature = "keep-finalized-transactions") {
+        wanted.insert(paid);
+    }
+    assert_eq!(manager.wallet_block_records(&wallet_id), wanted, "a ChainLock at 103");
+    assert!(manager.wallet_block_records(&[0xee; 32]).is_empty(), "an unknown wallet");
+}
+
+/// A wallet at its seeded heights that holds a confirmed transaction has
+/// something a truncate would remove. Its record and its confirmed UTXO each
+/// make the answer `true`; this test does not tell them apart.
+#[tokio::test]
+async fn test_wallet_applied_blocks_with_a_confirmed_transaction_at_the_seeded_heights() {
+    let (mut manager, wallet_id) = new_wallet_at_birth();
+    let addr = manager.monitored_addresses()[0].clone();
+    let tx = create_tx_paying_to(&addr, 7);
+    let block = BlockInfo::new(100, BlockHash::from_byte_array([0x64; 32]), 1_100);
+    let result = manager
+        .check_transaction_in_all_wallets(&tx, TransactionContext::InBlock(block), true, true)
+        .await;
+    assert!(result.affected_wallets.contains(&wallet_id));
+    let state = wallet_state(&manager, &wallet_id);
+    assert_eq!((state.synced_height, state.last_processed_height), (BIRTH_SEED, BIRTH_SEED));
+    assert!(manager.wallet_applied_blocks(&wallet_id), "it holds a confirmed transaction");
+}
+
+/// A noted ChainLock is not stored, but the observed spends it pruned are
+/// gone: an open rewind between the applied lock (none) and the pruned
+/// height takes the reset.
+#[tokio::test]
+async fn test_open_rewind_below_a_noted_lock_prune_resets_to_birth() {
+    let (mut manager, wallet_id, _, funding, spend) = funded_and_spent().await;
+    manager.note_chain_lock_height(120);
+    manager.update_wallet_last_processed_height(&wallet_id, 120);
+    manager.update_wallet_synced_checkpoint(&wallet_id, 120, locator(120));
+    let info = manager.get_wallet_info(&wallet_id).unwrap();
+    assert!(info.observed_spent_outpoints().is_empty(), "the checkpoint pruned the spend");
+    assert!(info.last_applied_chain_lock().is_none());
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 102, RewindKind::Open).expect("rewinds");
+
+    let events = drain_events(&mut rx);
+    assert_reset_to_birth(&manager, &wallet_id, &events, vec![funding.txid(), spend.txid()]);
+}
+
+/// A record written before the floor existed counts its `synced_height` as
+/// its open reset floor.
+#[tokio::test]
+async fn test_open_rewind_of_an_old_record_below_its_synced_height_resets_to_birth() {
+    let (mut manager, wallet_id, _, funding, spend) = funded_and_spent().await;
+    manager.update_wallet_synced_checkpoint(&wallet_id, 105, locator(105));
+    manager.get_wallet_info_mut(&wallet_id).unwrap().metadata.finality_floor = None;
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 102, RewindKind::Open).expect("rewinds");
+
+    let events = drain_events(&mut rx);
+    assert_reset_to_birth(&manager, &wallet_id, &events, vec![funding.txid(), spend.txid()]);
+}
+
+/// A record written before the floor existed, synced and processed to 110,
+/// with no ChainLock. Its spend at 105 is in the block a reorg at 105 keeps.
+async fn old_record_at_110(
+) -> (WalletManager<ManagedWalletInfo>, WalletId, Transaction, Transaction) {
+    let (mut manager, wallet_id, _, funding, spend) = funded_and_spent().await;
+    manager.update_wallet_last_processed_height(&wallet_id, 110);
+    manager.update_wallet_synced_checkpoint(&wallet_id, 110, locator(110));
+    let info = manager.get_wallet_info_mut(&wallet_id).unwrap();
+    info.metadata.finality_floor = None;
+    info.metadata.inherited_synced_height = None;
+    (manager, wallet_id, funding, spend)
+}
+
+/// An old record's synced height is a scan checkpoint, not finality: with no
+/// ChainLock, a reorg below it is followed, globally and live.
+#[tokio::test]
+async fn test_reorg_of_an_old_record_below_its_synced_height_truncates() {
+    for live in [false, true] {
+        let (mut manager, wallet_id, _, _) = old_record_at_110().await;
+        let mut rx = manager.subscribe_events();
+
+        if live {
+            manager.rewind_wallet_above(&wallet_id, 105, RewindKind::Live).expect("live rewind");
+        } else {
+            manager.truncate_above(105).expect("global truncate");
+        }
+
+        let events = drain_events(&mut rx);
+        let (truncated, height, txids, _, _) = only_truncation(&events);
+        assert_eq!((truncated, height, txids), (wallet_id, 105, Vec::new()), "live: {live}");
+        assert!(!truncation_reset(&events));
+        let state = wallet_state(&manager, &wallet_id);
+        assert_eq!((state.synced_height, state.last_processed_height), (105, 105));
+    }
+}
+
+/// The open reset still counts an old record's synced height: below it, the
+/// wallet restarts from birth.
+#[tokio::test]
+async fn test_open_rewind_of_an_old_record_at_110_resets_to_birth() {
+    let (mut manager, wallet_id, funding, spend) = old_record_at_110().await;
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 105, RewindKind::Open).expect("rewinds");
+
+    let events = drain_events(&mut rx);
+    assert_reset_to_birth(&manager, &wallet_id, &events, vec![funding.txid(), spend.txid()]);
+}
+
+/// Once a checkpoint advance stores an old record's floor, reorgs below its
+/// old synced height are still followed, and an open rewind below it still
+/// resets.
+#[tokio::test]
+async fn test_an_old_record_keeps_both_floors_after_the_first_store() {
+    for kind in [None, Some(RewindKind::Live), Some(RewindKind::Open)] {
+        let (mut manager, wallet_id, funding, spend) = old_record_at_110().await;
+        manager.update_wallet_last_processed_height(&wallet_id, 120);
+        manager.update_wallet_synced_checkpoint(&wallet_id, 120, locator(120));
+        let info = manager.get_wallet_info(&wallet_id).unwrap();
+        assert_eq!(info.metadata.finality_floor, Some(0), "{kind:?}");
+        assert_eq!(info.metadata.inherited_synced_height, Some(110), "{kind:?}");
+        let mut rx = manager.subscribe_events();
+
+        match kind {
+            None => manager.truncate_above(105).expect("global truncate"),
+            Some(kind) => manager.rewind_wallet_above(&wallet_id, 105, kind).expect("rewinds"),
+        }
+
+        let events = drain_events(&mut rx);
+        if kind == Some(RewindKind::Open) {
+            assert_reset_to_birth(
+                &manager,
+                &wallet_id,
+                &events,
+                vec![funding.txid(), spend.txid()],
+            );
+        } else {
+            let (truncated, height, _, _, _) = only_truncation(&events);
+            assert_eq!((truncated, height), (wallet_id, 105), "{kind:?}");
+            assert!(!truncation_reset(&events));
+        }
+    }
+}
+
+/// The open reset keeps the wallet's unmined transactions: its pending send
+/// stays unconfirmed with its input spent, so the funding block delivered
+/// again does not make the coin spendable, and an InstantSend-locked
+/// transaction from a dropped block stays as unconfirmed.
+#[tokio::test]
+async fn test_open_reset_keeps_unmined_transactions() {
+    let mut manager = WalletManager::<ManagedWalletInfo>::new(Network::Testnet);
+    let wallet_id = manager
+        .create_wallet_from_mnemonic(
+            TEST_MNEMONIC,
+            BIRTH,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+        )
+        .expect("wallet");
+    let addresses = manager.get_wallet_info(&wallet_id).unwrap().monitored_addresses();
+    let funding = create_tx_paying_to(&addresses[0], 0xf0);
+    let received = create_tx_paying_to(&addresses[1], 0xf1);
+    let send = external_spend_of(&funding);
+    let coin = OutPoint::new(funding.txid(), 0);
+    let received_coin = OutPoint::new(received.txid(), 0);
+    let funding_block = deliver(&mut manager, &wallet_id, vec![funding.clone()], 100).await;
+    manager.process_mempool_transaction(&received, Some(dummy_instant_lock(received.txid()))).await;
+    deliver(&mut manager, &wallet_id, vec![received.clone()], 102).await;
+    assert!(manager.process_mempool_transaction(&send, None).await.is_relevant);
+    manager.update_wallet_synced_checkpoint(&wallet_id, 102, locator(102));
+    manager.get_wallet_info_mut(&wallet_id).unwrap().metadata.finality_floor = Some(102);
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 101, RewindKind::Open).expect("rewinds");
+
+    let events = drain_events(&mut rx);
+    let (height, txids, unconfirmed_txids, restored_outpoints) = events
+        .iter()
+        .find_map(|event| match event {
+            WalletEvent::ChainTruncated {
+                height,
+                txids,
+                unconfirmed_txids,
+                restored_outpoints,
+                ..
+            } => Some((
+                *height,
+                txids.clone(),
+                unconfirmed_txids.clone(),
+                restored_outpoints.clone(),
+            )),
+            _ => None,
+        })
+        .expect("a ChainTruncated");
+    assert_eq!(height, BIRTH_SEED);
+    assert!(truncation_reset(&events));
+    assert_eq!(txids, vec![funding.txid()]);
+    assert_eq!(unconfirmed_txids, vec![received.txid()]);
+    assert!(restored_outpoints.is_empty());
+    let state = wallet_state(&manager, &wallet_id);
+    assert_eq!(state.txids, BTreeSet::from([send.txid(), received.txid()]));
+    assert_eq!(state.utxos, BTreeSet::from([received_coin]));
+    assert_eq!((state.chain_lock, state.finality_floor), (None, 0));
+    let info = manager.get_wallet_info(&wallet_id).unwrap();
+    assert!(info.instant_send_locks().contains(&received.txid()));
+    let spendable = info.balance().spendable();
+
+    let wallets = BTreeSet::from([wallet_id]);
+    manager
+        .process_block_for_wallets(&funding_block, funding_block.block_hash(), 100, &wallets)
+        .await;
+
+    let state = wallet_state(&manager, &wallet_id);
+    assert!(!state.utxos.contains(&coin), "the pending send still spends the coin");
+    assert_eq!(state.balance, TX_AMOUNT);
+    let info = manager.get_wallet_info(&wallet_id).unwrap();
+    assert_eq!(info.balance().spendable(), spendable);
+    let send_record = info
+        .transaction_history()
+        .into_iter()
+        .find(|record| record.txid == send.txid())
+        .expect("the send");
+    assert!(send_record.height().is_none(), "the send is still unconfirmed");
+}
+
+#[tokio::test]
+async fn test_open_rewind_at_or_above_the_floor_truncates_and_keeps_the_locator() {
+    let (mut manager, wallet_id, _, funding, spend) = funded_and_spent().await;
+    manager.update_wallet_synced_checkpoint(&wallet_id, 105, locator(105));
+    assert_eq!(wallet_state(&manager, &wallet_id).finality_floor, 0);
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 102, RewindKind::Open).expect("rewinds");
+
+    let events = drain_events(&mut rx);
+    let restored = OutPoint::new(funding.txid(), 0);
+    assert_eq!(
+        only_truncation(&events),
+        (wallet_id, 102, vec![spend.txid()], vec![restored], TX_AMOUNT)
+    );
+    assert!(!truncation_reset(&events), "an open truncate above the floor is no reset");
+    let state = wallet_state(&manager, &wallet_id);
+    assert_eq!(state.synced_height, 102);
+    assert_eq!(state.locator, locator(105));
+    assert_eq!(state.txids, BTreeSet::from([funding.txid()]));
+}
+
+/// At exactly the floor every discarded item sits at or below the height, so
+/// the open rewind is a plain truncate, and the event's account balances
+/// carry the restored coin.
+#[tokio::test]
+async fn test_open_rewind_at_the_floor_is_a_plain_truncate() {
+    let (mut manager, wallet_id, _, funding, spend) = funded_and_spent().await;
+    manager.update_wallet_synced_checkpoint(&wallet_id, 105, locator(105));
+    manager.get_wallet_info_mut(&wallet_id).unwrap().metadata.finality_floor = Some(102);
+    let mut rx = manager.subscribe_events();
+
+    manager.rewind_wallet_above(&wallet_id, 102, RewindKind::Open).expect("rewinds");
+
+    let events = drain_events(&mut rx);
+    let restored = OutPoint::new(funding.txid(), 0);
+    assert_eq!(
+        only_truncation(&events),
+        (wallet_id, 102, vec![spend.txid()], vec![restored], TX_AMOUNT)
+    );
+    assert!(!truncation_reset(&events), "an open truncate at the floor is no reset");
+    let receiving = AccountType::Standard {
+        index: ChildIndex::ZERO,
+        standard_account_type: StandardAccountType::BIP44Account,
+    };
+    let account_balances = events
+        .iter()
+        .find_map(|event| match event {
+            WalletEvent::ChainTruncated {
+                account_balances,
+                ..
+            } => Some(account_balances.clone()),
+            _ => None,
+        })
+        .expect("a ChainTruncated");
+    assert_eq!(
+        account_balances.len(),
+        1,
+        "only the receiving account changed: {account_balances:?}"
+    );
+    assert_eq!(account_balances[&receiving].total(), TX_AMOUNT);
+    let state = wallet_state(&manager, &wallet_id);
+    assert_eq!(state.finality_floor, 102);
+    assert_eq!(state.locator, locator(105));
+}
+
+/// A rewind at or above everything the wallet processed changes nothing and
+/// emits nothing, for either kind.
+#[tokio::test]
+async fn test_rewind_with_nothing_above_the_height_emits_nothing() {
+    for kind in [RewindKind::Live, RewindKind::Open] {
+        let (mut manager, wallet_id, _, _, _) = funded_and_spent().await;
+        manager.update_wallet_synced_checkpoint(&wallet_id, 105, locator(105));
+        let before = wallet_state(&manager, &wallet_id);
+        let mut rx = manager.subscribe_events();
+
+        manager
+            .rewind_wallet_above(&wallet_id, before.last_processed_height, kind)
+            .expect("nothing to rewind");
+
+        assert_eq!(wallet_state(&manager, &wallet_id), before, "{kind:?}");
+        assert_no_events(&mut rx);
+    }
+}
+
+/// A rewind at a height with nothing above it leaves the wallet alone even
+/// when its floor lies above the height: no reset, no refusal, no event.
+#[tokio::test]
+async fn test_rewind_with_nothing_above_the_height_ignores_a_floor_above_it() {
+    for kind in [RewindKind::Live, RewindKind::Open] {
+        let (mut manager, wallet_id, _, _, _) = funded_and_spent().await;
+        manager.update_wallet_synced_checkpoint(&wallet_id, 105, locator(105));
+        manager.apply_chain_lock(ChainLock::dummy(110));
+        let before = wallet_state(&manager, &wallet_id);
+        assert_eq!((before.last_processed_height, before.finality_floor), (105, 110));
+        let mut rx = manager.subscribe_events();
+
+        manager.rewind_wallet_above(&wallet_id, 105, kind).expect("nothing to rewind");
+
+        assert_eq!(wallet_state(&manager, &wallet_id), before, "{kind:?}");
+        assert_no_events(&mut rx);
+    }
+}
+
+/// A wallet whose checkpoint lies above the height, though it processed no
+/// block above it, is truncated by every rewind, not skipped: its checkpoint
+/// must not stay above the fork.
+#[tokio::test]
+async fn test_a_checkpoint_above_the_height_is_truncated_without_blocks_above_it() {
+    for kind in [None, Some(RewindKind::Live), Some(RewindKind::Open)] {
+        let (mut manager, wallet_id, _, _, _) = funded_and_spent().await;
+        manager.update_wallet_synced_checkpoint(&wallet_id, 110, locator(110));
+        let before = wallet_state(&manager, &wallet_id);
+        assert_eq!((before.synced_height, before.last_processed_height), (110, 105));
+        let mut rx = manager.subscribe_events();
+
+        match kind {
+            None => manager.truncate_above(107).expect("global truncate"),
+            Some(kind) => manager.rewind_wallet_above(&wallet_id, 107, kind).expect("rewinds"),
+        }
+
+        let events = drain_events(&mut rx);
+        let (truncated, height, txids, _, _) = only_truncation(&events);
+        assert_eq!((truncated, height, txids), (wallet_id, 107, Vec::new()), "{kind:?}");
+        assert!(!truncation_reset(&events));
+        let after = wallet_state(&manager, &wallet_id);
+        assert_eq!((after.synced_height, after.last_processed_height), (107, 105), "{kind:?}");
+        assert_eq!(after.txids, before.txids);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Global truncation against the finality floor
+// ---------------------------------------------------------------------------
+
+/// Two wallets funded at 100 and spent at 105, the first with the lower id.
+async fn two_funded_and_spent() -> (WalletManager<ManagedWalletInfo>, WalletId, WalletId) {
+    let (mut manager, first, _, _, _) = funded_and_spent().await;
+    let (second, _, _, _) = add_funded_and_spent(&mut manager, OTHER_MNEMONIC).await;
+    let (first, second) = (first.min(second), first.max(second));
+    (manager, first, second)
+}
+
+/// A noted ChainLock raised the wallet's floor to 120, above its applied
+/// ChainLock at 100: a truncation between them is refused at the floor.
+#[tokio::test]
+async fn test_truncate_above_refuses_between_the_chain_lock_and_the_floor() {
+    let (mut manager, wallet_id, _, _, _) = funded_and_spent().await;
+    manager.apply_chain_lock(ChainLock::dummy(100));
+    manager.note_chain_lock_height(120);
+    manager.update_wallet_last_processed_height(&wallet_id, 120);
+    manager.update_wallet_synced_checkpoint(&wallet_id, 120, locator(120));
+    let before = wallet_state(&manager, &wallet_id);
+    assert_eq!((before.chain_lock, before.finality_floor), (Some(100), 120));
+    let mut rx = manager.subscribe_events();
+
+    match manager.truncate_above(110) {
+        Err(WalletError::TruncateBelowChainLock {
+            wallet_id: refused,
+            height: 110,
+            chain_locked: 120,
+        }) => assert_eq!(refused, wallet_id),
+        other => panic!("expected TruncateBelowChainLock at the floor, got {other:?}"),
+    }
+
+    assert_eq!(wallet_state(&manager, &wallet_id), before);
+    assert_no_events(&mut rx);
+}
+
+/// A wallet with a ChainLock above the height but no block above it neither
+/// refuses the truncation nor changes; a wallet with blocks above it is
+/// truncated in the same call.
+#[tokio::test]
+async fn test_truncate_above_skips_a_wallet_with_nothing_above_whatever_its_lock() {
+    let (mut manager, idle, active) = two_funded_and_spent().await;
+    manager.rewind_wallet_above(&idle, 100, RewindKind::Live).expect("rewinds");
+    manager.get_wallet_info_mut(&idle).unwrap().apply_chain_lock(ChainLock::dummy(110));
+    let idle_before = wallet_state(&manager, &idle);
+    assert_eq!((idle_before.last_processed_height, idle_before.chain_lock), (100, Some(110)));
+    let active_before = wallet_state(&manager, &active);
+    let mut rx = manager.subscribe_events();
+
+    manager.truncate_above(102).expect("truncates");
+
+    let events = drain_events(&mut rx);
+    let (truncated, height, txids, _, balance) = only_truncation(&events);
+    assert_eq!((truncated, height, balance), (active, 102, TX_AMOUNT));
+    let active_after = wallet_state(&manager, &active);
+    assert_eq!(active_after.last_processed_height, 102);
+    let dropped: Vec<Txid> = active_before.txids.difference(&active_after.txids).copied().collect();
+    assert_eq!((txids.len(), sorted(txids)), (1, dropped));
+    assert_eq!(wallet_state(&manager, &idle), idle_before);
+}
+
+/// A wallet with blocks above the height and a ChainLock above it refuses
+/// the truncation, and no wallet changes, the one checked first included.
+#[tokio::test]
+async fn test_truncate_above_refused_by_one_wallet_changes_none() {
+    let (mut manager, unlocked, locked) = two_funded_and_spent().await;
+    manager.get_wallet_info_mut(&locked).unwrap().apply_chain_lock(ChainLock::dummy(104));
+    let before = [wallet_state(&manager, &unlocked), wallet_state(&manager, &locked)];
+    let mut rx = manager.subscribe_events();
+
+    match manager.truncate_above(102) {
+        Err(WalletError::TruncateBelowChainLock {
+            wallet_id: refused,
+            height: 102,
+            chain_locked: 104,
+        }) => assert_eq!(refused, locked),
+        other => panic!("expected TruncateBelowChainLock, got {other:?}"),
+    }
+
+    assert_eq!([wallet_state(&manager, &unlocked), wallet_state(&manager, &locked)], before);
+    assert_no_events(&mut rx);
 }
 
 // ---------------------------------------------------------------------------
@@ -2403,6 +3506,7 @@ async fn persistence_channel_is_lossless_under_a_large_burst() {
             WalletEvent::SyncHeightAdvanced {
                 wallet_id: w,
                 height,
+                ..
             } => {
                 assert_eq!(w, wallet_id, "watermark for the wrong wallet");
                 received.push(height);

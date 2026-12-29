@@ -6,27 +6,34 @@
 //! Uses HeadersPipeline for parallel downloads across checkpoint-defined segments
 //! during initial sync. The same pipeline is reused for post-sync updates.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
 
-use crate::chain::{Checkpoint, CheckpointManager};
+use super::chain_io::{report_header_misbehaviour, ChainIo};
+use super::pipeline::ReadyBatch;
+use crate::bridge::headers::{block_hash_from_base, BridgedHeaders};
+use crate::chain::CheckpointManager;
+use crate::client::chain::{Asked, HeaderMisbehaviour, Round};
 use crate::error::{SyncError, SyncResult};
-use crate::network::{NetworkManager, RequestKey};
+use crate::network::ledger::RequestRoute;
+use crate::network::{NetworkManager, PeerRef, Priority, RequestId, RequestKey};
 use crate::storage::{BlockHeaderStorage, BlockHeaderTip, MetadataStorage};
 use crate::sync::block_headers::HeadersPipeline;
-use crate::sync::{
-    BlockHeadersProgress, SyncEvent, SyncManager, SyncState, BEST_CHAINLOCK_METADATA_STORAGE_KEY,
-};
-use crate::types::HashedBlockHeader;
-use crate::validation::{BlockHeaderValidator, Validator};
-use dashcore::block::Header;
-use dashcore::ephemerealdata::chain_lock::ChainLock;
-use dashcore::network::message_blockdata::Inventory;
-use dashcore::pow::DGW_PAST_BLOCKS;
-use dashcore::{BlockHash, Network};
+use crate::sync::{BlockHeadersProgress, SyncEvent, SyncManager, SyncState};
+use dashcore::network::message::NetworkMessage;
+use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
+use dashcore::BlockHash;
 use tokio::sync::RwLock;
+use tokio::time::Instant;
+
+/// How long a re-ask whose reply left the published state as it was, one the chain refused or
+/// stopped, holds back the next.
+pub(super) const REASK_WAIT: Duration = Duration::from_secs(30);
+
+/// Core's `MAX_HEADERS_RESULTS`: a shorter reply ends a round.
+pub(super) const MAX_HEADERS_RESULTS: usize = 2000;
 
 /// Headers manager for downloading and validating block headers.
 ///
@@ -44,17 +51,55 @@ pub struct BlockHeadersManager<H: BlockHeaderStorage, M: MetadataStorage> {
     pub(super) metadata_storage: Arc<RwLock<M>>,
     /// Pipeline for parallel header downloads (used for both initial sync and post-sync).
     pub(super) pipeline: HeadersPipeline,
-    /// Compiled-in checkpoints, which no fork may branch off below.
-    checkpoint_manager: &'static CheckpointManager,
     /// Pending block announcements waiting for headers message (post-sync).
     pub(super) pending_announcements: HashMap<BlockHash, Instant>,
     /// Peers we've sent a GetHeaders to after sync, so Dash Core knows our tip
     /// and can send us header announcements instead of inv.
     pub(super) announced_peers: HashSet<SocketAddr>,
-    /// Network whose difficulty rules new headers are checked against.
-    network: Network,
-    /// Lowest height a wallet needs, which [`Self::extend_down`] syncs down to.
-    pub(super) floor: Option<u32>,
+    /// The losses of every peer this task has handled (`SyncManager::losses_handled`). No
+    /// completion is emitted while the network has counted more: it was computed on a
+    /// connection that is gone, and the re-sync after the loss emits the real one.
+    pub(super) losses_handled: u64,
+    /// The header task's ingress (PLAN-r1 §2.2.3): the chain stores every header. `None`
+    /// only for a manager that reports the stored progress and never runs.
+    pub(super) chain: Option<ChainIo>,
+    /// The tip segment's declared locator, with what the published state asked then.
+    tip_asked: Option<(BlockHash, Asked, RequestId)>,
+    /// The tip segment's request, when the headers being handled are its reply.
+    pub(super) answered: Option<RequestId>,
+    /// What the published state asked for the fork reply being handled.
+    fork_asked: Option<Asked>,
+    /// A segment's reply started at a fork, and the task has yet to choose the chain.
+    pub(super) fork_offered: bool,
+    /// The state the last re-ask after a complete pipeline was made at, `(gen, tip_seq,
+    /// observed)`, and when.
+    reasked: Option<((u64, u64, u64), Instant)>,
+    pub(super) pinned: VecDeque<PinnedAsk>,
+    pub(super) reannounce: Vec<PeerRef>,
+    generation: Option<u64>,
+    pub(super) generation_catchup: bool,
+    /// The tip whose block time `progress` has.
+    timed_tip: Option<BlockHash>,
+}
+
+pub(super) struct PinnedAsk {
+    pub(super) peer: PeerRef,
+    pub(super) ask: GetHeadersMessage,
+    pub(super) id: Option<RequestId>,
+    waiting: Option<Instant>,
+    announcement: bool,
+}
+
+impl PinnedAsk {
+    pub(super) fn new(peer: PeerRef, ask: GetHeadersMessage, announcement: bool) -> Self {
+        Self {
+            peer,
+            ask,
+            id: None,
+            waiting: None,
+            announcement,
+        }
+    }
 }
 
 impl<H: BlockHeaderStorage, M: MetadataStorage> std::fmt::Debug for BlockHeadersManager<H, M> {
@@ -67,49 +112,213 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> std::fmt::Debug for BlockHeaders
 }
 
 impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
-    /// Create a new headers manager with the given storage and checkpoint manager.
+    /// Create a new headers manager with the given storage and checkpoint manager. An empty
+    /// store, which the chain host's first open fills, reports height 0.
     pub async fn new(
         header_storage: Arc<RwLock<H>>,
         metadata_storage: Arc<RwLock<M>>,
         checkpoint_manager: &'static CheckpointManager,
-        network: Network,
     ) -> SyncResult<Self> {
-        let tip = header_storage
-            .read()
-            .await
-            .get_tip()
-            .await
-            .ok_or_else(|| SyncError::MissingDependency("No tip in storage".to_string()))?;
+        let (tip_height, tip) = {
+            let storage = header_storage.read().await;
+            (storage.get_tip_height().await.unwrap_or(0), storage.get_tip().await)
+        };
 
         // Restore persisted target height, fall back to tip height. Peers rebuild the target, so
         // a failed read must not block startup.
         let target_height = match metadata_storage.read().await.load_last_target_height().await {
-            Ok(target_height) => target_height.unwrap_or(tip.height()),
+            Ok(target_height) => target_height.unwrap_or(tip_height),
             Err(e) => {
                 tracing::warn!("Failed to load the last target height, using the tip: {e}");
-                tip.height()
+                tip_height
             }
         };
 
         let mut initial_progress = BlockHeadersProgress::default();
         initial_progress.set_state(SyncState::WaitingForConnections);
-        initial_progress.update_tip_height(tip.height());
-        initial_progress.update_tip_time(tip.header().time);
+        initial_progress.update_tip_height(tip_height);
+        initial_progress.update_tip_time(tip.as_ref().map_or(0, |tip| tip.header().time));
         initial_progress.update_target_height(target_height);
 
-        tracing::info!("BlockHeadersManager initialized at height {}", tip.height());
+        tracing::info!("BlockHeadersManager initialized at height {}", tip_height);
 
         Ok(Self {
             progress: initial_progress,
             header_storage,
             metadata_storage,
             pipeline: HeadersPipeline::new(checkpoint_manager),
-            checkpoint_manager,
             pending_announcements: HashMap::new(),
             announced_peers: HashSet::new(),
-            network,
-            floor: None,
+            losses_handled: 0,
+            chain: None,
+            tip_asked: None,
+            answered: None,
+            fork_asked: None,
+            fork_offered: false,
+            reasked: None,
+            pinned: Default::default(),
+            reannounce: Vec::new(),
+            generation: None,
+            generation_catchup: false,
+            timed_tip: tip.map(|tip| *tip.hash()),
         })
+    }
+
+    /// The manager handing its batches to the header task through `io`.
+    pub(crate) fn with_chain(mut self, io: Option<ChainIo>) -> Self {
+        self.generation = io.as_ref().map(|io| io.status().gen.0);
+        self.chain = io;
+        self
+    }
+
+    pub(super) fn reset_requests(&mut self) {
+        self.pipeline.requests.reset();
+        self.pipeline.forget_declared();
+        for pin in self.pinned.drain(..).filter(|pin| pin.announcement) {
+            self.announced_peers.remove(&pin.peer.addr());
+            self.reannounce.push(pin.peer);
+        }
+        self.tip_asked = None;
+        self.generation_catchup = false;
+    }
+
+    pub(super) fn send_pinned(&mut self, network: &dyn NetworkManager) -> SyncResult<()> {
+        self.pinned.retain(|pin| pin.id.is_some() || network.connection_open(&pin.peer));
+        for pin in self.pinned.iter_mut().filter(|pin| pin.id.is_none()) {
+            let Some(first) = pin.ask.locator_hashes.first() else {
+                continue;
+            };
+            let key = RequestKey::Headers(*first);
+            if self.pipeline.requests.id(&key).is_some() {
+                pin.waiting.get_or_insert_with(Instant::now);
+            } else {
+                pin.id = self.pipeline.requests.send(
+                    key,
+                    0,
+                    NetworkMessage::GetHeaders(pin.ask.clone()),
+                    Priority::Headers,
+                    RequestRoute::Pinned(pin.peer.id()),
+                )?;
+                if pin.id.is_some() {
+                    if let Some(start) = pin.waiting.take() {
+                        tracing::debug!(peer = %pin.peer.addr(), %first, wait_ms = start.elapsed().as_millis(), "same-key header wait ended");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Declares the pipeline's requests, recording what the published state asks when the tip
+    /// segment declares a new one: its reply's [`Round`] carries it (DEC-1955, DEC-1972).
+    pub(super) async fn send_pending(
+        &mut self,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<usize> {
+        if self.state() == SyncState::WaitingForConnections {
+            return Ok(0);
+        }
+        let asked = self.chain.as_ref().map(ChainIo::asked);
+        self.send_pinned(network.as_ref())?;
+        if let Some(io) = &self.chain {
+            let stored = block_hash_from_base(&io.status().tip.hash);
+            if let Some(segment) = self.pipeline.unlocated(stored) {
+                match io.ingress.tip_locator() {
+                    Ok(Some((_, locator))) if !locator.is_empty() => {
+                        segment.catchup_locator = Some(locator)
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("Asking without the chain's locator: {e}"),
+                }
+            }
+        }
+        let sent = self.pipeline.send_pending(&self.pinned)?;
+        if let (Some(asked), Some(locator)) = (asked, self.pipeline.tip_declared()) {
+            if let Some(id) = self.pipeline.requests.id(&RequestKey::Headers(locator)) {
+                if self.tip_asked.as_ref().map(|r| r.2) != Some(id) {
+                    self.tip_asked = Some((locator, asked, id));
+                }
+            }
+        }
+        Ok(sent)
+    }
+
+    pub(super) fn check_generation(&mut self) {
+        let Some(state) = self.chain.as_ref().map(ChainIo::status) else {
+            return;
+        };
+        if self.generation.replace(state.gen.0) != Some(state.gen.0) {
+            self.reset_requests();
+            if self.pipeline.is_initialized() && !self.pipeline.is_complete() {
+                self.pipeline.init(state.tip.height, block_hash_from_base(&state.tip.hash));
+            } else if self.state() == SyncState::Synced {
+                self.generation_catchup = true;
+            }
+        }
+    }
+
+    /// Hands over what waits for the header task and answers its replies; the published tip is
+    /// the manager's.
+    pub(super) async fn drain_chain(
+        &mut self,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<()> {
+        self.check_generation();
+        let Some(io) = &mut self.chain else {
+            return self.send_pinned(network.as_ref());
+        };
+        io.drain(network, &mut self.pinned)?;
+        let s = io.status();
+        self.progress.update_tip_height(s.tip.height);
+        let tip = block_hash_from_base(&s.tip.hash);
+        if self.timed_tip != Some(tip) {
+            // The store can be ahead of `s`; the time is then taken on a later drain.
+            let stored = self.header_storage.read().await.get_tip().await;
+            if let Some(stored) = stored.filter(|stored| *stored.hash() == tip) {
+                self.progress.update_tip_time(stored.header().time);
+                self.timed_tip = Some(tip);
+            }
+        }
+        if io.settled() {
+            let left = self.pipeline.leaves_fork(tip, |hash| io.ingress.holds(hash));
+            let moved = std::mem::take(&mut self.fork_offered) && !self.pipeline.continues(tip);
+            if left || moved {
+                tracing::info!("Asking on from the chain's tip {tip} at height {}", s.tip.height);
+                self.reset_requests();
+                self.pipeline.init(s.tip.height, tip);
+            } else {
+                self.pipeline.follow_tip(s.tip.height, tip);
+            }
+        }
+        self.send_pinned(network.as_ref())
+    }
+
+    /// The round of a reply to the tip segment's request from `locator`, `n` headers long. Headers
+    /// that no request asked for end no round, though they may start at the same tip. An empty
+    /// reply that no request asked for is dropped before it gets here.
+    fn round(
+        &mut self,
+        answered: Option<RequestId>,
+        matched: Option<usize>,
+        locator: Option<BlockHash>,
+        n: usize,
+    ) -> Option<Round> {
+        let tip = matched.is_some_and(|id| self.pipeline.is_tip(id));
+        let (declared, asked, _) = self.tip_asked.take_if(|(l, _, id)| {
+            tip && (n == 0 || Some(*id) == answered) && Some(*l) == locator
+        })?;
+        debug_assert_eq!(Some(declared), locator);
+        Some(Round {
+            asked,
+            complete: n < MAX_HEADERS_RESULTS,
+            unknown_announced: false,
+        })
+    }
+
+    /// Keeps what the tip segment's request `id` asked, for the round of its fork reply. The
+    /// request is answered, so no later headers may take it.
+    pub(super) fn fork_round_from(&mut self, id: RequestId) {
+        self.fork_asked = self.tip_asked.take_if(|r| r.2 == id).map(|(_, asked, _)| asked);
     }
 
     pub(super) async fn tip(&self) -> SyncResult<BlockHeaderTip> {
@@ -121,185 +330,19 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             .ok_or_else(|| SyncError::MissingDependency("storage not initialized".to_string()))
     }
 
-    /// Stored hashes below the tip for a `getheaders` locator: ten one block apart, then
-    /// twice as far apart each time, down to the lowest stored header. A peer that does not
-    /// know the tip answers from the newest of them it knows, which is where a fork starts.
-    pub(super) async fn locator_ancestors(&self) -> SyncResult<Vec<BlockHash>> {
-        let storage = self.header_storage.read().await;
-        let (Some(start), Some(tip)) =
-            (storage.get_start_height().await, storage.get_tip_height().await)
-        else {
-            return Ok(vec![]);
-        };
-        let mut ancestors = Vec::new();
-        let mut height = tip;
-        let mut step = 1;
-        while height > start {
-            height = height.saturating_sub(step).max(start);
-            if let Some(header) = storage.get_header(height).await? {
-                ancestors.push(*header.hash());
-            }
-            if ancestors.len() >= 10 {
-                step *= 2;
-            }
-        }
-        Ok(ancestors)
-    }
-
-    /// Sets the tip segment's locator ancestors from storage, logging a failure.
-    async fn refresh_tip_ancestors(&mut self) {
-        match self.locator_ancestors().await {
-            Ok(ancestors) => self.pipeline.set_tip_ancestors(ancestors),
-            Err(e) => tracing::warn!("Failed to refresh the tip locator: {}", e),
-        }
-    }
-
-    /// Sync the headers below the lowest stored one, down to [`Self::floor`].
-    ///
-    /// Splits the range at the checkpoints below the lowest stored header, down to the
-    /// one that reaches the floor or genesis, and downloads the segments in parallel.
-    /// It waits until the pipeline runs.
-    pub(super) async fn extend_down(&mut self) -> SyncResult<()> {
-        if self.pipeline.is_syncing_below() || !self.pipeline.is_initialized() {
-            return Ok(());
-        }
-        let Some(floor) = self.floor else {
-            return Ok(());
-        };
-        let storage = self.header_storage.read().await;
-        let Some(start) = storage.get_start_height().await.filter(|start| floor < *start) else {
-            self.floor = None;
-            self.progress.update_missing_below(0);
-            return Ok(());
-        };
-        self.progress.update_missing_below(start - floor);
-        let mut join = storage
-            .get_header(start)
-            .await?
-            .ok_or_else(|| SyncError::MissingDependency(format!("no header at {start}")))?
-            .header()
-            .prev_blockhash;
-        drop(storage);
-
-        let mut end = start;
-        loop {
-            let anchor = self.anchor_below(end);
-            self.pipeline.sync_below(anchor.height(), *anchor.hash(), end - 1, join);
-            if anchor.start_height() <= floor {
-                tracing::info!(
-                    "Syncing headers {}..{} below the stored ones",
-                    anchor.height() + 1,
-                    start
-                );
-                return Ok(());
-            }
-            end = anchor.start_height();
-            join = anchor.headers().first().map(|first| first.header().prev_blockhash).ok_or_else(
-                || {
-                    SyncError::InvalidState(format!(
-                        "checkpoint {} has no headers",
-                        anchor.height()
-                    ))
-                },
-            )?;
-        }
-    }
-
-    /// The checkpoint below `start`, or genesis.
-    fn anchor_below(&self, start: u32) -> Checkpoint {
-        self.checkpoint_manager
-            .last_checkpoint_before_height(start - 1)
-            .cloned()
-            .unwrap_or_else(|| Checkpoint::genesis(self.network))
-    }
-
-    /// Store the anchor below `start` and the `downloaded` headers joining it to `start`.
-    /// Returns whether they were stored: invalid headers or ones that do not join are not.
-    async fn store_below(
-        &mut self,
-        start: u32,
-        downloaded: &[HashedBlockHeader],
-    ) -> SyncResult<bool> {
-        let anchor = self.anchor_below(start);
-        if !downloaded.is_empty() {
-            let ancestors = anchor.headers().iter().map(|header| *header.header()).collect();
-            let validator = BlockHeaderValidator::new(self.network, ancestors, anchor.height());
-            if let Err(e) = validator.validate(downloaded) {
-                tracing::warn!("Invalid headers below {}: {}", start, e);
-                return Ok(false);
-            }
-        }
-        let mut headers = anchor.headers().to_vec();
-        headers.extend_from_slice(downloaded);
-        let mut storage = self.header_storage.write().await;
-        let joins = storage.get_header(start).await?.map(|header| header.header().prev_blockhash)
-            == headers.last().map(|last| *last.hash());
-        if !joins {
-            tracing::warn!("Headers below {} do not join it", start);
-            return Ok(false);
-        }
-        storage.store_headers_at_height(&headers, anchor.start_height()).await?;
-        if let Some(floor) = self.floor {
-            self.progress.update_missing_below(anchor.start_height().saturating_sub(floor));
-        }
-        tracing::info!("Headers synced down to {}", anchor.start_height());
-        Ok(true)
-    }
-
-    /// The stored headers up to `height` the next one's difficulty is computed from.
-    async fn ancestors(&self, height: u32) -> SyncResult<Vec<Header>> {
-        let storage = self.header_storage.read().await;
-
-        // A storage started at a checkpoint holds less history than a full window.
-        let first = height
-            .saturating_sub(DGW_PAST_BLOCKS as u32 - 1)
-            .max(storage.get_start_height().await.unwrap_or(0));
-
-        let headers = storage.load_headers(first..height + 1).await?;
-        Ok(headers.iter().map(|header| *header.header()).collect())
-    }
-
-    /// Height and ancestors of the block `headers` extend, a stored block or a
-    /// segment's tip. `None` if it's neither, as then nothing follows from them.
-    async fn attach_point(
-        &self,
-        headers: &[HashedBlockHeader],
-    ) -> SyncResult<Option<(u32, Vec<Header>)>> {
-        let Some(first) = headers.first() else {
-            return Ok(None);
-        };
-        let parent = first.header().prev_blockhash;
-        let height = self.header_storage.read().await.get_header_height_by_hash(&parent).await?;
-        match height {
-            Some(height) => Ok(Some((height, self.ancestors(height).await?))),
-            None => Ok(self.pipeline.segment_ancestors(&parent)),
-        }
-    }
-
-    /// Store an already validated headers batch.
-    async fn store_headers(&mut self, headers: &[HashedBlockHeader]) -> SyncResult<BlockHeaderTip> {
-        debug_assert!(!headers.is_empty());
-
-        // Store headers
-        self.header_storage.write().await.store_headers(headers).await?;
-
-        let tip = self.tip().await?;
-
-        // Update state
-        self.progress.update_tip_height(tip.height());
-        self.progress.update_tip_time(tip.header().time);
-        self.progress.add_processed(headers.len() as u32);
-
-        Ok(tip)
-    }
-
-    /// Handle incoming headers message (used for both initial sync and post-sync).
+    /// Handle incoming headers message (used for both initial sync and post-sync). Headers
+    /// for a manager with no chain are dropped.
     pub(super) async fn handle_headers_pipeline(
         &mut self,
-        peer: SocketAddr,
-        headers: &[HashedBlockHeader],
+        sender: PeerRef,
+        headers: &[dash_consensus::Header],
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
+        let (fork_asked, answered) = (self.fork_asked.take(), self.answered.take());
+        if self.chain.is_none() {
+            tracing::debug!("Dropping headers with no chain");
+            return Ok(vec![]);
+        }
         if !self.pipeline.is_initialized() {
             // Pipeline not initialized (shouldn't happen in normal flow)
             tracing::warn!("Received headers but pipeline not initialized");
@@ -312,67 +355,89 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         // Capture the answered locator before routing advances `current_tip_hash`. An
         // empty response has nothing to key on, so it answers the tip segment's locator.
         let answered_locator = match headers.first() {
-            Some(first) => Some(first.header().prev_blockhash),
+            Some(first) => Some(block_hash_from_base(&first.prev_hash())),
             None => self.pipeline.active_tip_locator(),
         };
 
-        if let Some((height, ancestors)) = self.attach_point(headers).await? {
-            let validator = BlockHeaderValidator::new(self.network, ancestors, height);
-            if let Err(e) = validator.validate(headers) {
-                tracing::warn!("Invalid headers from {}: {}", peer, e);
-                network.ban_peer(peer).await;
-                return Ok(vec![]);
-            }
-        }
-
         // Route headers to the pipeline, validates checkpoint match.
-        let matched = match self.pipeline.receive_headers(headers) {
+        let matched = match self.pipeline.receive_headers(headers, Some(&sender)) {
             Ok(matched) => matched,
             Err(e) => {
-                tracing::warn!("Refused headers from {}: {}", peer, e);
-                network.ban_peer(peer).await;
+                if !matches!(e, SyncError::Network(_)) {
+                    return Err(e);
+                }
+                tracing::warn!("Refused headers from {}: {}", sender.addr(), e);
+                if let Some(parent) = answered_locator {
+                    let storage = self.header_storage.read().await;
+                    let stored = storage.get_header_height_by_hash(&parent).await.ok().flatten();
+                    let segment =
+                        self.pipeline.segment_ancestors(&parent).map(|(height, _)| height);
+                    if stored.is_some() && stored == segment {
+                        report_header_misbehaviour(
+                            network,
+                            &sender,
+                            checkpoint_verdict(headers, &e),
+                        );
+                    }
+                }
                 return Ok(vec![]);
             }
         };
 
-        if matched.is_some() {
-            if let Some(locator) = answered_locator {
-                network.release_request(RequestKey::Headers(locator)).await;
+        // A sync keeps its locator until a fork reply: reading it again for every reply is costly.
+        if let (false, Some(io), Some(locator)) =
+            (was_syncing, &self.chain, matched.and_then(|id| self.pipeline.catchup_locator(id)))
+        {
+            match io.ingress.tip_locator() {
+                Ok(Some((_, published))) => *locator = published,
+                Ok(None) => {}
+                Err(e) => tracing::warn!("Keeping the last header locator after a read error: {e}"),
             }
-        } else if !headers.is_empty() {
-            if let Some(fork_height) = self.fork_height(headers).await? {
-                return Ok(vec![SyncEvent::ForkDetected {
-                    fork_height,
-                }]);
+        }
+        let round = self.round(answered, matched, answered_locator, headers.len());
+        let last = headers.last().map(|h| block_hash_from_base(&h.hash()));
+        let round = round.map(|r| (sender.clone(), last, r));
+        if let Some(key) = answered_locator.filter(|_| matched.is_some()).map(RequestKey::Headers) {
+            // A reply from another connection may advance a segment while its pin still waits.
+            if let Some(id) = self.pipeline.requests.id(&key) {
+                if !self.pinned.iter().any(|pin| pin.id == Some(id)) {
+                    self.pipeline.requests.cancel(&key);
+                }
             }
-            tracing::debug!(
-                "Headers not matched by pipeline (prev_hash: {}), may be post-sync update",
-                headers[0].header().prev_blockhash
-            );
         }
 
-        // Process ready-to-store segments
-        let mut events = Vec::new();
         let ready_batches = self.pipeline.take_ready_to_store();
 
         // Draining can expose new segments at the end of the active window, so
         // refill only after next_to_store has advanced. Skip unsolicited headers.
         if was_syncing || !tip_was_complete {
-            let sent = self.pipeline.send_pending(network).await?;
+            let sent = self.send_pending(network).await?;
             if sent > 0 {
                 tracing::debug!("Pipeline declared {} new request(s)", sent);
             }
         }
 
-        events.extend(self.store_ready_batches(ready_batches).await?);
-        self.pipeline.send_below(network).await;
+        let offered = !ready_batches.is_empty();
+        self.store_ready_batches(ready_batches, round)?;
+        // Headers no segment takes, a fork's or a peer's announcement, go to the task as they
+        // came: it chooses the chain, and answers an unconnecting batch.
+        if let (None, false, Some(io)) = (matched, headers.is_empty(), &mut self.chain) {
+            let bridged = BridgedHeaders::from_consensus(headers);
+            let round = fork_asked.map(|asked| Round {
+                asked,
+                complete: headers.len() < MAX_HEADERS_RESULTS,
+                unknown_announced: false,
+            });
+            io.offer(sender, bridged, round)?;
+        }
 
         // After storing unsolicited post-sync headers, mark the tip complete so the next header goes through
         // the clean reset path. Don't mark complete during active catch-up.
-        if !was_syncing && tip_was_complete && !events.is_empty() {
+        if !was_syncing && tip_was_complete && offered {
             self.pipeline.mark_tip_complete();
         }
 
+        let mut events = Vec::new();
         if was_syncing {
             events.extend(self.finalize_sync_if_complete(network).await?);
         }
@@ -383,50 +448,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         Ok(events)
     }
 
-    /// Height where `headers` branch off the stored chain below its tip, if they
-    /// do. A branch off below the best ChainLock, or below the newest checkpoint
-    /// the stored chain reaches, is not followed: the blocks they fix are final.
-    async fn fork_height(&self, headers: &[HashedBlockHeader]) -> SyncResult<Option<u32>> {
-        let storage = self.header_storage.read().await;
-        let Some(tip) = storage.get_tip_height().await.filter(|&tip| tip > 0) else {
-            return Ok(None);
-        };
-        let chain_lock = self
-            .metadata_storage
-            .read()
-            .await
-            .load_metadata::<ChainLock>(BEST_CHAINLOCK_METADATA_STORAGE_KEY)
-            .await?;
-        let checkpoint = self.checkpoint_manager.last_checkpoint_before_height(tip);
-        let final_height = chain_lock
-            .map_or(0, |cl| cl.block_height)
-            .max(checkpoint.map_or(0, Checkpoint::height));
-
-        // Skip the headers we already store: a peer may resend part of our chain.
-        for header in headers {
-            if storage.get_header_height_by_hash(header.hash()).await?.is_some() {
-                continue;
-            }
-
-            let parent = storage.get_header_height_by_hash(&header.header().prev_blockhash).await?;
-            let Some(parent) = parent.filter(|&parent| parent < tip) else {
-                return Ok(None);
-            };
-            if parent < final_height {
-                tracing::warn!(
-                    "Ignoring a fork at height {}, below the final height {}",
-                    parent,
-                    final_height
-                );
-                return Ok(None);
-            }
-            return Ok(Some(parent));
-        }
-
-        Ok(None)
-    }
-
-    /// Write segments that finished downloading into storage.
+    /// Hands segments that finished downloading to the header task.
     ///
     /// Split out of [`Self::handle_headers_pipeline`] so `tick` can promote
     /// headers too. Promotion used to be reachable only from there — i.e. only
@@ -441,65 +463,16 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
     /// `take_ready_to_store` → `send_pending` → store ordering: draining can
     /// expose a new segment at the end of the active window, and the refill
     /// should pick it up in the same pass.
-    pub(super) async fn store_ready_batches(
+    pub(super) fn store_ready_batches(
         &mut self,
-        ready_batches: Vec<(u32, Vec<HashedBlockHeader>)>,
-    ) -> SyncResult<Vec<SyncEvent>> {
-        let mut events = Vec::new();
-
-        for (_start_height, batch_headers) in ready_batches {
-            if !batch_headers.is_empty() {
-                // Validate chain continuity with current tip
-                let tip = self.tip().await?;
-                if batch_headers[0].header().prev_blockhash != *tip.hash() {
-                    return Err(SyncError::InvalidState(format!(
-                        "Segment chain break: expected prev {}, got {}",
-                        tip.hash(),
-                        batch_headers[0].header().prev_blockhash
-                    )));
-                }
-
-                // Clear any pending announcements for headers we're storing
-                for header in &batch_headers {
-                    self.pending_announcements.remove(header.hash());
-                }
-
-                let new_tip = self.store_headers(&batch_headers).await?;
-                events.push(SyncEvent::BlockHeadersStored {
-                    tip_height: new_tip.height(),
-                });
-            }
-        }
-        // The ancestors from `start_sync` stay valid during the initial sync, and a refresh
-        // reads storage segments across the whole chain.
-        if !events.is_empty() && self.state() == SyncState::Synced {
-            self.refresh_tip_ancestors().await;
-        }
-
-        // Last, and without failing, as the batches above already left the pipeline
-        // and their events would otherwise be dropped.
-        if let Err(e) = self.store_completed_below().await {
-            tracing::warn!("Failed to store the headers synced below: {}", e);
-        }
-
-        Ok(events)
-    }
-
-    /// Store the segments below that finished downloading, from the highest down.
-    pub(super) async fn store_completed_below(&mut self) -> SyncResult<()> {
-        while let Some(below) = self.pipeline.take_below() {
-            let start = self.header_storage.read().await.get_start_height().await;
-            let start = start.ok_or_else(|| {
-                SyncError::MissingDependency("no headers stored to sync below".to_string())
-            })?;
-            let stored = self.store_below(start, &below).await;
-            if !matches!(stored, Ok(true)) {
-                // `extend_down` starts the segments again only once none is left.
-                self.pipeline.clear_below();
-                return stored.map(|_| ());
-            }
-        }
-        Ok(())
+        ready_batches: Vec<ReadyBatch>,
+        round: Option<(PeerRef, Option<BlockHash>, Round)>,
+    ) -> SyncResult<()> {
+        let Some(io) = &mut self.chain else {
+            return Ok(());
+        };
+        let round = round.filter(|(_, last, _)| last.is_some() || self.pipeline.is_complete());
+        offer_ready(io, ready_batches, round)
     }
 
     /// Close out an initial sync whose pipeline has nothing left to download.
@@ -516,26 +489,72 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             return Ok(Vec::new());
         }
 
-        // If blocks were announced during sync, request them before finalizing the sync
-        if !self.pending_announcements.is_empty() {
-            tracing::info!(
-                "Pipeline complete but {} blocks announced during sync, requesting headers",
-                self.pending_announcements.len()
+        let Some(io) = &self.chain else {
+            return Ok(Vec::new());
+        };
+        let s = io.status();
+        if !io.settled() {
+            return Ok(Vec::new());
+        }
+        if !s.caught_up || s.behind {
+            self.reask(network).await?;
+            return Ok(Vec::new());
+        }
+        let tip_height = s.tip.height;
+
+        let disconnects = network.disconnects();
+        if disconnects > self.losses_handled {
+            tracing::debug!(
+                "Headers caught up on a lost connection (disconnects {} > {}), not complete",
+                disconnects,
+                self.losses_handled
             );
-            self.pipeline.reset_tip_segment();
-            self.pipeline.send_pending(network).await?;
             return Ok(Vec::new());
         }
 
-        // Synced to the tip and no pending announcements, finalize and emit event
-        let tip = self.tip().await?;
-        self.refresh_tip_ancestors().await;
-        self.progress.update_target_height(tip.height());
+        // Caught up on the connections still counted: finalize and emit the event
+        self.progress.update_target_height(tip_height);
         self.progress.set_state(SyncState::Synced);
-        tracing::info!("Headers sync complete at height {}", tip.height());
+        tracing::info!("Headers sync complete at height {}", tip_height);
         Ok(vec![SyncEvent::BlockHeaderSyncComplete {
-            tip_height: tip.height(),
+            tip_height,
+            connection_epoch: disconnects,
         }])
+    }
+
+    /// Whether a store that is not Established yet waits for the chain to be caught up while
+    /// nothing would ask the tip again. A block announced as the headers sync ends leaves the chain
+    /// behind so, as its header mostly comes on its own; a reorg or a refused batch does too.
+    pub(super) fn first_start_waits(&self) -> bool {
+        let waits = |io: &ChainIo| {
+            let s = io.status();
+            io.settled() && !s.caught_up && !s.established
+        };
+        self.chain.as_ref().is_some_and(waits)
+            && self.pending_announcements.is_empty()
+            && !self.pipeline.tip_segment_has_pending_request()
+    }
+
+    /// Asks the tip again from the published tip when the task has taken every batch to it but
+    /// no round has caught it up: a round whose request named an older tip is dropped (PLAN-S6
+    /// R3). Once per published state, and once more each [`REASK_WAIT`] while it stays.
+    pub(super) async fn reask(&mut self, network: &Arc<dyn NetworkManager>) -> SyncResult<()> {
+        let Some(s) = self.chain.as_ref().map(ChainIo::status) else {
+            return Ok(());
+        };
+        let at = (s.gen.0, s.tip_seq, s.observed);
+        let tip = self.tip().await?;
+        let waits =
+            self.reasked.is_some_and(|(last, when)| last == at && when.elapsed() < REASK_WAIT);
+        if waits || *tip.hash() != block_hash_from_base(&s.tip.hash) {
+            return Ok(());
+        }
+        if !self.reopen_for_catchup().await? {
+            return Ok(());
+        }
+        self.reasked = Some((at, Instant::now()));
+        self.send_pending(network).await?;
+        Ok(())
     }
 
     /// Handle inventory announcements for new blocks.
@@ -566,6 +585,9 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
                 }
 
                 tracing::info!("New block announced via inv: {}", block_hash);
+                if let Some(io) = &self.chain {
+                    io.unknown_hash();
+                }
                 self.pending_announcements.insert(*block_hash, Instant::now());
             }
         }
@@ -574,11 +596,61 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
     }
 }
 
+/// The verdict on a reply whose header at a checkpoint's height is not the checkpoint: a reply
+/// whose headers don't chain is charged 20 first, as Core charges it
+/// (`net_processing.cpp:3357-3358`), and draws no ban.
+pub(super) fn checkpoint_verdict(
+    headers: &[dash_consensus::Header],
+    e: &SyncError,
+) -> HeaderMisbehaviour {
+    if headers.windows(2).all(|w| w[1].prev_hash() == w[0].hash()) {
+        return HeaderMisbehaviour {
+            result: Some(dash_consensus::BlockValidationResult::Checkpoint),
+            reason: e.to_string(),
+            weight: 100,
+        };
+    }
+    HeaderMisbehaviour {
+        result: None,
+        reason: "non-continuous headers sequence".into(),
+        weight: 20,
+    }
+}
+
+/// Hands `ready` to the task in order, each reply under its own sender,
+/// with `round` on the batch that ends with its reply's last header, or after them for an empty
+/// reply. A round whose headers wait behind a lower segment is dropped.
+fn offer_ready(
+    io: &mut ChainIo,
+    ready: Vec<ReadyBatch>,
+    mut round: Option<(PeerRef, Option<BlockHash>, Round)>,
+) -> SyncResult<()> {
+    for (_, batch, runs) in ready {
+        let mut remaining = batch.as_slice();
+        for (from, len) in runs {
+            let (run, rest) = remaining
+                .split_at_checked(len)
+                .ok_or_else(|| SyncError::InvalidState("header run exceeds batch".into()))?;
+            let last = run.last().map(|h| block_hash_from_base(&h.hash()));
+            let r =
+                round.take_if(|(p, l, _)| p.conn() == from.conn() && *l == last).map(|(.., r)| r);
+            io.offer(from, BridgedHeaders::from_consensus(run), r)?;
+            remaining = rest;
+        }
+        if !remaining.is_empty() {
+            return Err(SyncError::InvalidState("headers without a sending connection".into()));
+        }
+    }
+    if let Some((peer, None, r)) = round {
+        io.offer(peer, BridgedHeaders::default(), Some(r))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chain::checkpoints::CHECKPOINT_HEADERS;
-    use crate::chain::Checkpoint;
+    use crate::bridge::headers::header_to_consensus;
     use crate::network::{MessageType, NetworkEvent};
     use crate::storage::{
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentMetadataStorage, StorageManager,
@@ -587,15 +659,16 @@ mod tests {
     use crate::sync::block_headers::segment_state::SegmentState;
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
+    use crate::types::HashedBlockHeader;
+    use dashcore::block::Header;
     use dashcore::network::message::NetworkMessage;
-    use std::iter;
     use test_case::test_case;
 
     type TestBlockHeadersManager =
         BlockHeadersManager<PersistentBlockHeaderStorage, PersistentMetadataStorage>;
 
     fn create_test_checkpoint_manager() -> &'static CheckpointManager {
-        CheckpointManager::for_network(Network::Regtest)
+        CheckpointManager::for_network(dashcore::Network::Regtest)
     }
 
     async fn create_test_manager() -> TestBlockHeadersManager {
@@ -609,513 +682,23 @@ mod tests {
         // Store a genesis header so the manager can initialize
         let genesis = Header::dummy_batch(0..1);
         storage
-            .store_headers(
-                &genesis.iter().map(crate::types::HashedBlockHeader::from).collect::<Vec<_>>(),
-            )
-            .await
-            .unwrap();
-        let checkpoint_manager = create_test_checkpoint_manager();
-        BlockHeadersManager::new(
-            storage.block_headers(),
-            metadata(&storage),
-            checkpoint_manager,
-            Network::Regtest,
-        )
-        .await
-        .expect("Failed to create BlockHeadersManager")
-    }
-
-    /// No peer height limits the checkpoints a sync checks: with no peer reported, every
-    /// checkpoint above the tip still ends a segment.
-    #[tokio::test]
-    async fn sync_checks_every_checkpoint_whatever_the_peers_report() {
-        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let genesis = Header::dummy_batch(0..1);
-        storage
             .store_headers(&genesis.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
             .await
             .unwrap();
-        let checkpoints = CheckpointManager::for_network(Network::Testnet);
-        let mut manager = BlockHeadersManager::new(
-            storage.block_headers(),
-            storage.metadata(),
-            checkpoints,
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-
-        manager.start_sync(&network).await.unwrap();
-
-        let above_genesis = checkpoints.checkpoints().filter(|cp| cp.height() > 0).count();
-        assert_eq!(manager.pipeline.segment_count(), above_genesis + 1);
-    }
-
-    /// A chain past the last compiled checkpoint syncs to its tip: the open tip segment
-    /// follows the peer above the checkpoints, as on a client older than the chain.
-    #[tokio::test]
-    async fn sync_follows_the_chain_past_the_last_checkpoint() {
-        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let genesis = HashedBlockHeader::from(&Header::dummy_batch(0..1)[0]);
-        let chain: Vec<_> = iter::once(genesis.clone())
-            .chain(Header::dummy_chain(6_500, *genesis.hash()).iter().map(HashedBlockHeader::from))
-            .collect();
-        storage.store_headers(&chain[..1]).await.unwrap();
-        let checkpoints = (1..=5)
-            .map(|i| {
-                let height = i * 1_000;
-                let first = height as usize + 1 - CHECKPOINT_HEADERS;
-                Checkpoint::new(height, chain[first..=height as usize].to_vec()).unwrap()
-            })
-            .collect();
-        let checkpoints = Box::leak(Box::new(CheckpointManager::new(checkpoints)));
-        let mut manager = BlockHeadersManager::new(
-            storage.block_headers(),
-            storage.metadata(),
-            checkpoints,
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-
-        manager.start_sync(&network).await.unwrap();
-        // Answers each request as a node does: the headers after the locator, up to the stop
-        // hash or 2000 of them.
-        while manager.state() != SyncState::Synced {
-            let sent = mock.sent_messages().await;
-            mock.clear_sent().await;
-            assert!(!sent.is_empty(), "sync stalled at {}", manager.tip().await.unwrap().height());
-            for message in sent {
-                let NetworkMessage::GetHeaders(request) = message else {
-                    continue;
-                };
-                let start = chain.iter().position(|h| *h.hash() == request.locator_hashes[0]);
-                let start = start.unwrap() + 1;
-                let stop = chain
-                    .iter()
-                    .position(|h| *h.hash() == request.stop_hash)
-                    .map_or(chain.len(), |stop| stop + 1)
-                    .min(start + 2_000);
-                manager
-                    .handle_headers_pipeline(test_socket_address(1), &chain[start..stop], &network)
-                    .await
-                    .unwrap();
-            }
-        }
-
-        assert_eq!(manager.tip().await.unwrap().height(), 6_500);
-    }
-
-    /// A reply that fails a checkpoint stores none of its headers, not even those below it.
-    #[tokio::test]
-    async fn a_reply_failing_a_checkpoint_stores_none_of_its_headers() {
-        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let genesis = HashedBlockHeader::from(&Header::dummy_batch(0..1)[0]);
-        let chain: Vec<_> = iter::once(genesis.clone())
-            .chain(Header::dummy_chain(100, *genesis.hash()).iter().map(HashedBlockHeader::from))
-            .collect();
-        storage.store_headers(&chain[..1]).await.unwrap();
-        let other: Vec<_> = Header::dummy_chain(50, BlockHash::dummy(7))
-            .iter()
-            .map(HashedBlockHeader::from)
-            .collect();
-        let checkpoint = Checkpoint::new(50, other[50 - CHECKPOINT_HEADERS..].to_vec()).unwrap();
-        let checkpoints = Box::leak(Box::new(CheckpointManager::new(vec![checkpoint])));
-        let mut manager = BlockHeadersManager::new(
-            storage.block_headers(),
-            storage.metadata(),
-            checkpoints,
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        manager.start_sync(&network).await.unwrap();
-
-        let peer = test_socket_address(1);
-        let events = manager.handle_headers_pipeline(peer, &chain[1..=50], &network).await.unwrap();
-        assert!(events.is_empty());
-        assert_eq!(mock.banned_peers().await, vec![peer]);
-        manager.tick(&network).await.unwrap();
-
-        assert_eq!(manager.tip().await.unwrap().height(), 0);
-    }
-
-    #[test_case(None, 5, Some(5); "no ChainLock")]
-    #[test_case(Some(6), 5, None; "below the ChainLock")]
-    #[test_case(Some(5), 5, Some(5); "at the ChainLock")]
-    #[test_case(Some(3), 5, Some(5); "above the ChainLock")]
-    #[tokio::test]
-    async fn a_branch_off_below_the_best_chain_lock_is_no_fork(
-        chain_locked: Option<u32>,
-        branch_off: u32,
-        expected: Option<u32>,
-    ) {
-        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let stored = Header::dummy_batch(0..10);
-        storage
-            .store_headers(&stored.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
+        let checkpoint_manager = create_test_checkpoint_manager();
+        BlockHeadersManager::new(storage.block_headers(), metadata(&storage), checkpoint_manager)
             .await
-            .unwrap();
-        if let Some(height) = chain_locked {
-            let bytes = serde_json::to_vec(&ChainLock::dummy(height)).unwrap();
-            storage.store_metadata(BEST_CHAINLOCK_METADATA_STORAGE_KEY, &bytes).await.unwrap();
-        }
-        let manager = BlockHeadersManager::new(
-            storage.block_headers(),
-            storage.metadata(),
-            create_test_checkpoint_manager(),
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-
-        let branch = Header {
-            prev_blockhash: stored[branch_off as usize].block_hash(),
-            ..Header::dummy(1_000)
-        };
-
-        assert_eq!(
-            manager.fork_height(&[HashedBlockHeader::from(&branch)]).await.unwrap(),
-            expected
-        );
-    }
-
-    /// Blocks below the newest checkpoint the stored chain reaches are final, as
-    /// below the best ChainLock. A checkpoint above the tip fixes nothing yet,
-    /// or no fork could ever be followed before the chain reached it.
-    #[test_case(49_999, None; "below the checkpoint")]
-    #[test_case(50_000, Some(50_000); "at the checkpoint")]
-    #[test_case(50_001, Some(50_001); "above the checkpoint")]
-    #[tokio::test]
-    async fn a_branch_off_below_the_newest_reached_checkpoint_is_no_fork(
-        branch_off: u32,
-        expected: Option<u32>,
-    ) {
-        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let start = 49_990;
-        let stored: Vec<_> =
-            Header::dummy_batch(start..50_010).iter().map(HashedBlockHeader::from).collect();
-        storage.store_headers_at_height(&stored, start).await.unwrap();
-        let manager = BlockHeadersManager::new(
-            storage.block_headers(),
-            storage.metadata(),
-            CheckpointManager::for_network(Network::Testnet),
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-
-        let branch = Header {
-            prev_blockhash: *stored[(branch_off - start) as usize].hash(),
-            ..Header::dummy(1_000_000)
-        };
-
-        assert_eq!(
-            manager.fork_height(&[HashedBlockHeader::from(&branch)]).await.unwrap(),
-            expected
-        );
-    }
-
-    /// Headers are validated as they arrive, on the tip or branching off below it:
-    /// invalid ones are neither stored nor followed, and their peer is banned.
-    #[test_case(4, true; "valid on the tip")]
-    #[test_case(4, false; "invalid on the tip")]
-    #[test_case(2, true; "valid fork")]
-    #[test_case(2, false; "invalid fork")]
-    #[tokio::test]
-    async fn test_received_headers_are_validated(parent: usize, valid: bool) {
-        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let chain: Vec<HashedBlockHeader> = Header::dummy_chain(5, BlockHash::dummy(0))
-            .iter()
-            .map(HashedBlockHeader::from)
-            .collect();
-        storage.store_headers(&chain).await.unwrap();
-        let mut manager = BlockHeadersManager::new(
-            storage.block_headers(),
-            storage.metadata(),
-            create_test_checkpoint_manager(),
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-        manager.pipeline.init(4, *chain[4].hash(), vec![]);
-        manager.progress.set_state(SyncState::Synced);
-
-        let parent_hash = *chain[parent].hash();
-        let header = if valid {
-            Header::dummy_chain_after(1, chain[parent].header())[0]
-        } else {
-            Header {
-                prev_blockhash: parent_hash,
-                ..Header::dummy(5)
-            }
-        };
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        let peer = test_socket_address(1);
-
-        let events =
-            manager.handle_headers_pipeline(peer, &[header.into()], &network).await.unwrap();
-
-        assert_eq!(
-            mock.banned_peers().await,
-            if valid {
-                vec![]
-            } else {
-                vec![peer]
-            }
-        );
-        let forked = events.iter().any(|event| matches!(event, SyncEvent::ForkDetected { .. }));
-        assert_eq!(forked, valid && parent < 4);
-        let tip = if valid && parent == 4 {
-            5
-        } else {
-            4
-        };
-        assert_eq!(manager.tip().await.unwrap().height(), tip);
-    }
-
-    /// Dash Core accepts such a header from nobody, so an honest peer does not have it.
-    #[tokio::test]
-    async fn the_sender_of_a_header_that_is_too_old_is_banned() {
-        let mut manager = create_test_manager().await;
-        let tip = manager.tip().await.unwrap();
-        manager.pipeline.init(tip.height(), *tip.hash(), vec![]);
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        let peer = test_socket_address(1);
-        let mut old = Header::dummy_chain(1, *tip.hash())[0];
-        old.time = tip.header().time;
-
-        manager.handle_headers_pipeline(peer, &[old.into()], &network).await.unwrap_err();
-
-        assert_eq!(mock.banned_peers().await, [peer]);
-        assert_eq!(manager.tip().await.unwrap().height(), tip.height());
+            .expect("Failed to create BlockHeadersManager")
     }
 
     /// Create a manager in synced state with an initialized pipeline.
     async fn create_synced_manager() -> TestBlockHeadersManager {
         let mut manager = create_test_manager().await;
         let tip = manager.tip().await.unwrap();
-        manager.pipeline.init(tip.height(), *tip.hash(), vec![]);
+        manager.pipeline.init(tip.height(), *tip.hash());
         manager.progress.set_state(SyncState::Synced);
         manager
     }
-
-    /// Headers that finished downloading must reach storage even if no further
-    /// `Headers` message ever arrives.
-    ///
-    /// Promotion used to hang off `handle_headers_pipeline` alone, so the last
-    /// segment of a sync had nothing left to trigger it — the pipeline sat on
-    /// fully downloaded, fully validated headers forever. Seen in the field on
-    /// a testnet restore: 1,046,289 headers buffered, stored tip frozen at
-    /// 1,474,000, peers healthy, chain locks still arriving.
-    ///
-    /// Asserts the completion too, not just the store: a regression that keeps
-    /// the last segment but leaves the manager in `Syncing` is the same stall
-    /// wearing a different hat.
-    #[tokio::test]
-    async fn test_tick_promotes_buffered_headers_with_no_further_messages() {
-        let mut manager = create_test_manager().await;
-        let tip = manager.tip().await.unwrap();
-        let start_height = tip.height();
-
-        manager.pipeline.init(start_height, *tip.hash(), vec![]);
-        manager.progress.set_state(SyncState::Syncing);
-
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-
-        // Issue the request the segment expects, so the headers below are a
-        // legitimate answer to it rather than unsolicited.
-        manager.pipeline.send_pending(&network).await.unwrap();
-
-        // The headers land in the pipeline without the manager's own
-        // message-driven promotion running — the state the field stall was in.
-        let headers: Vec<HashedBlockHeader> =
-            Header::dummy_chain(2, *tip.hash()).iter().map(HashedBlockHeader::from).collect();
-        manager.pipeline.receive_headers(&headers).unwrap();
-        assert!(
-            manager.pipeline.total_buffered() > 0,
-            "precondition: headers are downloaded but not yet promoted"
-        );
-        assert_eq!(
-            manager.tip().await.unwrap().height(),
-            start_height,
-            "precondition: storage has not advanced"
-        );
-
-        // No further `Headers` will arrive. The periodic tick is the only
-        // thing left that can finish the job.
-        let events = manager.tick(&network).await.unwrap();
-
-        assert!(
-            manager.tip().await.unwrap().height() > start_height,
-            "tick must promote buffered headers into storage"
-        );
-        assert!(
-            events.iter().any(|e| matches!(e, SyncEvent::BlockHeadersStored { .. })),
-            "the promotion must be reported, not done silently"
-        );
-        let new_tip_time = manager.tip().await.unwrap().header().time;
-        assert_ne!(new_tip_time, tip.header().time, "precondition: the stored tip changed time");
-        assert_eq!(manager.progress.tip_time(), new_tip_time);
-
-        // Completing the pipeline must also be reachable from a tick: an empty
-        // response closes the tip segment, and the next tick has to announce
-        // the sync rather than leaving the manager in `Syncing` forever.
-        manager.pipeline.send_pending(&network).await.unwrap();
-        manager.pipeline.receive_headers(&[]).unwrap();
-        assert!(manager.pipeline.is_complete(), "precondition: nothing left to download");
-
-        let events = manager.tick(&network).await.unwrap();
-
-        assert_eq!(
-            manager.state(),
-            SyncState::Synced,
-            "a tick over a complete pipeline must finish the sync"
-        );
-        assert!(
-            events.iter().any(|e| matches!(e, SyncEvent::BlockHeaderSyncComplete { .. })),
-            "completion must be announced, or downstream managers never start"
-        );
-    }
-
-    /// Headers below the stored ones that fail to store must not take the
-    /// forward batches stored alongside them down too, nor their events: those
-    /// already left the pipeline, so nothing would download them again.
-    #[tokio::test]
-    async fn test_failed_store_below_keeps_forward_batches() {
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let stored: Vec<HashedBlockHeader> = Header::dummy_chain(3, BlockHash::dummy(1))
-            .iter()
-            .map(HashedBlockHeader::from)
-            .collect();
-        storage.block_headers().write().await.store_headers_at_height(&stored, 10).await.unwrap();
-        let mut manager = BlockHeadersManager::new(
-            storage.block_headers(),
-            storage.metadata(),
-            create_test_checkpoint_manager(),
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-        let tip = manager.tip().await.unwrap();
-        manager.pipeline.init(tip.height(), *tip.hash(), vec![]);
-
-        // Headers below that join neither the anchor nor the stored ones.
-        let below: Vec<HashedBlockHeader> = Header::dummy_chain(1, BlockHash::dummy(2))
-            .iter()
-            .map(HashedBlockHeader::from)
-            .collect();
-        manager.pipeline.sync_below(0, BlockHash::dummy(2), 1, *below[0].hash());
-        manager.pipeline.receive_headers(&below).unwrap();
-
-        let forward: Vec<HashedBlockHeader> =
-            Header::dummy_chain(2, *tip.hash()).iter().map(HashedBlockHeader::from).collect();
-        manager.pipeline.receive_headers(&forward).unwrap();
-        let ready = manager.pipeline.take_ready_to_store();
-        assert!(!ready.is_empty(), "precondition: the forward batch is ready");
-
-        let events = manager.store_ready_batches(ready).await.unwrap();
-
-        let stored_tip = tip.height() + 2;
-        assert!(matches!(
-            events.as_slice(),
-            [SyncEvent::BlockHeadersStored { tip_height }] if *tip_height == stored_tip
-        ));
-
-        assert!(!manager.pipeline.is_syncing_below());
-        assert_eq!(manager.tip().await.unwrap().height(), tip.height() + 2);
-    }
-
-    /// Headers below that fail validation are dropped without an error, and the segments
-    /// below start again.
-    #[tokio::test]
-    async fn test_invalid_headers_below_are_synced_again() {
-        let chain: Vec<HashedBlockHeader> = Header::dummy_chain(130, BlockHash::dummy(1))
-            .iter()
-            .map(HashedBlockHeader::from)
-            .collect();
-
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let headers = storage.block_headers();
-        headers.write().await.store_headers_at_height(&chain[100..], 100).await.unwrap();
-        let mut manager = BlockHeadersManager::new(
-            headers.clone(),
-            storage.metadata(),
-            Box::leak(Box::new(CheckpointManager::dummy(&chain))),
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-        manager.pipeline.init(129, *chain[129].hash());
-        manager.floor = Some(30);
-        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-        manager.tick(&network).await.unwrap();
-        assert_eq!(headers.read().await.get_start_height().await, Some(75));
-
-        let mut other = chain[50..75].to_vec();
-        let mut broken = *other[10].header();
-        broken.time += 1;
-        other[10] = HashedBlockHeader::from(broken);
-        manager.pipeline.receive_headers(&other).unwrap();
-        manager.tick(&network).await.unwrap();
-        assert_eq!(headers.read().await.get_start_height().await, Some(75));
-        assert!(!manager.pipeline.is_syncing_below());
-
-        manager.tick(&network).await.unwrap();
-        assert!(manager.pipeline.is_syncing_below(), "the segments below start again");
-    }
-
-    /// Syncs every checkpoint segment down to the floor at once: one adjacent to its
-    /// checkpoint needs no download, a distant one does, and it stops at the floor, not genesis.
-    #[tokio::test]
-    async fn test_extend_down_descends_checkpoints_to_the_floor() {
-        let chain: Vec<HashedBlockHeader> = Header::dummy_chain(130, BlockHash::dummy(1))
-            .iter()
-            .map(HashedBlockHeader::from)
-            .collect();
-
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let headers = storage.block_headers();
-        headers.write().await.store_headers_at_height(&chain[100..], 100).await.unwrap();
-        let mut manager = BlockHeadersManager::new(
-            headers.clone(),
-            storage.metadata(),
-            Box::leak(Box::new(CheckpointManager::dummy(&chain))),
-            Network::Regtest,
-        )
-        .await
-        .unwrap();
-        manager.pipeline.init(129, *chain[129].hash(), vec![]);
-        manager.floor = Some(30);
-
-        manager.extend_down().await.unwrap();
-        manager.store_completed_below().await.unwrap();
-        assert!(manager.pipeline.is_syncing_below());
-        assert_eq!(headers.read().await.get_start_height().await, Some(75));
-
-        manager.pipeline.receive_headers(&chain[50..75]).unwrap();
-        manager.store_completed_below().await.unwrap();
-        assert!(!manager.pipeline.is_syncing_below());
-        assert_eq!(headers.read().await.get_start_height().await, Some(25));
-
-        manager.extend_down().await.unwrap();
-        assert_eq!(manager.floor, None);
-        assert!(!manager.pipeline.is_syncing_below());
-        assert_eq!(headers.read().await.get_start_height().await, Some(25));
-        for height in 25..=129u32 {
-            let stored = headers.read().await.get_header(height).await.unwrap();
-            assert_eq!(stored.map(|header| *header.hash()), Some(*chain[height as usize].hash()));
-        }
-    }
-
     #[tokio::test]
     async fn test_block_headers_manager_new() {
         let manager = create_test_manager().await;
@@ -1135,7 +718,6 @@ mod tests {
             storage.block_headers(),
             storage.metadata(),
             create_test_checkpoint_manager(),
-            Network::Regtest,
         )
         .await
         .unwrap();
@@ -1176,7 +758,6 @@ mod tests {
             storage.block_headers(),
             storage.metadata(),
             create_test_checkpoint_manager(),
-            Network::Regtest,
         )
         .await
         .unwrap();
@@ -1200,45 +781,24 @@ mod tests {
         assert_eq!(manager.pipeline.segment_count(), 0);
     }
 
+    /// No peer height limits the checkpoints a sync checks: with no peer reported, every
+    /// checkpoint above the tip still ends a segment.
     #[tokio::test]
-    async fn test_unsolicited_post_sync_header_batch_does_not_trigger_get_headers() {
-        let mut manager = create_test_manager().await;
-        let tip = manager.tip().await.unwrap();
-        let tip_hash = *tip.hash();
+    async fn sync_checks_every_checkpoint_whatever_the_peers_report() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        storage.store_headers(&[HashedBlockHeader::from(Header::dummy(0))]).await.unwrap();
+        let checkpoints = CheckpointManager::for_network(dashcore::Network::Testnet);
+        let mut manager =
+            BlockHeadersManager::new(storage.block_headers(), storage.metadata(), checkpoints)
+                .await
+                .unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let _sub = manager.subscription(&network).await.unwrap();
 
-        // Simulate completed sync: pipeline initialized with tip segment marked complete
-        manager.pipeline.init(0, tip_hash, vec![]);
-        manager.pipeline.mark_tip_complete();
-        manager.progress.set_state(SyncState::Synced);
+        manager.start_sync(&network).await.unwrap();
 
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-
-        let headers = Header::dummy_chain(2, tip_hash)
-            .into_iter()
-            .map(HashedBlockHeader::from)
-            .collect::<Vec<_>>();
-
-        let events = manager
-            .handle_headers_pipeline(test_socket_address(1), &headers, &network)
-            .await
-            .unwrap();
-
-        // Header should have been stored
-        assert_eq!(events.len(), 1);
-        assert!(matches!(
-            events[0],
-            SyncEvent::BlockHeadersStored {
-                tip_height: 2
-            }
-        ));
-
-        // No GetHeaders request should have been sent
-        assert!(mock.sent_messages().await.is_empty());
-        assert!(mock.sent_to_messages().await.is_empty());
-
-        // Tip segment marked complete again for the next unsolicited header
-        assert!(manager.pipeline.is_tip_complete());
+        let above_genesis = checkpoints.checkpoints().filter(|cp| cp.height() > 0).count();
+        assert_eq!(manager.pipeline.segment_count(), above_genesis + 1);
     }
 
     #[tokio::test]
@@ -1266,7 +826,7 @@ mod tests {
                 segment.current_tip_hash = target_hash;
                 segment.current_height = id as u32 + 1;
                 segment.complete = true;
-                segment.buffered_headers.push((*header).into());
+                segment.buffered_headers.push(header_to_consensus(header));
             }
             segments.push(segment);
         }
@@ -1283,13 +843,12 @@ mod tests {
 
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = manager.subscription(&network).await.unwrap();
 
-        let events = manager
-            .handle_headers_pipeline(test_socket_address(1), &[chain[0].into()], &network)
-            .await
-            .unwrap();
+        manager.pipeline.receive_headers(&[header_to_consensus(&chain[0])], None).unwrap();
+        assert_eq!(manager.pipeline.take_ready_to_store().len(), ACTIVE_SEGMENT_WINDOW);
+        manager.send_pending(&network).await.unwrap();
 
-        assert_eq!(events.len(), ACTIVE_SEGMENT_WINDOW);
         let sent = mock.sent_messages().await;
         assert_eq!(sent.len(), 1, "response cycle did not refill active window");
         match &sent[0] {
@@ -1306,6 +865,7 @@ mod tests {
         manager.pipeline.mark_tip_complete();
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = manager.subscription(&network).await.unwrap();
 
         let addr = test_socket_address(1);
         let connect = NetworkEvent::PeerConnected(addr);
@@ -1324,10 +884,15 @@ mod tests {
         assert_eq!(mock.sent_to_messages().await.len(), 1);
 
         // Disconnect removes from announced set
+        mock.set_connected(0);
         let disconnect = NetworkEvent::PeerDisconnected(addr);
         manager.handle_network_event(&disconnect, &network).await.unwrap();
         assert!(!manager.announced_peers.contains(&addr));
 
+        let mut sub = _sub;
+        let failure = sub.recv().await.unwrap();
+        manager.handle_capped(failure, &network).await.unwrap();
+        mock.set_connected(1);
         // Reconnect sends GetHeaders again
         manager.handle_network_event(&connect, &network).await.unwrap();
         assert!(manager.announced_peers.contains(&addr));
@@ -1340,6 +905,7 @@ mod tests {
         let mut manager = create_test_manager().await;
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = manager.subscription(&network).await.unwrap();
         let addr = test_socket_address(1);
         let connect = NetworkEvent::PeerConnected(addr);
 
@@ -1347,16 +913,17 @@ mod tests {
         assert!(!manager.announced_peers.contains(&addr));
         assert!(mock.sent_to_messages().await.is_empty());
 
-        // Active catch-up: peer connect skipped while pipeline has pending request
+        // An announcement from the same tip waits behind active catch-up.
         let mut manager = create_synced_manager().await;
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = manager.subscription(&network).await.unwrap();
         manager.pipeline.reset_tip_segment();
-        manager.pipeline.send_pending(&network).await.unwrap();
+        manager.pipeline.send_pending(&manager.pinned).unwrap();
         assert!(!mock.sent_messages().await.is_empty());
 
         manager.handle_network_event(&connect, &network).await.unwrap();
-        assert!(!manager.announced_peers.contains(&addr));
+        assert!(manager.announced_peers.contains(&addr));
         assert!(mock.sent_to_messages().await.is_empty());
     }
 
@@ -1382,6 +949,7 @@ mod tests {
     ) {
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = manager.subscription(&network).await.unwrap();
 
         // Use a target below the first testnet checkpoint (50000) so the
         // pipeline produces a single open-ended tip segment.
@@ -1403,15 +971,13 @@ mod tests {
         };
         mock.clear_sent().await;
 
-        // Simulate a peer response. The single tip segment drains its buffer
-        // through take_ready_to_store, advancing the storage tip and the
-        // segment's current_tip_hash to advanced_hash.
+        // A peer's response drains through take_ready_to_store, advancing the segment's
+        // current_tip_hash to advanced_hash, and the refill follows.
         let header = Header::dummy_chain(1, initial_locator).remove(0);
         let advanced_hash = header.block_hash();
-        manager
-            .handle_headers_pipeline(test_socket_address(1), &[header.into()], &network)
-            .await
-            .unwrap();
+        manager.pipeline.receive_headers(&[header_to_consensus(&header)], None).unwrap();
+        assert!(!manager.pipeline.take_ready_to_store().is_empty());
+        manager.send_pending(&network).await.unwrap();
 
         // Drain the follow-up GetHeaders that send_pending issued.
         let sent = mock.sent_messages().await;
@@ -1430,8 +996,8 @@ mod tests {
         };
         let events = manager.handle_network_event(&disconnect_event, &network).await.unwrap();
         assert!(events.is_empty(), "{events:?}");
-        // The broker re-queues in-flight requests on disconnect, so the resumed request can go out.
-        mock.release_requests_in_play().await;
+        mock.set_connected(0);
+        mock.set_connected(1);
         assert_eq!(manager.state(), SyncState::WaitingForConnections);
         assert!(
             manager.pipeline.is_initialized(),
@@ -1458,47 +1024,6 @@ mod tests {
         assert_ne!(resumed_locator, initial_locator);
     }
 
-    /// Returns the locator of the only `getheaders` sent, and clears it.
-    async fn sent_locator(mock: &MockNetworkManager) -> Vec<BlockHash> {
-        let sent = mock.sent_messages().await;
-        mock.clear_sent().await;
-        match sent.as_slice() {
-            [NetworkMessage::GetHeaders(msg)] => msg.locator_hashes.clone(),
-            other => panic!("expected one GetHeaders, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn the_tip_locator_refreshes_from_storage_only_once_synced() {
-        let mut manager = create_test_manager().await;
-        let genesis = *manager.tip().await.unwrap().hash();
-        let mock = Arc::new(MockNetworkManager::new());
-        let network: Arc<dyn NetworkManager> = mock.clone();
-        let peers = |best_height| NetworkEvent::PeersUpdated {
-            addresses: vec![test_socket_address(1)],
-            best_height,
-        };
-        manager.handle_network_event(&peers(2), &network).await.unwrap();
-        assert_eq!(sent_locator(&mock).await, vec![genesis]);
-
-        let chain = Header::dummy_chain(2, genesis);
-        let (first, second) = (chain[0].block_hash(), chain[1].block_hash());
-        for (header, locator) in chain.into_iter().zip([vec![first], vec![second]]) {
-            manager
-                .handle_headers_pipeline(test_socket_address(1), &[header.into()], &network)
-                .await
-                .unwrap();
-            mock.release_requests_in_play().await;
-            assert_eq!(sent_locator(&mock).await, locator);
-        }
-
-        manager.handle_headers_pipeline(test_socket_address(1), &[], &network).await.unwrap();
-        assert_eq!(manager.state(), SyncState::Synced);
-        mock.clear_sent().await;
-        manager.handle_network_event(&peers(3), &network).await.unwrap();
-        assert_eq!(sent_locator(&mock).await, vec![second, first, genesis]);
-    }
-
     #[tokio::test]
     async fn test_disconnect_after_sync_resumes_and_catches_up() {
         let mut manager = create_synced_manager().await;
@@ -1509,14 +1034,15 @@ mod tests {
 
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = manager.subscription(&network).await.unwrap();
 
         let disconnect_event = NetworkEvent::PeersUpdated {
             addresses: vec![],
             best_height: tip.height(),
         };
         manager.handle_network_event(&disconnect_event, &network).await.unwrap();
-        // The broker re-queues in-flight requests on disconnect, so the resumed request can go out.
-        mock.release_requests_in_play().await;
+        mock.set_connected(0);
+        mock.set_connected(1);
         assert_eq!(manager.state(), SyncState::WaitingForConnections);
         assert!(manager.pipeline.is_initialized());
 
@@ -1543,6 +1069,7 @@ mod tests {
         manager.pipeline.mark_tip_complete();
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = manager.subscription(&network).await.unwrap();
 
         // Announce tip to a new peer
         let addr = test_socket_address(1);
@@ -1552,13 +1079,143 @@ mod tests {
         mock.clear_sent().await;
 
         // Peer responds with empty headers (same height as us)
-        let events =
-            manager.handle_headers_pipeline(test_socket_address(1), &[], &network).await.unwrap();
+        let events = manager
+            .handle_headers_pipeline(mock.peer(test_socket_address(1)), &[], &network)
+            .await
+            .unwrap();
 
         // No events emitted, no requests sent, tip segment stays complete
         assert!(events.is_empty());
         assert!(mock.sent_messages().await.is_empty());
         assert!(mock.sent_to_messages().await.is_empty());
         assert!(manager.pipeline.is_tip_complete());
+    }
+    /// peer and a reconnect, with only the reconnect's `PeersUpdated` left after the skip, stops
+    /// and starts once more.
+    #[tokio::test]
+    async fn a_lag_across_a_loss_and_a_reconnect_restarts_the_header_sync_once() {
+        use crate::sync::sync_manager::SyncManagerTaskContext;
+        use tokio::sync::{broadcast, mpsc, watch};
+        use tokio_util::sync::CancellationToken;
+
+        let mut manager = create_test_manager().await;
+        manager.progress.set_state(SyncState::Synced);
+        let mock = Arc::new(MockNetworkManager::new());
+        let (_, message_receiver) = mpsc::unbounded_channel();
+        let network_events = broadcast::Sender::<NetworkEvent>::new(1);
+        let sync_events = broadcast::Sender::<SyncEvent>::new(100);
+        let mut seen = sync_events.subscribe();
+        let shutdown = CancellationToken::new();
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let context = SyncManagerTaskContext {
+            capped: manager.subscription(&network).await,
+            message_receiver,
+            sync_event_sender: sync_events,
+            network_event_receiver: network_events.subscribe(),
+            network: mock.clone(),
+            shutdown: shutdown.clone(),
+            progress_sender: watch::channel(manager.progress()).0,
+        };
+        let handle = tokio::spawn(manager.run(context));
+        tokio::task::yield_now().await;
+
+        let peer = test_socket_address(1);
+        mock.set_connected(0);
+        mock.set_connected(1);
+        for event in [
+            NetworkEvent::PeerDisconnected(peer),
+            NetworkEvent::PeersUpdated {
+                addresses: vec![],
+                best_height: 0,
+            },
+            NetworkEvent::PeerConnected(peer),
+            NetworkEvent::PeersUpdated {
+                addresses: vec![peer],
+                best_height: 0,
+            },
+        ] {
+            network_events.send(event).unwrap();
+        }
+        let mut starts = 0;
+        let mut count = |seen: &mut broadcast::Receiver<SyncEvent>| {
+            while let Ok(event) = seen.try_recv() {
+                assert!(!matches!(event, SyncEvent::ManagerError { .. }), "{event}");
+                starts += usize::from(matches!(event, SyncEvent::SyncStart { .. }));
+            }
+            starts
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while count(&mut seen) == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        shutdown.cancel();
+        assert_eq!(handle.await.unwrap().unwrap(), ManagerIdentifier::BlockHeader);
+        assert_eq!(count(&mut seen), 1);
+    }
+
+    /// Metadata storage whose every call fails, as on a full or broken disk.
+    struct BrokenMetadataStorage;
+
+    #[async_trait::async_trait]
+    impl MetadataStorage for BrokenMetadataStorage {
+        async fn store_metadata(
+            &mut self,
+            _key: &str,
+            _value: &[u8],
+        ) -> crate::error::StorageResult<()> {
+            Err(crate::StorageError::WriteFailed("disk full".to_string()))
+        }
+        async fn load_metadata<T: serde::de::DeserializeOwned + Send>(
+            &self,
+            _key: &str,
+        ) -> crate::error::StorageResult<Option<T>> {
+            Err(crate::StorageError::ReadFailed("disk gone".to_string()))
+        }
+        async fn store_last_target_height(
+            &mut self,
+            _height: u32,
+        ) -> crate::error::StorageResult<()> {
+            Err(crate::StorageError::WriteFailed("disk full".to_string()))
+        }
+        async fn load_last_target_height(&self) -> crate::error::StorageResult<Option<u32>> {
+            Err(crate::StorageError::ReadFailed("disk gone".to_string()))
+        }
+    }
+
+    /// A failed write of the target height must not cost the disconnect: the sync
+    /// still stops when every peer is gone, and the reconnect still starts it.
+    #[tokio::test]
+    async fn test_peers_updated_survives_a_failed_target_height_write() {
+        let mut storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let genesis = Header::dummy_batch(0..1);
+        storage
+            .store_headers(&genesis.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
+            .await
+            .unwrap();
+        let mut manager = BlockHeadersManager::new(
+            storage.block_headers(),
+            Arc::new(RwLock::new(BrokenMetadataStorage)),
+            create_test_checkpoint_manager(),
+        )
+        .await
+        .expect("Failed to create BlockHeadersManager");
+        manager.progress.set_state(SyncState::Synced);
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        let manager_ref: &mut dyn SyncManager = &mut manager;
+        let gone = NetworkEvent::PeersUpdated {
+            addresses: vec![],
+            best_height: 100,
+        };
+        let _ = manager_ref.handle_network_event(&gone, &network).await;
+        assert_eq!(manager_ref.state(), SyncState::WaitingForConnections);
+
+        let back = NetworkEvent::PeersUpdated {
+            addresses: vec![test_socket_address(1)],
+            best_height: 100,
+        };
+        let _ = manager_ref.handle_network_event(&back, &network).await;
+        assert_eq!(manager_ref.state(), SyncState::Syncing);
     }
 }

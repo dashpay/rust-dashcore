@@ -1,0 +1,3 @@
+# S4: five blocks, then a block proposed on the tip at the next cycle base.
+extend main 5
+propose main@-0

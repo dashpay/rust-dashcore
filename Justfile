@@ -6,13 +6,8 @@ mod gha ".github/mod.just"
 mod dash-fuzz "fuzz/mod.just"
 mod dash-spv
 mod dash-spv-bench
+mod key-wallet-ffi
 mod masternode-seeds-fetcher
-
-setup_dashd := quote(root / "contrib" / "setup-dashd.py")
-
-export DASHD_TEST_RETAIN_DIR := env("DASHD_TEST_RETAIN_DIR", root / "target" / "dashd-test-logs")
-
-all_packages := "--workspace " + prepend("--exclude ", untested_crates)
 
 rust_version := replace_regex(read(root / "Cargo.toml"), '(?s).*\nrust-version = "(\d+\.\d+)[^"]*".*', '$1')
 
@@ -38,43 +33,31 @@ doc:
     cargo doc --workspace --all-features --no-deps
 
 # `rust-toolchain.toml` overrides rustup's default, so name the toolchain
-[private]
-msrv-toolchain:
-    rustup toolchain install {{ rust_version }} --profile minimal
-
-# Resolve `Cargo.lock` on the MSRV, as a clean checkout there would
-msrv-lock: msrv-toolchain
-    cargo +{{ rust_version }} generate-lockfile
-
 # Check that the workspace compiles on the MSRV
-msrv: msrv-toolchain
+msrv:
+    rustup toolchain install {{ rust_version }} --profile minimal
     cargo +{{ rust_version }} check --workspace --all-features
 
 # Audit dependencies with cargo-deny
 deny:
-    cargo deny --all-features check
+    cargo deny check
 
-# Run the tests of the given crates, or of every tested crate
-test *crates: (_cargo "test" crates)
+# Run test groups from `.github/ci-groups.yml`, or all when none are given
+test *groups:
+    {{ python }} .github/scripts/ci_config.py run-group {{ groups }}
 
 # CI skips the summary, as its next step writes the lcov report
-# Run the tests of the given crates, or of every tested crate, under cargo-llvm-cov and print a coverage summary
-coverage *crates: _coverage-clean (_cargo "llvm-cov --no-report" crates)
+# Run test groups under cargo-llvm-cov and print a coverage summary
+coverage *groups:
+    cargo llvm-cov clean --workspace
+    {{ python }} .github/scripts/ci_config.py run-group --coverage {{ groups }}
     {{ if env("GITHUB_ACTIONS", "") == "true" { "" } else { "cargo llvm-cov report --summary-only" } }}
 
-_coverage-clean:
-    cargo llvm-cov clean --workspace
-
-# `--all-features` turns on `keep-finalized-transactions`, so key-wallet-manager also runs with its defaults
-_cargo command crates:
-    {{ python }} {{ setup_dashd }} -- cargo {{ command }} {{ if crates == "" { all_packages } else { prepend("-p ", crates) } }} --all-features --no-fail-fast
-    {{ if crates =~ '^$|(^| )key-wallet-manager( |$)' { "cargo " + command + " -p key-wallet-manager --no-fail-fast" } else { "" } }}
-
-# Defaults to the core crypto crates for their unsafe code
+# Defaults to the FFI crates for C interop and core crypto for unsafe code
 # Run crates' tests under AddressSanitizer on nightly
 [script("bash")]
 [unix]
-asan *crates="dashcore dashcore_hashes":
+asan *crates="key-wallet-ffi dash-spv-ffi dashcore dashcore_hashes":
     set -euo pipefail
     export RUST_BACKTRACE=1 SKIP_DASHD_TESTS=1
     export RUSTFLAGS="-Zsanitizer=address -Cdebuginfo=2 -Cforce-frame-pointers=yes"

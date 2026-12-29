@@ -1,0 +1,4 @@
+# S3: Core's best lock on the tip, then a block whose CbTx carries it at height difference 0.
+extend main 1
+cl main@-0
+extend main 1

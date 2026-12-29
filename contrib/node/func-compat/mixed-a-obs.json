@@ -1,0 +1,132 @@
+{
+ "mask": "non-mn",
+ "observer": true,
+ "observer_only": {},
+ "pin": "v24.0",
+ "tests": {
+  "feature_asset_locks.py": {
+   "status": "pass"
+  },
+  "feature_dip4_coinbasemerkleroots.py": {
+   "status": "pass"
+  },
+  "feature_evo_shares_activation.py": {
+   "status": "pass"
+  },
+  "feature_governance.py --descriptors": {
+   "status": "pass"
+  },
+  "feature_governance_cl.py --descriptors": {
+   "status": "pass"
+  },
+  "feature_governance_objects.py": {
+   "status": "pass"
+  },
+  "feature_governance_trigger_voting.py --descriptors": {
+   "status": "pass"
+  },
+  "feature_llmq_chainlocks.py": {
+   "status": "pass"
+  },
+  "feature_llmq_chainlocks_automatic.py": {
+   "status": "pass"
+  },
+  "feature_llmq_connections.py": {
+   "status": "pass"
+  },
+  "feature_llmq_data_recovery.py": {
+   "status": "pass"
+  },
+  "feature_llmq_dkg_intake.py": {
+   "status": "pass"
+  },
+  "feature_llmq_dkgerrors.py": {
+   "status": "pass"
+  },
+  "feature_llmq_evo.py": {
+   "status": "pass"
+  },
+  "feature_llmq_is_cl_conflicts.py": {
+   "status": "pass"
+  },
+  "feature_llmq_is_retroactive.py": {
+   "status": "pass"
+  },
+  "feature_llmq_rotation.py": {
+   "status": "pass"
+  },
+  "feature_llmq_signing.py": {
+   "status": "pass"
+  },
+  "feature_llmq_signing.py --spork21": {
+   "status": "pass"
+  },
+  "feature_llmq_simplepose.py": {
+   "status": "pass"
+  },
+  "feature_llmq_simplepose.py --disable-spork23": {
+   "status": "pass"
+  },
+  "feature_llmq_singlenode.py": {
+   "status": "pass"
+  },
+  "feature_masternode_payout_shares.py": {
+   "status": "pass"
+  },
+  "feature_masternode_shares.py": {
+   "status": "pass"
+  },
+  "feature_mnehf.py": {
+   "status": "pass"
+  },
+  "feature_notifications.py": {
+   "status": "pass"
+  },
+  "feature_protx_version.py": {
+   "status": "pass"
+  },
+  "interface_zmq_dash.py --legacy-wallet": {
+   "status": "pass"
+  },
+  "p2p_instantsend.py": {
+   "status": "pass"
+  },
+  "p2p_platform_ban.py": {
+   "status": "pass"
+  },
+  "p2p_quorum_data.py": {
+   "status": "pass"
+  },
+  "rpc_masternode.py": {
+   "status": "pass"
+  },
+  "rpc_mnauth.py": {
+   "status": "pass"
+  },
+  "rpc_net.py --v1transport": {
+   "class": "harness",
+   "detail": "rpc_net.py:84",
+   "status": "fail"
+  },
+  "rpc_net.py --v2transport": {
+   "class": "harness",
+   "detail": "rpc_net.py:84",
+   "status": "fail"
+  },
+  "rpc_quorum.py": {
+   "status": "pass"
+  },
+  "rpc_verifychainlock.py": {
+   "status": "pass"
+  },
+  "rpc_verifyislock.py": {
+   "status": "pass"
+  },
+  "wallet_dash_rpcs.py --descriptors": {
+   "status": "pass"
+  },
+  "wallet_dash_rpcs.py --legacy-wallet": {
+   "status": "pass"
+  }
+ }
+}

@@ -1,0 +1,2 @@
+# S3is: a lock whose cycle hash names a block off the cycle base: class cycle-not-base.
+islock is_lock_cycle_not_base 0

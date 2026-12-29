@@ -5,6 +5,8 @@
 //! is covered by the per-module tests in `key-wallet/src/derivation.rs`,
 //! `key-wallet/src/dip9.rs`, and `key-wallet/src/tests/account_tests.rs`.
 
+#![allow(deprecated)]
+
 use std::str::FromStr;
 
 use hex_conservative::DisplayHex;

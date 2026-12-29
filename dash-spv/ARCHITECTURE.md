@@ -224,7 +224,7 @@
 
 3. **`ChainState`** (lines 216-456)
    - **CRITICAL TYPE**: Holds entire SPV state
-   - **COMPLEXITY**: Manages headers, filters, chainlocks, masternode engine
+   - **COMPLEXITY**: Manages headers, filters, chainlocks
    - **ISSUE**: Methods like `tip_height()` have complex logic mixing `sync_base_height`
    - **GOOD**: Checkpoint sync support
    - **BAD**: No documentation on thread-safety assumptions
@@ -244,7 +244,7 @@
 - ⚠️ **MEDIUM**: Add documentation on thread-safety for ChainState
 - ✅ **LOW**: Consider using Arc<RwLock> for SharedFilterHeights
 
-#### `src/main.rs` (654 lines) ⚠️ COMPLEX
+#### `dash-spv-cli/src/bin/dash_spv.rs` (moved from `dash-spv/src/main.rs`) ⚠️ COMPLEX
 
 **Purpose**: CLI binary for running SPV client.
 
@@ -988,9 +988,9 @@ SyncCoordinator
 ├── FilterHeadersManager  - Downloads BIP158 filter headers
 ├── FiltersManager        - Downloads filters, matches against wallet
 ├── BlocksManager         - Downloads matched blocks, processes through wallet
-├── MasternodesManager    - Synchronizes masternode list via QRInfo/MnListDiff
-├── ChainLockManager      - Receives and validates ChainLocks
-├── InstantSendManager    - Receives and validates InstantLocks
+├── MasternodesManager    - Routes QRInfo/MnListDiff replies to the masternode owner (dash-mnlist)
+├── ChainLockManager      - Receives ChainLocks and verifies them through the owner
+├── InstantSendManager    - Receives InstantLocks and verifies them through the owner
 └── MempoolManager        - Tracks unconfirmed wallet transactions via BIP37 or full-fetch
 ```
 
@@ -1040,7 +1040,7 @@ The trait provides a default `run()` implementation with the standard event loop
 | Event | Emitter | Consumers |
 |-------|---------|-----------|
 | `BlockHeadersStored` | BlockHeadersManager | FilterHeadersManager, MasternodesManager |
-| `BlockHeaderSyncComplete` | BlockHeadersManager | MasternodesManager |
+| `BlockHeaderSyncComplete` | BlockHeadersManager | MasternodesManager (start, by connection epoch), FilterHeadersManager (completion gate, by connection epoch) |
 | `FilterHeadersStored` | FilterHeadersManager | FiltersManager |
 | `FiltersSyncComplete` | FiltersManager | BlocksManager |
 | `BlocksNeeded` | FiltersManager | BlocksManager |
@@ -1097,21 +1097,22 @@ sync/<manager>/
 
 ##### `src/sync/masternodes/` - Masternode List Sync
 
-- Waits for `BlockHeaderSyncComplete` before starting
-- Uses QRInfo for quorum-based sync or MnListDiff for incremental updates
-- Updates masternode list engine with validated diffs
+- On a chain with masternodes on, routes `mnlistdiff`/`qrinfo` replies to the masternode owner,
+  which runs dash-mnlist's `MasternodeListEngine` and its persistence
+- Without a masternode route it is inert and reports progress only; its height reads 0 until
+  the owner publishes its first list
 - Emits `MasternodeStateUpdated` events
 
 ##### `src/sync/chainlock/` - ChainLock Processing
 
 - Listens for ChainLock messages from network
-- Validates signatures (requires quorum data from masternodes)
+- Verifies them through the masternode owner; without one each lock reads unvalidated
 - Emits `ChainLockReceived` events
 
 ##### `src/sync/instantsend/` - InstantSend Processing
 
 - Listens for InstantLock messages from network
-- Validates signatures
+- Verifies them through the masternode owner; without one each lock reads unvalidated
 - Emits `InstantLockReceived` events
 
 ##### `src/sync/mempool/` - Mempool Transaction Tracking
@@ -1260,7 +1261,7 @@ The wallet emits `BalanceUpdated` events only when balance actually changes, wit
 | FilterHeadersManager | sync/filter_headers/ | manager.rs, pipeline.rs, sync_manager.rs | BIP158 filter header sync |
 | FiltersManager | sync/filters/ | manager.rs, pipeline.rs, sync_manager.rs | Filter download and wallet matching |
 | BlocksManager | sync/blocks/ | manager.rs, pipeline.rs, sync_manager.rs | Block download for matched heights |
-| MasternodesManager | sync/masternodes/ | manager.rs, pipeline.rs, sync_manager.rs | Masternode list via QRInfo/MnListDiff |
+| MasternodesManager | sync/masternodes/ | manager.rs, routed.rs, sync_manager.rs | Routes QRInfo/MnListDiff replies to the masternode owner |
 | ChainLockManager | sync/chainlock/ | manager.rs, sync_manager.rs | ChainLock message handling |
 | InstantSendManager | sync/instantsend/ | manager.rs, sync_manager.rs | InstantLock message handling |
 | MempoolManager | sync/mempool/ | manager.rs, sync_manager.rs, bloom.rs, progress.rs | Post-sync mempool transaction tracking via BIP37 or full-fetch |

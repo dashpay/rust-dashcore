@@ -5,7 +5,7 @@
 
 use tokio::sync::{broadcast, watch};
 
-use crate::client::EventHandler;
+use crate::client::{EventHandler, FailStopCause};
 use crate::network::NetworkEvent;
 use crate::sync::{SyncEvent, SyncProgress};
 use key_wallet_manager::WalletEvent;
@@ -77,5 +77,9 @@ impl EventHandler for TestEventHandler {
 
     fn on_error(&self, error: &str) {
         tracing::error!("TestEventHandler received error: {}", error);
+    }
+
+    fn on_fail_stop(&self, cause: &FailStopCause) {
+        tracing::error!("TestEventHandler received fail-stop: {}", cause);
     }
 }

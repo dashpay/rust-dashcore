@@ -20,7 +20,7 @@ use crate::blockdata::transaction::Transaction;
 use crate::consensus::{Decodable, Encodable, encode};
 use crate::error::Error::{self, BlockBadProofOfWork, BlockBadTarget};
 pub use crate::hash_types::BlockHash;
-use crate::hash_types::{BlockHashEngine, TxMerkleNode};
+use crate::hash_types::{BlockHashEngine, MerkleRootAssetUnlocks, TxMerkleNode};
 use crate::internal_macros::impl_consensus_encoding;
 use crate::pow::{CompactTarget, Target, Work};
 use crate::prelude::*;
@@ -237,6 +237,19 @@ impl Block {
     pub fn compute_merkle_root(&self) -> Option<TxMerkleNode> {
         let hashes = self.txdata.iter().map(|obj| obj.txid().to_raw_hash());
         merkle_tree::calculate_root(hashes).map(|h| h.into())
+    }
+
+    /// Computes the coinbase `merkleRootAssetUnlocks` (CbTx version 4, Dash Core v24): the
+    /// merkle root over the instance hashes of the block's asset unlocks with a stable txid, in
+    /// block order, or all zeros when there are none.
+    pub fn compute_asset_unlocks_merkle_root(&self) -> MerkleRootAssetUnlocks {
+        let hashes = self
+            .txdata
+            .iter()
+            .filter(|tx| tx.has_stable_txid())
+            .map(|tx| tx.instance_hash().to_raw_hash());
+        merkle_tree::calculate_root(hashes)
+            .map_or_else(MerkleRootAssetUnlocks::all_zeros, MerkleRootAssetUnlocks::from_raw_hash)
     }
 
     /// base_size == size of header + size of encoded transaction count.

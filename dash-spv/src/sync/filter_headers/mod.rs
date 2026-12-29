@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod chain_tests;
 mod manager;
 mod pipeline;
 mod progress;

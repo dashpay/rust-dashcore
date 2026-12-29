@@ -1,0 +1,6 @@
+# S3: a lock on the tip, a restart that empties Core's best lock, then a block whose CbTx carries
+# the lock, newer than its parent's and not Core's best: Core verifies it.
+extend main 1
+cl main@-0
+restart clean
+extend main 1

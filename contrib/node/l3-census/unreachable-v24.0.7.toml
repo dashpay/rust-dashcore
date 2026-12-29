@@ -1,0 +1,298 @@
+# The reject sites of the M4 and M5 claims that no block can reach at Core v24.0.7, each with the
+# Core lines that show why (the form of ../ev1-census-classified.toml, sites as inventory-tree
+# writes them). l3-census.py o10-check holds each entry to the tag: `site` is a claim row's site,
+# `reason` its string, and every line `why` cites is there. A claim fails if a case reaches one.
+#
+# [[unreachable]]: a reject no decoded block gets to.
+# [[not_a_reject]]: a line that names the string and rejects nothing.
+# [[open]]: a reject a block could reach but none here does, with what it waits for.
+
+[[unreachable]]
+site = "evo/providertx.cpp:50"
+reason = "bad-protx-payee-dest"
+why = "IsValidPayoutScript (evo/providertx.cpp:21-24) admits only P2PKH and P2SH, which ExtractDestination always decodes, and it is checked before (evo/providertx.cpp:41-42)"
+
+[[unreachable]]
+site = "evo/providertx.cpp:136"
+reason = "bad-protx-shares-payee-dest"
+why = "IsValidPayoutScript (evo/providertx.cpp:21-24) admits only P2PKH and P2SH, which ExtractDestination always decodes, and it is checked before (evo/providertx.cpp:131-132)"
+
+[[unreachable]]
+site = "evo/providertx.cpp:211"
+reason = "bad-protx-netinfo-addr"
+why = "BadAddress comes only from a service that is not valid (evo/netinfo.cpp:309-310, evo/netinfo.cpp:476-477), and a decoded entry holds a service only when it is: the extended reader clears the entry (evo/netinfo.h:251), which is Malformed first (evo/netinfo.cpp:633), and the legacy one leaves the info empty (evo/netinfo.h:212-217, evo/netinfo.h:347, evo/netinfo.h:355), which never gets to Validate (evo/providertx.cpp:265)"
+
+[[unreachable]]
+site = "evo/providertx.cpp:263"
+reason = "bad-protx-netinfo-version"
+why = "the ProRegTx and ProUpServTx readers pick the network info's class from nVersion (evo/providertx.h:185-186, evo/providertx.h:293-294; evo/netinfo.h:500-504), the condition this compares it to"
+
+[[unreachable]]
+site = "evo/providertx.cpp:267"
+reason = "bad-protx-netinfo-empty"
+why = "a ProRegTx may be empty here (evo/specialtxman.cpp:1249-1251), and an empty ProUpServTx is refused by its trivial check (evo/providertx.cpp:471-472), which runs first (evo/specialtxman.cpp:1403)"
+
+[[unreachable]]
+site = "evo/providertx.cpp:285"
+reason = "bad-protx-platform-p2p-port"
+why = "from ExtAddr on the readers leave both ports at their default 0 (evo/providertx.h:226-230, evo/providertx.h:301-305; evo/providertx.h:155-156, evo/providertx.h:271-272)"
+
+[[unreachable]]
+site = "evo/providertx.cpp:288"
+reason = "bad-protx-platform-http-port"
+why = "from ExtAddr on the readers leave both ports at their default 0 (evo/providertx.h:226-230, evo/providertx.h:301-305; evo/providertx.h:155-156, evo/providertx.h:271-272)"
+
+[[unreachable]]
+site = "evo/providertx.cpp:354"
+reason = "bad-protx-operator-pubkey"
+why = "the ProRegTx reader sets the key's scheme from nVersion (evo/providertx.h:188), so IsLegacy() == (nVersion == LegacyBLS) for every decoded payload"
+
+[[unreachable]]
+site = "evo/providertx.cpp:366"
+reason = "bad-protx-netinfo-version"
+why = "the ProRegTx reader picks the network info's class from nVersion (evo/providertx.h:185-186; evo/netinfo.h:500-504), the condition this compares it to"
+
+[[unreachable]]
+site = "evo/providertx.cpp:463"
+reason = "bad-protx-evo-version"
+why = "the ProUpServTx reader reads nType only from BasicBLS on (evo/providertx.h:287-290); below it nType is the default, Regular (evo/providertx.h:267)"
+
+[[unreachable]]
+site = "evo/providertx.cpp:469"
+reason = "bad-protx-netinfo-version"
+why = "the ProUpServTx reader picks the network info's class from nVersion (evo/providertx.h:293-294; evo/netinfo.h:500-504), the condition this compares it to"
+
+[[unreachable]]
+site = "evo/providertx.cpp:512"
+reason = "bad-protx-operator-pubkey"
+why = "the ProUpRegTx reader sets the key's scheme from nVersion (evo/providertx.h:354), so IsLegacy() == (nVersion == LegacyBLS) for every decoded payload"
+
+[[unreachable]]
+site = "evo/providertx.cpp:623"
+reason = "bad-protx-operator-pubkey"
+why = "the ProUpSharedRegTx reader reads the key under the basic scheme (evo/providertx.h:542), so IsLegacy() is false for every decoded payload"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:363"
+reason = "bad-protx-payload"
+why = "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:459"
+reason = "bad-protx-payload"
+why = "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:527"
+reason = "bad-protx-payload"
+why = "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:592"
+reason = "bad-protx-payload"
+why = "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:624"
+reason = "bad-protx-payload"
+why = "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:654"
+reason = "bad-protx-payload"
+why = "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:462"
+reason = "bad-protx-type"
+why = "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and the payload's trivial check refuses the type there (evo/providertx.cpp:465-466)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:387"
+reason = "bad-protx-collateral"
+why = "CheckProRegTx refuses the same coin for the same reason (evo/specialtxman.cpp:1263-1264) in the loop over the block's transactions (evo/specialtxman.cpp:941), and the list is rebuilt after it on the same view (evo/specialtxman.cpp:977)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:415"
+reason = "bad-protx-netinfo-entry"
+why = "a legacy info gives an entry only when it holds a service (evo/netinfo.cpp:355-357, evo/netinfo.h:212-217); an extended one with an entry that is neither an address nor a domain fails Validate (evo/netinfo.cpp:633-645), and CheckNetInfo refuses it as bad-protx-netinfo-bad (evo/providertx.cpp:218-219) when CheckProRegTx calls it (evo/specialtxman.cpp:1249-1251), before the list is rebuilt (evo/specialtxman.cpp:941, evo/specialtxman.cpp:977)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:477"
+reason = "bad-protx-netinfo-entry"
+why = "a legacy info gives an entry only when it holds a service (evo/netinfo.cpp:355-357, evo/netinfo.h:212-217); an extended one with an entry that is neither an address nor a domain fails Validate (evo/netinfo.cpp:633-645), and CheckNetInfo refuses it as bad-protx-netinfo-bad (evo/providertx.cpp:218-219) when CheckProUpServTx calls it (evo/specialtxman.cpp:1409-1411), before the list is rebuilt (evo/specialtxman.cpp:941, evo/specialtxman.cpp:977)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:486"
+reason = "bad-protx-type-mismatch"
+why = "CheckProUpServTx compares the same two types at the parent (evo/specialtxman.cpp:1425-1426); a registered masternode's type never changes, and one the block registers is not at the parent (evo/specialtxman.cpp:1416-1418)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:516"
+reason = "bad-protx-dup-key"
+why = "it runs under V24 only (evo/specialtxman.cpp:513): CheckProUpServTx refuses a key another masternode has at the parent (evo/specialtxman.cpp:1452-1454), and each transaction that gives a masternode a key in the block is refused if another has it under either encoding (evo/specialtxman.cpp:445-447, evo/specialtxman.cpp:553-556, evo/specialtxman.cpp:690-692), so none comes to share one; the null key a revocation leaves is in no slot (evo/deterministicmns.h:486)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:536"
+reason = "bad-protx-shared-mn"
+why = "CheckProUpRegTx refuses a shared masternode at the parent (evo/specialtxman.cpp:1523-1524), no transaction gives a registered one shares (evo/specialtxman.cpp:636 changes a script of one it has), and one the block registers is not at the parent (evo/specialtxman.cpp:1516-1518)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:632"
+reason = "bad-proupshare-index"
+why = "CheckProUpShareTx has checked both at the parent (evo/specialtxman.cpp:1659-1663), and the number of a masternode's shares never changes (evo/specialtxman.cpp:636 changes a script of one)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:662"
+reason = "bad-proupsharedreg-not-shared"
+why = "CheckProUpSharedRegTx has checked it at the parent (evo/specialtxman.cpp:1716-1717), and a masternode's shares are never removed (evo/specialtxman.cpp:636 changes a script of one)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:1323"
+reason = "bad-protx-netinfo-entry"
+why = "a legacy info gives an entry only when it holds a service (evo/netinfo.cpp:355-357, evo/netinfo.h:212-217); an extended one with an entry that is neither an address nor a domain fails Validate (evo/netinfo.cpp:633-645), and CheckNetInfo refuses it as bad-protx-netinfo-bad (evo/providertx.cpp:218-219), which CheckProRegTx calls first (evo/specialtxman.cpp:1249-1251)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:1470"
+reason = "bad-protx-netinfo-entry"
+why = "a legacy info gives an entry only when it holds a service (evo/netinfo.cpp:355-357, evo/netinfo.h:212-217); an extended one with an entry that is neither an address nor a domain fails Validate (evo/netinfo.cpp:633-645), and CheckNetInfo refuses it as bad-protx-netinfo-bad (evo/providertx.cpp:218-219), which CheckProUpServTx calls first (evo/specialtxman.cpp:1409-1411)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:1567"
+reason = "bad-protx-collateral"
+why = "a masternode is registered on an unspent coin (evo/specialtxman.cpp:1263, evo/specialtxman.cpp:1283), and the block that spends the coin removes it (evo/specialtxman.cpp:745-746, evo/specialtxman.cpp:749-760), so every masternode of the parent's list has its coin in the parent's view"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:1573"
+reason = "bad-protx-collateral-dest"
+why = "only a shared collateral has no destination (evo/specialtxman.cpp:1267-1268, evo/specialtxman.cpp:1287-1293), and a shared masternode is refused first (evo/specialtxman.cpp:1523-1524)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:1669"
+reason = "bad-proupshare-payee-dest"
+why = "IsValidPayoutScript (evo/providertx.cpp:21-24) admits only P2PKH and P2SH, which ExtractDestination always decodes, and the payload's trivial check runs it first (evo/providertx.cpp:600-601)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:1758"
+reason = "bad-prodis-hash"
+why = "a block reaches CheckProDisTxForList only from CheckProDisTx (evo/specialtxman.cpp:1889), which has refused a masternode the same list lacks (evo/specialtxman.cpp:1885-1888)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:1178"
+reason = "bad-protx-type"
+why = "each GetValidatedPayload<T> caller is reached only by the switch on tx.nType (evo/specialtxman.cpp:235-249), whose case is T's own type"
+
+[[unreachable]]
+site = "evo/assetlocktx.cpp:32"
+reason = "bad-assetlocktx-type"
+why = "a block reaches CheckAssetLockTx only by the switch on tx.nType (evo/specialtxman.cpp:265-266), whose case is the type this requires"
+
+[[unreachable]]
+site = "evo/assetlocktx.cpp:142"
+reason = "bad-assetunlock-quorum-internal-error"
+why = "a block is checked with its chain, under cs_main (evo/specialtxman.cpp:941, evo/specialtxman.cpp:268, evo/assetlocktx.cpp:168-173). Its scan has no cache then (llmq/quorumsman.cpp:212, llmq/quorumsman.cpp:295) and returns only quorums GetQuorum gave for that chain (llmq/quorumsman.cpp:280, llmq/quorumsman.cpp:285-291). The payload must name one of them (evo/assetlocktx.cpp:128-129), and the same GetQuorum is asked for it again (llmq/quorumsman.cpp:552, llmq/quorumsman.cpp:557). It is null only where the chain has not mined the commitment (llmq/quorumsman.cpp:588-589, llmq/quorumsman.cpp:72-74; llmq/blockprocessor.cpp:683-684), which cannot change in between: connecting and undoing a block write it, under cs_main (llmq/blockprocessor.cpp:432, llmq/blockprocessor.cpp:531, llmq/blockprocessor.cpp:67)"
+
+[[unreachable]]
+site = "evo/assetlocktx.cpp:185"
+reason = "bad-assetunlocktx-type"
+why = "a block reaches CheckAssetUnlockTx only by the switch on tx.nType (evo/specialtxman.cpp:267-269), whose case is the type this requires"
+
+[[unreachable]]
+site = "evo/assetlocktx.cpp:259"
+reason = "bad-assetunlocktx-payload"
+why = "ConnectBlock runs ProcessSpecialTxsInBlock (validation.cpp:2691) before CheckTxInputs (validation.cpp:2726), and it refuses a payload that does not decode (evo/assetlocktx.cpp:201-203)"
+
+[[unreachable]]
+site = "evo/cbtx.cpp:93"
+reason = "bad-qc-payload-calc-cbtx-quorummerkleroot"
+why = "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the quorum root is computed (evo/specialtxman.cpp:1015), and a commitment that does not decode is refused there (llmq/commitment.cpp:242-246)"
+
+[[unreachable]]
+site = "evo/cbtx.cpp:101"
+reason = "bad-qc-commitment-type-calc-cbtx-quorummerkleroot"
+why = "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the quorum root is computed (evo/specialtxman.cpp:1015), and a commitment of an unknown type is refused there (llmq/commitment.cpp:250-254)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:707"
+reason = "bad-qc-payload"
+why = "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the list is rebuilt (evo/specialtxman.cpp:977), and a commitment that does not decode is refused there (llmq/commitment.cpp:242-246)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:712"
+reason = "bad-qc-commitment-type"
+why = "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the list is rebuilt (evo/specialtxman.cpp:977), and a commitment of an unknown type is refused there (llmq/commitment.cpp:250-254)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:720"
+reason = "bad-qc-quorum-hash"
+why = "ProcessCommitment has refused a hash that is not the block's at that height of the chain (llmq/blockprocessor.cpp:338, llmq/blockprocessor.cpp:352-366, llmq/blockprocessor.cpp:645, llmq/blockprocessor.cpp:647-651, llmq/blockprocessor.cpp:653), before the list is rebuilt (evo/specialtxman.cpp:965, evo/specialtxman.cpp:977); the payload's height, which this takes the cycle from, is the block's (llmq/commitment.cpp:275-278), and the parent is the active tip (validation.cpp:3429, validation.cpp:4965)"
+
+[[unreachable]]
+site = "evo/specialtxman.cpp:192"
+reason = "bad-cbtx-cldiff-ancestor"
+why = "a difference of the block's height or more is refused first (evo/specialtxman.cpp:184-185), so the height is from 0 to the parent's (evo/specialtxman.cpp:187), and GetAncestor gives null only below 0 or above the block's own (chain.cpp:96-97)"
+
+[[unreachable]]
+site = "evo/mnhftx.cpp:112"
+reason = "bad-mnhf-type"
+why = "a block reaches CheckMNHFTx only by the switch on tx.nType (evo/specialtxman.cpp:262-264), whose case is the type this requires, and only with the version it requires (evo/specialtxman.cpp:227-228, primitives/transaction.h:342-345)"
+
+[[unreachable]]
+site = "llmq/blockprocessor.cpp:376"
+reason = "bad-qc-invalid-null"
+why = "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the commitments are processed (evo/specialtxman.cpp:965), and a null commitment that fails the same VerifyNull is refused there (llmq/commitment.cpp:292-296)"
+
+[[unreachable]]
+site = "llmq/blockprocessor.cpp:414"
+reason = "bad-qc-invalid"
+why = "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the commitments are processed (evo/specialtxman.cpp:965), and a commitment that fails the same Verify, on the same base block and without signatures, is refused there (llmq/commitment.cpp:281-282, llmq/commitment.cpp:301-304)"
+
+[[unreachable]]
+site = "llmq/blockprocessor.cpp:590"
+reason = "bad-qc-payload"
+why = "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the commitments are read (evo/specialtxman.cpp:965), and a commitment that does not decode is refused there (llmq/commitment.cpp:242-246); a coinbase or a transaction below version 3 of this type is refused before (validation.cpp:374-377, validation.cpp:4620-4622), and every caller that reads them again later drops the reject (UndoBlock, llmq/blockprocessor.cpp:521-522)"
+
+[[unreachable]]
+site = "llmq/blockprocessor.cpp:597"
+reason = "bad-qc-commitment-type"
+why = "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the commitments are read (evo/specialtxman.cpp:965), and a commitment of an unknown type is refused there (llmq/commitment.cpp:250-254); a coinbase or a transaction below version 3 of this type is refused before (validation.cpp:374-377, validation.cpp:4620-4622), and every caller that reads them again later drops the reject (UndoBlock, llmq/blockprocessor.cpp:521-522)"
+
+[[unreachable]]
+site = "llmq/blockprocessor.cpp:612"
+reason = "bad-qc-premature"
+why = "ProcessBlock returns before it reads the commitments where DIP0003 is not active (llmq/blockprocessor.cpp:219-222, llmq/blockprocessor.cpp:227), and every caller that reads them again later drops the reject (UndoBlock, llmq/blockprocessor.cpp:521-522)"
+
+[[not_a_reject]]
+site = "validation.cpp:834"
+reason = "bad-assetunlock-too-old-quorum"
+why = "it compares another check's reject reason (validation.cpp:833-834)"
+
+[[open]]
+site = "evo/providertx.cpp:217"
+reason = "bad-protx-netinfo-addr-unroutable"
+why = "the evo cuts are regtest, which requires no routable address (chainparams.cpp:903)"
+
+[[open]]
+site = "evo/providertx.cpp:295"
+reason = "bad-protx-platform-p2p-port"
+why = "mainnet only (evo/providertx.cpp:293)"
+
+[[open]]
+site = "evo/providertx.cpp:298"
+reason = "bad-protx-platform-http-port"
+why = "mainnet only (evo/providertx.cpp:293)"
+
+[[open]]
+site = "evo/deterministicmns.cpp:769"
+reason = "bad-dip3-enf-block"
+why = "only a network with an enforcement hash checks it (evo/deterministicmns.cpp:766): mainnet and testnet have one (chainparams.cpp:187, chainparams.cpp:399), devnet and regtest none (chainparams.cpp:584, chainparams.cpp:829)"
+
+[[open]]
+site = "evo/specialtxman.cpp:629"
+reason = "bad-protx-hash"
+why = "Reachability is being checked again; no case yet."
+
+[[open]]
+site = "evo/specialtxman.cpp:659"
+reason = "bad-protx-hash"
+why = "Reachability is being checked again; no case yet."

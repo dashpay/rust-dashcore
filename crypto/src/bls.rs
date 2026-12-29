@@ -7,12 +7,13 @@
 //! BLS12-381 public key and signatures.
 
 #[cfg(feature = "bls")]
-use dash_pkc::__deps::ff::PrimeField;
-#[cfg(feature = "bls")]
-use dash_pkc::bls::{BlsScChia, BlsScIetf, BlsScheme as PkcScheme};
-#[cfg(feature = "bls")]
-use dash_pkc::bls12::{Bls12PublicKey, Bls12SecretKey, Bls12Signature, Fr};
+use dash_pkc::bls::{
+    BlsPublicKey as PkcPublicKey, BlsScChia, BlsScIetf, BlsScheme as PkcScheme,
+    BlsSecretKey as PkcSecretKey, BlsSignature as PkcSignature, Fr,
+};
 use dash_types::{make_bytes, make_sbytes};
+#[cfg(feature = "bls")]
+use ff::PrimeField;
 use hex_conservative::DecodeFixedLengthBytesError;
 #[cfg(feature = "bls")]
 use hex_conservative::DisplayHex;
@@ -70,6 +71,9 @@ pub enum BlsScheme {
 fn reduce(bytes: &[u8; BLS_SK_LEN]) -> Result<[u8; BLS_SK_LEN], BlsError> {
     let reduced = Fr::from_bendian_reduce(bytes).map_err(|_| BlsError::InvalidTweak)?;
 
+    // TODO: `dash-pkc` exposes no byte export for `Fr` besides `ff`'s
+    // `PrimeField::to_repr`; switch to one (e.g. a public `Fr::to_bendian`)
+    // when it does, and drop the direct `ff` dependency.
     // `to_repr` is little-endian; these bytes are big-endian.
     let mut out = [0u8; BLS_SK_LEN];
     out.copy_from_slice(reduced.to_repr().as_ref());
@@ -220,7 +224,7 @@ impl BlsPublicKey {
     }
 
     /// Reads the key in its own encoding and carries it to `S`.
-    fn carry_to<S: PkcScheme>(self) -> Result<Bls12PublicKey<S>, BlsError> {
+    fn carry_to<S: PkcScheme>(self) -> Result<PkcPublicKey<S>, BlsError> {
         match self.scheme {
             BlsScheme::Legacy => self.point::<BlsScChia>()?.to_scheme::<S>(),
             BlsScheme::Modern => self.point::<BlsScIetf>()?.to_scheme::<S>(),
@@ -228,8 +232,8 @@ impl BlsPublicKey {
         .map_err(|e| BlsError::InvalidPublicKey(e.to_string()))
     }
 
-    fn point<S: PkcScheme>(self) -> Result<Bls12PublicKey<S>, BlsError> {
-        Bls12PublicKey::<S>::from_bytes(self.bytes.as_bytes())
+    fn point<S: PkcScheme>(self) -> Result<PkcPublicKey<S>, BlsError> {
+        PkcPublicKey::<S>::from_bytes(self.bytes.as_bytes())
             .map_err(|e| BlsError::InvalidPublicKey(e.to_string()))
     }
 }
@@ -324,9 +328,8 @@ impl BlsSecretKey<'_> {
         Ok(BlsSigBytes::from_bytes(signature))
     }
 
-    fn scalar<S: PkcScheme>(self) -> Result<Bls12SecretKey<S>, BlsError> {
-        Bls12SecretKey::<S>::from_bytes(self.bytes.as_bytes())
-            .map_err(|_| BlsError::InvalidSecretKey)
+    fn scalar<S: PkcScheme>(self) -> Result<PkcSecretKey<S>, BlsError> {
+        PkcSecretKey::<S>::from_bytes(self.bytes.as_bytes()).map_err(|_| BlsError::InvalidSecretKey)
     }
 }
 
@@ -419,7 +422,7 @@ impl BlsSignature {
 
     /// Dash Core's `CBLSSignature::IsValid()` for these bytes under this
     /// scheme: false for all-zero bytes, bytes that do not decode to a
-    /// signature, and the identity element.
+    /// signature, and the identity element (`src/bls/bls.h:90-122`).
     pub fn is_valid(self) -> bool {
         match self.scheme {
             BlsScheme::Legacy => self.point::<BlsScChia>().is_ok(),
@@ -427,8 +430,8 @@ impl BlsSignature {
         }
     }
 
-    fn point<S: PkcScheme>(self) -> Result<Bls12Signature<S>, BlsError> {
-        Bls12Signature::<S>::from_bytes(self.bytes.as_bytes())
+    fn point<S: PkcScheme>(self) -> Result<PkcSignature<S>, BlsError> {
+        PkcSignature::<S>::from_bytes(self.bytes.as_bytes())
             .map_err(|_| BlsError::InvalidSignature(self.bytes.as_bytes().to_lower_hex_string()))
     }
     fn verify_secure_in<'a, S, I>(self, digest: &[u8; 32], keys: I) -> Result<(), BlsError>
@@ -436,7 +439,7 @@ impl BlsSignature {
         S: PkcScheme,
         I: IntoIterator<Item = (BlsScheme, &'a BlsPkBytes)>,
     {
-        let carried: Vec<Bls12PublicKey<S>> = keys
+        let carried: Vec<PkcPublicKey<S>> = keys
             .into_iter()
             .filter_map(|(encoding, key)| {
                 key.as_scheme(encoding)
@@ -445,7 +448,7 @@ impl BlsSignature {
                     .ok()
             })
             .collect();
-        let refs: Vec<&Bls12PublicKey<S>> = carried.iter().collect();
+        let refs: Vec<&PkcPublicKey<S>> = carried.iter().collect();
 
         self.point::<S>()?
             .secure_verify_aggregates_digest(digest, &refs)
@@ -569,7 +572,7 @@ mod tests {
             }
         }
 
-        /// Dash Core's `CBLSSignature::IsValid()`.
+        /// Dash Core's `CBLSSignature::IsValid()` (`src/bls/bls.h:90-122`).
         #[test_case::test_case(CHAINLOCK_SIG, true; "a real signature")]
         #[test_case::test_case([0; BLS_SIG_LEN], false; "all zero")]
         #[test_case::test_case(

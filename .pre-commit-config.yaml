@@ -10,7 +10,15 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
-        exclude: '\.md$'  # Allow trailing spaces in markdown for line breaks
+        # Markdown uses trailing spaces for line breaks; the NIST vectors are kept as published, and
+        # Dash Core ends some lines of its wallet dumps in a space
+        exclude: |
+          (?x)(
+              \.md$|
+              ^dash-sha256/tests/data/nist/|
+              ^dash-coreimport/tests/data/wallet/.*\.dump$|
+              ^node-fuzz/seeds/coreimport_wallet_dump/
+          )
       - id: end-of-file-fixer
         exclude: |
           (?x)^(
@@ -49,6 +57,8 @@ repos:
               CHANGELOG\.md|
               dash/tests/data/.*|
               key-wallet/tests/data/.*|
+              dash-rpc-spec/src/generated\.rs|
+              dash-rpc-spec/tests/data/.*|
               fuzz/hfuzz_input/.*
           )$
 
@@ -61,6 +71,14 @@ repos:
         language: system
         types: [rust]
         pass_filenames: false
+
+      - id: verify-ffi
+        name: verify FFI
+        description: Verify FFI documentation is up to date
+        entry: contrib/verify_ffi.py
+        language: python
+        pass_filenames: false
+        files: ^(key-wallet-ffi|dash-spv-ffi)/.*\.(rs|toml|py)$
 
   # ============================================================================
   # SLOW CHECKS - Run on git push only.

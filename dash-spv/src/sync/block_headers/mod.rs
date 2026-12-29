@@ -1,3 +1,7 @@
+mod chain_io;
+pub(crate) use chain_io::ChainIo;
+#[cfg(test)]
+mod chain_tests;
 mod manager;
 mod pipeline;
 mod progress;

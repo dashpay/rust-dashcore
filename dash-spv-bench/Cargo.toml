@@ -12,10 +12,7 @@ version.workspace = true
 dash-spv = { workspace = true }
 dashcore = { workspace = true, features = [
     "serde",
-    "core-block-hash-use-x11",
-    "message_verification",
     "bls",
-    "quorum_validation",
 ] }
 key-wallet = { workspace = true }
 key-wallet-manager = { workspace = true }
@@ -28,6 +25,12 @@ tempfile = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 indicatif = "0.18"
+
+[dev-dependencies]
+dash-spv = { workspace = true, features = ["test-utils"] }
+# The mobile runtime's constants, which the bench repeats.
+dash-spv-ffi = { path = "../dash-spv-ffi" }
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pprof = { version = "0.15", features = ["flamegraph"], optional = true }

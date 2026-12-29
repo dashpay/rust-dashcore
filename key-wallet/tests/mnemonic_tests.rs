@@ -1,5 +1,7 @@
 //! Mnemonic tests
 
+#![allow(deprecated)]
+
 use key_wallet::mnemonic::{Language, Mnemonic};
 use key_wallet::Network;
 

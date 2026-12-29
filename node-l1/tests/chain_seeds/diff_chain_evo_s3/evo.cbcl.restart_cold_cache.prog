@@ -1,0 +1,5 @@
+# S3: a restart, then the first block: the CbTx check's cache is cold, so Core reads the parent's
+# lock from its coinbase.
+extend main 1
+restart clean
+extend main 1

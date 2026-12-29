@@ -13,9 +13,8 @@ use key_wallet::transaction_checking::TransactionContext;
 
 use super::helpers::{
     mine_dkg_cycle_and_wait, wait_for_chainlock_height_at_least, wait_for_instant_lock_received,
-    wait_for_instantsend_valid_at_least, wait_for_masternode_sync,
-    wait_for_mn_state_with_stored_cycle_above, wait_for_wallet_tx_status,
-    wait_for_wallet_txs_chainlocked,
+    wait_for_instantsend_valid_at_least, wait_for_masternode_sync, wait_for_rotated_cycle_above,
+    wait_for_wallet_tx_status, wait_for_wallet_txs_chainlocked, wait_for_wallet_txs_status,
 };
 use super::setup::{
     create_and_start_client, create_mn_test_config, create_wallet_from_controller, receive_address,
@@ -42,8 +41,7 @@ async fn test_instantsend_full_lifecycle() {
     };
 
     let (wallet, wallet_id) = create_wallet_from_controller(&ctx.mn_ctx);
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
 
     let mut client_handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
 
@@ -73,10 +71,11 @@ async fn test_instantsend_full_lifecycle() {
     let mut txids = Vec::with_capacity(NUM_TXS);
     for i in 0..NUM_TXS {
         let addr = receive_address(&wallet, &wallet_id).await;
-        let txid = ctx.mn_ctx.controller.send_to_address(&addr, SEND_AMOUNT);
+        let to = addr.clone();
+        let txid = ctx.blocking(move |mn| mn.controller.send_to_address(&to, SEND_AMOUNT)).await;
         tracing::info!("Sent tx {}/{}: txid={} to {}", i + 1, NUM_TXS, txid, addr);
 
-        wait_for_controller_islock(&mut ctx.mn_ctx, &txid, 60).await;
+        wait_for_controller_islock(&mut ctx, &txid, 60).await;
         let lock = wait_for_instant_lock_received(
             &mut client_handle.sync_event_receiver,
             txid,
@@ -98,26 +97,26 @@ async fn test_instantsend_full_lifecycle() {
     .await;
 
     // Each tx must surface in the wallet with an InstantSend context. The wallet
-    // may report it via `TransactionReceived` (first-seen) or a subsequent
-    // `TransactionStatusChanged`, the helper accepts either.
-    for (i, txid) in txids.iter().enumerate() {
-        let status = wait_for_wallet_tx_status(
-            &mut client_handle.wallet_event_receiver,
-            *txid,
-            |ctx| matches!(ctx, TransactionContext::InstantSend(_)),
-            SYNC_TIMEOUT,
-        )
-        .await;
-        assert!(matches!(status, TransactionContext::InstantSend(_)));
-        tracing::info!("Tx {}/{} wallet-observed with InstantSend context", i + 1, NUM_TXS);
-    }
+    // may report it via `TransactionDetected` (first-seen) or a subsequent
+    // `TransactionInstantLocked`, in any order across the txids: islocks that
+    // arrive before mempool activation reach the wallet in one batch.
+    let statuses = wait_for_wallet_txs_status(
+        &mut client_handle.wallet_event_receiver,
+        &txids,
+        |ctx| matches!(ctx, TransactionContext::InstantSend(_)),
+        SYNC_TIMEOUT,
+    )
+    .await;
+    assert_eq!(statuses.len(), NUM_TXS);
+    assert!(statuses.iter().all(|status| matches!(status, TransactionContext::InstantSend(_))));
+    tracing::info!("All {} txs wallet-observed with InstantSend context", NUM_TXS);
 
     // Mine blocks until a ChainLock is produced and propagated. After the DKG
     // cycle above, the llmq_test quorum is eligible to sign chainlocks.
     tracing::info!("Mining blocks and waiting for ChainLock...");
     let cl_height = ctx
-        .mn_ctx
-        .mine_blocks_and_wait_for_chainlock(3, 60)
+        .blocking(|mn| mn.mine_blocks_and_wait_for_chainlock(3, 60))
+        .await
         .expect("ChainLock should be produced after DKG cycle completion");
 
     // SPV client must catch up to that ChainLock.
@@ -140,7 +139,7 @@ async fn test_instantsend_full_lifecycle() {
         .await;
     tracing::info!("All {} txs wallet-finalized via chainlock", NUM_TXS);
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// InstantSend works before and after a DIP-0024 quorum rotation cycle.
@@ -155,8 +154,7 @@ async fn test_instantsend_across_quorum_rotation() {
     };
 
     let (wallet, wallet_id) = create_wallet_from_controller(&ctx.mn_ctx);
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
 
     let mut client_handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
 
@@ -175,9 +173,10 @@ async fn test_instantsend_across_quorum_rotation() {
     // Pre-rotation IS lock.
     let send_addr = receive_address(&wallet, &wallet_id).await;
     let send_amount = Amount::from_sat(50_000_000);
-    let pre_txid = ctx.mn_ctx.controller.send_to_address(&send_addr, send_amount);
+    let to = send_addr.clone();
+    let pre_txid = ctx.blocking(move |mn| mn.controller.send_to_address(&to, send_amount)).await;
     tracing::info!("Pre-rotation IS tx: {}", pre_txid);
-    wait_for_controller_islock(&mut ctx.mn_ctx, &pre_txid, 60).await;
+    wait_for_controller_islock(&mut ctx, &pre_txid, 60).await;
     let _ = wait_for_instant_lock_received(
         &mut client_handle.sync_event_receiver,
         pre_txid,
@@ -187,31 +186,23 @@ async fn test_instantsend_across_quorum_rotation() {
     .await;
     tracing::info!("Pre-rotation IS lock verified");
 
-    // Second DKG cycle: rotation. The post-rotation IS lock below needs the new
-    // rotation cycle stored in `rotated_quorums_per_cycle`, which only happens
-    // when a QRInfo completes with every rotated quorum freshly validated.
-    // Depending on the timing race between the tip MnListDiff and the mining
-    // window QRInfos, the first `MasternodeStateUpdated` after rotation may come
-    // from either pipeline: the Incremental path (MnListDiff-only, cycle not
-    // yet stored) or the QuorumValidation path (cycle already stored). Bump
-    // mocktime to nudge the tick handler if a catch-up QRInfo is still needed,
-    // and wait specifically for an update carrying a freshly-validated
-    // post-rotation cycle.
+    // Second DKG cycle: rotation. The post-rotation IS lock below needs the
+    // owner's list to hold the new rotation cycle, every rotated quorum
+    // verified. Bump mocktime to nudge the tick handler if a catch-up QRInfo
+    // is still needed.
     tracing::info!("Mining second DKG cycle (rotation)...");
-    ctx.mn_ctx.mine_dkg_cycle().expect("Second DKG cycle should succeed");
-    ctx.mn_ctx.bump_mocktime(30);
-    let post_rotation_height = wait_for_mn_state_with_stored_cycle_above(
-        &mut client_handle.sync_event_receiver,
-        post_first_height,
-        SYNC_TIMEOUT,
-    )
-    .await;
+    let mut status = client_handle.mn_status().await;
+    ctx.blocking(|mn| mn.mine_dkg_cycle()).await.expect("Second DKG cycle should succeed");
+    ctx.blocking(|mn| mn.bump_mocktime(30)).await;
+    let post_rotation_height =
+        wait_for_rotated_cycle_above(&mut status, &mut ctx, post_first_height, SYNC_TIMEOUT).await;
     tracing::info!("Post-rotation height {}", post_rotation_height);
 
     // Post-rotation IS lock.
-    let post_txid = ctx.mn_ctx.controller.send_to_address(&send_addr, send_amount);
+    let post_txid =
+        ctx.blocking(move |mn| mn.controller.send_to_address(&send_addr, send_amount)).await;
     tracing::info!("Post-rotation IS tx: {}", post_txid);
-    wait_for_controller_islock(&mut ctx.mn_ctx, &post_txid, 60).await;
+    wait_for_controller_islock(&mut ctx, &post_txid, 60).await;
     let _ = wait_for_instant_lock_received(
         &mut client_handle.sync_event_receiver,
         post_txid,
@@ -224,7 +215,7 @@ async fn test_instantsend_across_quorum_rotation() {
     wait_for_instantsend_valid_at_least(&mut client_handle.progress_receiver, 2, SYNC_TIMEOUT)
         .await;
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }
 
 /// InstantSend lock arrives before the SPV sees the transaction.
@@ -248,8 +239,7 @@ async fn test_instantsend_islock_arrives_before_tx() {
     };
 
     let (wallet, wallet_id) = create_wallet_from_controller(&ctx.mn_ctx);
-    let config =
-        create_mn_test_config(ctx.storage_path().to_path_buf(), ctx.mn_ctx.controller_addr);
+    let config = create_mn_test_config(ctx.storage_path().to_path_buf(), &ctx.mn_ctx);
 
     // Initial run: sync MN list and form a live signing quorum, then shut down.
     let mut client_handle = create_and_start_client(&config, Arc::clone(&wallet)).await;
@@ -262,8 +252,7 @@ async fn test_instantsend_islock_arrives_before_tx() {
     mine_dkg_cycle_and_wait(&mut ctx, &mut client_handle.sync_event_receiver, initial_height).await;
 
     tracing::info!("Stopping SPV client before sending the transaction");
-    client_handle.stop().await;
-    drop(client_handle);
+    client_handle.shutdown().await;
 
     // Send the tx and wait for the controller to record an islock for it. This
     // ensures the islock exists on the network before the fresh SPV client
@@ -272,7 +261,7 @@ async fn test_instantsend_islock_arrives_before_tx() {
     let addr = receive_address(&wallet, &wallet_id).await;
     let txid = ctx.mn_ctx.controller.send_to_address(&addr, Amount::from_sat(50_000_000));
     tracing::info!("Sent tx {} while SPV is down, waiting for controller islock...", txid);
-    wait_for_controller_islock(&mut ctx.mn_ctx, &txid, 60).await;
+    wait_for_controller_islock(&mut ctx, &txid, 60).await;
     tracing::info!("Controller reports islock for tx {}", txid);
 
     // Reconnect the SPV client against the same storage. Reusing the storage
@@ -291,7 +280,7 @@ async fn test_instantsend_islock_arrives_before_tx() {
     // The isdlock may have arrived before MN sync (validated=false, queued as
     // pending). MasternodeStateUpdated triggers validate_pending which re-emits
     // with validated=true. Bump mocktime again to ensure the scheduler fires.
-    ctx.mn_ctx.bump_mocktime(30);
+    ctx.blocking(|mn| mn.bump_mocktime(30)).await;
 
     let lock = wait_for_instant_lock_received(
         &mut client_handle.sync_event_receiver,
@@ -313,5 +302,5 @@ async fn test_instantsend_islock_arrives_before_tx() {
     .await;
     assert!(matches!(status, TransactionContext::InstantSend(_)));
 
-    client_handle.stop().await;
+    client_handle.shutdown().await;
 }

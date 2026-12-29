@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then an MNHF signal for V24's bit 13, signalled at 650, refused with bad-mnhf-duplicate; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo mnhf_dup_signalled
+extend main 1
+extend main 1

@@ -1,0 +1,5000 @@
+{
+ "provenance": {
+  "tag": "v24.0.7",
+  "commit": "2bd3a73303ad5c34259afbc540f37671098443dd",
+  "claims_version": 2,
+  "inputs": {
+   "evo-rejects.json": "e52f70fd539b35a860d176d013d10f687d051a12f80f5431744edceabcc68400",
+   "inventory-tree-v24.0.7.json": "13a1b25b96866cc661b411d7b88d8485165f6fda0242efd5f4c341de0686b2e0",
+   "inventory-v24.0.7.json": "52858d25a7c37893bec8410e923b3a3a3636a0490bf01924580c52848a099e51",
+   "mempool-rejects.json": "8786f077f1143a6521a374d68320bf959771b7a296b13851633cb36fbecbc095",
+   "o10-overlay-v24.0.7.json": "085c318ef56971ea8516f5732ce2100fff4405265f04fd13f2a28c402c921bf1",
+   "o2b4-overlay-v24.0.7.json": "f209f299b0fafdfa1be933802380f9fdf4a6898e5ac299c573d5a2feb608ddc5",
+   "payload-rejects.json": "9ef37b1882c4c97644f09ac4159e6ad044302ac5a85b2ed61a58628d7313544a",
+   "reject-sites-v24.0.7.json": "31fe2845095db76b6d99f99ae0313872459b00c5c3150542338f25ba96a81831",
+   "unreachable-v24.0.7.toml": "e43385ce0dcfec3fe95aa6808870149f3c1fc72ec0674844959342bbc720ecd2"
+  },
+  "note": "l3-census.py o10-check (O10 plan §5.3): M3's rows deferred to M4, each site with the cases that name it (l3_rejects.py); a claim counts them only from a reject report"
+ },
+ "milestone": "M4",
+ "evidence": [
+  "l3-rejects/1",
+  "l3-mempool-rejects/1"
+ ],
+ "rows": [
+  {
+   "key": "validation.cpp:CheckMerkleRoot#3:bad-cbtx-assetunlockmerkleroot",
+   "a10_decision": "X-evo",
+   "source": "o10 overlay",
+   "status": "bound",
+   "slice": "O10-5",
+   "dep": [
+    "MN0-2a",
+    "CH7a-4a",
+    "P-1"
+   ],
+   "milestone": "M4",
+   "reason": "evo: a decoded CbTx at MERKLE_ROOT_ASSETUNLOCKS; O10-5's leg (Q-2)",
+   "sites": [
+    {
+     "site": "validation.cpp:CheckMerkleRoot#3:bad-cbtx-assetunlockmerkleroot",
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_assetunlock_root.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:ContextualCheckBlock#5:bad-cb-type",
+   "a10_decision": "X-reg",
+   "source": "o10 overlay",
+   "status": "bound",
+   "slice": "O10-5",
+   "dep": [
+    "MN0-2a",
+    "CH7a-4a",
+    "P-1"
+   ],
+   "milestone": "M4",
+   "reason": "regime-excluded: DIP3-gated (DIP3 at 2000 under D49); O10-5's leg (Q-2)",
+   "sites": [
+    {
+     "site": "validation.cpp:ContextualCheckBlock#5:bad-cb-type",
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cb_type_not_cbtx.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:ContextualCheckTransaction#1:bad-txns-type",
+   "a10_decision": "X-reg",
+   "source": "o10 overlay",
+   "status": "bound",
+   "slice": "O10-5",
+   "dep": [
+    "MN0-2a",
+    "CH7a-4a",
+    "P-1"
+   ],
+   "milestone": "M4",
+   "reason": "regime-excluded: DIP3-gated; O10-5's leg (Q-2)",
+   "sites": [
+    {
+     "site": "validation.cpp:ContextualCheckTransaction#1:bad-txns-type",
+     "cases": [
+      "case:tx_type_unknown"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:ContextualCheckTransaction#2:bad-txns-cb-type",
+   "a10_decision": "X-reg",
+   "source": "o10 overlay",
+   "status": "bound",
+   "slice": "O10-5",
+   "dep": [
+    "MN0-2a",
+    "CH7a-4a",
+    "P-1"
+   ],
+   "milestone": "M4",
+   "reason": "regime-excluded: DIP3-gated; O10-5's leg (Q-2)",
+   "sites": [
+    {
+     "site": "validation.cpp:ContextualCheckTransaction#2:bad-txns-cb-type",
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cb_v3_wrong_type.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:ContextualCheckTransaction#3:bad-txns-type",
+   "a10_decision": "X-reg",
+   "source": "o10 overlay",
+   "status": "bound",
+   "slice": "O10-5",
+   "dep": [
+    "MN0-2a",
+    "CH7a-4a",
+    "P-1"
+   ],
+   "milestone": "M4",
+   "reason": "regime-excluded: DIP3-gated; O10-5's leg (Q-2)",
+   "sites": [
+    {
+     "site": "validation.cpp:ContextualCheckTransaction#3:bad-txns-type",
+     "cases": [
+      "case:tx_type_below_version_three"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:ContextualCheckTransaction#4:bad-txns-version",
+   "a10_decision": "X-reg",
+   "source": "o10 overlay",
+   "status": "bound",
+   "slice": "O10-5",
+   "dep": [
+    "MN0-2a",
+    "CH7a-4a",
+    "P-1"
+   ],
+   "milestone": "M4",
+   "reason": "regime-excluded: DIP3-gated; O10-5's leg (Q-2)",
+   "sites": [
+    {
+     "site": "validation.cpp:ContextualCheckTransaction#4:bad-txns-version",
+     "cases": [
+      "case:tx_version_negative"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:AcceptBlockHeader#2:duplicate",
+   "a10_decision": "X-cl",
+   "status": "unfilled",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-3",
+    "LK1a"
+   ],
+   "milestone": "M4",
+   "reason": "ChainLock and InstantSend rows (§5.3: X-cl → O10-7a; §3.3 CbTx/CL deps)",
+   "sites": [
+    {
+     "site": "validation.cpp:AcceptBlockHeader#2:duplicate",
+     "open": "no case"
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:AcceptBlockHeader#5:bad-prevblk-chainlock",
+   "a10_decision": "X-cl",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-3",
+    "LK1a"
+   ],
+   "milestone": "M4",
+   "reason": "ChainLock and InstantSend rows (§5.3: X-cl → O10-7a; §3.3 CbTx/CL deps)",
+   "sites": [
+    {
+     "site": "validation.cpp:AcceptBlockHeader#5:bad-prevblk-chainlock",
+     "cases": [
+      "S0:cl_conflict.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:AcceptBlockHeader#7:bad-chainlock",
+   "a10_decision": "X-cl",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-3",
+    "LK1a"
+   ],
+   "milestone": "M4",
+   "reason": "ChainLock and InstantSend rows (§5.3: X-cl → O10-7a; §3.3 CbTx/CL deps)",
+   "sites": [
+    {
+     "site": "validation.cpp:AcceptBlockHeader#7:bad-chainlock",
+     "cases": [
+      "S0:cl_conflict.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:TestBlockValidity#1:bad-chainlock",
+   "a10_decision": "X-cl",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-3",
+    "LK1a"
+   ],
+   "milestone": "M4",
+   "reason": "ChainLock and InstantSend rows (§5.3: X-cl → O10-7a; §3.3 CbTx/CL deps)",
+   "sites": [
+    {
+     "site": "validation.cpp:TestBlockValidity#1:bad-chainlock",
+     "cases": [
+      "S0:chain-v2/inv-testblockvalidity-1.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:ConnectBlock#1:bad-chainlock",
+   "a10_decision": "X-cl",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-3",
+    "LK1a"
+   ],
+   "milestone": "M4",
+   "reason": "ChainLock and InstantSend rows (§5.3: X-cl → O10-7a; §3.3 CbTx/CL deps)",
+   "sites": [
+    {
+     "site": "validation.cpp:ConnectBlock#1:bad-chainlock",
+     "cases": [
+      "S0:chain-v2/inv-connectblock-1-held-top.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:ConnectBlock@W:CheckSharedCollateralSpends",
+   "a10_decision": "W",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for shared collateral: the spends' checks (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "validation.cpp:ConnectBlock@W:CheckSharedCollateralSpends",
+     "occurrences": [
+      "specialtxman.cpp:CheckSharedCollateralSpends#1:bad-shared-collateral-spend"
+     ],
+     "cases": [
+      "case:spend_template_unowned"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "validation.cpp:ConnectBlock#8:conflict-tx-lock",
+   "a10_decision": "X-cl",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-3",
+    "LK1a"
+   ],
+   "milestone": "M4",
+   "reason": "ChainLock and InstantSend rows (§5.3: X-cl → O10-7a; §3.3 CbTx/CL deps)",
+   "sites": [
+    {
+     "site": "validation.cpp:ConnectBlock#8:conflict-tx-lock",
+     "cases": [
+      "S3is:diff_chain_evo_is/evo.reject.is_conflict_block.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock@W:CheckCbTx",
+   "a10_decision": "W",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for the CbTx payload's checks (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock@W:CheckCbTx",
+     "occurrences": [
+      "cbtx.cpp:CheckCbTx#1:bad-cbtx-version",
+      "cbtx.cpp:CheckCbTx#2:bad-cbtx-height",
+      "cbtx.cpp:CheckCbTx#3:bad-cbtx-version",
+      "cbtx.cpp:CheckCbTx#4:bad-cbtx-version",
+      "cbtx.cpp:CheckCbTx#5:bad-cbtx-version"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_height.prog",
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_version.prog",
+      "case:cbtx_version_five",
+      "case:cbtx_without_chainlock",
+      "case:cbtx_without_quorums_root"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock@W:CheckSharedCollateralTemplateOutputs",
+   "a10_decision": "W",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for shared collateral: the template outputs (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock@W:CheckSharedCollateralTemplateOutputs",
+     "occurrences": [
+      "specialtxman.cpp:CheckSharedCollateralTemplateOutputs#1:bad-shared-collateral-create",
+      "specialtxman.cpp:CheckSharedCollateralTemplateOutputs#2:bad-shared-collateral-create"
+     ],
+     "cases": [
+      "case:lock_change_to_template",
+      "case:shared_template_unclaimed"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock#4:bad-cbtx-mnmerkleroot",
+   "a10_decision": "X-evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "a decoded CbTx's merkle roots (§3.3 CbTx fields and QcTx)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock#4:bad-cbtx-mnmerkleroot",
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_mnmerkleroot.prog",
+      "S4:diff_chain_evo_s4/evo.reject.rot_cycle_base_fail_late.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock#5:bad-cbtx-quorummerkleroot",
+   "a10_decision": "X-evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "a decoded CbTx's merkle roots (§3.3 CbTx fields and QcTx)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock#5:bad-cbtx-quorummerkleroot",
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_quorummerkleroot.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:CbTxPayload",
+   "a10_decision": null,
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for the CbTx payload's merkle roots (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:CbTxPayload",
+     "occurrences": [
+      "cbtx.cpp:CheckCbTx#1:bad-cbtx-version",
+      "cbtx.cpp:CheckCbTx#2:bad-cbtx-height",
+      "cbtx.cpp:CheckCbTx#3:bad-cbtx-version",
+      "cbtx.cpp:CheckCbTx#4:bad-cbtx-version",
+      "cbtx.cpp:CheckCbTx#5:bad-cbtx-version"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_height.prog",
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_version.prog",
+      "case:cbtx_version_five",
+      "case:cbtx_without_chainlock",
+      "case:cbtx_without_quorums_root"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:QuorumBlockProcessor",
+   "a10_decision": null,
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for QcTx: the quorum commitments (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:QuorumBlockProcessor",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessBlock#1:bad-qc-not-allowed",
+      "blockprocessor.cpp:ProcessBlock#2:bad-qc-missing",
+      "blockprocessor.cpp:ProcessBlock#3:bad-qc-dup",
+      "blockprocessor.cpp:ProcessBlock#4:bad-qc-invalid",
+      "blockprocessor.cpp:ProcessCommitment#1:bad-qc-block",
+      "blockprocessor.cpp:ProcessCommitment#2:bad-qc-block",
+      "blockprocessor.cpp:ProcessCommitment#4:bad-qc-dup",
+      "blockprocessor.cpp:ProcessCommitment#5:bad-qc-height",
+      "blockprocessor.cpp:GetCommitmentsFromBlock#3:bad-qc-dup"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_missing.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_not_allowed.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_previous_interval_base.prog",
+      "case:pair_qc_one_quorum",
+      "case:pair_qc_one_type",
+      "case:qc_index_below_genesis",
+      "case:qc_index_past_tip",
+      "case:qc_mined_before",
+      "case:qc_quorum_sig",
+      "case:qc_type_disabled_since_base"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:MnhfProcessBlock",
+   "a10_decision": null,
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for MNHF: the block's signals (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:MnhfProcessBlock",
+     "occurrences": [
+      "mnhftx.cpp:extractSignals#1:bad-mnhf-duplicates-in-block",
+      "mnhftx.cpp:CMNHFManager::ProcessBlock#1:bad-mnhf-duplicate",
+      "mnhftx.cpp:ProcessBlock#2:bad-mnhf-non-mn-fork"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_dup_in_block.prog",
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_dup_signalled.prog",
+      "case:signal_testdummy_starting"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:CheckSpecialTxInner@E-evo:Validators",
+   "a10_decision": null,
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for special-tx validation (every special-tx family) (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:CheckSpecialTxInner@E-evo:Validators",
+     "occurrences": [
+      "assetlocktx.cpp:CheckAssetLockTx#2:bad-assetlocktx-non-empty-return",
+      "assetlocktx.cpp:CheckAssetLockTx#3:bad-assetlocktx-opreturn-outofrange",
+      "assetlocktx.cpp:CheckAssetLockTx#4:bad-assetlocktx-multiple-return",
+      "assetlocktx.cpp:CheckAssetLockTx#5:bad-assetlocktx-no-return",
+      "assetlocktx.cpp:CheckAssetLockTx#6:bad-assetlocktx-payload",
+      "assetlocktx.cpp:CheckAssetLockTx#7:bad-assetlocktx-version",
+      "assetlocktx.cpp:CheckAssetLockTx#8:bad-assetlocktx-version-2",
+      "assetlocktx.cpp:CheckAssetLockTx#9:bad-assetlocktx-emptycreditoutputs",
+      "assetlocktx.cpp:CheckAssetLockTx#10:bad-assetlocktx-credit-outofrange",
+      "assetlocktx.cpp:CheckAssetLockTx#11:bad-assetlocktx-script-pubkey",
+      "assetlocktx.cpp:CheckAssetLockTx#12:bad-assetlocktx-pubKeyHash",
+      "assetlocktx.cpp:CheckAssetLockTx#13:bad-assetlocktx-creditamount",
+      "assetlocktx.cpp:VerifyAssetUnlockSig#1:bad-assetunlock-too-old-quorum",
+      "assetlocktx.cpp:VerifyAssetUnlockSig#2:bad-assetunlock-too-late",
+      "assetlocktx.cpp:VerifyAssetUnlockSig#4:bad-assetunlock-not-verified",
+      "assetlocktx.cpp:CheckAssetUnlockTxImpl#2:bad-assetunlocktx-have-input",
+      "assetlocktx.cpp:CheckAssetUnlockTxImpl#3:bad-assetunlocktx-too-many-outs",
+      "assetlocktx.cpp:CheckAssetUnlockTxImpl#4:bad-assetunlocktx-payload",
+      "assetlocktx.cpp:CheckAssetUnlockTxImpl#5:bad-assetunlocktx-version",
+      "assetlocktx.cpp:CheckAssetUnlockTxImpl#6:bad-assetunlocktx-version-2",
+      "assetlocktx.cpp:CheckAssetUnlockTxImpl#7:bad-assetunlock-duplicated-index",
+      "assetlocktx.cpp:CheckAssetUnlockTxImpl#8:bad-assetunlock-quorum-hash",
+      "mnhftx.cpp:CheckMNHFTxImpl#2:bad-mnhf-payload",
+      "mnhftx.cpp:CheckMNHFTxImpl#3:bad-mnhf-non-ehf",
+      "mnhftx.cpp:CheckMNHFTxImpl#4:bad-mnhf-quorum-hash",
+      "mnhftx.cpp:CheckMNHFTxImpl#5:bad-mnhf-quorum-hash",
+      "mnhftx.cpp:CheckMNHFTxImpl#6:bad-mnhf-missing-quorum",
+      "mnhftx.cpp:CheckMNHFTxImpl#7:bad-mnhf-invalid",
+      "providertx.cpp:IsPayoutListTriviallyValid#1:bad-protx-payouts-count",
+      "providertx.cpp:IsPayoutListTriviallyValid#2:bad-protx-payout-reward",
+      "providertx.cpp:IsPayoutListTriviallyValid#3:bad-protx-payee",
+      "providertx.cpp:IsPayoutListTriviallyValid#4:bad-protx-payee-dup",
+      "providertx.cpp:IsPayoutListTriviallyValid#6:bad-protx-payee-reuse",
+      "providertx.cpp:IsPayoutListTriviallyValid#7:bad-protx-payout-reward-sum",
+      "providertx.cpp:IsPayoutListKeySafe#1:bad-protx-collateral-reuse",
+      "providertx.cpp:IsPayoutListKeySafe#2:bad-protx-payee-reuse",
+      "providertx.cpp:IsNetInfoTriviallyValid#1:bad-protx-netinfo-empty",
+      "providertx.cpp:IsNetInfoTriviallyValid#2:bad-protx-netinfo-bad",
+      "providertx.cpp:IsNetInfoTriviallyValid#3:bad-protx-netinfo-empty",
+      "providertx.cpp:CheckNetInfo#2:bad-protx-netinfo-port",
+      "providertx.cpp:CheckNetInfo#3:bad-protx-netinfo-addr-type",
+      "providertx.cpp:CheckNetInfo#5:bad-protx-netinfo-bad",
+      "providertx.cpp:CheckNetInfo#6:bad-protx-netinfo-entry",
+      "providertx.cpp:CheckNetInfo#7:bad-protx-dup-netinfo-entry",
+      "providertx.cpp:CheckNetInfo#8:bad-protx-netinfo-maxlimit",
+      "providertx.cpp:CheckIPv4Primaries#1:bad-protx-netinfo-addr-type",
+      "providertx.cpp:CheckIPv4Primaries#2:bad-protx-netinfo-addr-type",
+      "providertx.cpp:CheckIPv4Primaries#3:bad-protx-netinfo-addr",
+      "providertx.cpp:CheckProviderNetworkFields#3:bad-protx-platform-nodeid",
+      "providertx.cpp:CheckProviderNetworkFields#8:bad-protx-platform-p2p-port",
+      "providertx.cpp:CheckProviderNetworkFields#9:bad-protx-platform-http-port",
+      "providertx.cpp:CheckProviderNetworkFields#10:bad-protx-platform-dup-ports",
+      "providertx.h:CheckInputsHash#1:bad-protx-inputs-hash",
+      "specialtxman.cpp:AddNetInfoEntries#1:bad-protx-netinfo-version",
+      "specialtxman.cpp:SetStateVersion#1:bad-protx-netinfo-version",
+      "specialtxman.cpp:CheckStringSig#1:bad-protx-sig",
+      "specialtxman.cpp:IsVersionChangeValid#1:bad-protx-version-downgrade",
+      "specialtxman.cpp:CheckProRegTx#1:bad-protx-version-disallowed",
+      "specialtxman.cpp:CheckProRegTx#2:bad-protx-shares-evo",
+      "specialtxman.cpp:CheckProRegTx#3:bad-protx-payouts-evo",
+      "specialtxman.cpp:CheckProRegTx#4:bad-protx-collateral",
+      "specialtxman.cpp:CheckProRegTx#5:bad-protx-collateral-dest",
+      "specialtxman.cpp:CheckProRegTx#6:bad-protx-collateral-pkh",
+      "specialtxman.cpp:CheckProRegTx#7:bad-protx-collateral-index",
+      "specialtxman.cpp:CheckProRegTx#8:bad-protx-collateral",
+      "specialtxman.cpp:CheckProRegTx#9:bad-protx-shares-collateral-script",
+      "specialtxman.cpp:CheckProRegTx#10:bad-protx-collateral-dest",
+      "specialtxman.cpp:CheckProRegTx#11:bad-protx-dup-netinfo-entry",
+      "specialtxman.cpp:CheckProRegTx#12:bad-protx-dup-netinfo-entry",
+      "specialtxman.cpp:CheckProRegTx#14:bad-protx-dup-key",
+      "specialtxman.cpp:CheckProRegTx#15:bad-protx-dup-key",
+      "specialtxman.cpp:CheckProRegTx#16:bad-protx-dup-key",
+      "specialtxman.cpp:CheckProRegTx#17:bad-protx-dup-key",
+      "specialtxman.cpp:CheckProRegTx#18:bad-protx-dup-platformnodeid",
+      "specialtxman.cpp:CheckProRegTx#19:bad-protx-key-not-same",
+      "specialtxman.cpp:CheckProRegTx#20:bad-protx-sig",
+      "specialtxman.cpp:CheckProRegTx#21:bad-protx-shares-sig",
+      "specialtxman.cpp:CheckProUpServTx#1:bad-protx-hash",
+      "specialtxman.cpp:CheckProUpServTx#2:bad-protx-type-mismatch",
+      "specialtxman.cpp:CheckProUpServTx#3:bad-protx-version-disallowed",
+      "specialtxman.cpp:CheckProUpServTx#4:bad-protx-dup-key",
+      "specialtxman.cpp:CheckProUpServTx#5:bad-protx-dup-netinfo-entry",
+      "specialtxman.cpp:CheckProUpServTx#6:bad-protx-dup-netinfo-entry",
+      "specialtxman.cpp:CheckProUpServTx#8:bad-protx-dup-platformnodeid",
+      "specialtxman.cpp:CheckProUpServTx#9:bad-protx-operator-payee",
+      "specialtxman.cpp:CheckProUpServTx#10:bad-protx-operator-payee",
+      "specialtxman.cpp:CheckProUpRegTx#1:bad-protx-hash",
+      "specialtxman.cpp:CheckProUpRegTx#2:bad-protx-shared-mn",
+      "specialtxman.cpp:CheckProUpRegTx#3:bad-protx-dup-key",
+      "specialtxman.cpp:CheckProUpRegTx#4:bad-protx-payouts-evo",
+      "specialtxman.cpp:CheckProUpRegTx#7:bad-protx-dup-key",
+      "specialtxman.cpp:CheckProUpRegTx#8:bad-protx-key-not-same",
+      "specialtxman.cpp:CheckProUpRevTx#1:bad-protx-hash",
+      "specialtxman.cpp:CheckProUpShareTx#1:bad-proupshare-too-early",
+      "specialtxman.cpp:CheckProUpShareTx#2:bad-proupshare-hash",
+      "specialtxman.cpp:CheckProUpShareTx#3:bad-proupshare-not-shared",
+      "specialtxman.cpp:CheckProUpShareTx#4:bad-proupshare-index",
+      "specialtxman.cpp:CheckProUpShareTx#6:bad-proupshare-payee-reuse",
+      "specialtxman.cpp:CheckProUpShareTx#7:bad-proupshare-payee-reuse",
+      "specialtxman.cpp:CheckProUpShareTx#8:bad-proupshare-sig",
+      "specialtxman.cpp:CheckProUpSharedRegTx#1:bad-proupsharedreg-too-early",
+      "specialtxman.cpp:CheckProUpSharedRegTx#2:bad-proupsharedreg-hash",
+      "specialtxman.cpp:CheckProUpSharedRegTx#3:bad-proupsharedreg-not-shared",
+      "specialtxman.cpp:CheckProUpSharedRegTx#4:bad-proupsharedreg-sig-count",
+      "specialtxman.cpp:CheckProUpSharedRegTx#5:bad-protx-dup-key",
+      "specialtxman.cpp:CheckProUpSharedRegTx#6:bad-proupsharedreg-payee-reuse",
+      "specialtxman.cpp:CheckProUpSharedRegTx#7:bad-proupsharedreg-sig",
+      "specialtxman.cpp:CheckProDisTxForList#2:bad-prodis-not-shared",
+      "specialtxman.cpp:CheckProDisTxForList#3:bad-prodis-input",
+      "specialtxman.cpp:CheckProDisTxForList#4:bad-prodis-actor",
+      "specialtxman.cpp:CheckProDisTxForList#5:bad-prodis-sig-count",
+      "specialtxman.cpp:CheckProDisTxForList#6:bad-prodis-payee-count",
+      "specialtxman.cpp:CheckProDisTxForList#7:bad-prodis-payee",
+      "specialtxman.cpp:CheckProDisTxForList#8:bad-prodis-penalty-floor",
+      "specialtxman.cpp:CheckProDisTxForList#9:bad-prodis-payee",
+      "specialtxman.cpp:CheckProDisTxForList#10:bad-prodis-actor-output-zero",
+      "specialtxman.cpp:CheckProDisTxForList#11:bad-prodis-penalty-sum",
+      "specialtxman.cpp:CheckProDisTxForList#12:bad-prodis-fee",
+      "specialtxman.cpp:CheckProDisTxForList#13:bad-prodis-bonus",
+      "specialtxman.cpp:CheckProDisTxForList#14:bad-prodis-sig",
+      "specialtxman.cpp:CheckProDisTxForList#15:bad-prodis-sig",
+      "specialtxman.cpp:CheckProDisTx#1:bad-prodis-too-early",
+      "specialtxman.cpp:CheckProDisTx#2:bad-prodis-hash",
+      "commitment.cpp:CheckLLMQCommitment#1:bad-qc-payload",
+      "commitment.cpp:CheckLLMQCommitment#2:bad-qc-commitment-type",
+      "commitment.cpp:CheckLLMQCommitment#3:bad-qc-version",
+      "commitment.cpp:CheckLLMQCommitment#4:bad-qc-height",
+      "commitment.cpp:CheckLLMQCommitment#5:bad-qc-quorum-hash",
+      "commitment.cpp:CheckLLMQCommitment#6:bad-qc-quorum-hash",
+      "commitment.cpp:CheckLLMQCommitment#7:bad-qc-invalid-null",
+      "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.lock_credit_script.prog",
+      "S3:diff_chain_evo_s3/evo.reject.lock_creditamount.prog",
+      "S3:diff_chain_evo_s3/evo.reject.lock_empty_credit.prog",
+      "S3:diff_chain_evo_s3/evo.reject.lock_multiple_return.prog",
+      "S3:diff_chain_evo_s3/evo.reject.lock_no_return.prog",
+      "S3:diff_chain_evo_s3/evo.reject.lock_return_amount.prog",
+      "S3:diff_chain_evo_s3/evo.reject.lock_return_nonempty.prog",
+      "S3:diff_chain_evo_s3/evo.reject.lock_version.prog",
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_missing_quorum.prog",
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_non_ehf.prog",
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_payload.prog",
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_quorum_hash_offchain.prog",
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_quorum_hash_unknown.prog",
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_sig.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_amount.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_index.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_missing.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_nodest.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_pkh.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_reuse.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_key_list.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_netinfo.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_platformnodeid.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_inputs_hash.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_netinfo_bad.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_payee_reuse_collateral.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_payee_reuse_key.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_payouts_evo.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_shares_evo.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_sig_external.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_sig_internal_nonempty.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_version_disallowed.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_collateral_reuse.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_dup_key.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_hash.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_payee_reuse_key.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_uprev_hash.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_dup_netinfo.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_dup_platformnodeid.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_hash.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_operator_payee.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_type_mismatch.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_version_downgrade.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_commitment_type.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_commitment_version.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_invalid_null.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_payload.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_payload_height.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_quorum_hash_not_base.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_quorum_hash_unknown.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_signers_size.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_too_few_signers.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_tx_version.prog",
+      "S3:diff_chain_evo_s3/evo.reject.unlock_dup_index_earlier.prog",
+      "S3:diff_chain_evo_s3/evo.reject.unlock_have_input.prog",
+      "S3:diff_chain_evo_s3/evo.reject.unlock_quorum_hash.prog",
+      "S3:diff_chain_evo_s3/evo.reject.unlock_reuse_old_index.prog",
+      "S3:diff_chain_evo_s3/evo.reject.unlock_sig.prog",
+      "S3:diff_chain_evo_s3/evo.reject.unlock_too_late.prog",
+      "S3:diff_chain_evo_s3/evo.reject.unlock_too_many_outs.prog",
+      "S3:diff_chain_evo_s3/evo.reject.unlock_too_old_quorum.prog",
+      "S4:diff_chain_evo_s4/evo.reject.rot_signer_bit_false.prog",
+      "S4:diff_chain_evo_s4/evo.reject.rot_wrong_quorum_index.prog",
+      "S5:diff_chain_evo_s5/evo.reject.lock_credit_script.prog",
+      "S5:diff_chain_evo_s5/evo.reject.lock_version.prog",
+      "S5a:diff_chain_evo_s5a/evo.reject.lock_credit_script.prog",
+      "S5a:diff_chain_evo_s5a/evo.reject.lock_version.prog",
+      "case:dis_actor",
+      "case:dis_actor_output_zero",
+      "case:dis_actor_payee",
+      "case:dis_bonus",
+      "case:dis_fee",
+      "case:dis_hash",
+      "case:dis_not_shared",
+      "case:dis_other_input",
+      "case:dis_output_extra",
+      "case:dis_output_missing",
+      "case:dis_payee",
+      "case:dis_penalty_floor",
+      "case:dis_penalty_sum",
+      "case:dis_script_sig",
+      "case:dis_second_input",
+      "case:dis_sig_of_another",
+      "case:dis_sigs_out_of_order",
+      "case:dis_sigs_two_of_three",
+      "case:dis_too_early",
+      "case:lock_credit_above_max_money",
+      "case:lock_credit_negative",
+      "case:lock_credit_sum_above_max_money",
+      "case:lock_credit_zero",
+      "case:lock_payload_truncated",
+      "case:qc_quorum_hash_side_chain",
+      "case:reg_collateral_template",
+      "case:reg_domain_held",
+      "case:reg_domain_platform_primary",
+      "case:reg_ipv6_core_primary",
+      "case:reg_key_held_legacy",
+      "case:reg_netinfo_address_twice",
+      "case:reg_netinfo_empty_purpose",
+      "case:reg_netinfo_entry_twice",
+      "case:reg_netinfo_evo_no_https",
+      "case:reg_netinfo_evo_no_p2p",
+      "case:reg_netinfo_five_entries",
+      "case:reg_netinfo_invalid_entry",
+      "case:reg_netinfo_no_core",
+      "case:reg_netinfo_platform_on_regular",
+      "case:reg_netinfo_port_zero",
+      "case:reg_netinfo_v2_ipv6",
+      "case:reg_netinfo_v2_mainnet_port",
+      "case:reg_payee_script",
+      "case:reg_payee_twice",
+      "case:reg_payout_above_max",
+      "case:reg_payout_below_min",
+      "case:reg_payout_sum",
+      "case:reg_payouts_nine",
+      "case:reg_payouts_none",
+      "case:reg_platform_nodeid_null",
+      "case:reg_platform_primary_elsewhere",
+      "case:reg_v2_platform_http_mainnet_port",
+      "case:reg_v2_platform_p2p_mainnet_port",
+      "case:reg_v2_platform_ports_equal",
+      "case:reg_voting_key_unenforced",
+      "case:shared_collateral_script",
+      "case:shared_join_sig",
+      "case:shared_operator_held",
+      "case:shared_owner_held",
+      "case:unlock_payload_truncated",
+      "case:unlock_version_three",
+      "case:unlock_version_two_before_v24",
+      "case:unlock_version_zero",
+      "case:upreg_key_held",
+      "case:upreg_payouts_evo",
+      "case:upreg_raised_evo_address",
+      "case:upreg_raised_low_port",
+      "case:upreg_shared",
+      "case:upreg_voting_key_unenforced",
+      "case:upserv_domain_held",
+      "case:upserv_evo_version_two",
+      "case:upserv_operator_payee_script",
+      "case:upserv_raised_key_held",
+      "case:upshare_hash",
+      "case:upshare_index",
+      "case:upshare_not_shared",
+      "case:upshare_reward_to_owner",
+      "case:upshare_reward_to_voting",
+      "case:upshare_sig_of_another",
+      "case:upshare_too_early",
+      "case:upsharedreg_hash",
+      "case:upsharedreg_key_held",
+      "case:upsharedreg_not_shared",
+      "case:upsharedreg_sigs_out_of_order",
+      "case:upsharedreg_sigs_two_of_three",
+      "case:upsharedreg_too_early",
+      "case:upsharedreg_voting_of_refund"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:QuorumProcessing",
+   "a10_decision": null,
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for QcTx: the quorum processing (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:QuorumProcessing",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessBlock#1:bad-qc-not-allowed",
+      "blockprocessor.cpp:ProcessBlock#2:bad-qc-missing",
+      "blockprocessor.cpp:ProcessBlock#3:bad-qc-dup",
+      "blockprocessor.cpp:ProcessBlock#4:bad-qc-invalid",
+      "blockprocessor.cpp:ProcessCommitment#1:bad-qc-block",
+      "blockprocessor.cpp:ProcessCommitment#2:bad-qc-block",
+      "blockprocessor.cpp:ProcessCommitment#4:bad-qc-dup",
+      "blockprocessor.cpp:ProcessCommitment#5:bad-qc-height",
+      "blockprocessor.cpp:GetCommitmentsFromBlock#3:bad-qc-dup"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_missing.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_not_allowed.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_previous_interval_base.prog",
+      "case:pair_qc_one_quorum",
+      "case:pair_qc_one_type",
+      "case:qc_index_below_genesis",
+      "case:qc_index_past_tip",
+      "case:qc_mined_before",
+      "case:qc_quorum_sig",
+      "case:qc_type_disabled_since_base"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:DmnList",
+   "a10_decision": null,
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for ProTx: the deterministic masternode list (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:DmnList",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#3:bad-protx-dup-netinfo-entry",
+      "specialtxman.cpp:ApplyTxToList#4:bad-protx-dup-netinfo-entry",
+      "specialtxman.cpp:ApplyTxToList#6:bad-protx-dup-key",
+      "specialtxman.cpp:ApplyTxToList#7:bad-protx-dup-key",
+      "specialtxman.cpp:ApplyTxToList#8:bad-protx-dup-key",
+      "specialtxman.cpp:ApplyTxToList#9:bad-protx-dup-key",
+      "specialtxman.cpp:ApplyTxToList#12:bad-protx-dup-netinfo-entry",
+      "specialtxman.cpp:ApplyTxToList#13:bad-protx-dup-netinfo-entry",
+      "specialtxman.cpp:ApplyTxToList#15:bad-protx-hash",
+      "specialtxman.cpp:ApplyTxToList#19:bad-protx-hash",
+      "specialtxman.cpp:ApplyTxToList#21:bad-protx-dup-key",
+      "specialtxman.cpp:ApplyTxToList#23:bad-protx-hash",
+      "specialtxman.cpp:ApplyTxToList#27:bad-proupshare-payee-reuse",
+      "specialtxman.cpp:ApplyTxToList#31:bad-protx-dup-key",
+      "specialtxman.cpp:ApplyTxToList#32:bad-proupsharedreg-payee-reuse",
+      "specialtxman.cpp:FinishListForBlock#1:bad-shared-collateral-spend"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_key_block.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_netinfo_block.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_dup_key_block.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_dup_netinfo_block.prog",
+      "case:pair_reg_reg_domain",
+      "case:pair_reg_shared_operator",
+      "case:pair_reg_shared_owner",
+      "case:pair_reg_upreg_replaced",
+      "case:pair_reg_uprev_replaced",
+      "case:pair_reg_upserv_replaced",
+      "case:pair_reg_upsharedreg_key",
+      "case:pair_upreg_reg_key_legacy",
+      "case:pair_upserv_upserv_domain",
+      "case:pair_upshare_upsharedreg_voting",
+      "case:pair_upsharedreg_upshare_voting",
+      "case:spend_shared_collateral"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:MnhfSignals",
+   "a10_decision": null,
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "an evo wrapper or edge, for MNHF: the signals' activation (§3.3; OD-L3-130 Q2, OD-L3-132)",
+   "sites": [
+    {
+     "site": "specialtxman.cpp:ProcessSpecialTxsInBlock@E-evo:MnhfSignals",
+     "occurrences": [
+      "mnhftx.cpp:extractSignals#1:bad-mnhf-duplicates-in-block",
+      "mnhftx.cpp:CMNHFManager::ProcessBlock#1:bad-mnhf-duplicate",
+      "mnhftx.cpp:ProcessBlock#2:bad-mnhf-non-mn-fork"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_dup_in_block.prog",
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_dup_signalled.prog",
+      "case:signal_testdummy_starting"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-cldiff",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:185",
+     "occurrences": [
+      "specialtxman.cpp:CheckCbTxBestChainlock#3:bad-cbtx-cldiff"
+     ],
+     "cases": [
+      "case:cbtx_cl_below_genesis"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:214",
+     "occurrences": [
+      "specialtxman.cpp:CheckCbTxBestChainlock#6:bad-cbtx-cldiff"
+     ],
+     "cases": [
+      "case:cbtx_cl_null_with_height"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-cldiff-ancestor",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:192",
+     "occurrences": [
+      "specialtxman.cpp:CheckCbTxBestChainlock#4:bad-cbtx-cldiff-ancestor"
+     ],
+     "unreachable": "a difference of the block's height or more is refused first (evo/specialtxman.cpp:184-185), so the height is from 0 to the parent's (evo/specialtxman.cpp:187), and GetAncestor gives null only below 0 or above the block's own (chain.cpp:96-97)"
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-height",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/cbtx.cpp:32",
+     "occurrences": [
+      "cbtx.cpp:CheckCbTx#2:bad-cbtx-height"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_height.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-invalid-clsig",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:207",
+     "occurrences": [
+      "specialtxman.cpp:CheckCbTxBestChainlock#5:bad-cbtx-invalid-clsig"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_cl_invalid_sig.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-null-clsig",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:174",
+     "occurrences": [
+      "specialtxman.cpp:CheckCbTxBestChainlock#1:bad-cbtx-null-clsig"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_cl_null_after_nonnull.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-older-clsig",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:177",
+     "occurrences": [
+      "specialtxman.cpp:CheckCbTxBestChainlock#2:bad-cbtx-older-clsig"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_cl_older.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-cbtx-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/cbtx.cpp:27",
+     "occurrences": [
+      "cbtx.cpp:CheckCbTx#1:bad-cbtx-version"
+     ],
+     "cases": [
+      "case:cbtx_version_five"
+     ]
+    },
+    {
+     "site": "evo/cbtx.cpp:37",
+     "occurrences": [
+      "cbtx.cpp:CheckCbTx#3:bad-cbtx-version"
+     ],
+     "cases": [
+      "case:cbtx_without_quorums_root"
+     ]
+    },
+    {
+     "site": "evo/cbtx.cpp:42",
+     "occurrences": [
+      "cbtx.cpp:CheckCbTx#4:bad-cbtx-version"
+     ],
+     "cases": [
+      "case:cbtx_without_chainlock"
+     ]
+    },
+    {
+     "site": "evo/cbtx.cpp:50",
+     "occurrences": [
+      "cbtx.cpp:CheckCbTx#5:bad-cbtx-version"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.cbtx_version.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-dip3-enf-block",
+   "bucket": "evo",
+   "status": "unfilled",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/deterministicmns.cpp:769",
+     "occurrences": [
+      "deterministicmns.cpp:CDeterministicMNManager::ProcessBlock#2:bad-dip3-enf-block",
+      "deterministicmns.cpp:ProcessBlock#2:bad-dip3-enf-block"
+     ],
+     "open": "only a network with an enforcement hash checks it (evo/deterministicmns.cpp:766): mainnet and testnet have one (chainparams.cpp:187, chainparams.cpp:399), devnet and regtest none (chainparams.cpp:584, chainparams.cpp:829)"
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-duplicate",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:234",
+     "occurrences": [
+      "mnhftx.cpp:CMNHFManager::ProcessBlock#1:bad-mnhf-duplicate"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_dup_signalled.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-duplicates-in-block",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:203",
+     "occurrences": [
+      "mnhftx.cpp:extractSignals#1:bad-mnhf-duplicates-in-block"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_dup_in_block.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-invalid",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:154",
+     "occurrences": [
+      "mnhftx.cpp:CheckMNHFTxImpl#7:bad-mnhf-invalid"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_sig.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-missing-quorum",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:149",
+     "occurrences": [
+      "mnhftx.cpp:CheckMNHFTxImpl#6:bad-mnhf-missing-quorum"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_missing_quorum.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-nbit-out-of-bounds",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:101",
+     "occurrences": [
+      "mnhftx.cpp:MNHFTxPayload::IsTriviallyValid#2:bad-mnhf-nbit-out-of-bounds"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_bit_oob.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-non-ehf",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:126",
+     "occurrences": [
+      "mnhftx.cpp:CheckMNHFTxImpl#3:bad-mnhf-non-ehf"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_non_ehf.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-non-mn-fork",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:239",
+     "occurrences": [
+      "mnhftx.cpp:ProcessBlock#2:bad-mnhf-non-mn-fork"
+     ],
+     "cases": [
+      "case:signal_testdummy_starting"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-payload",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:117",
+     "occurrences": [
+      "mnhftx.cpp:CheckMNHFTxImpl#2:bad-mnhf-payload"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_payload.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-quorum-hash",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:131",
+     "occurrences": [
+      "mnhftx.cpp:CheckMNHFTxImpl#4:bad-mnhf-quorum-hash"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_quorum_hash_unknown.prog"
+     ]
+    },
+    {
+     "site": "evo/mnhftx.cpp:136",
+     "occurrences": [
+      "mnhftx.cpp:CheckMNHFTxImpl#5:bad-mnhf-quorum-hash"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_quorum_hash_offchain.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-type",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:112",
+     "occurrences": [
+      "mnhftx.cpp:CheckMNHFTxImpl#1:bad-mnhf-type"
+     ],
+     "unreachable": "a block reaches CheckMNHFTx only by the switch on tx.nType (evo/specialtxman.cpp:262-264), whose case is the type this requires, and only with the version it requires (evo/specialtxman.cpp:227-228, primitives/transaction.h:342-345)"
+    }
+   ]
+  },
+  {
+   "template": "bad-mnhf-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "MNHF (§3.3)",
+   "sites": [
+    {
+     "site": "evo/mnhftx.cpp:98",
+     "occurrences": [
+      "mnhftx.cpp:MNHFTxPayload::IsTriviallyValid#1:bad-mnhf-version"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.mnhf_version.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-actor",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1772",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#4:bad-prodis-actor"
+     ],
+     "cases": [
+      "case:dis_actor"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-actor-output-zero",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1821",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#10:bad-prodis-actor-output-zero"
+     ],
+     "cases": [
+      "case:dis_actor_output_zero"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-bonus",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1843",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#13:bad-prodis-bonus"
+     ],
+     "cases": [
+      "case:dis_bonus"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-fee",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1840",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#12:bad-prodis-fee"
+     ],
+     "cases": [
+      "case:dis_fee"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-hash",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1758",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#1:bad-prodis-hash"
+     ],
+     "unreachable": "a block reaches CheckProDisTxForList only from CheckProDisTx (evo/specialtxman.cpp:1889), which has refused a masternode the same list lacks (evo/specialtxman.cpp:1885-1888)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1887",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTx#2:bad-prodis-hash"
+     ],
+     "cases": [
+      "case:dis_hash"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-input",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1769",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#3:bad-prodis-input"
+     ],
+     "cases": [
+      "case:dis_other_input",
+      "case:dis_script_sig",
+      "case:dis_second_input"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-not-shared",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1762",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#2:bad-prodis-not-shared"
+     ],
+     "cases": [
+      "case:dis_not_shared"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-payee",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1805",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#7:bad-prodis-payee"
+     ],
+     "cases": [
+      "case:dis_payee"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1818",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#9:bad-prodis-payee"
+     ],
+     "cases": [
+      "case:dis_actor_payee"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-payee-count",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1791",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#6:bad-prodis-payee-count"
+     ],
+     "cases": [
+      "case:dis_output_extra",
+      "case:dis_output_missing"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-penalty-floor",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1811",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#8:bad-prodis-penalty-floor"
+     ],
+     "cases": [
+      "case:dis_penalty_floor"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-penalty-sum",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1827",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#11:bad-prodis-penalty-sum"
+     ],
+     "cases": [
+      "case:dis_penalty_sum"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-sig",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1852",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#14:bad-prodis-sig"
+     ],
+     "cases": [
+      "case:dis_sigs_out_of_order"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1858",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#15:bad-prodis-sig"
+     ],
+     "cases": [
+      "case:dis_sig_of_another"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-sig-count",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:581",
+     "occurrences": [
+      "providertx.cpp:CProDisTx::IsTriviallyValid#2:bad-prodis-sig-count"
+     ],
+     "cases": [
+      "case:dis_sigs_nine",
+      "case:dis_sigs_none"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1778",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTxForList#5:bad-prodis-sig-count"
+     ],
+     "cases": [
+      "case:dis_sigs_two_of_three"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-too-early",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1876",
+     "occurrences": [
+      "specialtxman.cpp:CheckProDisTx#1:bad-prodis-too-early"
+     ],
+     "cases": [
+      "case:dis_too_early"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-prodis-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:578",
+     "occurrences": [
+      "providertx.cpp:CProDisTx::IsTriviallyValid#1:bad-prodis-version"
+     ],
+     "cases": [
+      "case:dis_version_two",
+      "case:dis_version_zero"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:387",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#2:bad-protx-collateral",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#2:bad-protx-collateral"
+     ],
+     "unreachable": "CheckProRegTx refuses the same coin for the same reason (evo/specialtxman.cpp:1263-1264) in the loop over the block's transactions (evo/specialtxman.cpp:941), and the list is rebuilt after it on the same view (evo/specialtxman.cpp:977)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1264",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#4:bad-protx-collateral"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_missing.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1284",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#8:bad-protx-collateral"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_amount.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1567",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRegTx#5:bad-protx-collateral"
+     ],
+     "unreachable": "a masternode is registered on an unspent coin (evo/specialtxman.cpp:1263, evo/specialtxman.cpp:1283), and the block that spends the coin removes it (evo/specialtxman.cpp:745-746, evo/specialtxman.cpp:749-760), so every masternode of the parent's list has its coin in the parent's view"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral-dest",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1268",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#5:bad-protx-collateral-dest"
+     ],
+     "cases": [
+      "case:reg_collateral_template"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1293",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#10:bad-protx-collateral-dest"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_nodest.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1573",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRegTx#6:bad-protx-collateral-dest"
+     ],
+     "unreachable": "only a shared collateral has no destination (evo/specialtxman.cpp:1267-1268, evo/specialtxman.cpp:1287-1293), and a shared masternode is refused first (evo/specialtxman.cpp:1523-1524)"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral-index",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1281",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#7:bad-protx-collateral-index"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_index.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral-pkh",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1275",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#6:bad-protx-collateral-pkh"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_pkh.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-collateral-reuse",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:172",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListKeySafe#1:bad-protx-collateral-reuse"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_collateral_reuse.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_collateral_reuse.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-dup-key",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:421",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#6:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:pair_reg_shared_owner"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:425",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#7:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:pair_reg_shared_operator"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:428",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#8:bad-protx-dup-key"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_key_block.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:447",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#9:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:pair_upreg_reg_key_legacy"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:516",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#17:bad-protx-dup-key",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#17:bad-protx-dup-key"
+     ],
+     "unreachable": "it runs under V24 only (evo/specialtxman.cpp:513): CheckProUpServTx refuses a key another masternode has at the parent (evo/specialtxman.cpp:1452-1454), and each transaction that gives a masternode a key in the block is refused if another has it under either encoding (evo/specialtxman.cpp:445-447, evo/specialtxman.cpp:553-556, evo/specialtxman.cpp:690-692), so none comes to share one; the null key a revocation leaves is in no slot (evo/deterministicmns.h:486)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:556",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#21:bad-protx-dup-key"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_dup_key_block.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:692",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#31:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:pair_reg_upsharedreg_key"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1333",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#14:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:shared_owner_held"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1337",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#15:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:shared_operator_held"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1340",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#16:bad-protx-dup-key"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_key_list.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1349",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#17:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:reg_key_held_legacy"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1454",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#4:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:upserv_raised_key_held"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1542",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRegTx#3:bad-protx-dup-key"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_dup_key.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1583",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRegTx#7:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:upreg_key_held"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1728",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpSharedRegTx#5:bad-protx-dup-key"
+     ],
+     "cases": [
+      "case:upsharedreg_key_held"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-dup-netinfo-entry",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:225",
+     "occurrences": [
+      "providertx.cpp:CheckNetInfo#7:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "case:reg_netinfo_address_twice",
+      "case:reg_netinfo_entry_twice"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:408",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#3:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_netinfo_block.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:412",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#4:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "case:pair_reg_reg_domain"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:469",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#12:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_dup_netinfo_block.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:474",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#13:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "case:pair_upserv_upserv_domain"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1315",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#11:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_netinfo.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1320",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#12:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "case:reg_domain_held"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1462",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#5:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_dup_netinfo.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1467",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#6:bad-protx-dup-netinfo-entry"
+     ],
+     "cases": [
+      "case:upserv_domain_held"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-dup-platformnodeid",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1355",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#18:bad-protx-dup-platformnodeid"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_dup_platformnodeid.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1478",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#8:bad-protx-dup-platformnodeid"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_dup_platformnodeid.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-evo-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:321",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#2:bad-protx-evo-version"
+     ],
+     "cases": [
+      "case:reg_evo_legacy_version"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:463",
+     "occurrences": [
+      "providertx.cpp:CProUpServTx::IsTriviallyValid#2:bad-protx-evo-version"
+     ],
+     "unreachable": "the ProUpServTx reader reads nType only from BasicBLS on (evo/providertx.h:287-290); below it nType is the default, Regular (evo/providertx.h:267)"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-hash",
+   "bucket": "evo",
+   "status": "partial",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:483",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#15:bad-protx-hash"
+     ],
+     "cases": [
+      "case:pair_reg_upserv_replaced"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:532",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#19:bad-protx-hash"
+     ],
+     "cases": [
+      "case:pair_reg_upreg_replaced"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:597",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#23:bad-protx-hash"
+     ],
+     "cases": [
+      "case:pair_reg_uprev_replaced"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:629",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#25:bad-protx-hash",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#25:bad-protx-hash"
+     ],
+     "open": "Reachability is being checked again; no case yet."
+    },
+    {
+     "site": "evo/specialtxman.cpp:659",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#29:bad-protx-hash",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#29:bad-protx-hash"
+     ],
+     "open": "Reachability is being checked again; no case yet."
+    },
+    {
+     "site": "evo/specialtxman.cpp:1418",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#1:bad-protx-hash"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_hash.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1518",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRegTx#1:bad-protx-hash"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_hash.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1620",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRevTx#1:bad-protx-hash"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_uprev_hash.prog"
+     ]
+    },
+    {
+     "site": "txmempool.h:541",
+     "not_a_reject": "a comment"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-inputs-hash",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.h:571",
+     "occurrences": [
+      "providertx.h:CheckInputsHash#1:bad-protx-inputs-hash"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_inputs_hash.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-key-not-same",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1361",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#19:bad-protx-key-not-same"
+     ],
+     "cases": [
+      "case:reg_voting_key_unenforced"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1591",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRegTx#8:bad-protx-key-not-same"
+     ],
+     "cases": [
+      "case:upreg_voting_key_unenforced"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-key-null",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:347",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#9:bad-protx-key-null"
+     ],
+     "cases": [
+      "case:reg_owner_null"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:351",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#10:bad-protx-key-null"
+     ],
+     "cases": [
+      "case:reg_operator_null",
+      "case:reg_voting_null"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:509",
+     "occurrences": [
+      "providertx.cpp:CProUpRegTx::IsTriviallyValid#3:bad-protx-key-null"
+     ],
+     "cases": [
+      "case:upreg_operator_null",
+      "case:upreg_voting_null"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:620",
+     "occurrences": [
+      "providertx.cpp:CProUpSharedRegTx::IsTriviallyValid#2:bad-protx-key-null"
+     ],
+     "cases": [
+      "case:upsharedreg_operator_null",
+      "case:upsharedreg_voting_null"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-mode",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:327",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#4:bad-protx-mode"
+     ],
+     "cases": [
+      "case:reg_mode"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:505",
+     "occurrences": [
+      "providertx.cpp:CProUpRegTx::IsTriviallyValid#2:bad-protx-mode"
+     ],
+     "cases": [
+      "case:upreg_mode"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-addr",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:211",
+     "occurrences": [
+      "providertx.cpp:CheckNetInfo#1:bad-protx-netinfo-addr"
+     ],
+     "unreachable": "BadAddress comes only from a service that is not valid (evo/netinfo.cpp:309-310, evo/netinfo.cpp:476-477), and a decoded entry holds a service only when it is: the extended reader clears the entry (evo/netinfo.h:251), which is Malformed first (evo/netinfo.cpp:633), and the legacy one leaves the info empty (evo/netinfo.h:212-217, evo/netinfo.h:347, evo/netinfo.h:355), which never gets to Validate (evo/providertx.cpp:265)"
+    },
+    {
+     "site": "evo/providertx.cpp:249",
+     "occurrences": [
+      "providertx.cpp:CheckIPv4Primaries#3:bad-protx-netinfo-addr"
+     ],
+     "cases": [
+      "case:reg_platform_primary_elsewhere"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-addr-type",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:215",
+     "occurrences": [
+      "providertx.cpp:CheckNetInfo#3:bad-protx-netinfo-addr-type"
+     ],
+     "cases": [
+      "case:reg_netinfo_v2_ipv6"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:237",
+     "occurrences": [
+      "providertx.cpp:CheckIPv4Primaries#1:bad-protx-netinfo-addr-type"
+     ],
+     "cases": [
+      "case:reg_ipv6_core_primary"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:245",
+     "occurrences": [
+      "providertx.cpp:CheckIPv4Primaries#2:bad-protx-netinfo-addr-type"
+     ],
+     "cases": [
+      "case:reg_domain_platform_primary"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-addr-unroutable",
+   "bucket": "evo",
+   "status": "unfilled",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:217",
+     "occurrences": [
+      "providertx.cpp:CheckNetInfo#4:bad-protx-netinfo-addr-unroutable"
+     ],
+     "open": "the evo cuts are regtest, which requires no routable address (chainparams.cpp:903)"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-bad",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:195",
+     "occurrences": [
+      "providertx.cpp:IsNetInfoTriviallyValid#2:bad-protx-netinfo-bad"
+     ],
+     "cases": [
+      "case:reg_netinfo_platform_on_regular"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:219",
+     "occurrences": [
+      "providertx.cpp:CheckNetInfo#5:bad-protx-netinfo-bad"
+     ],
+     "cases": [
+      "case:reg_netinfo_empty_purpose",
+      "case:reg_netinfo_invalid_entry"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-empty",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:190",
+     "occurrences": [
+      "providertx.cpp:IsNetInfoTriviallyValid#1:bad-protx-netinfo-empty"
+     ],
+     "cases": [
+      "case:reg_netinfo_no_core"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:201",
+     "occurrences": [
+      "providertx.cpp:IsNetInfoTriviallyValid#3:bad-protx-netinfo-empty"
+     ],
+     "cases": [
+      "case:reg_netinfo_evo_no_https",
+      "case:reg_netinfo_evo_no_p2p"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:267",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#2:bad-protx-netinfo-empty"
+     ],
+     "unreachable": "a ProRegTx may be empty here (evo/specialtxman.cpp:1249-1251), and an empty ProUpServTx is refused by its trivial check (evo/providertx.cpp:471-472), which runs first (evo/specialtxman.cpp:1403)"
+    },
+    {
+     "site": "evo/providertx.cpp:472",
+     "occurrences": [
+      "providertx.cpp:CProUpServTx::IsTriviallyValid#5:bad-protx-netinfo-empty"
+     ],
+     "cases": [
+      "case:upserv_netinfo_empty"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-entry",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:223",
+     "occurrences": [
+      "providertx.cpp:CheckNetInfo#6:bad-protx-netinfo-entry"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_netinfo_bad.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:415",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#5:bad-protx-netinfo-entry",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#5:bad-protx-netinfo-entry"
+     ],
+     "unreachable": "a legacy info gives an entry only when it holds a service (evo/netinfo.cpp:355-357, evo/netinfo.h:212-217); an extended one with an entry that is neither an address nor a domain fails Validate (evo/netinfo.cpp:633-645), and CheckNetInfo refuses it as bad-protx-netinfo-bad (evo/providertx.cpp:218-219) when CheckProRegTx calls it (evo/specialtxman.cpp:1249-1251), before the list is rebuilt (evo/specialtxman.cpp:941, evo/specialtxman.cpp:977)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:477",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#14:bad-protx-netinfo-entry",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#14:bad-protx-netinfo-entry"
+     ],
+     "unreachable": "a legacy info gives an entry only when it holds a service (evo/netinfo.cpp:355-357, evo/netinfo.h:212-217); an extended one with an entry that is neither an address nor a domain fails Validate (evo/netinfo.cpp:633-645), and CheckNetInfo refuses it as bad-protx-netinfo-bad (evo/providertx.cpp:218-219) when CheckProUpServTx calls it (evo/specialtxman.cpp:1409-1411), before the list is rebuilt (evo/specialtxman.cpp:941, evo/specialtxman.cpp:977)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1323",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#13:bad-protx-netinfo-entry"
+     ],
+     "unreachable": "a legacy info gives an entry only when it holds a service (evo/netinfo.cpp:355-357, evo/netinfo.h:212-217); an extended one with an entry that is neither an address nor a domain fails Validate (evo/netinfo.cpp:633-645), and CheckNetInfo refuses it as bad-protx-netinfo-bad (evo/providertx.cpp:218-219), which CheckProRegTx calls first (evo/specialtxman.cpp:1249-1251)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1470",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#7:bad-protx-netinfo-entry"
+     ],
+     "unreachable": "a legacy info gives an entry only when it holds a service (evo/netinfo.cpp:355-357, evo/netinfo.h:212-217); an extended one with an entry that is neither an address nor a domain fails Validate (evo/netinfo.cpp:633-645), and CheckNetInfo refuses it as bad-protx-netinfo-bad (evo/providertx.cpp:218-219), which CheckProUpServTx calls first (evo/specialtxman.cpp:1409-1411)"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-maxlimit",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:227",
+     "occurrences": [
+      "providertx.cpp:CheckNetInfo#8:bad-protx-netinfo-maxlimit"
+     ],
+     "cases": [
+      "case:reg_netinfo_five_entries"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-port",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:213",
+     "occurrences": [
+      "providertx.cpp:CheckNetInfo#2:bad-protx-netinfo-port"
+     ],
+     "cases": [
+      "case:reg_netinfo_port_zero",
+      "case:reg_netinfo_v2_mainnet_port"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-netinfo-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:263",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#1:bad-protx-netinfo-version"
+     ],
+     "unreachable": "the ProRegTx and ProUpServTx readers pick the network info's class from nVersion (evo/providertx.h:185-186, evo/providertx.h:293-294; evo/netinfo.h:500-504), the condition this compares it to"
+    },
+    {
+     "site": "evo/providertx.cpp:366",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#12:bad-protx-netinfo-version"
+     ],
+     "unreachable": "the ProRegTx reader picks the network info's class from nVersion (evo/providertx.h:185-186; evo/netinfo.h:500-504), the condition this compares it to"
+    },
+    {
+     "site": "evo/providertx.cpp:469",
+     "occurrences": [
+      "providertx.cpp:CProUpServTx::IsTriviallyValid#4:bad-protx-netinfo-version"
+     ],
+     "unreachable": "the ProUpServTx reader picks the network info's class from nVersion (evo/providertx.h:293-294; evo/netinfo.h:500-504), the condition this compares it to"
+    },
+    {
+     "site": "evo/specialtxman.cpp:38",
+     "occurrences": [
+      "specialtxman.cpp:AddNetInfoEntries#1:bad-protx-netinfo-version"
+     ],
+     "cases": [
+      "case:upreg_raised_low_port"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:94",
+     "occurrences": [
+      "specialtxman.cpp:SetStateVersion#1:bad-protx-netinfo-version"
+     ],
+     "cases": [
+      "case:upreg_raised_evo_address"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-operator-payee",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1485",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#9:bad-protx-operator-payee"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_operator_payee.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1488",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#10:bad-protx-operator-payee"
+     ],
+     "cases": [
+      "case:upserv_operator_payee_script"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-operator-pubkey",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:354",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#11:bad-protx-operator-pubkey"
+     ],
+     "unreachable": "the ProRegTx reader sets the key's scheme from nVersion (evo/providertx.h:188), so IsLegacy() == (nVersion == LegacyBLS) for every decoded payload"
+    },
+    {
+     "site": "evo/providertx.cpp:512",
+     "occurrences": [
+      "providertx.cpp:CProUpRegTx::IsTriviallyValid#4:bad-protx-operator-pubkey"
+     ],
+     "unreachable": "the ProUpRegTx reader sets the key's scheme from nVersion (evo/providertx.h:354), so IsLegacy() == (nVersion == LegacyBLS) for every decoded payload"
+    },
+    {
+     "site": "evo/providertx.cpp:623",
+     "occurrences": [
+      "providertx.cpp:CProUpSharedRegTx::IsTriviallyValid#3:bad-protx-operator-pubkey"
+     ],
+     "unreachable": "the ProUpSharedRegTx reader reads the key under the basic scheme (evo/providertx.h:542), so IsLegacy() is false for every decoded payload"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-operator-reward",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:374",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#13:bad-protx-operator-reward"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_operator_reward.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payee",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:42",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListTriviallyValid#3:bad-protx-payee"
+     ],
+     "cases": [
+      "case:reg_payee_script"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payee-dest",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:50",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListTriviallyValid#5:bad-protx-payee-dest"
+     ],
+     "unreachable": "IsValidPayoutScript (evo/providertx.cpp:21-24) admits only P2PKH and P2SH, which ExtractDestination always decodes, and it is checked before (evo/providertx.cpp:41-42)"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payee-dup",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:45",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListTriviallyValid#4:bad-protx-payee-dup"
+     ],
+     "cases": [
+      "case:reg_payee_twice"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payee-reuse",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:54",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListTriviallyValid#6:bad-protx-payee-reuse"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_payee_reuse_key.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_payee_reuse_key.prog"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:179",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListKeySafe#2:bad-protx-payee-reuse"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_payee_reuse_collateral.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payload",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:363",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#1:bad-protx-payload",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#1:bad-protx-payload"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:459",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#10:bad-protx-payload",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#10:bad-protx-payload"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:527",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#18:bad-protx-payload",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#18:bad-protx-payload"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:592",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#22:bad-protx-payload",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#22:bad-protx-payload"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:624",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#24:bad-protx-payload",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#24:bad-protx-payload"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:654",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#28:bad-protx-payload",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#28:bad-protx-payload"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and it refuses a payload that does not decode there (evo/specialtxman.cpp:1182-1184)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1184",
+     "occurrences": [
+      "specialtxman.cpp:GetValidatedPayload#2:bad-protx-payload"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_payload_garbage.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payout-reward",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:37",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListTriviallyValid#2:bad-protx-payout-reward"
+     ],
+     "cases": [
+      "case:reg_payout_above_max",
+      "case:reg_payout_below_min"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payout-reward-sum",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:59",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListTriviallyValid#7:bad-protx-payout-reward-sum"
+     ],
+     "cases": [
+      "case:reg_payout_sum"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payouts-count",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:30",
+     "occurrences": [
+      "providertx.cpp:IsPayoutListTriviallyValid#1:bad-protx-payouts-count"
+     ],
+     "cases": [
+      "case:reg_payouts_nine",
+      "case:reg_payouts_none"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-payouts-evo",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1243",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#3:bad-protx-payouts-evo"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_payouts_evo.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1561",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRegTx#4:bad-protx-payouts-evo"
+     ],
+     "cases": [
+      "case:upreg_payouts_evo"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-platform-dup-ports",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:310",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#10:bad-protx-platform-dup-ports"
+     ],
+     "cases": [
+      "case:reg_v2_platform_ports_equal"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-platform-http-port",
+   "bucket": "evo",
+   "status": "partial",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:288",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#5:bad-protx-platform-http-port"
+     ],
+     "unreachable": "from ExtAddr on the readers leave both ports at their default 0 (evo/providertx.h:226-230, evo/providertx.h:301-305; evo/providertx.h:155-156, evo/providertx.h:271-272)"
+    },
+    {
+     "site": "evo/providertx.cpp:298",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#7:bad-protx-platform-http-port"
+     ],
+     "open": "mainnet only (evo/providertx.cpp:293)"
+    },
+    {
+     "site": "evo/providertx.cpp:305",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#9:bad-protx-platform-http-port"
+     ],
+     "cases": [
+      "case:reg_v2_platform_http_mainnet_port"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-platform-nodeid",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:281",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#3:bad-protx-platform-nodeid"
+     ],
+     "cases": [
+      "case:reg_platform_nodeid_null"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-platform-p2p-port",
+   "bucket": "evo",
+   "status": "partial",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:285",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#4:bad-protx-platform-p2p-port"
+     ],
+     "unreachable": "from ExtAddr on the readers leave both ports at their default 0 (evo/providertx.h:226-230, evo/providertx.h:301-305; evo/providertx.h:155-156, evo/providertx.h:271-272)"
+    },
+    {
+     "site": "evo/providertx.cpp:295",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#6:bad-protx-platform-p2p-port"
+     ],
+     "open": "mainnet only (evo/providertx.cpp:293)"
+    },
+    {
+     "site": "evo/providertx.cpp:302",
+     "occurrences": [
+      "providertx.cpp:CheckProviderNetworkFields#8:bad-protx-platform-p2p-port"
+     ],
+     "cases": [
+      "case:reg_v2_platform_p2p_mainnet_port"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-reason",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:535",
+     "occurrences": [
+      "providertx.cpp:CProUpRevTx::IsTriviallyValid#2:bad-protx-reason"
+     ],
+     "cases": [
+      "case:uprev_reason"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shared-mn",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:536",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#20:bad-protx-shared-mn",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#20:bad-protx-shared-mn"
+     ],
+     "unreachable": "CheckProUpRegTx refuses a shared masternode at the parent (evo/specialtxman.cpp:1523-1524), no transaction gives a registered one shares (evo/specialtxman.cpp:636 changes a script of one it has), and one the block registers is not at the parent (evo/specialtxman.cpp:1516-1518)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1524",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpRegTx#2:bad-protx-shared-mn"
+     ],
+     "cases": [
+      "case:upreg_shared"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-amount",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:88",
+     "occurrences": [
+      "providertx.cpp:AreShareAmountsValid#2:bad-protx-shares-amount"
+     ],
+     "cases": [
+      "case:shared_amount_above_collateral",
+      "case:shared_amount_below_min"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-amount-sum",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:93",
+     "occurrences": [
+      "providertx.cpp:AreShareAmountsValid#3:bad-protx-shares-amount-sum"
+     ],
+     "cases": [
+      "case:shared_amount_sum"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-collateral-script",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1290",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#9:bad-protx-shares-collateral-script"
+     ],
+     "cases": [
+      "case:shared_collateral_script"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-count",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:82",
+     "occurrences": [
+      "providertx.cpp:AreShareAmountsValid#1:bad-protx-shares-count"
+     ],
+     "cases": [
+      "case:shared_count_nine",
+      "case:shared_count_one"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-dup-key",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:120",
+     "occurrences": [
+      "providertx.cpp:IsShareListTriviallyValid#3:bad-protx-shares-dup-key"
+     ],
+     "cases": [
+      "case:shared_owner_twice"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-dup-refund",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:123",
+     "occurrences": [
+      "providertx.cpp:IsShareListTriviallyValid#4:bad-protx-shares-dup-refund"
+     ],
+     "cases": [
+      "case:shared_refund_twice"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-early-period",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:110",
+     "occurrences": [
+      "providertx.cpp:IsShareListTriviallyValid#1:bad-protx-shares-early-period"
+     ],
+     "cases": [
+      "case:shared_early_period"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-empty-fields",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:344",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#8:bad-protx-shares-empty-fields"
+     ],
+     "cases": [
+      "case:reg_early_penalty_unshared",
+      "case:reg_early_period_unshared"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-evo",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1240",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#2:bad-protx-shares-evo"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_shares_evo.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-external",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:333",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#5:bad-protx-shares-external"
+     ],
+     "cases": [
+      "case:shared_external_collateral"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-key-null",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:117",
+     "occurrences": [
+      "providertx.cpp:IsShareListTriviallyValid#2:bad-protx-shares-key-null"
+     ],
+     "cases": [
+      "case:shared_owner_null"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-owner-key",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:337",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#6:bad-protx-shares-owner-key"
+     ],
+     "cases": [
+      "case:shared_owner_key"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-payee",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:132",
+     "occurrences": [
+      "providertx.cpp:IsShareListTriviallyValid#5:bad-protx-shares-payee"
+     ],
+     "cases": [
+      "case:shared_refund_script",
+      "case:shared_reward_script"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-payee-dest",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:136",
+     "occurrences": [
+      "providertx.cpp:IsShareListTriviallyValid#6:bad-protx-shares-payee-dest"
+     ],
+     "unreachable": "IsValidPayoutScript (evo/providertx.cpp:21-24) admits only P2PKH and P2SH, which ExtractDestination always decodes, and it is checked before (evo/providertx.cpp:131-132)"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-payee-reuse",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:139",
+     "occurrences": [
+      "providertx.cpp:IsShareListTriviallyValid#7:bad-protx-shares-payee-reuse"
+     ],
+     "cases": [
+      "case:shared_refund_to_voting"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:143",
+     "occurrences": [
+      "providertx.cpp:IsShareListTriviallyValid#8:bad-protx-shares-payee-reuse"
+     ],
+     "cases": [
+      "case:shared_refund_to_owner"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-payouts",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:340",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#7:bad-protx-shares-payouts"
+     ],
+     "cases": [
+      "case:shared_payouts"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-penalty",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:68",
+     "occurrences": [
+      "providertx.cpp:IsEarlyPenaltyValid#1:bad-protx-shares-penalty"
+     ],
+     "cases": [
+      "case:shared_penalty_negative",
+      "case:shared_penalty_of_min_share"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:74",
+     "occurrences": [
+      "providertx.cpp:IsEarlyPenaltyValid#2:bad-protx-shares-penalty"
+     ],
+     "cases": [
+      "case:shared_penalty_without_period"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-shares-sig",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1390",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#21:bad-protx-shares-sig"
+     ],
+     "cases": [
+      "case:shared_join_sig"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-sig",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1148",
+     "occurrences": [
+      "specialtxman.cpp:CheckHashSig(PKHash)#1:bad-protx-sig"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upreg_sig.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1158",
+     "occurrences": [
+      "specialtxman.cpp:CheckStringSig#1:bad-protx-sig"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_sig_external.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1167",
+     "occurrences": [
+      "specialtxman.cpp:CheckHashSig(CBLSPublicKey)#1:bad-protx-sig"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_uprev_sig.prog",
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_sig.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1380",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#20:bad-protx-sig"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_sig_internal_nonempty.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-type",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:324",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#3:bad-protx-type"
+     ],
+     "cases": [
+      "case:reg_type"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:466",
+     "occurrences": [
+      "providertx.cpp:CProUpServTx::IsTriviallyValid#3:bad-protx-type"
+     ],
+     "cases": [
+      "case:upserv_type"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:462",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#11:bad-protx-type",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#11:bad-protx-type"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction of the block (evo/specialtxman.cpp:941) before BuildNewListFromBlock (evo/specialtxman.cpp:977), and the payload's trivial check refuses the type there (evo/providertx.cpp:465-466)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1178",
+     "occurrences": [
+      "specialtxman.cpp:GetValidatedPayload#1:bad-protx-type"
+     ],
+     "unreachable": "each GetValidatedPayload<T> caller is reached only by the switch on tx.nType (evo/specialtxman.cpp:235-249), whose case is T's own type"
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-type-mismatch",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:486",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#16:bad-protx-type-mismatch",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#16:bad-protx-type-mismatch"
+     ],
+     "unreachable": "CheckProUpServTx compares the same two types at the parent (evo/specialtxman.cpp:1425-1426); a registered masternode's type never changes, and one the block registers is not at the parent (evo/specialtxman.cpp:1416-1418)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1426",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#2:bad-protx-type-mismatch"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_upserv_type_mismatch.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:318",
+     "occurrences": [
+      "providertx.cpp:CProRegTx::IsTriviallyValid#1:bad-protx-version"
+     ],
+     "cases": [
+      "case:reg_version_zero"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:460",
+     "occurrences": [
+      "providertx.cpp:CProUpServTx::IsTriviallyValid#1:bad-protx-version"
+     ],
+     "cases": [
+      "case:upserv_version_zero"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:502",
+     "occurrences": [
+      "providertx.cpp:CProUpRegTx::IsTriviallyValid#1:bad-protx-version"
+     ],
+     "cases": [
+      "case:upreg_version_zero"
+     ]
+    },
+    {
+     "site": "evo/providertx.cpp:529",
+     "occurrences": [
+      "providertx.cpp:CProUpRevTx::IsTriviallyValid#1:bad-protx-version"
+     ],
+     "cases": [
+      "case:uprev_version_zero"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1189",
+     "occurrences": [
+      "specialtxman.cpp:GetValidatedPayload#3:bad-protx-version"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_payload_version.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-version-disallowed",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1235",
+     "occurrences": [
+      "specialtxman.cpp:CheckProRegTx#1:bad-protx-version-disallowed"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_reg_version_disallowed.prog"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1437",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpServTx#3:bad-protx-version-disallowed"
+     ],
+     "cases": [
+      "case:upserv_evo_version_two"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-protx-version-downgrade",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1217",
+     "occurrences": [
+      "specialtxman.cpp:IsVersionChangeValid#1:bad-protx-version-downgrade"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.protx_version_downgrade.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-hash",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1656",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpShareTx#2:bad-proupshare-hash"
+     ],
+     "cases": [
+      "case:upshare_hash"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-index",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:632",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#26:bad-proupshare-index",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#26:bad-proupshare-index"
+     ],
+     "unreachable": "CheckProUpShareTx has checked both at the parent (evo/specialtxman.cpp:1659-1663), and the number of a masternode's shares never changes (evo/specialtxman.cpp:636 changes a script of one)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1663",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpShareTx#4:bad-proupshare-index"
+     ],
+     "cases": [
+      "case:upshare_index"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-not-shared",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1660",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpShareTx#3:bad-proupshare-not-shared"
+     ],
+     "cases": [
+      "case:upshare_not_shared"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-payee",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:601",
+     "occurrences": [
+      "providertx.cpp:CProUpShareTx::IsTriviallyValid#3:bad-proupshare-payee"
+     ],
+     "cases": [
+      "case:upshare_payee_script"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-payee-dest",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1669",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpShareTx#5:bad-proupshare-payee-dest"
+     ],
+     "unreachable": "IsValidPayoutScript (evo/providertx.cpp:21-24) admits only P2PKH and P2SH, which ExtractDestination always decodes, and the payload's trivial check runs it first (evo/providertx.cpp:600-601)"
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-payee-reuse",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:642",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#27:bad-proupshare-payee-reuse"
+     ],
+     "cases": [
+      "case:pair_upsharedreg_upshare_voting"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1672",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpShareTx#6:bad-proupshare-payee-reuse"
+     ],
+     "cases": [
+      "case:upshare_reward_to_voting"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1676",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpShareTx#7:bad-proupshare-payee-reuse"
+     ],
+     "cases": [
+      "case:upshare_reward_to_owner"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-sig",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1689",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpShareTx#8:bad-proupshare-sig"
+     ],
+     "cases": [
+      "case:upshare_sig_of_another"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-sig-size",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:598",
+     "occurrences": [
+      "providertx.cpp:CProUpShareTx::IsTriviallyValid#2:bad-proupshare-sig-size"
+     ],
+     "cases": [
+      "case:upshare_sig_size"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-too-early",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1650",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpShareTx#1:bad-proupshare-too-early"
+     ],
+     "cases": [
+      "case:upshare_too_early"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupshare-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:595",
+     "occurrences": [
+      "providertx.cpp:CProUpShareTx::IsTriviallyValid#1:bad-proupshare-version"
+     ],
+     "cases": [
+      "case:upshare_version_zero"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-hash",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1713",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpSharedRegTx#2:bad-proupsharedreg-hash"
+     ],
+     "cases": [
+      "case:upsharedreg_hash"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-not-shared",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:662",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#30:bad-proupsharedreg-not-shared",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#30:bad-proupsharedreg-not-shared"
+     ],
+     "unreachable": "CheckProUpSharedRegTx has checked it at the parent (evo/specialtxman.cpp:1716-1717), and a masternode's shares are never removed (evo/specialtxman.cpp:636 changes a script of one)"
+    },
+    {
+     "site": "evo/specialtxman.cpp:1717",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpSharedRegTx#3:bad-proupsharedreg-not-shared"
+     ],
+     "cases": [
+      "case:upsharedreg_not_shared"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-payee-reuse",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:695",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#32:bad-proupsharedreg-payee-reuse"
+     ],
+     "cases": [
+      "case:pair_upshare_upsharedreg_voting"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1733",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpSharedRegTx#6:bad-proupsharedreg-payee-reuse"
+     ],
+     "cases": [
+      "case:upsharedreg_voting_of_refund"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-sig",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1745",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpSharedRegTx#7:bad-proupsharedreg-sig"
+     ],
+     "cases": [
+      "case:upsharedreg_sigs_out_of_order"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-sig-count",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:626",
+     "occurrences": [
+      "providertx.cpp:CProUpSharedRegTx::IsTriviallyValid#4:bad-proupsharedreg-sig-count"
+     ],
+     "cases": [
+      "case:upsharedreg_sigs_nine",
+      "case:upsharedreg_sigs_none"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1722",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpSharedRegTx#4:bad-proupsharedreg-sig-count"
+     ],
+     "cases": [
+      "case:upsharedreg_sigs_two_of_three"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-too-early",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1707",
+     "occurrences": [
+      "specialtxman.cpp:CheckProUpSharedRegTx#1:bad-proupsharedreg-too-early"
+     ],
+     "cases": [
+      "case:upsharedreg_too_early"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-proupsharedreg-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/providertx.cpp:617",
+     "occurrences": [
+      "providertx.cpp:CProUpSharedRegTx::IsTriviallyValid#1:bad-proupsharedreg-version"
+     ],
+     "cases": [
+      "case:upsharedreg_version_zero"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-block",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/blockprocessor.cpp:358",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessCommitment#1:bad-qc-block"
+     ],
+     "cases": [
+      "case:qc_index_below_genesis",
+      "case:qc_index_past_tip"
+     ]
+    },
+    {
+     "site": "llmq/blockprocessor.cpp:366",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessCommitment#2:bad-qc-block"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_previous_interval_base.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-commitment-type",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:712",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#34:bad-qc-commitment-type",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#34:bad-qc-commitment-type"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the list is rebuilt (evo/specialtxman.cpp:977), and a commitment of an unknown type is refused there (llmq/commitment.cpp:250-254)"
+    },
+    {
+     "site": "llmq/blockprocessor.cpp:597",
+     "occurrences": [
+      "blockprocessor.cpp:CQuorumBlockProcessor::GetCommitmentsFromBlock#2:bad-qc-commitment-type",
+      "blockprocessor.cpp:GetCommitmentsFromBlock#2:bad-qc-commitment-type"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the commitments are read (evo/specialtxman.cpp:965), and a commitment of an unknown type is refused there (llmq/commitment.cpp:250-254); a coinbase or a transaction below version 3 of this type is refused before (validation.cpp:374-377, validation.cpp:4620-4622), and every caller that reads them again later drops the reject (UndoBlock, llmq/blockprocessor.cpp:521-522)"
+    },
+    {
+     "site": "llmq/commitment.cpp:254",
+     "occurrences": [
+      "commitment.cpp:CheckLLMQCommitment#2:bad-qc-commitment-type"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_commitment_type.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-commitment-type-calc-cbtx-quorummerkleroot",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/cbtx.cpp:101",
+     "occurrences": [
+      "cbtx.cpp:CalcCbTxMerkleRootQuorums#3:bad-qc-commitment-type-calc-cbtx-quorummerkleroot"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the quorum root is computed (evo/specialtxman.cpp:1015), and a commitment of an unknown type is refused there (llmq/commitment.cpp:250-254)"
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-dup",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/blockprocessor.cpp:263",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessBlock#3:bad-qc-dup"
+     ],
+     "cases": [
+      "case:pair_qc_one_quorum"
+     ]
+    },
+    {
+     "site": "llmq/blockprocessor.cpp:392",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessCommitment#4:bad-qc-dup"
+     ],
+     "cases": [
+      "case:qc_mined_before"
+     ]
+    },
+    {
+     "site": "llmq/blockprocessor.cpp:603",
+     "occurrences": [
+      "blockprocessor.cpp:GetCommitmentsFromBlock#3:bad-qc-dup"
+     ],
+     "cases": [
+      "case:pair_qc_one_type"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-height",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/blockprocessor.cpp:397",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessCommitment#5:bad-qc-height"
+     ],
+     "cases": [
+      "case:qc_type_disabled_since_base"
+     ]
+    },
+    {
+     "site": "llmq/commitment.cpp:278",
+     "occurrences": [
+      "commitment.cpp:CheckLLMQCommitment#4:bad-qc-height"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_payload_height.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-invalid",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/blockprocessor.cpp:282",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessBlock#4:bad-qc-invalid"
+     ],
+     "cases": [
+      "case:qc_quorum_sig"
+     ]
+    },
+    {
+     "site": "llmq/blockprocessor.cpp:414",
+     "occurrences": [
+      "blockprocessor.cpp:CQuorumBlockProcessor::ProcessCommitment#6:bad-qc-invalid",
+      "blockprocessor.cpp:ProcessCommitment#6:bad-qc-invalid"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the commitments are processed (evo/specialtxman.cpp:965), and a commitment that fails the same Verify, on the same base block and without signatures, is refused there (llmq/commitment.cpp:281-282, llmq/commitment.cpp:301-304)"
+    },
+    {
+     "site": "llmq/commitment.cpp:304",
+     "occurrences": [
+      "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_commitment_version.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_quorum_hash_not_base.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_signers_size.prog",
+      "S3:diff_chain_evo_s3/evo.reject.qc_too_few_signers.prog",
+      "S4:diff_chain_evo_s4/evo.reject.rot_signer_bit_false.prog",
+      "S4:diff_chain_evo_s4/evo.reject.rot_wrong_quorum_index.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-invalid-null",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/blockprocessor.cpp:376",
+     "occurrences": [
+      "blockprocessor.cpp:CQuorumBlockProcessor::ProcessCommitment#3:bad-qc-invalid-null",
+      "blockprocessor.cpp:ProcessCommitment#3:bad-qc-invalid-null"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the commitments are processed (evo/specialtxman.cpp:965), and a null commitment that fails the same VerifyNull is refused there (llmq/commitment.cpp:292-296)"
+    },
+    {
+     "site": "llmq/commitment.cpp:296",
+     "occurrences": [
+      "commitment.cpp:CheckLLMQCommitment#7:bad-qc-invalid-null"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_invalid_null.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-missing",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/blockprocessor.cpp:249",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessBlock#2:bad-qc-missing"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_missing.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-not-allowed",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/blockprocessor.cpp:245",
+     "occurrences": [
+      "blockprocessor.cpp:ProcessBlock#1:bad-qc-not-allowed"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_not_allowed.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-payload",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:707",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#33:bad-qc-payload",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#33:bad-qc-payload"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the list is rebuilt (evo/specialtxman.cpp:977), and a commitment that does not decode is refused there (llmq/commitment.cpp:242-246)"
+    },
+    {
+     "site": "llmq/blockprocessor.cpp:590",
+     "occurrences": [
+      "blockprocessor.cpp:CQuorumBlockProcessor::GetCommitmentsFromBlock#1:bad-qc-payload",
+      "blockprocessor.cpp:GetCommitmentsFromBlock#1:bad-qc-payload"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the commitments are read (evo/specialtxman.cpp:965), and a commitment that does not decode is refused there (llmq/commitment.cpp:242-246); a coinbase or a transaction below version 3 of this type is refused before (validation.cpp:374-377, validation.cpp:4620-4622), and every caller that reads them again later drops the reject (UndoBlock, llmq/blockprocessor.cpp:521-522)"
+    },
+    {
+     "site": "llmq/commitment.cpp:246",
+     "occurrences": [
+      "commitment.cpp:CheckLLMQCommitment#1:bad-qc-payload"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_payload.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-payload-calc-cbtx-quorummerkleroot",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/cbtx.cpp:93",
+     "occurrences": [
+      "cbtx.cpp:CalcCbTxMerkleRootQuorums#2:bad-qc-payload-calc-cbtx-quorummerkleroot"
+     ],
+     "unreachable": "CheckSpecialTxInner runs over every transaction but the coinbase (evo/specialtxman.cpp:941) before the quorum root is computed (evo/specialtxman.cpp:1015), and a commitment that does not decode is refused there (llmq/commitment.cpp:242-246)"
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-premature",
+   "bucket": "evo",
+   "status": "unreachable",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/blockprocessor.cpp:612",
+     "occurrences": [
+      "blockprocessor.cpp:CQuorumBlockProcessor::GetCommitmentsFromBlock#4:bad-qc-premature",
+      "blockprocessor.cpp:GetCommitmentsFromBlock#4:bad-qc-premature"
+     ],
+     "unreachable": "ProcessBlock returns before it reads the commitments where DIP0003 is not active (llmq/blockprocessor.cpp:219-222, llmq/blockprocessor.cpp:227), and every caller that reads them again later drops the reject (UndoBlock, llmq/blockprocessor.cpp:521-522)"
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-quorum-hash",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:720",
+     "occurrences": [
+      "specialtxman.cpp:ApplyTxToList#35:bad-qc-quorum-hash",
+      "specialtxman.cpp:CSpecialTxProcessor::ApplyTxToList#35:bad-qc-quorum-hash"
+     ],
+     "unreachable": "ProcessCommitment has refused a hash that is not the block's at that height of the chain (llmq/blockprocessor.cpp:338, llmq/blockprocessor.cpp:352-366, llmq/blockprocessor.cpp:645, llmq/blockprocessor.cpp:647-651, llmq/blockprocessor.cpp:653), before the list is rebuilt (evo/specialtxman.cpp:965, evo/specialtxman.cpp:977); the payload's height, which this takes the cycle from, is the block's (llmq/commitment.cpp:275-278), and the parent is the active tip (validation.cpp:3429, validation.cpp:4965)"
+    },
+    {
+     "site": "llmq/commitment.cpp:284",
+     "occurrences": [
+      "commitment.cpp:CheckLLMQCommitment#5:bad-qc-quorum-hash"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_quorum_hash_unknown.prog"
+     ]
+    },
+    {
+     "site": "llmq/commitment.cpp:289",
+     "occurrences": [
+      "commitment.cpp:CheckLLMQCommitment#6:bad-qc-quorum-hash"
+     ],
+     "cases": [
+      "case:qc_quorum_hash_side_chain"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-qc-version",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7a",
+   "dep": [
+    "MN0-3",
+    "CH7b-2",
+    "CH7b-3"
+   ],
+   "milestone": "M4",
+   "reason": "CbTx fields and QcTx (§3.3)",
+   "sites": [
+    {
+     "site": "llmq/commitment.cpp:272",
+     "occurrences": [
+      "commitment.cpp:CheckLLMQCommitment#3:bad-qc-version"
+     ],
+     "cases": [
+      "S3:diff_chain_evo_s3/evo.reject.qc_tx_version.prog"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-shared-collateral-create",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:1917",
+     "occurrences": [
+      "specialtxman.cpp:CheckSharedCollateralTemplateOutputs#1:bad-shared-collateral-create"
+     ],
+     "cases": [
+      "case:lock_change_to_template"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1922",
+     "occurrences": [
+      "specialtxman.cpp:CheckSharedCollateralTemplateOutputs#2:bad-shared-collateral-create"
+     ],
+     "cases": [
+      "case:shared_template_unclaimed"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "bad-shared-collateral-spend",
+   "bucket": "evo",
+   "status": "bound",
+   "slice": "O10-7b",
+   "dep": [
+    "MN0-3",
+    "CH7b-2"
+   ],
+   "milestone": "M4",
+   "reason": "ProTx and the special-tx type checks (§3.3 ProTx)",
+   "sites": [
+    {
+     "site": "evo/specialtxman.cpp:755",
+     "occurrences": [
+      "specialtxman.cpp:FinishListForBlock#1:bad-shared-collateral-spend"
+     ],
+     "cases": [
+      "case:spend_shared_collateral"
+     ]
+    },
+    {
+     "site": "evo/specialtxman.cpp:1903",
+     "occurrences": [
+      "specialtxman.cpp:CheckSharedCollateralSpends#1:bad-shared-collateral-spend"
+     ],
+     "cases": [
+      "case:spend_template_unowned"
+     ]
+    }
+   ]
+  },
+  {
+   "plane": "peer-penalty",
+   "status": "deferred",
+   "slice": "O10-9",
+   "dep": [
+    "P4",
+    "P2b",
+    "SP1",
+    "GV1b"
+   ],
+   "milestone": "M5",
+   "reason": "Q-13: the P2P penalty plane (scores by result class, §3.3); every report states peer penalty untested/deferred until O10-9"
+  }
+ ]
+}

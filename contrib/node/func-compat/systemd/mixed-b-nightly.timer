@@ -1,0 +1,10 @@
+[Unit]
+Description=Mixed mode B over mixed-b.json, nightly at 05:30 UTC
+
+[Timer]
+OnCalendar=*-*-* 05:30:00 UTC
+RandomizedDelaySec=20min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

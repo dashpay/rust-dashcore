@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then two MNHF signals for one bit in a block, refused with bad-mnhf-duplicates-in-block; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo mnhf_dup_in_block
+extend main 1
+extend main 1

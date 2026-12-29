@@ -86,3 +86,26 @@ fn test_unconfirmed_utxos_in_unconfirmed_balance() {
     let expected = WalletCoreBalance::new(0, 100_000, 0, 0);
     assert_eq!(wallet_info.balance, expected);
 }
+
+/// Each payment is at most `MAX_MONEY`, but nothing bounds how many payments a peer sends.
+#[test]
+fn every_bucket_stops_at_u64_max() {
+    const HALF: u64 = u64::MAX / 2 + 1;
+    let cases = [
+        // (coinbase, confirmed, locked, expected)
+        (false, true, false, WalletCoreBalance::new(u64::MAX, 0, 0, 0)),
+        (false, false, false, WalletCoreBalance::new(0, u64::MAX, 0, 0)),
+        (true, true, false, WalletCoreBalance::new(0, 0, u64::MAX, 0)),
+        (false, true, true, WalletCoreBalance::new(0, 0, 0, u64::MAX)),
+    ];
+    for (coinbase, confirmed, locked, expected) in cases {
+        let mut account = ManagedCoreFundsAccount::dummy_bip44();
+        for mut utxo in Utxo::dummy_batch(1..3, HALF, 1000, coinbase, confirmed) {
+            utxo.is_locked = locked;
+            account.utxos.insert(utxo.outpoint, utxo);
+        }
+        account.update_balance(1001);
+        assert_eq!(account.balance, expected);
+        assert_eq!(account.balance.total(), u64::MAX);
+    }
+}

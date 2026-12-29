@@ -457,9 +457,9 @@ impl From<Vec<&[u8]>> for Witness {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::Transaction;
     use crate::consensus::{deserialize, serialize};
     use crate::internal_macros::hex;
+    use crate::{Transaction, TxIn};
 
     fn append_u32_vec(mut v: Vec<u8>, n: &[u32]) -> Vec<u8> {
         for &num in n {
@@ -568,14 +568,21 @@ mod test {
 
     #[test]
     fn test_tx() {
-        const S: &str = "02000000000102b44f26b275b8ad7b81146ba3dbecd081f9c1ea0dc05b97516f56045cfcd3df030100000000ffffffff1cb4749ae827c0b75f3d0a31e63efc8c71b47b5e3634a4c698cd53661cab09170100000000ffffffff020b3a0500000000001976a9143ea74de92762212c96f4dd66c4d72a4deb20b75788ac630500000000000016001493a8dfd1f0b6a600ab01df52b138cda0b82bb7080248304502210084622878c94f4c356ce49c8e33a063ec90f6ee9c0208540888cfab056cd1fca9022014e8dbfdfa46d318c6887afd92dcfa54510e057565e091d64d2ee3a66488f82c0121026e181ffb98ebfe5a64c983073398ea4bcd1548e7b971b4c175346a25a1c12e950247304402203ef00489a0d549114977df2820fab02df75bebb374f5eee9e615107121658cfa02204751f2d1784f8e841bff6d3bcf2396af2f1a5537c0e4397224873fbd3bfbe9cf012102ae6aa498ce2dd204e9180e71b4fb1260fe3d1a95c8025b34e56a9adf5f278af200000000";
-        let tx_bytes = hex!(S);
-        let tx: Transaction = deserialize(&tx_bytes).unwrap();
-
+        // The witness of an input is only an in-memory stack here: Dash has no BIP144, so no
+        // transaction carries it on the wire.
         let expected_wit = [
             "304502210084622878c94f4c356ce49c8e33a063ec90f6ee9c0208540888cfab056cd1fca9022014e8dbfdfa46d318c6887afd92dcfa54510e057565e091d64d2ee3a66488f82c01",
             "026e181ffb98ebfe5a64c983073398ea4bcd1548e7b971b4c175346a25a1c12e95",
         ];
+        let mut tx = Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![TxIn::default()],
+            output: vec![],
+            special_transaction_payload: None,
+        };
+        tx.input[0].witness = Witness::from_slice(&[hex!(expected_wit[0]), hex!(expected_wit[1])]);
+
         for (i, wit_el) in tx.input[0].witness.iter().enumerate() {
             assert_eq!(expected_wit[i], wit_el.to_lower_hex_string());
         }
@@ -589,9 +596,6 @@ mod test {
         assert_eq!(None, tx.input[0].witness.nth(2));
         assert_eq!(expected_wit[0], tx.input[0].witness[0].to_lower_hex_string());
         assert_eq!(expected_wit[1], tx.input[0].witness[1].to_lower_hex_string());
-
-        let tx_bytes_back = serialize(&tx);
-        assert_eq!(tx_bytes_back, tx_bytes);
     }
 
     #[test]

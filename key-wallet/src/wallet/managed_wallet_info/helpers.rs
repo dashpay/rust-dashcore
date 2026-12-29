@@ -183,6 +183,11 @@ impl ManagedWalletInfo {
         context: &TransactionContext,
     ) -> WalletConflictSweep {
         let mut result = WalletConflictSweep::default();
+        let instant_locked = self.instant_send_locks.contains(&tx.txid());
+        // A chain-locked winner drops even an InstantSend-locked loser for good.
+        if let TransactionContext::InChainLockedBlock(info) = context {
+            self.raise_finality_floor(info.height());
+        }
         if context.confirmed() || context.is_instant_send() {
             for input in &tx.input {
                 if let Some(claimant) = self.spent_claims.get_mut(&input.previous_output) {
@@ -193,7 +198,7 @@ impl ManagedWalletInfo {
         let mut taken = Vec::new();
         for account in self.accounts.all_accounts_mut() {
             if let ManagedAccountRefMut::Funds(funds) = account {
-                let swept = funds.drop_conflicted_transactions(tx, context);
+                let swept = funds.drop_conflicted_transactions(tx, context, instant_locked);
                 result.txids.extend(swept.txids);
                 result.released_outpoints.extend(swept.released_outpoints);
                 taken.push(swept.taken);

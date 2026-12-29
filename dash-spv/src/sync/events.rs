@@ -1,6 +1,10 @@
-use crate::sml_engine::QRInfoFeedResult;
+use crate::client::anchor::Phase;
 use crate::sync::mempool::BroadcastResult;
 use crate::sync::ManagerIdentifier;
+use dash_mnlist::MnEvent;
+use dash_params::LlmqType;
+use dash_primitives::QuorumHash;
+use dash_types::Numeric;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::{BlockHash, ScriptBuf, Txid};
@@ -33,10 +37,32 @@ pub enum SyncEvent {
     /// Headers have reached the chain tip (initial sync complete).
     ///
     /// Emitted by: `BlockHeadersManager`
-    /// Consumed by: `MasternodesManager` (to start masternode sync)
+    /// Consumed by: `MasternodesManager` (to start masternode sync),
+    /// `FilterHeadersManager` (to gate its own completion)
     BlockHeaderSyncComplete {
         /// Tip height when sync completed
         tip_height: u32,
+        /// The network's count of losses of every peer
+        /// (`NetworkManager::disconnects`) when the headers caught up.
+        ///
+        /// Sync and network events reach a task on separate channels, and a
+        /// task can handle this event before the disconnect that preceded it.
+        /// Comparing the epoch with the count read when the event is handled
+        /// tells a completion from after a disconnect apart from one from
+        /// before it, which is stale.
+        connection_epoch: u64,
+    },
+
+    /// The header chain's tip moved off its branch.
+    ///
+    /// Emitted by: `ChainEventBridge`, before the new tip's `BlockHeadersStored`
+    ChainReorganized {
+        /// Height of the last common ancestor of the old and the new tip.
+        fork_height: u32,
+        /// Headers above the fork that left the active chain.
+        disconnected: u32,
+        /// Headers above the fork that joined it.
+        connected: u32,
     },
 
     /// New filter headers have been stored.
@@ -92,6 +118,8 @@ pub enum SyncEvent {
         /// Blocks to download (height-ordered by `FilterMatchKey`), each
         /// associated with the wallet ids that need it.
         blocks: BTreeMap<FilterMatchKey, BTreeSet<WalletId>>,
+        /// The filters scan that asked; each rescan reset starts a new one.
+        scan: u64,
     },
 
     /// Block downloaded and processed through wallet. Also emitted for each
@@ -105,13 +133,17 @@ pub enum SyncEvent {
         block_hash: BlockHash,
         /// Height of the processed block
         height: u32,
-        /// Wallets the block was actually processed for.
+        /// Wallets the block was queued for, ids the store no longer has
+        /// included. The filters manager's `finish_in_flight` needs the whole
+        /// set to clear the block's in-flight entry.
         wallets: BTreeSet<WalletId>,
         /// Cached scriptPubKeys for addresses freshly derived via wallet
         /// gap-limit maintenance, attributed to the wallet that produced them.
         new_scripts: BTreeMap<WalletId, Vec<ScriptBuf>>,
         /// Transaction IDs confirmed in this block that are relevant to the wallet
         confirmed_txids: Vec<Txid>,
+        /// A filters scan no older than any ask this application served.
+        scan: u64,
     },
 
     /// Masternode state updated to a new height.
@@ -121,10 +153,6 @@ pub enum SyncEvent {
     MasternodeStateUpdated {
         /// New masternode state height
         height: u32,
-        /// QRInfo processing result, or `None` for a list-only update.
-        /// `stored_cycle_height` can describe a partial cycle; `complete_cycle_height`
-        /// reports when the engine holds every configured signing slot.
-        qr_info_result: Option<QRInfoFeedResult>,
     },
 
     /// A manager encountered a recoverable error.
@@ -174,34 +202,17 @@ pub enum SyncEvent {
         result: BroadcastResult,
     },
 
-    /// A peer sent headers that branch off the stored chain below its tip.
-    ///
-    /// Emitted by: `BlockHeadersManager`
-    /// Consumed by: The client, which drops the stored chain above the fork and syncs again
-    ForkDetected {
-        /// Height of the last block both chains share
-        fork_height: u32,
-    },
-
-    /// Storage read back data that fails its checksum or does not decode.
-    /// Reading a single header or filter header from a segment not in memory skips the
-    /// checksum, so corruption there is not detected.
-    ///
-    /// Emitted by: Any manager whose storage read fails with `StorageError::Corruption`
-    /// Consumed by: The client, which wipes the storage and syncs again
-    StorageCorrupted {
-        /// The corruption the storage reported
-        error: String,
-    },
-
-    /// A wallet needs blocks below the lowest stored header.
+    /// The anchor was lowered for a wallet's birth below it, as the filter scan reaches below it:
+    /// headers sync again from the new anchor, and filters from the birth or the wallets' synced
+    /// height. With masternode sync on, the run ends; the next run's initial sync establishes it.
     ///
     /// Emitted by: `FiltersManager`
-    /// Consumed by: `BlockHeadersManager`, which fills them in from the
-    /// checkpoint at or below `height`
-    HeadersBackfillNeeded {
-        /// Lowest height a wallet needs
-        height: u32,
+    /// Consumed by: External listeners
+    Reanchored {
+        /// The anchor's height before
+        from_height: u32,
+        /// The new anchor's height: a compiled checkpoint's, or 0 for genesis
+        to_height: u32,
     },
 
     /// Sync has reached the chain tip (all managers idle).
@@ -218,6 +229,122 @@ pub enum SyncEvent {
         /// Sync cycle (0 = initial, 1+ = incremental)
         cycle: u32,
     },
+
+    /// An operator-visible masternode diagnostic. Informational: nothing else changes.
+    ///
+    /// Emitted by: the task that owns the masternode list engine
+    /// Consumed by: External listeners
+    MasternodeDiagnostic(MnDiagnostic),
+}
+
+/// The masternode initial-sync driver's phase, without its payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitialSyncPhase {
+    /// No anchor is open yet.
+    Unopened,
+    /// An anchor candidate is chosen.
+    Candidate,
+    /// The candidate's coverage is being fetched.
+    Coverage,
+    /// The anchor is being established.
+    Establishing,
+    /// The anchor is established.
+    Established,
+    /// Initial sync failed.
+    Failed,
+}
+
+impl From<&Phase> for InitialSyncPhase {
+    fn from(phase: &Phase) -> Self {
+        match phase {
+            Phase::Unopened => Self::Unopened,
+            Phase::Candidate {
+                ..
+            } => Self::Candidate,
+            Phase::Coverage {
+                ..
+            } => Self::Coverage,
+            Phase::Establishing {
+                ..
+            } => Self::Establishing,
+            Phase::Established => Self::Established,
+            Phase::Failed => Self::Failed,
+        }
+    }
+}
+
+/// A masternode list diagnostic surfaced to the host's users.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MnDiagnostic {
+    /// A used commitment needs history below the anchor; its locks report unavailable.
+    CoverageMiss {
+        /// The commitment's type.
+        llmq_type: LlmqType,
+        /// Its quorum hash.
+        quorum_hash: QuorumHash,
+        /// The chain's anchor height.
+        anchor: u32,
+        /// The missing height; `None` when the base itself is unknown.
+        missing: Option<u32>,
+    },
+    /// The initial-sync driver entered a phase.
+    InitialSyncPhase {
+        /// The phase entered.
+        phase: InitialSyncPhase,
+    },
+}
+
+impl fmt::Display for MnDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MnDiagnostic::CoverageMiss {
+                llmq_type,
+                quorum_hash,
+                anchor,
+                missing,
+            } => {
+                write!(
+                    f,
+                    "CoverageMiss(llmq_type={}, quorum_hash={}, anchor={}, missing=",
+                    llmq_type.to_base(),
+                    quorum_hash,
+                    anchor
+                )?;
+                match missing {
+                    Some(height) => write!(f, "{})", height),
+                    None => write!(f, "unknown base)"),
+                }
+            }
+            MnDiagnostic::InitialSyncPhase {
+                phase,
+            } => write!(f, "InitialSyncPhase({:?})", phase),
+        }
+    }
+}
+
+/// Logs each engine event at warn and maps it to one sync event, in input order.
+#[cfg_attr(not(test), expect(dead_code, reason = "the engine's task calls it in a later slice"))]
+pub(crate) fn surface_mn_events(events: &[MnEvent]) -> Vec<SyncEvent> {
+    events
+        .iter()
+        .map(|event| match event {
+            MnEvent::CoverageMiss {
+                llmq_type,
+                quorum_hash,
+                anchor,
+                missing,
+            } => {
+                let diagnostic = MnDiagnostic::CoverageMiss {
+                    llmq_type: *llmq_type,
+                    quorum_hash: *quorum_hash,
+                    anchor: *anchor,
+                    missing: *missing,
+                };
+                tracing::warn!("masternode coverage miss: {}", diagnostic);
+                SyncEvent::MasternodeDiagnostic(diagnostic)
+            }
+        })
+        .collect()
 }
 
 impl fmt::Display for SyncEvent {
@@ -231,7 +358,19 @@ impl fmt::Display for SyncEvent {
             } => write!(f, "BlockHeadersStored(tip={})", tip_height),
             SyncEvent::BlockHeaderSyncComplete {
                 tip_height,
-            } => write!(f, "BlockHeaderSyncComplete(tip={})", tip_height),
+                connection_epoch,
+            } => {
+                write!(f, "BlockHeaderSyncComplete(tip={}, epoch={})", tip_height, connection_epoch)
+            }
+            SyncEvent::ChainReorganized {
+                fork_height,
+                disconnected,
+                connected,
+            } => write!(
+                f,
+                "ChainReorganized(fork={}, disconnected={}, connected={})",
+                fork_height, disconnected, connected
+            ),
             SyncEvent::FilterHeadersStored {
                 start_height,
                 end_height,
@@ -253,6 +392,7 @@ impl fmt::Display for SyncEvent {
             } => write!(f, "FiltersSyncComplete(tip={})", tip_height),
             SyncEvent::BlocksNeeded {
                 blocks,
+                ..
             } => write!(f, "BlocksNeeded(count={})", blocks.len()),
             SyncEvent::BlockProcessed {
                 height,
@@ -264,18 +404,7 @@ impl fmt::Display for SyncEvent {
             }
             SyncEvent::MasternodeStateUpdated {
                 height,
-                qr_info_result,
-            } => match qr_info_result {
-                Some(s) => write!(
-                    f,
-                    "MasternodeStateUpdated(height={}, qr_info={{stored_cycle_height={:?}, verified={}/{}}})",
-                    height,
-                    s.stored_cycle_height,
-                    s.fully_verified_count,
-                    s.rotated_quorum_count,
-                ),
-                None => write!(f, "MasternodeStateUpdated(height={})", height),
-            },
+            } => write!(f, "MasternodeStateUpdated(height={})", height),
             SyncEvent::ManagerError {
                 manager,
                 error,
@@ -301,19 +430,134 @@ impl fmt::Display for SyncEvent {
                 txid,
                 result,
             } => write!(f, "TransactionBroadcastResult(txid={}, result={})", txid, result),
-            SyncEvent::ForkDetected {
-                fork_height,
-            } => write!(f, "ForkDetected(height={})", fork_height),
-            SyncEvent::StorageCorrupted {
-                error,
-            } => write!(f, "StorageCorrupted({})", error),
-            SyncEvent::HeadersBackfillNeeded {
-                height,
-            } => write!(f, "HeadersBackfillNeeded(height={})", height),
+            SyncEvent::Reanchored {
+                from_height,
+                to_height,
+            } => write!(
+                f,
+                "Reanchored(from={}, to={}, for a wallet's birth)",
+                from_height, to_height
+            ),
             SyncEvent::SyncComplete {
                 header_tip,
                 cycle,
             } => write!(f, "SyncComplete(tip={}, cycle={})", header_tip, cycle),
+            SyncEvent::MasternodeDiagnostic(diagnostic) => {
+                write!(f, "MasternodeDiagnostic({})", diagnostic)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dash_chain::{Anchor, BlockRef};
+    use dash_consensus::BlockId;
+
+    fn miss(n: u8, missing: Option<u32>) -> MnEvent {
+        MnEvent::CoverageMiss {
+            llmq_type: LlmqType::LlmqTestPlatform,
+            quorum_hash: QuorumHash::from([n; 32]),
+            anchor: 100 + u32::from(n),
+            missing,
+        }
+    }
+
+    fn diagnostic(event: &MnEvent) -> SyncEvent {
+        let MnEvent::CoverageMiss {
+            llmq_type,
+            quorum_hash,
+            anchor,
+            missing,
+        } = event.clone();
+        SyncEvent::MasternodeDiagnostic(MnDiagnostic::CoverageMiss {
+            llmq_type,
+            quorum_hash,
+            anchor,
+            missing,
+        })
+    }
+
+    fn as_diagnostic(event: &SyncEvent) -> &MnDiagnostic {
+        match event {
+            SyncEvent::MasternodeDiagnostic(d) => d,
+            other => panic!("not a diagnostic: {other}"),
+        }
+    }
+
+    #[test]
+    fn two_misses_surface_two_events_in_order() {
+        let input = [miss(1, Some(42)), miss(2, Some(7))];
+        let out = surface_mn_events(&input);
+        assert_eq!(out.len(), 2);
+        for (event, source) in out.iter().zip(&input) {
+            assert_eq!(as_diagnostic(event), as_diagnostic(&diagnostic(source)));
+        }
+        assert_eq!(
+            as_diagnostic(&out[0]),
+            &MnDiagnostic::CoverageMiss {
+                llmq_type: LlmqType::LlmqTestPlatform,
+                quorum_hash: QuorumHash::from([1; 32]),
+                anchor: 101,
+                missing: Some(42),
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_base_maps_through() {
+        let out = surface_mn_events(&[miss(3, None)]);
+        assert_eq!(out.len(), 1);
+        let MnDiagnostic::CoverageMiss {
+            missing,
+            ..
+        } = as_diagnostic(&out[0])
+        else {
+            panic!("not a coverage miss");
+        };
+        assert_eq!(*missing, None);
+        assert!(out[0].to_string().ends_with("missing=unknown base))"));
+        assert!(surface_mn_events(&[]).is_empty());
+    }
+
+    #[test]
+    fn phase_mapping_covers_every_phase() {
+        let tip = BlockRef {
+            id: BlockId(1),
+            hash: [1; 32].into(),
+            height: 1,
+        };
+        let cases = [
+            (Phase::Unopened, InitialSyncPhase::Unopened),
+            (
+                Phase::Candidate {
+                    anchor: Anchor::Genesis,
+                },
+                InitialSyncPhase::Candidate,
+            ),
+            (
+                Phase::Coverage {
+                    anchor: Anchor::Genesis,
+                },
+                InitialSyncPhase::Coverage,
+            ),
+            (
+                Phase::Establishing {
+                    id: 1,
+                    anchor: Anchor::Genesis,
+                    tip,
+                    tip_gen: 0,
+                    recorded: None,
+                    replaced: None,
+                },
+                InitialSyncPhase::Establishing,
+            ),
+            (Phase::Established, InitialSyncPhase::Established),
+            (Phase::Failed, InitialSyncPhase::Failed),
+        ];
+        for (phase, expected) in &cases {
+            assert_eq!(InitialSyncPhase::from(phase), *expected, "{phase:?}");
         }
     }
 }

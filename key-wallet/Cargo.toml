@@ -28,6 +28,10 @@ bincode = [
 eddsa = ["dashcore/eddsa"]
 bls = ["dashcore/bls"]
 test-utils = ["dashcore/test-utils"]
+# Encrypting a wallet's secrets under a passphrase: argon2id and XChaCha20-Poly1305.
+encryption = ["bincode", "getrandom", "dep:argon2", "dep:chacha20poly1305"]
+# Lets another crate's tests write wallets with key derivation that protects nothing.
+insecure-test-kdf = []
 # Keep the full `TransactionRecord` for transactions that have reached a
 # "finalized in block" state — i.e. they have a ChainLock confirming the
 # block they were mined in. With this feature ON, every processed
@@ -69,14 +73,19 @@ getrandom = { version = "0.4", optional = true }
 bincode = { workspace = true, optional = true }
 bincode_derive = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-hex-conservative = { workspace = true }
+hex-conservative = { workspace = true, features = ["std"] }
 zeroize = { workspace = true }
+subtle = { version = "2.6", default-features = false }
+argon2 = { version = "0.6.0", default-features = false, features = ["zeroize"], optional = true }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["zeroize"], optional = true }
+thiserror = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
 
 [dev-dependencies]
 bincode = { workspace = true, features = ["serde"] }
 criterion = { workspace = true }
+dash-core-vectors = { path = "../test-vectors" }
 dashcore = { workspace = true, features = ["test-utils"] }
 dashcore-crypto = { workspace = true, features = [
     "ml-dsa",
@@ -91,7 +100,9 @@ key-wallet = { workspace = true, features = [
     "bincode",
     "eddsa",
     "bls",
+    "encryption",
 ] }
+proptest = "1.11"
 rand = { workspace = true, features = ["std", "std_rng", "thread_rng"] }
 serde_test = { workspace = true }
 test-case = { workspace = true }

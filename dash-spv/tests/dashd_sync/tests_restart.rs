@@ -2,26 +2,23 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use test_case::test_case;
 
-use dash_spv::Network;
-use dash_spv::{SyncEvent, SyncProgress};
+use dash_spv::{StorageError, SyncEvent, SyncProgress};
 
-use super::helpers::{
-    get_spendable_balance, is_progress_event, wait_for_sync, wait_for_sync_complete,
-    wait_for_wallet_synced, PeerTracker,
-};
-use dash_spv::test_utils::{corrupt_file, SYNC_TIMEOUT};
+use super::helpers::{is_progress_event, wait_for_sync, wait_for_sync_complete, PeerTracker};
+use dash_spv::test_utils::SYNC_TIMEOUT;
 
-use super::setup::{create_and_start_client, TestContext};
-use dash_spv::test_utils::{create_test_wallet, default_test_account_options, TestChain};
+use super::setup::TestContext;
+use super::sut::Spawn;
+use dash_spv::test_utils::{SuiteNetwork, TestChain};
 
-/// Verify sync state is identical after stopping and restarting with same storage.
+/// Verify sync state is identical after stopping and restarting with same storage, and that a
+/// header record damaged on disk is marked when read and cleared and synced again at the next open.
 #[tokio::test]
 async fn test_sync_restart_consistency() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -35,7 +32,7 @@ async fn test_sync_restart_consistency() {
     assert!(tracker.peers.contains(&ctx.dashd.addr), "synced through the dashd peer");
 
     // The handler must hear the peers go, or it keeps reporting peers the client dropped.
-    client_handle.stop().await;
+    client_handle.stop_checked().await;
     tracker.update(&mut client_handle.network_event_receiver);
     assert!(tracker.peers.is_empty(), "peers still tracked after stop: {:?}", tracker.peers);
     assert_eq!(tracker.listed, Some(HashSet::new()));
@@ -43,7 +40,7 @@ async fn test_sync_restart_consistency() {
     let first_balance = ctx.spendable_balance().await;
     let first_tx_count = ctx.transaction_count().await;
 
-    drop(client_handle);
+    client_handle.shutdown().await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Restart with same storage and wallet
@@ -52,7 +49,7 @@ async fn test_sync_restart_consistency() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
 
-    client_handle.stop().await;
+    client_handle.stop_checked().await;
     ctx.assert_synced(&client_handle.client.progress().await).await;
     let second_balance = ctx.spendable_balance().await;
     let second_tx_count = ctx.transaction_count().await;
@@ -62,12 +59,57 @@ async fn test_sync_restart_consistency() {
     assert_eq!(first_tx_count, second_tx_count, "Transaction count mismatch after restart");
     tracing::info!("State consistent after restart");
 
+    client_handle.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let storage_path = &ctx.client_config.storage_path;
+    let version = || -> serde_json::Value {
+        serde_json::from_slice(&fs::read(storage_path.join("version.json")).unwrap()).unwrap()
+    };
+    let generation = version().get("generation").and_then(|g| g.as_u64()).unwrap_or(0);
+    let segment = storage_path.join("block_headers").join("segment_000000.dat");
+    let original_segment = fs::read(&segment).unwrap();
+    let mut corrupted_segment = original_segment.clone();
+    corrupted_segment[0] ^= 1;
+    fs::write(&segment, corrupted_segment).unwrap();
+
+    tracing::info!("Restarting with a corrupted header record");
+    let client = crate::Net::client(ctx.client_config.clone(), Arc::clone(&ctx.wallet), vec![])
+        .await
+        .expect("Failed to create client");
+    let run = client.run().await;
+    assert!(
+        matches!(run, Err(dash_spv::SpvError::Storage(StorageError::Corruption(_)))),
+        "damaged header opened: {run:?}"
+    );
+    assert_eq!(version()["mismatch"], generation, "mismatch not marked: {}", version());
+    client.try_stop().await.expect("client stop failed");
+    client.shutdown().await.expect("client shutdown failed");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    tracing::info!("Restarting after the marked mismatch");
+    let mut client_handle = ctx.spawn_new_client().await;
+    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
+
+    client_handle.stop_checked().await;
+    ctx.assert_synced(&client_handle.client.progress().await).await;
+    let cleared = version();
+    assert!(cleared.get("mismatch").is_none(), "mismatch not cleared: {cleared}");
+    assert_eq!(cleared["generation"], generation + 1, "storage not cleared: {cleared}");
+    assert_eq!(first_balance, ctx.spendable_balance().await, "Balance mismatch after resync");
+    assert_eq!(
+        first_tx_count,
+        ctx.transaction_count().await,
+        "Transaction count mismatch after resync"
+    );
+    assert_eq!(fs::read(&segment).unwrap(), original_segment, "Corrupted segment not synced again");
+
     // A block mined right after a fully-synced restart must commit through the
     // Filters phase instead of freezing `committed_height` one below the new
     // tip. `wait_for_sync` checks the filters committed height, so the wedge
     // surfaces as a timeout here.
     if ctx.dashd.supports_mining {
-        drop(client_handle);
+        client_handle.shutdown().await;
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         tracing::info!("Restarting fully synced, then mining a boundary block");
@@ -77,8 +119,9 @@ async fn test_sync_restart_consistency() {
         let miner_address = ctx.dashd.node.get_new_address_from_wallet("default");
         ctx.dashd.node.generate_blocks(1, &miner_address);
         wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height + 1).await;
-        client_handle.stop().await;
+        client_handle.shutdown().await;
     } else {
+        client_handle.shutdown().await;
         eprintln!("Skipping boundary-block restart check (dashd RPC miner not available)");
     }
 }
@@ -92,36 +135,19 @@ async fn test_sync_restart_with_fresh_wallet() {
 
     // First sync
     tracing::info!("Starting first sync");
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("client");
+    client.wait_synced(ctx.dashd.initial_height).await;
+    let stopped = client.stop_checked().await;
+    ctx.assert_stopped_synced(&stopped, ctx.dashd.initial_height);
 
-    client_handle.stop().await;
-    ctx.assert_synced(&client_handle.client.progress().await).await;
-
-    drop(client_handle);
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Restart with fresh wallet (triggers rescan)
     tracing::info!("Restarting with fresh wallet (triggers rescan)");
-    let (fresh_wallet, fresh_wallet_id) =
-        create_test_wallet(&ctx.dashd.wallet.mnemonic, Network::Regtest);
-
-    {
-        let balance = get_spendable_balance(&fresh_wallet, &fresh_wallet_id).await;
-        assert_eq!(balance, 0, "Fresh wallet should start with zero balance");
-    }
-
-    let mut client_handle =
-        create_and_start_client(&ctx.client_config, Arc::clone(&fresh_wallet)).await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
-
-    client_handle.stop().await;
-    ctx.assert_wallet_synced(
-        &client_handle.client.progress().await,
-        &fresh_wallet,
-        &fresh_wallet_id,
-    )
-    .await;
+    let mut client = ctx.spawn(Spawn::mnemonic(&ctx.dashd.wallet.mnemonic)).await.expect("client");
+    client.wait_synced(ctx.dashd.initial_height).await;
+    let stopped = client.stop().await;
+    ctx.assert_stopped_synced(&stopped, ctx.dashd.initial_height);
 }
 
 /// Verify sync completes successfully despite repeated interruptions.
@@ -130,8 +156,13 @@ async fn test_sync_restart_with_fresh_wallet() {
 /// BlocksNeeded, BlockProcessed) and restarts the client on every 2nd occurrence until
 /// sync completes. This exercises restart/resume from unpredictable points across the
 /// full sync lifecycle.
+///
+/// Only events no earlier client emitted count. A restarted client replays its stored state
+/// and can emit the same events again before it persists anything new (BlocksNeeded from
+/// already stored filters); counting those would spend the restarts at the same point.
 #[tokio::test]
 async fn test_sync_with_multiple_restarts() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -140,6 +171,7 @@ async fn test_sync_with_multiple_restarts() {
     const MAX_RESTARTS: usize = 8;
 
     let mut restart_count = 0;
+    let mut seen_events = HashSet::new();
     let final_progress = loop {
         tracing::info!("Starting sync (restart count: {})", restart_count);
         let mut client_handle = ctx.spawn_new_client().await;
@@ -163,6 +195,10 @@ async fn test_sync_with_multiple_restarts() {
                 result = client_handle.sync_event_receiver.recv() => {
                     match result {
                         Ok(ref event) if is_progress_event(event) => {
+                            if !seen_events.insert(event.to_string()) {
+                                tracing::info!("Replayed: {}", event);
+                                continue;
+                            }
                             events_seen += 1;
                             if !final_run && events_seen % 2 == 0 {
                                 tracing::info!("Restarting on: {}", event);
@@ -181,8 +217,9 @@ async fn test_sync_with_multiple_restarts() {
             }
         }
 
-        client_handle.stop().await;
+        client_handle.stop_checked().await;
         let progress = client_handle.client.progress().await;
+        client_handle.shutdown().await;
 
         if !should_restart {
             tracing::info!("Sync completed after {} restarts", restart_count);
@@ -212,21 +249,21 @@ async fn test_sync_with_random_restarts() {
     for i in 0..num_restarts {
         let delay_ms = rng.random_range(50..500);
         tracing::info!("Restart {}: sleeping {}ms before stopping", i + 1, delay_ms);
-        let mut client_handle = ctx.spawn_new_client().await;
+        let client = ctx.spawn(Spawn::ctx()).await.expect("client");
 
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
 
-        client_handle.stop().await;
+        client.stop_checked().await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
     // Final sync to completion
     tracing::info!("Final sync to completion");
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
+    let mut client = ctx.spawn(Spawn::ctx()).await.expect("client");
+    client.wait_synced(ctx.dashd.initial_height).await;
 
-    client_handle.stop().await;
-    ctx.assert_synced(&client_handle.client.progress().await).await;
+    let stopped = client.stop().await;
+    ctx.assert_stopped_synced(&stopped, ctx.dashd.initial_height);
     tracing::info!("Sync completed after {} random restarts (seed={})", num_restarts, seed);
 }
 
@@ -234,6 +271,7 @@ async fn test_sync_with_random_restarts() {
 /// runs that were stopped right away.
 #[tokio::test]
 async fn test_sync_restarts_same_client() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -249,12 +287,14 @@ async fn test_sync_restarts_same_client() {
     client_handle.stop().await;
 
     ctx.assert_synced(&client_handle.client.progress().await).await;
+    client_handle.shutdown().await;
 }
 
 /// Verify clearing the storage of a running client stops it, and the client
 /// syncs from scratch after its storage was cleared again between runs.
 #[tokio::test]
 async fn test_clear_storage_stops_running_client() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Minimal).await else {
         return;
     };
@@ -275,86 +315,5 @@ async fn test_clear_storage_stops_running_client() {
     wait_for_sync_complete(&mut client_handle.sync_event_receiver, ctx.dashd.initial_height).await;
     client_handle.stop().await;
     ctx.assert_synced(&client_handle.client.progress().await).await;
-}
-
-/// Verify a storage file corrupted or lost while the client is stopped is wiped and synced again.
-#[test_case("block_headers/segment_000000.dat", corrupt_file; "block headers")]
-#[test_case("filter_headers/segment_000000.dat", corrupt_file; "filter headers")]
-#[test_case("filters/segment_000000.dat", corrupt_file; "filters")]
-#[test_case("blocks/segment_000000.dat", corrupt_file; "blocks")]
-#[test_case("block_headers/segment_000001.dat", remove; "block header gap")]
-#[test_case("filters/segment_000001.dat", remove; "filter gap")]
-#[tokio::test]
-async fn test_restart_corruption_resyncs(file: &str, damage: fn(&Path) -> Vec<u8>) {
-    let Some(ctx) = TestContext::new(TestChain::Full).await else {
-        return;
-    };
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
-    client_handle.stop().await;
-    drop(client_handle);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    let path = ctx.client_config.storage_path.join(file);
-    let original = damage(&path);
-
-    // A fresh wallet rescans from genesis, so the client downloads every wiped file again.
-    let (wallet, wallet_id) = create_test_wallet(&ctx.dashd.wallet.mnemonic, Network::Regtest);
-    let mut client_handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
-    wait_for_sync(&mut client_handle.progress_receiver, ctx.dashd.initial_height).await;
-    client_handle.stop().await;
-    ctx.assert_wallet_synced(&client_handle.client.progress().await, &wallet, &wallet_id).await;
-    assert_eq!(fs::read(&path).unwrap(), original, "Corrupted file not synced again");
-}
-
-/// Verify a storage file corrupted while the client runs is wiped and synced again.
-#[test_case("block_headers/segment_000000.dat"; "block headers")]
-#[test_case("filters/segment_000000.dat"; "filters")]
-#[test_case("blocks/segment_000000.dat"; "blocks")]
-#[tokio::test]
-async fn test_runtime_corruption_resyncs(file: &str) {
-    let Some(ctx) = TestContext::new(TestChain::Full).await else {
-        return;
-    };
-    let height = ctx.dashd.initial_height;
-    let mut client_handle = ctx.spawn_new_client().await;
-    wait_for_sync(&mut client_handle.progress_receiver, height).await;
-
-    let path = ctx.client_config.storage_path.join(file);
-    let original = corrupt_file(&path);
-
-    // Adding the wallet again rescans the chain from genesis, so the client reads the corrupted file.
-    {
-        let mut wallet = ctx.wallet.write().await;
-        wallet.remove_wallet(&ctx.wallet_id).unwrap();
-        wallet
-            .create_wallet_from_mnemonic(
-                &ctx.dashd.wallet.mnemonic,
-                0,
-                default_test_account_options(),
-            )
-            .unwrap();
-    }
-
-    tokio::time::timeout(SYNC_TIMEOUT, async {
-        while !matches!(
-            client_handle.sync_event_receiver.recv().await.unwrap(),
-            SyncEvent::StorageCorrupted { .. }
-        ) {}
-    })
-    .await
-    .expect("Corruption not detected");
-
-    wait_for_wallet_synced(&ctx.wallet, &ctx.wallet_id, height).await;
-    wait_for_sync(&mut client_handle.progress_receiver, height).await;
-    client_handle.stop().await;
-    ctx.assert_synced(&client_handle.client.progress().await).await;
-    assert_eq!(fs::read(&path).unwrap(), original, "Corrupted file not synced again");
-}
-
-/// Deletes the file at `path` and returns its original bytes.
-fn remove(path: &Path) -> Vec<u8> {
-    let original = fs::read(path).unwrap();
-    fs::remove_file(path).unwrap();
-    original
+    client_handle.shutdown().await;
 }

@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then two asset unlocks at one fresh index in a block, refused with failed-creditpool-unlock-duplicated-index; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo unlock_dup_index_block
+extend main 1
+extend main 1

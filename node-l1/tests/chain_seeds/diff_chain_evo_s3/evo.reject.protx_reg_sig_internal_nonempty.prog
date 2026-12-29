@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then the protx_reg_sig_internal_nonempty operator's block, refused with bad-protx-sig; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo protx_reg_sig_internal_nonempty
+extend main 1
+extend main 1

@@ -1,0 +1,25 @@
+# Each chain fuzz target's corpus encoding (O2b-4 §3a.3, D55): the decoder its input bytes are
+# read with. A byte string means something different under each encoding, so a target's corpus,
+# seeds and regressions belong to its encoding alone. node-l1's `CHAIN_TARGETS` is held equal to
+# this file by a unit test; `examples/chain_seeds.rs` writes each target's public seeds from it.
+diff_chain = "chain-v1"
+diff_chain_s0 = "chain-v2"
+diff_chain_par = "chain-v2"
+diff_chain_par_p3a = "chain-v2"
+diff_chain_p3b = "chain-v2"
+diff_chain_av = "chain-v2"
+# chain-v2's first byte, bit 1, is leg B's W schedule (`hold` when set, OD-L3-118). The bit was
+# reserved, so no landed corpus gives it a meaning; chain-v1 ignores it, and so do the chain-v2
+# targets without leg B (every row above).
+diff_chain_prodflush = "chain-v2"
+# `chain-evo1` (O2b-5s-a, `Encoding::Evo1` in `src/chain/intent.rs`) is registered as a separate
+# encoding with its own `EVO_BANK` selector tag: the evo schedules' targets (O2b-5 §6.2).
+# On S3 and S3is, EXTEND flag bit 5 requests TEMPLATE before the extension.
+diff_chain_evo_s3 = "chain-evo1"
+diff_chain_evo_s5 = "chain-evo1"
+diff_chain_evo_s5a = "chain-evo1"
+diff_chain_evo_s4 = "chain-evo1"
+# `chain-is1` (O2b-5f): chain-evo1's tags and tag 20, ISLOCK, for the InstantSend family on S3is.
+diff_chain_evo_is = "chain-is1"
+diff_chain_evo_p4a = "chain-evo1"
+diff_chain_evo_p4b = "chain-evo1"

@@ -36,7 +36,6 @@ Successfully implemented comprehensive unit tests for the validation module with
   - Error propagation through manager
 
 ### Additional Validation Tests
-- InstantLock validation tests (in `instantlock.rs`)
 - Quorum validation tests (in `quorum.rs`)
 
 ## Key Test Scenarios

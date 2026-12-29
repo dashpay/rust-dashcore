@@ -114,15 +114,58 @@ pub struct AddMultiSigAddressResult {
 pub struct LoadWalletResult {
     pub name: String,
     pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
+#[serde(untagged, from = "UnloadWalletResultWire")]
 pub enum UnloadWalletResult {
     Empty(),
     Warning {
         warning: String,
     },
+    Warnings {
+        warnings: Vec<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyObject {}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum UnloadWalletResultWire {
+    Warnings {
+        warnings: Vec<String>,
+    },
+    Warning {
+        warning: String,
+    },
+    EmptyObject(EmptyObject),
+    EmptySeq(),
+    EmptyNull,
+}
+
+impl From<UnloadWalletResultWire> for UnloadWalletResult {
+    fn from(wire: UnloadWalletResultWire) -> Self {
+        match wire {
+            UnloadWalletResultWire::Warnings {
+                warnings,
+            } => Self::Warnings {
+                warnings,
+            },
+            UnloadWalletResultWire::Warning {
+                warning,
+            } => Self::Warning {
+                warning,
+            },
+            UnloadWalletResultWire::EmptyObject(_)
+            | UnloadWalletResultWire::EmptySeq()
+            | UnloadWalletResultWire::EmptyNull => Self::Empty(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
@@ -141,10 +184,12 @@ pub struct GetWalletInfoResult {
     pub immature_balance: Amount,
     #[serde(rename = "txcount")]
     pub tx_count: usize,
+    /// `None` for a wallet with descriptors.
     #[serde(rename = "timefirstkey")]
-    pub time_first_key: u32,
+    pub time_first_key: Option<u32>,
+    /// `None` for a wallet with descriptors.
     #[serde(rename = "keypoololdest")]
-    pub keypool_oldest: usize,
+    pub keypool_oldest: Option<usize>,
     #[serde(rename = "keypoolsize")]
     pub keypool_size: usize,
     #[serde(rename = "keypoolsize_hd_internal")]
@@ -212,12 +257,14 @@ pub struct GetBlockResult {
     pub version_hex: Option<Vec<u8>>,
     pub merkleroot: TxMerkleNode,
     pub tx: Vec<Txid>,
-    pub cb_tx: CoinbaseTxDetails,
+    /// `None` for a block from before DIP3.
+    pub cb_tx: Option<CoinbaseTxDetails>,
     pub time: usize,
     pub mediantime: usize,
     pub nonce: u32,
     pub bits: String,
     pub difficulty: f64,
+    #[serde(with = "serde_hex")]
     pub chainwork: Vec<u8>,
     pub n_tx: usize,
     pub previousblockhash: Option<BlockHash>,
@@ -1984,21 +2031,22 @@ pub struct GetMasternodeCountResult {
 
 #[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[serde(try_from = "MasternodeWire")]
 pub struct Masternode {
     #[serde(rename = "proTxHash")]
     pub pro_tx_hash: ProTxHash,
-    #[serde_as(serialize_as = "DisplayFromStr", deserialize_as = "ServiceOrUnspecified")]
+    #[serde_as(serialize_as = "DisplayFromStr")]
     pub address: SocketAddr,
-    #[serde_as(as = "Bytes")]
+    #[serde_as(serialize_as = "Bytes")]
     pub payee: Vec<u8>,
     pub status: String,
     #[serde(rename = "type")]
     pub node_type: String,
     #[serde(rename = "platformNodeID")]
     pub platform_node_id: Option<String>,
-    #[serde(default, rename = "platformP2PPort", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "platformP2PPort")]
     pub platform_p2p_port: Option<u32>,
-    #[serde(default, rename = "platformHTTPPort", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "platformHTTPPort")]
     pub platform_http_port: Option<u32>,
     #[serde(rename = "pospenaltyscore")]
     pub pos_penalty_score: u32,
@@ -2008,18 +2056,90 @@ pub struct Masternode {
     pub last_paid_time: u32,
     #[serde(rename = "lastpaidblock")]
     pub last_paid_block: u32,
-    #[serde_as(as = "Bytes")]
+    #[serde_as(serialize_as = "Bytes")]
     #[serde(rename = "owneraddress")]
     pub owner_address: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde_as(serialize_as = "Bytes")]
     #[serde(rename = "votingaddress")]
     pub voting_address: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde_as(serialize_as = "Bytes")]
     #[serde(rename = "collateraladdress")]
     pub collateral_address: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde_as(serialize_as = "Bytes")]
     #[serde(rename = "pubkeyoperator")]
     pub pubkey_operator: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<MasternodeAddresses>,
+}
+
+#[serde_as]
+#[derive(Deserialize)]
+struct MasternodeWire {
+    #[serde(rename = "proTxHash")]
+    pro_tx_hash: ProTxHash,
+    #[serde(default)]
+    #[serde_as(deserialize_as = "Option<ServiceOrUnspecified>")]
+    address: Option<SocketAddr>,
+    #[serde_as(deserialize_as = "Bytes")]
+    payee: Vec<u8>,
+    status: String,
+    #[serde(rename = "type")]
+    node_type: String,
+    #[serde(rename = "platformNodeID")]
+    platform_node_id: Option<String>,
+    #[serde(default, rename = "platformP2PPort", deserialize_with = "deserialize_u32_opt")]
+    platform_p2p_port: Option<u32>,
+    #[serde(default, rename = "platformHTTPPort", deserialize_with = "deserialize_u32_opt")]
+    platform_http_port: Option<u32>,
+    #[serde(rename = "pospenaltyscore")]
+    pos_penalty_score: u32,
+    #[serde(rename = "consecutivePayments")]
+    consecutive_payments: u32,
+    #[serde(rename = "lastpaidtime")]
+    last_paid_time: u32,
+    #[serde(rename = "lastpaidblock")]
+    last_paid_block: u32,
+    #[serde_as(deserialize_as = "Bytes")]
+    #[serde(rename = "owneraddress")]
+    owner_address: Vec<u8>,
+    #[serde_as(deserialize_as = "Bytes")]
+    #[serde(rename = "votingaddress")]
+    voting_address: Vec<u8>,
+    #[serde_as(deserialize_as = "Bytes")]
+    #[serde(rename = "collateraladdress")]
+    collateral_address: Vec<u8>,
+    #[serde_as(deserialize_as = "Bytes")]
+    #[serde(rename = "pubkeyoperator")]
+    pubkey_operator: Vec<u8>,
+    #[serde(default)]
+    addresses: Option<MasternodeAddresses>,
+}
+
+impl TryFrom<MasternodeWire> for Masternode {
+    type Error = String;
+
+    fn try_from(w: MasternodeWire) -> Result<Self, Self::Error> {
+        let address = resolve_primary_service(w.address, w.addresses.as_ref(), "address")?;
+        Ok(Self {
+            pro_tx_hash: w.pro_tx_hash,
+            address,
+            payee: w.payee,
+            status: w.status,
+            node_type: w.node_type,
+            platform_node_id: w.platform_node_id,
+            platform_p2p_port: w.platform_p2p_port,
+            platform_http_port: w.platform_http_port,
+            pos_penalty_score: w.pos_penalty_score,
+            consecutive_payments: w.consecutive_payments,
+            last_paid_time: w.last_paid_time,
+            last_paid_block: w.last_paid_block,
+            owner_address: w.owner_address,
+            voting_address: w.voting_address,
+            collateral_address: w.collateral_address,
+            pubkey_operator: w.pubkey_operator,
+            addresses: w.addresses,
+        })
+    }
 }
 
 // TODO: clean up the new structure + test deserialization
@@ -2116,6 +2236,12 @@ impl MasternodeAddresses {
     /// skipped because Dash Core uses `0` as a "not set" sentinel.
     fn first_valid_host_port(addrs: &[String]) -> Option<(String, u32)> {
         addrs.iter().filter_map(|a| parse_host_port(a)).find(|(_, p)| *p != 0)
+    }
+
+    fn has_non_placeholder_platform_entry(&self) -> bool {
+        self.platform_p2p.iter().chain(&self.platform_https).any(|entry| {
+            !matches!(parse_host_port(entry), Some((host, _)) if host == PLACEHOLDER_PLATFORM_HOST)
+        })
     }
 
     /// A masternode's addresses after a diff's `addresses`, as Core prints the resulting full
@@ -2244,22 +2370,20 @@ impl<'de> Deserialize<'de> for DMNPayout {
 
 #[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "DMNStateWire")]
 pub struct DMNState {
     /// Primary core P2P address. `[::]:0` when the masternode has no address or its primary
     /// address has no IP form (Tor, I2P); the nested [`addresses`](Self::addresses) keep those.
-    #[serde_as(serialize_as = "DisplayFromStr", deserialize_as = "ServiceOrUnspecified")]
+    #[serde_as(serialize_as = "DisplayFromStr")]
     pub service: SocketAddr,
     pub registered_height: u32,
-    #[serde(default, rename = "PoSeRevivedHeight", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "PoSeRevivedHeight")]
     pub pose_revived_height: Option<u32>,
-    #[serde(default, rename = "PoSeBanHeight", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "PoSeBanHeight")]
     pub pose_ban_height: Option<u32>,
     pub revocation_reason: u32,
     /// `None` for a shared masternode, whose owners are its share holders.
-    #[serde(default, deserialize_with = "deserialize_optional_address_or_hash")]
     pub owner_address: Option<[u8; 20]>,
-    #[serde(deserialize_with = "deserialize_address_or_hash")]
     pub voting_address: [u8; 20],
     /// Single owner payout address. Core prints at most one of `payoutAddress` and `payouts`,
     /// and neither for a shared masternode; [`apply_diff`](Self::apply_diff) keeps at most one
@@ -2269,24 +2393,83 @@ pub struct DMNState {
     /// extended-address ProTx version on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payouts: Option<Vec<DMNPayout>>,
-    #[serde(with = "serde_hex")]
+    #[serde(serialize_with = "serde_hex::serialize")]
     pub pub_key_operator: Vec<u8>,
     pub operator_payout_address: Option<Address<NetworkUnchecked>>,
-    #[serde(default, rename = "platformNodeID", deserialize_with = "deserialize_platform_node_id")]
+    #[serde(rename = "platformNodeID")]
     pub platform_node_id: Option<[u8; 20]>,
     /// `None` when absent or negative: Core prints `-1` for an Evo with no addresses.
     #[deprecated(note = "Core 23+ nested addresses.platform_p2p should be used instead")]
-    #[serde(default, rename = "platformP2PPort", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "platformP2PPort")]
     pub legacy_platform_p2p_port: Option<u32>,
     /// `None` when absent or negative: Core prints `-1` for an Evo with no addresses.
     #[deprecated(note = "Core 23+ nested addresses.platform_https should be used instead")]
-    #[serde(default, rename = "platformHTTPPort", deserialize_with = "deserialize_u32_opt")]
+    #[serde(rename = "platformHTTPPort")]
     pub legacy_platform_http_port: Option<u32>,
     /// Nested addresses; `None` when the source predates them (Core before 23, or a state
     /// rebuilt from stored ports). [`apply_diff`](Self::apply_diff) merges a diff's per-purpose
     /// `addresses` into them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub addresses: Option<MasternodeAddresses>,
+}
+
+#[serde_as]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DMNStateWire {
+    #[serde(default)]
+    #[serde_as(deserialize_as = "Option<ServiceOrUnspecified>")]
+    service: Option<SocketAddr>,
+    registered_height: u32,
+    #[serde(default, rename = "PoSeRevivedHeight", deserialize_with = "deserialize_u32_opt")]
+    pose_revived_height: Option<u32>,
+    #[serde(default, rename = "PoSeBanHeight", deserialize_with = "deserialize_u32_opt")]
+    pose_ban_height: Option<u32>,
+    revocation_reason: u32,
+    #[serde(default, deserialize_with = "deserialize_optional_address_or_hash")]
+    owner_address: Option<[u8; 20]>,
+    #[serde(deserialize_with = "deserialize_address_or_hash")]
+    voting_address: [u8; 20],
+    payout_address: Option<Address<NetworkUnchecked>>,
+    #[serde(default)]
+    payouts: Option<Vec<DMNPayout>>,
+    #[serde(deserialize_with = "serde_hex::deserialize")]
+    pub_key_operator: Vec<u8>,
+    operator_payout_address: Option<Address<NetworkUnchecked>>,
+    #[serde(default, rename = "platformNodeID", deserialize_with = "deserialize_platform_node_id")]
+    platform_node_id: Option<[u8; 20]>,
+    #[serde(default, rename = "platformP2PPort", deserialize_with = "deserialize_u32_opt")]
+    legacy_platform_p2p_port: Option<u32>,
+    #[serde(default, rename = "platformHTTPPort", deserialize_with = "deserialize_u32_opt")]
+    legacy_platform_http_port: Option<u32>,
+    #[serde(default)]
+    addresses: Option<MasternodeAddresses>,
+}
+
+impl TryFrom<DMNStateWire> for DMNState {
+    type Error = String;
+
+    #[allow(deprecated)]
+    fn try_from(w: DMNStateWire) -> Result<Self, Self::Error> {
+        let service = resolve_primary_service(w.service, w.addresses.as_ref(), "service")?;
+        Ok(Self {
+            service,
+            registered_height: w.registered_height,
+            pose_revived_height: w.pose_revived_height,
+            pose_ban_height: w.pose_ban_height,
+            revocation_reason: w.revocation_reason,
+            owner_address: w.owner_address,
+            voting_address: w.voting_address,
+            payout_address: w.payout_address,
+            payouts: w.payouts,
+            pub_key_operator: w.pub_key_operator,
+            operator_payout_address: w.operator_payout_address,
+            platform_node_id: w.platform_node_id,
+            legacy_platform_p2p_port: w.legacy_platform_p2p_port,
+            legacy_platform_http_port: w.legacy_platform_http_port,
+            addresses: w.addresses,
+        })
+    }
 }
 
 impl DMNState {
@@ -2409,6 +2592,26 @@ impl TryFrom<DMNStateDiffIntermediate> for DMNStateDiff {
 
         let platform_node_id =
             platform_node_id.as_deref().map(decode_platform_node_id).transpose()?;
+
+        let service = match service {
+            Some(service) => Some(service),
+            None => match addresses.as_ref().and_then(|a| a.as_ref()) {
+                Some(addrs) if !addrs.core_p2p.is_empty() => Some(
+                    parse_service(&addrs.core_p2p[0])
+                        .map_err(|_| encode::Error::ParseFailed("invalid service"))?,
+                ),
+                Some(addrs) if addrs.has_non_placeholder_platform_entry() => {
+                    Some(UNSPECIFIED_SERVICE)
+                }
+                _ if pub_key_operator
+                    .as_deref()
+                    .is_some_and(|key| !key.is_empty() && key.iter().all(|&b| b == 0)) =>
+                {
+                    Some(UNSPECIFIED_SERVICE)
+                }
+                _ => None,
+            },
+        };
 
         Ok(DMNStateDiff {
             service,
@@ -2598,7 +2801,10 @@ impl DMNState {
     /// it, and the `255.255.255.255` host of a legacy Evo's port-only change stands for the
     /// primary core address. For a legacy Evo the resolved platform addresses are then the
     /// same however the changes are batched into diffs. A diff that prints `service` but no
-    /// `addresses` empties the addresses (a revocation or an operator change). The flat
+    /// `addresses` empties the addresses (a revocation or an operator change); without
+    /// `-deprecatedrpc=service`, Core v24 prints neither `service` nor `addresses` on an
+    /// operator key change, so the old address stays until a full list is read (a revocation
+    /// still empties them from the all-zero `pubKeyOperator`). The flat
     /// platform ports keep what the diff prints, so after an extended-address Evo's revocation
     /// they keep their last value, while Core's full state prints `-1`; which value that is
     /// can depend on how Core batched the changes before the revocation, because the diff
@@ -3159,24 +3365,63 @@ pub struct QuorumMemberOfResult(pub Vec<QuorumMemberOf>);
 pub struct QuorumSnapshot {
     pub active_quorum_members: Vec<bool>,
     pub mn_skip_list_mode: u8,
-    pub mn_skip_list: Vec<u8>,
+    pub mn_skip_list: Vec<i32>,
 }
 
 #[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "QuorumMasternodeListItemWire")]
 pub struct QuorumMasternodeListItem {
-    #[serde(with = "serde_hex")]
+    #[serde(serialize_with = "serde_hex::serialize")]
     pub pro_reg_tx_hash: Vec<u8>,
-    #[serde(with = "serde_hex")]
+    #[serde(serialize_with = "serde_hex::serialize")]
     pub confirmed_hash: Vec<u8>,
-    #[serde_as(serialize_as = "DisplayFromStr", deserialize_as = "ServiceOrUnspecified")]
+    #[serde_as(serialize_as = "DisplayFromStr")]
     pub service: SocketAddr,
-    #[serde(with = "serde_hex")]
+    #[serde(serialize_with = "serde_hex::serialize")]
     pub pub_key_operator: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde_as(serialize_as = "Bytes")]
     pub voting_address: Vec<u8>,
     pub is_valid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<MasternodeAddresses>,
+}
+
+#[serde_as]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuorumMasternodeListItemWire {
+    #[serde(deserialize_with = "serde_hex::deserialize")]
+    pro_reg_tx_hash: Vec<u8>,
+    #[serde(deserialize_with = "serde_hex::deserialize")]
+    confirmed_hash: Vec<u8>,
+    #[serde(default)]
+    #[serde_as(deserialize_as = "Option<ServiceOrUnspecified>")]
+    service: Option<SocketAddr>,
+    #[serde(deserialize_with = "serde_hex::deserialize")]
+    pub_key_operator: Vec<u8>,
+    #[serde_as(deserialize_as = "Bytes")]
+    voting_address: Vec<u8>,
+    is_valid: bool,
+    #[serde(default)]
+    addresses: Option<MasternodeAddresses>,
+}
+
+impl TryFrom<QuorumMasternodeListItemWire> for QuorumMasternodeListItem {
+    type Error = String;
+
+    fn try_from(w: QuorumMasternodeListItemWire) -> Result<Self, Self::Error> {
+        let service = resolve_primary_service(w.service, w.addresses.as_ref(), "service")?;
+        Ok(Self {
+            pro_reg_tx_hash: w.pro_reg_tx_hash,
+            confirmed_hash: w.confirmed_hash,
+            service,
+            pub_key_operator: w.pub_key_operator,
+            voting_address: w.voting_address,
+            is_valid: w.is_valid,
+            addresses: w.addresses,
+        })
+    }
 }
 
 #[serde_as]
@@ -3190,7 +3435,7 @@ pub struct MasternodeDiff {
     #[serde_as(as = "Bytes")]
     pub cb_tx: Vec<u8>,
     #[serde(rename = "deletedMNs")]
-    pub deleted_mns: Vec<QuorumMasternodeListItem>,
+    pub deleted_mns: Vec<ProTxHash>,
     pub mn_list: Vec<QuorumMasternodeListItem>,
     pub deleted_quorums: Vec<QuorumItemDeleted>,
     pub new_quorums: Vec<QuorumMinableCommitments>,
@@ -3302,14 +3547,25 @@ impl From<MasternodeListDiffIntermediate> for MasternodeListDiff {
 pub struct QuorumRotationInfo {
     pub extra_share: bool,
     pub quorum_snapshot_at_h_minus_c: QuorumSnapshot,
+    #[serde(rename = "quorumSnapshotAtHMinus2C")]
     pub quorum_snapshot_at_h_minus_2c: QuorumSnapshot,
+    #[serde(rename = "quorumSnapshotAtHMinus3C")]
     pub quorum_snapshot_at_h_minus_3c: QuorumSnapshot,
+    /// Present with `extra_share` only.
+    #[serde(rename = "quorumSnapshotAtHMinus4C", skip_serializing_if = "Option::is_none")]
+    pub quorum_snapshot_at_h_minus_4c: Option<QuorumSnapshot>,
     pub mn_list_diff_tip: MasternodeDiff,
     pub mn_list_diff_h: MasternodeDiff,
     pub mn_list_diff_at_h_minus_c: MasternodeDiff,
+    #[serde(rename = "mnListDiffAtHMinus2C")]
     pub mn_list_diff_at_h_minus_2c: MasternodeDiff,
+    #[serde(rename = "mnListDiffAtHMinus3C")]
     pub mn_list_diff_at_h_minus_3c: MasternodeDiff,
-    pub block_hash_list: Vec<BlockHash>,
+    /// Present with `extra_share` only.
+    #[serde(rename = "mnListDiffAtHMinus4C", skip_serializing_if = "Option::is_none")]
+    pub mn_list_diff_at_h_minus_4c: Option<MasternodeDiff>,
+    /// The newest commitment of each quorum index.
+    pub last_commitment_per_index: Vec<QuorumMinableCommitments>,
     pub quorum_snapshot_list: Vec<QuorumSnapshot>,
     pub mn_list_diff_list: Vec<MasternodeDiff>,
 }
@@ -3710,17 +3966,38 @@ const UNSPECIFIED_SERVICE: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNS
 /// an `ip:port` is an error.
 struct ServiceOrUnspecified;
 
+fn parse_service(service: &str) -> Result<SocketAddr, String> {
+    match service.parse() {
+        Ok(service) => Ok(service),
+        Err(_) if is_privacy_network_service(service) => Ok(UNSPECIFIED_SERVICE),
+        Err(err) => Err(format!("invalid service {service:?}: {err}")),
+    }
+}
+
+fn resolve_primary_service(
+    flat: Option<SocketAddr>,
+    addresses: Option<&MasternodeAddresses>,
+    field: &'static str,
+) -> Result<SocketAddr, String> {
+    if let Some(service) = flat {
+        return Ok(service);
+    }
+    let Some(addresses) = addresses else {
+        return Err(format!("missing field `{field}`"));
+    };
+    match addresses.core_p2p.first() {
+        Some(primary) => parse_service(primary),
+        None => Ok(UNSPECIFIED_SERVICE),
+    }
+}
+
 impl<'de> DeserializeAs<'de, SocketAddr> for ServiceOrUnspecified {
     fn deserialize_as<D>(deserializer: D) -> Result<SocketAddr, D::Error>
     where
         D: Deserializer<'de>,
     {
         let service = String::deserialize(deserializer)?;
-        match service.parse() {
-            Ok(service) => Ok(service),
-            Err(_) if is_privacy_network_service(&service) => Ok(UNSPECIFIED_SERVICE),
-            Err(err) => Err(D::Error::custom(format_args!("invalid service {service:?}: {err}"))),
-        }
+        parse_service(&service).map_err(D::Error::custom)
     }
 }
 
@@ -3743,10 +4020,10 @@ mod tests {
 
     use crate::{
         Bip9SoftforkStatus, DMNPayout, DMNState, DMNStateDiff, ExtendedQuorumListResult,
-        GetBlockchainInfoResult, GetDeploymentInfoResult, Masternode, MasternodeAddresses,
-        MasternodeListDiff, MasternodeState, MasternodeStatus, MnSyncStatus, ProTxInfo,
-        QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType, deserialize_u32_opt,
-        parse_host_port,
+        GetBlockchainInfoResult, GetDeploymentInfoResult, LoadWalletResult, Masternode,
+        MasternodeAddresses, MasternodeDiff, MasternodeListDiff, MasternodeState, MasternodeStatus,
+        MnSyncStatus, ProTxInfo, QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType,
+        UnloadWalletResult, deserialize_u32_opt, parse_host_port,
     };
     use hex_conservative::DisplayHex;
 
@@ -5731,5 +6008,409 @@ mod tests {
         for (name, fork) in buried {
             assert_eq!(v24.deployments.get(name), Some(fork), "{name}");
         }
+    }
+
+    fn strip_keys(value: &mut serde_json::Value, keys: &[&str]) {
+        if let Some(obj) = value.as_object_mut() {
+            for key in keys {
+                obj.remove(*key);
+            }
+        }
+    }
+
+    fn with_addresses(
+        mut obj: serde_json::Value,
+        addresses: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        if let Some(addresses) = addresses {
+            obj["addresses"] = addresses;
+        }
+        obj
+    }
+
+    fn v24_dmn_state_json(addresses: Option<serde_json::Value>) -> serde_json::Value {
+        let mut state = evo_state_json("192.0.2.1:9999", 26656, 443);
+        strip_keys(&mut state, &["service", "platformP2PPort", "platformHTTPPort"]);
+        with_addresses(state, addresses)
+    }
+
+    fn v24_masternode_json(addresses: Option<serde_json::Value>) -> serde_json::Value {
+        with_addresses(
+            json!({
+                "proTxHash": "9a8cfd0e5fa3a7467b81a5a2fa41e40f7981591cfb62d86e35db37962c128bb0",
+                "payee": "ybhjexnMcGckdJCyUwFu3F25zPo4mqQg1k",
+                "status": "ENABLED",
+                "type": "Regular",
+                "pospenaltyscore": 0,
+                "consecutivePayments": 3,
+                "lastpaidtime": 1727700000,
+                "lastpaidblock": 1641,
+                "owneraddress": "yLtkvxSueGSufQZQq8L9GVHch9QRqJqGkZ",
+                "votingaddress": "yLtkvxSueGSufQZQq8L9GVHch9QRqJqGkZ",
+                "collateraladdress": "yd2PwFoqtEJdnJVSEzBDMxVnFVgEvJyvyY",
+                "pubkeyoperator": "a792ce1af5f7bb9281053b3934cb8b08d00d075a56498e1a525388ce467f188e8a80911fd96a20982baa9b9678452534"
+            }),
+            addresses,
+        )
+    }
+
+    fn v24_quorum_item_json(addresses: Option<serde_json::Value>) -> serde_json::Value {
+        with_addresses(
+            json!({
+                "nVersion": 3,
+                "nType": 0,
+                "proRegTxHash": "c560a9be2be9db79e1aaa16e4dd3cd22bddcb0155f88aba68aa4797d375ef370",
+                "confirmedHash": "000000c8d2f1a47d3cbbd3c3a4a4f0f2e04ec1d3cb14ae8f4f14f16e1ad6c9d4",
+                "pubKeyOperator": "8ed3f0c208efbcfc815cbfb94490dc68cf2e29d44dd9f8a91e20e06057aa110d7062c8ab7ccc85a9ff0c88760157f563",
+                "votingAddress": "ySM11LUD65Bi4p1gm68XLkdWc65TBKRzvQ",
+                "isValid": true
+            }),
+            addresses,
+        )
+    }
+
+    fn assert_v24_primary_address<T>(
+        flat_field: &str,
+        build: impl Fn(Option<serde_json::Value>) -> serde_json::Value,
+        primary: impl Fn(&T) -> SocketAddr,
+        addresses: impl Fn(&T) -> Option<&MasternodeAddresses>,
+    ) where
+        T: for<'de> Deserialize<'de> + Serialize + std::fmt::Debug,
+    {
+        let ipv4: T = serde_json::from_value(build(Some(json!({"core_p2p": ["192.0.2.30:9999"]}))))
+            .expect("IPv4 from addresses");
+        assert_eq!(primary(&ipv4), "192.0.2.30:9999".parse::<SocketAddr>().unwrap());
+        assert_eq!(
+            addresses(&ipv4).map(|a| a.core_p2p.as_slice()),
+            Some(&["192.0.2.30:9999".to_string()][..])
+        );
+
+        let ipv6: T =
+            serde_json::from_value(build(Some(json!({"core_p2p": ["[2001:db8::4]:9999"]}))))
+                .expect("IPv6 from addresses");
+        assert_eq!(primary(&ipv6), "[2001:db8::4]:9999".parse::<SocketAddr>().unwrap());
+
+        for non_ip in [TOR_SERVICE, I2P_SERVICE] {
+            let entry: T = serde_json::from_value(build(Some(
+                json!({"core_p2p": [non_ip, "192.0.2.32:9999"]}),
+            )))
+            .expect("Tor/I2P from addresses");
+            assert_eq!(primary(&entry), unspecified_service(), "{non_ip}");
+            assert_eq!(
+                addresses(&entry).map(|a| a.core_p2p.as_slice()),
+                Some(&[non_ip.to_string(), "192.0.2.32:9999".to_string()][..])
+            );
+        }
+
+        for empty in [json!({}), json!({"platform_p2p": ["192.0.2.30:26656"]})] {
+            let entry: T = serde_json::from_value(build(Some(empty)))
+                .expect("addresses without core_p2p gives unspecified");
+            assert_eq!(primary(&entry), unspecified_service());
+            assert!(addresses(&entry).is_some());
+        }
+
+        let bad = serde_json::from_value::<T>(build(Some(json!({"core_p2p": ["not-an-address"]}))));
+        assert!(bad.is_err(), "garbage core_p2p entry must fail, got {bad:?}");
+
+        for flat in ["192.0.2.1:9999", "[::]:0"] {
+            let mut both = build(Some(json!({"core_p2p": ["192.0.2.2:9999"]})));
+            both[flat_field] = json!(flat);
+            let entry: T = serde_json::from_value(both).expect("both flat and addresses");
+            assert_eq!(primary(&entry), flat.parse::<SocketAddr>().unwrap(), "flat field wins");
+        }
+
+        let mut legacy = build(None);
+        legacy[flat_field] = json!("192.0.2.1:9999");
+        let legacy: T = serde_json::from_value(legacy).expect("flat field alone");
+        assert_eq!(addresses(&legacy), None);
+        let serialized = serde_json::to_value(&legacy).expect("serializable");
+        assert_eq!(serialized[flat_field], "192.0.2.1:9999");
+        assert!(serialized.get("addresses").is_none(), "None addresses omitted on serialize");
+
+        let neither = serde_json::from_value::<T>(build(None));
+        let err = neither.expect_err("neither field must be an error").to_string();
+        assert!(err.contains(flat_field), "error {err:?} should name `{flat_field}`");
+    }
+
+    #[test]
+    fn dmn_state_fills_service_from_v24_addresses() {
+        assert_v24_primary_address::<DMNState>(
+            "service",
+            v24_dmn_state_json,
+            |s| s.service,
+            |s| s.addresses.as_ref(),
+        );
+    }
+
+    #[test]
+    fn masternode_fills_address_from_v24_addresses() {
+        assert_v24_primary_address::<Masternode>(
+            "address",
+            v24_masternode_json,
+            |m| m.address,
+            |m| m.addresses.as_ref(),
+        );
+
+        let mut evo_json = v24_masternode_json(Some(json!({
+            "core_p2p": ["192.0.2.30:9999"],
+            "platform_p2p": ["192.0.2.30:26656"],
+            "platform_https": ["192.0.2.30:443"]
+        })));
+        evo_json["type"] = json!("Evo");
+        evo_json["platformNodeID"] = json!("f2dbd9b0a1f541a7c44d34a58674d0262f5feca5");
+        evo_json["platformP2PPort"] = json!(26656);
+        evo_json["platformHTTPPort"] = json!(443);
+        let evo: Masternode = serde_json::from_value(evo_json).expect("Evo masternode");
+        assert_eq!(
+            serde_json::from_value::<Masternode>(serde_json::to_value(&evo).unwrap()).unwrap(),
+            evo,
+            "Masternode serialize/deserialize attributes stay in sync"
+        );
+    }
+
+    #[test]
+    fn masternode_status_reads_default_v24_answer() {
+        let status: MasternodeStatus = serde_json::from_value(json!({
+            "outpoint": "ff6226e6c97bfcf40b6d04e12e3f75678024988823bfba28cde2a9ac11b1a765-1",
+            "service": "192.0.2.30:9999",
+            "proTxHash": "c560a9be2be9db79e1aaa16e4dd3cd22bddcb0155f88aba68aa4797d375ef370",
+            "type": "Evo",
+            "collateralHash": "ff6226e6c97bfcf40b6d04e12e3f75678024988823bfba28cde2a9ac11b1a765",
+            "collateralIndex": 1,
+            "dmnState": v24_dmn_state_json(Some(json!({"core_p2p": ["192.0.2.30:9999"]}))),
+            "state": "READY",
+            "status": "Ready",
+            "quorumParticipation": true
+        }))
+        .expect("default v24 masternode status");
+        let expected: SocketAddr = "192.0.2.30:9999".parse().unwrap();
+        assert_eq!(status.service, expected);
+        assert_eq!(status.dmn_state.unwrap().service, expected);
+    }
+
+    #[test]
+    fn quorum_masternode_list_item_fills_service_from_v24_addresses() {
+        assert_v24_primary_address::<QuorumMasternodeListItem>(
+            "service",
+            v24_quorum_item_json,
+            |i| i.service,
+            |i| i.addresses.as_ref(),
+        );
+
+        let item: QuorumMasternodeListItem = serde_json::from_value(v24_quorum_item_json(Some(
+            json!({"core_p2p": ["192.0.2.30:9999"]}),
+        )))
+        .expect("quorum item");
+        assert_eq!(
+            serde_json::from_value::<QuorumMasternodeListItem>(
+                serde_json::to_value(&item).unwrap()
+            )
+            .unwrap(),
+            item,
+            "QuorumMasternodeListItem serialize/deserialize attributes stay in sync"
+        );
+    }
+
+    #[test]
+    fn dmn_state_diff_fills_service_from_v24_addresses() {
+        let ipv4 = core_diff(json!({"addresses": {"core_p2p": ["192.0.2.41:9999"]}}));
+        assert_eq!(ipv4.service, Some("192.0.2.41:9999".parse().unwrap()));
+
+        let ipv6 = core_diff(json!({"addresses": {"core_p2p": ["[2001:db8::4]:9999"]}}));
+        assert_eq!(ipv6.service, Some("[2001:db8::4]:9999".parse().unwrap()));
+
+        let tor = core_diff(json!({"addresses": {"core_p2p": [TOR_SERVICE, "192.0.2.10:9999"]}}));
+        assert_eq!(tor.service, Some(unspecified_service()));
+
+        let platform_only =
+            core_diff(json!({"addresses": {"platform_p2p": ["255.255.255.255:36656"]}}));
+        assert_eq!(platform_only.service, None);
+
+        let emptied_with_port = core_diff(json!({"addresses": {"platform_p2p": ["[::]:36656"]}}));
+        assert_eq!(emptied_with_port.service, Some(unspecified_service()));
+
+        let revoked = core_diff(json!({"pubKeyOperator": "0".repeat(96)}));
+        assert_eq!(revoked.service, Some(unspecified_service()));
+
+        let key_changed = core_diff(json!({
+            "pubKeyOperator": "a95f39de3bb4748d9406d288e70fc8fc09dc9c2ca4fc9f944ad7f5acb2657e7a5e51939292bb83f0b1fbd4d29588ccee"
+        }));
+        assert_eq!(key_changed.service, None);
+
+        let empty_addrs = core_diff(json!({"addresses": {}}));
+        assert_eq!(empty_addrs.service, None);
+
+        let neither = core_diff(json!({"PoSeBanHeight": 305}));
+        assert_eq!(neither.service, None);
+        assert_eq!(neither.addresses, None);
+
+        let both = core_diff(json!({
+            "service": "192.0.2.1:9999",
+            "addresses": {"core_p2p": ["192.0.2.2:9999"]}
+        }));
+        assert_eq!(both.service, Some("192.0.2.1:9999".parse().unwrap()));
+
+        let bad = serde_json::from_value::<DMNStateDiff>(
+            json!({"addresses": {"core_p2p": ["not-an-address"]}}),
+        );
+        assert!(bad.is_err(), "garbage core_p2p in diff must fail, got {bad:?}");
+    }
+
+    #[test]
+    fn dmn_state_apply_diff_from_default_v24_matches_deprecated_service_output() {
+        let v24_state = |ip: &str, p2p_port: u16, http_port: u16| -> DMNState {
+            let mut state: serde_json::Value =
+                serde_json::from_str(CORE_V24_LEGACY_EVO_STATE).expect("valid json");
+            strip_keys(&mut state, &["service", "platformP2PPort", "platformHTTPPort"]);
+            state["addresses"] = json!({
+                "core_p2p": [format!("{ip}:9999")],
+                "platform_https": [format!("{ip}:{http_port}")],
+                "platform_p2p": [format!("{ip}:{p2p_port}")]
+            });
+            serde_json::from_value(state).expect("default v24 state")
+        };
+
+        let addr_diff = core_diff(json!({"addresses": {"core_p2p": ["192.0.2.41:9999"]}}));
+        let whole_addr_diff = core_diff(json!({
+            "addresses": {
+                "core_p2p": ["192.0.2.41:9999"],
+                "platform_https": ["192.0.2.41:443"],
+                "platform_p2p": ["192.0.2.41:26656"]
+            }
+        }));
+        let port_diff =
+            core_diff(json!({"addresses": {"platform_p2p": ["255.255.255.255:36656"]}}));
+        let combined = core_diff(json!({
+            "addresses": {
+                "core_p2p": ["192.0.2.41:9999"],
+                "platform_p2p": ["192.0.2.41:36656"]
+            }
+        }));
+
+        let expected_moved = v24_state("192.0.2.41", 26656, 443);
+        assert_eq!(
+            applied(v24_state("192.0.2.40", 26656, 443), [addr_diff.clone()]),
+            expected_moved
+        );
+        assert_eq!(applied(v24_state("192.0.2.40", 26656, 443), [whole_addr_diff]), expected_moved);
+
+        let batched = applied(v24_state("192.0.2.40", 26656, 443), [combined]);
+        let stepped = applied(v24_state("192.0.2.40", 26656, 443), [addr_diff, port_diff]);
+        let expected = v24_state("192.0.2.41", 36656, 443);
+        assert_eq!(batched, expected);
+        assert_eq!(stepped, expected);
+
+        let with_deprecated = legacy_evo_full_state("192.0.2.41", 36656, 443);
+        assert_eq!(stepped.service, with_deprecated.service);
+        assert_eq!(stepped.addresses, with_deprecated.addresses);
+        assert_eq!(stepped.platform_p2p_address(), with_deprecated.platform_p2p_address());
+        assert_eq!(stepped.platform_http_address(), with_deprecated.platform_http_address());
+
+        // Legacy Evo whose platform port changed and whose operator fields were reset in the
+        // same diff window: Core prints `[::]:<port>` without `core_p2p` or `service`.
+        let port_then_reset = core_diff(json!({
+            "PoSeBanHeight": 1300,
+            "pubKeyOperator": "a95f39de3bb4748d9406d288e70fc8fc09dc9c2ca4fc9f944ad7f5acb2657e7a5e51939292bb83f0b1fbd4d29588ccee",
+            "addresses": {"platform_p2p": ["[::]:36656"]}
+        }));
+        let port_then_reset_with_service = core_diff(json!({
+            "service": "[::]:0",
+            "PoSeBanHeight": 1300,
+            "pubKeyOperator": "a95f39de3bb4748d9406d288e70fc8fc09dc9c2ca4fc9f944ad7f5acb2657e7a5e51939292bb83f0b1fbd4d29588ccee",
+            "addresses": {"platform_p2p": ["[::]:36656"]}
+        }));
+        let initial = v24_state("192.0.2.40", 26656, 443);
+        let from_default = applied(initial.clone(), [port_then_reset]);
+        let from_deprecated = applied(initial, [port_then_reset_with_service]);
+        assert_eq!(from_default, from_deprecated);
+        assert_eq!(from_default.service, unspecified_service());
+        assert_eq!(from_default.addresses, Some(MasternodeAddresses::default()));
+    }
+
+    #[test]
+    fn load_wallet_result_reads_warning_and_warnings() {
+        let old: LoadWalletResult =
+            serde_json::from_value(json!({"name": "w", "warning": "legacy"}))
+                .expect("old LoadWalletResult");
+        assert_eq!(old.name, "w");
+        assert_eq!(old.warning.as_deref(), Some("legacy"));
+        assert_eq!(old.warnings, None);
+        assert!(serde_json::to_value(&old).unwrap().get("warnings").is_none());
+
+        let v24: LoadWalletResult =
+            serde_json::from_value(json!({"name": "w", "warnings": ["a", "b"]}))
+                .expect("v24 LoadWalletResult");
+        assert_eq!(v24.name, "w");
+        assert_eq!(v24.warning, None);
+        assert_eq!(v24.warnings, Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(serde_json::to_value(&v24).unwrap()["warnings"], json!(["a", "b"]));
+    }
+
+    #[test]
+    fn unload_wallet_result_reads_v24_and_legacy_forms() {
+        let empty: UnloadWalletResult =
+            serde_json::from_value(json!({})).expect("v24 empty object");
+        assert_eq!(empty, UnloadWalletResult::Empty());
+
+        let warnings: UnloadWalletResult =
+            serde_json::from_value(json!({"warnings": ["a", "b"]})).expect("v24 warnings list");
+        assert_eq!(
+            warnings,
+            UnloadWalletResult::Warnings {
+                warnings: vec!["a".to_string(), "b".to_string()]
+            }
+        );
+        assert_eq!(serde_json::to_value(&warnings).unwrap(), json!({"warnings": ["a", "b"]}));
+
+        let both: UnloadWalletResult =
+            serde_json::from_value(json!({"warning": "a", "warnings": ["a"]}))
+                .expect("v24 deprecated warning + warnings");
+        assert_eq!(
+            both,
+            UnloadWalletResult::Warnings {
+                warnings: vec!["a".to_string()]
+            }
+        );
+
+        let legacy: UnloadWalletResult =
+            serde_json::from_value(json!({"warning": "legacy"})).expect("legacy warning string");
+        assert_eq!(
+            legacy,
+            UnloadWalletResult::Warning {
+                warning: "legacy".to_string()
+            }
+        );
+
+        let seq_empty: UnloadWalletResult =
+            serde_json::from_value(json!([])).expect("empty array form");
+        assert_eq!(seq_empty, UnloadWalletResult::Empty());
+
+        let null_empty: UnloadWalletResult =
+            serde_json::from_value(serde_json::Value::Null).expect("null form");
+        assert_eq!(null_empty, UnloadWalletResult::Empty());
+
+        assert!(serde_json::from_value::<UnloadWalletResult>(json!({"warnings": 1})).is_err());
+        assert!(serde_json::from_value::<UnloadWalletResult>(json!({"unknown": true})).is_err());
+    }
+
+    #[test]
+    fn masternode_diff_reads_deleted_mns_as_pro_tx_hashes() {
+        let deleted = "c560a9be2be9db79e1aaa16e4dd3cd22bddcb0155f88aba68aa4797d375ef370";
+        let diff: MasternodeDiff = serde_json::from_value(json!({
+            "nVersion": 1,
+            "baseBlockHash": "0000000000000000000000000000000000000000000000000000000000000001",
+            "blockHash": "0000000000000000000000000000000000000000000000000000000000000002",
+            "cbTxMerkleTree": "00",
+            "cbTx": "00",
+            "deletedMNs": [deleted],
+            "mnList": [v24_quorum_item_json(Some(json!({"core_p2p": ["192.0.2.30:9999"]})))],
+            "deletedQuorums": [],
+            "newQuorums": [],
+            "merkleRootMNList": "00".repeat(32),
+            "merkleRootQuorums": "00".repeat(32)
+        }))
+        .expect("protx diff with deletedMNs hashes");
+        assert_eq!(diff.deleted_mns, vec![deleted.parse::<dashcore::ProTxHash>().unwrap()]);
+        assert_eq!(serde_json::to_value(&diff).unwrap()["deletedMNs"], json!([deleted]));
     }
 }

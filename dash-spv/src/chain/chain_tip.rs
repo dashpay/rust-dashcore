@@ -219,7 +219,7 @@ mod tests {
 
         // Active tip should update
         let active = manager.get_active_tip().expect("Should have an active tip");
-        assert_eq!(active.chain_work.as_bytes()[31], 10);
+        assert_eq!(active.chain_work.to_bytes()[31], 10);
     }
 
     #[test]
@@ -237,7 +237,7 @@ mod tests {
 
         // The tip with work=5 should have been evicted
         let tips = manager.get_all_tips();
-        assert!(tips.iter().all(|t| t.chain_work.as_bytes()[31] >= 7));
+        assert!(tips.iter().all(|t| t.chain_work.to_bytes()[31] >= 7));
     }
 
     #[test]

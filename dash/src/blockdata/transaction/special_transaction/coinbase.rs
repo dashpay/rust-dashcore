@@ -186,7 +186,18 @@ impl<'de> serde::Deserialize<'de> for CoinbasePayload {
 }
 
 impl CoinbasePayload {
-    /// Latest spec version of the Coinbase payload.
+    /// The version [`Self::new`] builds. It is not valid on every chain: Dash Core's `CheckCbTx`
+    /// (`src/evo/cbtx.cpp`, v23.1.8 and v24.0.0-rc.3) accepts exactly one version range per
+    /// deployment state, as `bad-cbtx-version` otherwise.
+    ///
+    /// - Before V20 the version must be below 3 (and at least 2 once DIP0008 is active).
+    /// - From V20 it must be at least 3. At v23.1.8 that is the last version Core knows.
+    /// - At v24.0.0-rc.3 version 4 is required once both V20 and V24 are active, and rejected in
+    ///   every other state.
+    ///
+    /// So version 3 is rejected before V20 and once V24 activates; it is only valid while V20 is
+    /// active and V24 is not. Core v24 builds version 4, with [`Self::merkle_root_asset_unlocks`],
+    /// once V24 is active.
     pub const CURRENT_VERSION: u16 = 3;
 
     /// Create a new Coinbase payload at [`Self::CURRENT_VERSION`].

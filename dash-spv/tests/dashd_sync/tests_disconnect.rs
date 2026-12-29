@@ -12,6 +12,7 @@ use dash_spv::test_utils::TestChain;
 /// (automatic reconnection). After all disconnections, waits for full sync.
 #[tokio::test]
 async fn test_sync_with_peer_disconnection() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -30,6 +31,7 @@ async fn test_sync_with_peer_disconnection() {
 /// mechanism (known addresses + DNS fallback) instead of the exclusive peer list.
 #[tokio::test]
 async fn test_sync_with_peer_disconnection_non_exclusive() {
+    out_under_rdashd!();
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };

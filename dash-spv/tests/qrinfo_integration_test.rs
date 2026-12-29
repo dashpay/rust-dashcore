@@ -1,6 +1,6 @@
 //! Integration tests for QRInfo message handling
 
-use dash_spv::test_utils::WORK_DIFF_DEPTH;
+use dash_evo::llmq::WORK_DIFF_DEPTH;
 use dashcore::{
     bls_sig_utils::{BLSPublicKey, BLSSignature},
     hash_types::QuorumVVecHash,

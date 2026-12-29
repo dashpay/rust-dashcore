@@ -41,6 +41,7 @@ use bincode::{Decode, Encode};
 use hashes::{HashEngine, sha256d};
 
 use crate::blockdata::transaction::special_transaction::SpecialTransactionBasePayloadEncodable;
+use crate::blockdata::transaction::special_transaction::provider_update_service::ProTxVersion;
 use crate::bls_sig_utils::BLSSignature;
 use crate::consensus::{Decodable, Encodable, encode};
 use crate::hash_types::{InputsHash, SpecialTransactionPayloadHash, Txid};
@@ -115,6 +116,9 @@ impl Encodable for ProviderUpdateRevocationPayload {
 impl Decodable for ProviderUpdateRevocationPayload {
     fn consensus_decode<R: io::Read + ?Sized>(r: &mut R) -> Result<Self, encode::Error> {
         let version = u16::consensus_decode(r)?;
+        if version == 0 || version > ProTxVersion::ExtAddr as u16 {
+            return Err(encode::Error::ParseFailed("unsupported ProUpRevTx version"));
+        }
         let pro_tx_hash = Txid::consensus_decode(r)?;
         let reason = u16::consensus_decode(r)?;
         let inputs_hash = InputsHash::consensus_decode(r)?;

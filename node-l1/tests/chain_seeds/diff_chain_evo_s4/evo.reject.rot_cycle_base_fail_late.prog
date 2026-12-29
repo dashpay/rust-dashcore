@@ -1,0 +1,10 @@
+# S4: 5 blocks of spends, then rot_cycle_base_fail_late on the next block, refused with bad-cbtx-mnmerkleroot; then the chain goes on.
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+mutate_evo rot_cycle_base_fail_late
+extend main 1
+extend main 1
+extend main 1

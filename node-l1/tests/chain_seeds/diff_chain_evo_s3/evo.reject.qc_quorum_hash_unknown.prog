@@ -1,0 +1,10 @@
+# S3: 5 blocks of spends, then qc_quorum_hash_unknown on the next block, refused with bad-qc-quorum-hash; then the chain goes on.
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+extend main 1 tx=spends
+mutate_evo qc_quorum_hash_unknown
+extend main 1
+extend main 1
+extend main 1

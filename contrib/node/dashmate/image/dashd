@@ -1,0 +1,8 @@
+#!/bin/sh
+# An import from Dash Core's data directory leaves rdashd's beside it. dashmate mounts dash.conf in .dashcore.
+if [ -d "$HOME/.rdashcore" ]; then
+    set -- -datadir="$HOME/.rdashcore" -conf="$HOME/.dashcore/dash.conf" "$@"
+else
+    set -- -datadir="$HOME/.dashcore" "$@"
+fi
+exec rdashd "$@"

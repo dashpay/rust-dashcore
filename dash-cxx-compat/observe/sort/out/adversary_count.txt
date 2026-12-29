@@ -1,0 +1,1 @@
+adversary inputs: 55395, fallback reached: 29773, least length per side: 37 36 36

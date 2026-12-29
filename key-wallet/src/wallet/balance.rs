@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// Both `confirmed` and `unconfirmed` funds are spendable — the
 /// split exists purely so callers can surface the distinction to
-/// users. `spendable()` returns their sum.
+/// users. `spendable()` returns their sum. Sums stop at `u64::MAX`: a
+/// light client can be sent more unconfirmed value than there are coins.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct WalletCoreBalance {
@@ -52,7 +53,7 @@ impl WalletCoreBalance {
 
     /// Get the total spendable balance (confirmed + unconfirmed).
     pub fn spendable(&self) -> u64 {
-        self.confirmed + self.unconfirmed
+        self.confirmed.saturating_add(self.unconfirmed)
     }
 
     /// Get the immature balance.
@@ -67,7 +68,7 @@ impl WalletCoreBalance {
 
     /// Get the total balance.
     pub fn total(&self) -> u64 {
-        self.confirmed + self.unconfirmed + self.immature + self.locked
+        self.spendable().saturating_add(self.immature).saturating_add(self.locked)
     }
 }
 
@@ -87,10 +88,10 @@ impl Display for WalletCoreBalance {
 
 impl AddAssign for WalletCoreBalance {
     fn add_assign(&mut self, other: Self) {
-        self.confirmed += other.confirmed;
-        self.unconfirmed += other.unconfirmed;
-        self.immature += other.immature;
-        self.locked += other.locked;
+        self.confirmed = self.confirmed.saturating_add(other.confirmed);
+        self.unconfirmed = self.unconfirmed.saturating_add(other.unconfirmed);
+        self.immature = self.immature.saturating_add(other.immature);
+        self.locked = self.locked.saturating_add(other.locked);
     }
 }
 
@@ -110,10 +111,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "attempt to add with overflow")]
-    fn test_balance_overflow() {
-        let balance = WalletCoreBalance::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
-        balance.total();
+    fn sums_stop_at_u64_max() {
+        let full = WalletCoreBalance::new(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+        assert_eq!(full.spendable(), u64::MAX);
+        assert_eq!(full.total(), u64::MAX);
+        assert_eq!(WalletCoreBalance::new(0, 0, u64::MAX, 1).total(), u64::MAX);
+
+        let mut added = full;
+        added += WalletCoreBalance::new(1, 1, 1, 1);
+        assert_eq!(added, full);
+
+        let mut exact = WalletCoreBalance::new(u64::MAX - 1, 0, 0, 0);
+        exact += WalletCoreBalance::new(1, 0, 0, 0);
+        assert_eq!(exact.confirmed(), u64::MAX);
     }
 
     #[test]

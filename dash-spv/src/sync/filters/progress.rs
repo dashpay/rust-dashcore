@@ -120,6 +120,17 @@ impl FiltersProgress {
         }
     }
 
+    /// Lower every height past `keep` to it, the chain above it replaced, and take the filter
+    /// header tip as stored.
+    pub(crate) fn rewind(&mut self, keep: Option<u32>, filter_header_tip: u32) {
+        if let Some(keep) = keep {
+            self.committed_height = self.committed_height.min(keep);
+            self.stored_height = self.stored_height.min(keep);
+        }
+        self.filter_header_tip_height = filter_header_tip;
+        self.bump_last_activity();
+    }
+
     /// Add a number to the downloaded counter.
     pub fn add_downloaded(&mut self, count: u32) {
         self.downloaded += count;

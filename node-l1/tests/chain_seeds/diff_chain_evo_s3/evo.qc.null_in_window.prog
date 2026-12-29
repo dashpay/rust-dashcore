@@ -1,0 +1,2 @@
+# S3: eight blocks, into the mining window, whose blocks carry null commitments.
+extend main 8

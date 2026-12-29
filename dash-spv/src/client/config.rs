@@ -1,9 +1,15 @@
 //! Configuration management for the Dash SPV client.
 
+use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
+
+use dash_clock::{Clock, SystemClock};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use dash_params::ChainOption;
+use dashcore::network::constants::NetworkExt as _;
 use dashcore::Network;
 // Serialization removed due to complex Address types
 
@@ -23,11 +29,17 @@ pub enum MempoolStrategy {
 }
 
 /// Configuration for the Dash SPV client.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[repr(C)]
 pub struct ClientConfig {
     /// Network to connect to.
     pub network: Network,
+
+    /// Time source for initial anchor selection.
+    pub clock: Arc<dyn Clock>,
+
+    /// Overall deadline for a quorum lookup.
+    pub quorum_lookup_timeout: Duration,
 
     /// List of peer addresses to connect to.
     pub peers: Vec<SocketAddr>,
@@ -94,6 +106,11 @@ pub struct ClientConfig {
     /// The client will use the nearest checkpoint at or before this height.
     pub start_from_height: Option<u32>,
 
+    /// Without `start_from_height`, the lowest height that a wallet's birth height starts the
+    /// chain at. `None` is the network's own: no HD wallet is older than mainnet's. Set it to 0
+    /// when the wallets can hold older keys and every birth height is a real one.
+    pub start_floor: Option<u32>,
+
     /// Time-to-live (seconds) for unfunded receive-address reservations,
     /// periodically reclaimed by the sweep so a hand-out that is never paid and
     /// never released does not pin gap-limit headroom forever. `Some(secs)`
@@ -105,22 +122,69 @@ pub struct ClientConfig {
     /// Devnet-only configuration. Must be `Some` iff `network == Network::Devnet`.
     pub devnet: Option<DevnetConfig>,
 
+    /// Chain parameter overrides applied when constructing this client's setup.
+    pub chain_args: Vec<(ChainOption, Option<String>)>,
+
+    /// Whether ChainLocks are accepted. `None` uses the network default.
+    pub chainlocks_enabled: Option<bool>,
+
     /// Transport preference for peer connections (V1, V2, or V2 with fallback).
     /// Default is V2Preferred: try V2 encrypted transport first, fall back to V1.
     pub transport_preference: TransportPreference,
+
+    /// Whether the router keeps its address manager (`peers.dat`) and anchors in the store.
+    /// Bans persist either way.
+    pub persist_addrman: bool,
 }
+
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("ClientConfig");
+        d.field("network", &self.network)
+            .field("clock", &"Clock")
+            .field("quorum_lookup_timeout", &self.quorum_lookup_timeout)
+            .field("peers", &self.peers)
+            .field("restrict_to_configured_peers", &self.restrict_to_configured_peers)
+            .field("storage_path", &self.storage_path)
+            .field("validation_mode", &self.validation_mode)
+            .field("enable_filters", &self.enable_filters)
+            .field("enable_masternodes", &self.enable_masternodes)
+            .field("max_peers", &self.max_peers)
+            .field("user_agent", &self.user_agent)
+            .field("enable_mempool_tracking", &self.enable_mempool_tracking)
+            .field("mempool_strategy", &self.mempool_strategy)
+            .field("max_mempool_transactions", &self.max_mempool_transactions)
+            .field("fetch_mempool_transactions", &self.fetch_mempool_transactions)
+            .field("broadcast_holdout", &self.broadcast_holdout)
+            .field("broadcast_acceptance_threshold", &self.broadcast_acceptance_threshold)
+            .field("broadcast_acceptance_timeout", &self.broadcast_acceptance_timeout)
+            .field("start_from_height", &self.start_from_height)
+            .field("start_floor", &self.start_floor)
+            .field("reservation_sweep_ttl_secs", &self.reservation_sweep_ttl_secs)
+            .field("devnet", &self.devnet)
+            .field("chain_args", &self.chain_args)
+            .field("chainlocks_enabled", &self.chainlocks_enabled)
+            .field("transport_preference", &self.transport_preference);
+        d.field("persist_addrman", &self.persist_addrman);
+        d.finish()
+    }
+}
+
+pub(crate) const DEFAULT_MAX_PEERS: u32 = 3;
 
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
             network: Network::Mainnet,
+            clock: Arc::new(SystemClock),
+            quorum_lookup_timeout: Duration::from_secs(10),
             peers: vec![],
             restrict_to_configured_peers: false,
             storage_path: PathBuf::from("./dash-spv-storage"),
             validation_mode: ValidationMode::Full,
             enable_filters: true,
             enable_masternodes: true,
-            max_peers: 3,
+            max_peers: DEFAULT_MAX_PEERS,
             user_agent: concat!("/dash-spv:", env!("CARGO_PKG_VERSION"), "/").to_string(),
             // Mempool defaults
             enable_mempool_tracking: true,
@@ -132,9 +196,13 @@ impl Default for ClientConfig {
             broadcast_acceptance_threshold: 1,
             broadcast_acceptance_timeout: Duration::from_secs(60),
             start_from_height: None,
+            start_floor: None,
             reservation_sweep_ttl_secs: Some(3600),
             devnet: None,
+            chain_args: Vec::new(),
+            chainlocks_enabled: None,
             transport_preference: TransportPreference::default(),
+            persist_addrman: true,
         }
     }
 }
@@ -162,6 +230,12 @@ impl ClientConfig {
     /// Create a configuration for regtest.
     pub fn regtest() -> Self {
         Self::new(Network::Regtest)
+    }
+
+    /// Set the ChainLock intake switch.
+    pub fn with_chainlocks_enabled(mut self, enabled: Option<bool>) -> Self {
+        self.chainlocks_enabled = enabled;
+        self
     }
 
     /// Add a peer address.
@@ -253,6 +327,11 @@ impl ClientConfig {
         }
     }
 
+    /// The lowest height that a wallet's birth height starts the chain at.
+    pub(crate) fn birth_floor(&self) -> u32 {
+        self.start_floor.unwrap_or_else(|| self.network.hd_wallet_sync_floor())
+    }
+
     /// Set the starting height for synchronization.
     pub fn with_start_height(mut self, height: u32) -> Self {
         self.start_from_height = Some(height);
@@ -289,6 +368,26 @@ impl ClientConfig {
         self
     }
 
+    /// Set whether the router keeps its address manager and anchors.
+    pub fn with_persist_addrman(mut self, persist: bool) -> Self {
+        self.persist_addrman = persist;
+        self
+    }
+
+    /// The part of [`Self::validate`] that checks `chain_args`: refused on mainnet and testnet,
+    /// and never `ChainOption::Devnet`.
+    pub fn validate_chain_args(&self) -> Result<(), String> {
+        if matches!(self.network, Network::Mainnet | Network::Testnet)
+            && !self.chain_args.is_empty()
+        {
+            return Err("chain_args are only valid on Devnet and Regtest".to_string());
+        }
+        if self.chain_args.iter().any(|(option, _)| *option == ChainOption::Devnet) {
+            return Err("chain_args must not contain ChainOption::Devnet".to_string());
+        }
+        Ok(())
+    }
+
     /// Validate the configuration.
     pub fn validate(&self) -> Result<(), String> {
         // Note: Empty peers list is now valid - DNS discovery will be used automatically
@@ -314,6 +413,9 @@ impl ClientConfig {
         if self.broadcast_acceptance_timeout.is_zero() {
             return Err("broadcast_acceptance_timeout must be > 0".to_string());
         }
+        if self.quorum_lookup_timeout.is_zero() {
+            return Err("quorum_lookup_timeout must be > 0".to_string());
+        }
 
         match (self.network == Network::Devnet, &self.devnet) {
             (true, Some(devnet)) => devnet.validate()?,
@@ -328,6 +430,8 @@ impl ClientConfig {
             }
             (false, None) => {}
         }
+
+        self.validate_chain_args()?;
 
         std::fs::create_dir_all(&self.storage_path).map_err(|e| {
             format!(
@@ -347,4 +451,18 @@ impl ClientConfig {
         }
         Ok(())
     }
+}
+
+/// The default ChainLock setting for networks whose sporks are not tracked.
+pub fn default_chainlocks_enabled(network: Network) -> Option<bool> {
+    match network {
+        Network::Testnet | Network::Devnet => Some(true),
+        Network::Regtest | Network::Mainnet => None,
+    }
+}
+
+pub(crate) fn chainlocks_enabled_from_default(config: &ClientConfig) -> bool {
+    config.chainlocks_enabled.is_none()
+        && matches!(config.network, Network::Testnet | Network::Devnet | Network::Regtest)
+        && default_chainlocks_enabled(config.network).unwrap_or(false)
 }

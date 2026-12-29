@@ -1,0 +1,5 @@
+# S3: a block of spends (plain coins for the operator), then an asset unlock signed by a platform quorum no longer active, refused with bad-assetunlock-too-old-quorum; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo unlock_too_old_quorum
+extend main 1
+extend main 1

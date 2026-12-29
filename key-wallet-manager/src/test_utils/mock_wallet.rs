@@ -29,6 +29,8 @@ pub struct MockWallet {
     mempool_relevant: bool,
     /// Addresses returned by monitored_addresses.
     addresses: Vec<Address>,
+    /// Scripts returned by monitored_extra_scripts.
+    extra_scripts: Vec<ScriptBuf>,
     /// Outpoints returned by watched_outpoints.
     outpoints: Vec<OutPoint>,
     /// Net amount returned by process_mempool_transaction.
@@ -65,6 +67,7 @@ impl MockWallet {
             event_sender,
             mempool_relevant: false,
             addresses: Vec::new(),
+            extra_scripts: Vec::new(),
             outpoints: Vec::new(),
             mempool_net_amount: 0,
             mempool_addresses: Vec::new(),
@@ -99,6 +102,11 @@ impl MockWallet {
     /// Set the addresses returned by monitored_addresses.
     pub fn set_addresses(&mut self, addresses: Vec<Address>) {
         self.addresses = addresses;
+    }
+
+    /// Set the scripts returned by monitored_extra_scripts.
+    pub fn set_extra_scripts(&mut self, scripts: Vec<ScriptBuf>) {
+        self.extra_scripts = scripts;
     }
 
     /// Set the outpoints returned by watched_outpoints.
@@ -205,6 +213,10 @@ impl WalletInterface for MockWallet {
 
     async fn describe(&self) -> String {
         "MockWallet (test implementation)".to_string()
+    }
+
+    fn monitored_extra_scripts(&self) -> Vec<ScriptBuf> {
+        self.extra_scripts.clone()
     }
 
     fn monitored_addresses(&self) -> Vec<Address> {
@@ -430,6 +442,7 @@ pub struct MultiMockWallet {
     /// hand the filter scan a query that does not cover everything the wallet
     /// watches.
     scan_addresses: std::collections::BTreeMap<WalletId, Vec<Address>>,
+    birth_heights: std::collections::BTreeMap<WalletId, CoreBlockHeight>,
     event_sender: broadcast::Sender<WalletEvent>,
     /// Track every block processed for assertions.
     processed: Arc<Mutex<Vec<(WalletId, dashcore::BlockHash, u32)>>>,
@@ -447,6 +460,7 @@ impl MultiMockWallet {
         Self {
             wallets: std::collections::BTreeMap::new(),
             scan_addresses: std::collections::BTreeMap::new(),
+            birth_heights: std::collections::BTreeMap::new(),
             event_sender,
             processed: Arc::new(Mutex::new(Vec::new())),
         }
@@ -455,6 +469,10 @@ impl MultiMockWallet {
     /// Insert or replace a wallet's state.
     pub fn insert_wallet(&mut self, wallet_id: WalletId, state: MockWalletState) {
         self.wallets.insert(wallet_id, state);
+    }
+
+    pub fn set_birth_height(&mut self, wallet_id: WalletId, height: CoreBlockHeight) {
+        self.birth_heights.insert(wallet_id, height);
     }
 
     /// Override the scan query for one wallet: `scan_script_pubkeys_for`
@@ -529,8 +547,17 @@ impl WalletInterface for MultiMockWallet {
         self.wallets.values().map(|s| s.last_processed_height).max().unwrap_or(0)
     }
 
+    async fn earliest_required_height(&self) -> CoreBlockHeight {
+        let birth = |id| self.birth_heights.get(id).copied().unwrap_or(0);
+        self.wallets.keys().map(birth).min().unwrap_or(0)
+    }
+
     fn synced_height(&self) -> CoreBlockHeight {
         self.wallets.values().map(|s| s.synced_height).min().unwrap_or(0)
+    }
+
+    fn wallet_birth_height(&self, wallet_id: &WalletId) -> Option<CoreBlockHeight> {
+        self.birth_heights.get(wallet_id).copied()
     }
 
     fn wallets_behind(&self, height: CoreBlockHeight) -> BTreeSet<WalletId> {

@@ -1,0 +1,53 @@
+[package]
+name = "rdash-wallet"
+description = "rdash-wallet: offline tools over a stopped rdashd's data directory (block export, wallet import, information and dumps)"
+publish = false
+# Ports Dash Core code (MIT): contrib/linearize/linearize-data.py, bitcoin-wallet.cpp and
+# wallet/{wallettool,dump}.cpp.
+license = "MIT"
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+name = "rdash_wallet"
+
+[[bin]]
+name = "rdash-wallet"
+path = "src/main.rs"
+
+[dependencies]
+dash-args = { path = "../dash-args" }
+dash-chain = { path = "../dash-chain" }
+dash-consensus = { path = "../dash-consensus" }
+dash-coreimport = { path = "../dash-coreimport", features = ["wallet"] }
+dash-params = { workspace = true, features = ["std"] }
+dash-signing = { path = "../dash-signing" }
+dashd-chainstate = { path = "../dashd-chainstate" }
+dashd-node = { path = "../dashd-node", default-features = false }
+dashd-random = { path = "../dashd-random" }
+dashd-store = { path = "../dashd-store" }
+dashd-wallet = { path = "../dashd-wallet" }
+dashd-wallet-api = { path = "../dashd-wallet-api" }
+key-wallet = { workspace = true, features = ["bls", "eddsa"] }
+thiserror = "2"
+unicode-normalization = "0.1"
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1.1", features = ["process", "stdio", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[dev-dependencies]
+dash-primitives = { workspace = true, features = ["std"] }
+rusqlite = { version = "=0.41.1", features = ["bundled"] }
+serde_json = "1.0"
+tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1", features = ["fs", "process", "pty", "stdio", "termios"] }

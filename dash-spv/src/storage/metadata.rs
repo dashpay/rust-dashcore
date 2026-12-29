@@ -1,10 +1,4 @@
-use std::path::PathBuf;
-
-use crate::{
-    error::StorageResult,
-    storage::{io::atomic_write, PersistentStorage},
-    StorageError,
-};
+use crate::{error::StorageResult, storage::handle::SpvStore, StorageError};
 use async_trait::async_trait;
 use dashcore::prelude::CoreBlockHeight;
 use serde::de::DeserializeOwned;
@@ -27,52 +21,34 @@ pub trait MetadataStorage: Send + Sync + 'static {
     async fn load_last_target_height(&self) -> StorageResult<Option<CoreBlockHeight>>;
 }
 
+/// The legacy metadata values, in the SPV store's `meta` table (SB13 D6).
 pub struct PersistentMetadataStorage {
-    storage_path: PathBuf,
+    store: SpvStore,
 }
 
 impl PersistentMetadataStorage {
-    const FOLDER_NAME: &str = "metadata";
-}
-
-#[async_trait]
-impl PersistentStorage for PersistentMetadataStorage {
-    async fn open(storage_path: impl Into<PathBuf> + Send) -> StorageResult<Self> {
-        Ok(PersistentMetadataStorage {
-            storage_path: storage_path.into(),
-        })
-    }
-
-    async fn persist(&mut self, _storage_path: impl Into<PathBuf> + Send) -> StorageResult<()> {
-        // Current implementation persists data everytime data is stored
-        Ok(())
+    pub(crate) fn new(store: SpvStore) -> Self {
+        Self {
+            store,
+        }
     }
 }
 
 #[async_trait]
 impl MetadataStorage for PersistentMetadataStorage {
     async fn store_metadata(&mut self, key: &str, value: &[u8]) -> StorageResult<()> {
-        let metadata_folder = self.storage_path.join(Self::FOLDER_NAME);
-        let path = metadata_folder.join(format!("{key}.dat"));
-
-        tokio::fs::create_dir_all(metadata_folder).await?;
-
-        atomic_write(&path, value).await?;
-
-        Ok(())
+        let (key, value) = (key.to_owned(), value.to_vec());
+        self.store.run(move |s| s.put_metadata(&key, &value)).await
     }
 
     async fn load_metadata<T: DeserializeOwned + Send>(
         &self,
         key: &str,
     ) -> StorageResult<Option<T>> {
-        let path = self.storage_path.join(Self::FOLDER_NAME).join(format!("{key}.dat"));
-
-        if !path.exists() {
+        let owned = key.to_owned();
+        let Some(data) = self.store.run(move |s| s.metadata(&owned)).await? else {
             return Ok(None);
-        }
-
-        let data = tokio::fs::read(path).await?;
+        };
         serde_json::from_slice(&data).map(Some).map_err(|e| {
             StorageError::Corruption(format!("Failed to deserialize metadata {key}: {e}"))
         })
@@ -80,6 +56,8 @@ impl MetadataStorage for PersistentMetadataStorage {
 
     /// Persist the last target height to metadata storage.
     async fn store_last_target_height(&mut self, height: CoreBlockHeight) -> StorageResult<()> {
+        #[cfg(feature = "__fault-hooks")]
+        crate::fault_hooks::reach_store_write(crate::fault_hooks::Fault::TargetWrite);
         match serde_json::to_vec(&height) {
             Ok(converted) => self.store_metadata(LAST_TARGET_HEIGHT_KEY, &converted).await,
             Err(e) => {

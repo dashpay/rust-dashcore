@@ -18,7 +18,7 @@ use crate::VERSION;
 /// a name the SPV client cannot complete a devnet handshake against `dashd`.
 /// Dash Core itself technically accepts `-devnet` with no name (defaulting the
 /// network name to `"devnet"`), but every real devnet is launched with one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevnetConfig {
     /// Devnet name. Embedded in the user agent suffix
     /// (`devnet.devnet-<name>`) so peers gating on the name accept us.

@@ -1,0 +1,4 @@
+# S3: Core's best lock on the tip, then two blocks; the second carries it one block older.
+extend main 1
+cl main@-0
+extend main 2

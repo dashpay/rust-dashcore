@@ -1,0 +1,4 @@
+# S5a: five signalling blocks bring the period's bit-13 count from 195 to 200, the threshold, by its last block (999); then the chain goes on.
+extend main 5 signal
+extend main 4
+extend main 1

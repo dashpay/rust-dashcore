@@ -14,7 +14,7 @@ name = "masternode-seeds-fetcher"
 path = "src/main.rs"
 
 [dependencies]
-dashcore = { workspace = true, features = ["core-block-hash-use-x11", "tokio"] }
+dashcore = { workspace = true, features = ["tokio"] }
 dash-network-seeds = { workspace = true }
 
 tokio = { workspace = true, features = ["full"] }

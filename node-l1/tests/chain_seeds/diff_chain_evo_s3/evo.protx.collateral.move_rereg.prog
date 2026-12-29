@@ -1,0 +1,9 @@
+# S3: a session masternode registered, then its collateral moved to another session's key (removed), then a
+# ProRegTx naming the moved output as its external collateral, both sides accept; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo protx_reg_internal
+extend main 1 tx=spends
+mutate_evo protx_collateral_move
+extend main 1 tx=spends
+mutate_evo protx_collateral_rereg
+extend main 1

@@ -59,6 +59,23 @@ impl BlockProcessingResult {
     }
 }
 
+/// Why one wallet is rewound; see [`WalletInterface::rewind_wallet_above`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewindKind {
+    /// The locator check at client start found the wallet's checkpoint off
+    /// the best chain, or the range from the wallet's birth to an anchor it
+    /// had synced past is scanned after all, which can come while the client
+    /// runs. Below the wallet's open reset floor (its finality
+    /// floor, or for a record written before the floor existed, the higher
+    /// of that and the synced height it had then) it resets the wallet
+    /// to its birth, dropping its mined transactions, ChainLock, locator and
+    /// floor, and keeping its unmined transactions as a truncation does; see
+    /// [`WalletEvent::ChainTruncated`].
+    Open,
+    /// A reorg seen while the client runs.
+    Live,
+}
+
 /// Trait for wallet implementations to receive SPV events
 #[async_trait]
 pub trait WalletInterface: Send + Sync + 'static {
@@ -94,6 +111,13 @@ pub trait WalletInterface: Send + Sync + 'static {
 
     /// Get all addresses the wallet is monitoring for incoming transactions
     fn monitored_addresses(&self) -> Vec<Address>;
+
+    /// The monitored scriptPubKeys that have no address form, such as P2PK and bare multisig.
+    /// The mempool's bloom filter gets their data pushes. A script without one is seen only once
+    /// its transaction is in a block.
+    fn monitored_extra_scripts(&self) -> Vec<ScriptBuf> {
+        Vec::new()
+    }
 
     /// Get cached scriptPubKeys for every address monitored by `wallet_id`.
     fn monitored_script_pubkeys_for(&self, wallet_id: &WalletId) -> Vec<ScriptBuf>;
@@ -157,8 +181,50 @@ pub trait WalletInterface: Send + Sync + 'static {
         self.wallets_behind(height.saturating_add(1))
     }
 
+    /// Return one wallet's birth height, or `None` if unknown. A wallet with one
+    /// is rewound to it when the anchor is lowered, and heights below it count as
+    /// needing no scan. An implementation that overrides
+    /// `earliest_required_height` should override this too.
+    fn wallet_birth_height(&self, _wallet_id: &WalletId) -> Option<CoreBlockHeight> {
+        None
+    }
+
     /// Return the per-wallet committed sync checkpoint, or `0` if unknown.
     fn wallet_synced_height(&self, wallet_id: &WalletId) -> CoreBlockHeight;
+
+    /// Return the block locator stored with one wallet's synced checkpoint, or
+    /// `None` for an unknown wallet. Its first entry is the checkpoint block's
+    /// hash, followed by hashes below it, as Core's `LocatorEntries` builds
+    /// them. Empty until a checkpoint with a locator is written, and after a
+    /// height-only advance.
+    fn wallet_synced_locator(&self, _wallet_id: &WalletId) -> Option<Vec<BlockHash>> {
+        None
+    }
+
+    /// Whether one wallet has applied a block, or holds a checkpoint, at or
+    /// above its birth, or holds a transaction record or confirmed UTXO that
+    /// a truncate would remove. `false` means a truncate of this wallet would
+    /// remove no record or UTXO: only its seeded heights would move. Spends
+    /// the wallet observed without a record of its own are not counted. The
+    /// default `true` is the conservative answer: an implementation that
+    /// can't tell must return `true`.
+    fn wallet_applied_blocks(&self, _wallet_id: &WalletId) -> bool {
+        true
+    }
+
+    /// One wallet's highest applied block: its last processed height or its checkpoint, if
+    /// higher; `MAX` for an unknown wallet. The default `MAX` keeps the wallet owed: it is placed
+    /// by its locator block itself, and with that block on the chain a frontier cut still owes it
+    /// a fork not below that block. `WalletManager` overrides it with the wallet's real heights.
+    fn wallet_applied_height(&self, _wallet_id: &WalletId) -> CoreBlockHeight {
+        CoreBlockHeight::MAX
+    }
+
+    /// The (height, hash) of each block above one wallet's synced height that holds one of its
+    /// records, and of its last applied ChainLock's. Empty by default: its locator alone places it.
+    fn wallet_block_records(&self, _id: &WalletId) -> BTreeSet<(CoreBlockHeight, BlockHash)> {
+        BTreeSet::new()
+    }
 
     /// Return the generation of one wallet's account set — a counter bumped
     /// whenever a core account is added to that wallet or its synced height moves
@@ -172,19 +238,106 @@ pub trait WalletInterface: Send + Sync + 'static {
         0
     }
 
+    /// How many times `wallet_id` was removed. A replacement of a wallet's state must go through
+    /// `remove_wallet`, so the insert after it reads a higher count. The default `0` removes none.
+    fn wallet_removals(&self, _wallet_id: &WalletId) -> u64 {
+        0
+    }
+
     /// Advance one wallet's committed sync checkpoint. Implementations must
     /// only advance forward (a value below the current is silently ignored).
     fn update_wallet_synced_height(&mut self, wallet_id: &WalletId, height: CoreBlockHeight);
 
+    /// Advance one wallet's committed sync checkpoint to `height` and store
+    /// `locator` with it, as one value. Like
+    /// [`Self::update_wallet_synced_height`] it only moves forward: at or below
+    /// the current checkpoint nothing changes.
+    ///
+    /// The caller advances the checkpoint only past blocks the wallet has
+    /// applied. The locator's first entry is the checkpoint block's hash,
+    /// followed by hashes below it, as Core's `LocatorEntries` builds them.
+    /// The default ignores the locator and advances the height only.
+    fn update_wallet_synced_checkpoint(
+        &mut self,
+        wallet_id: &WalletId,
+        height: CoreBlockHeight,
+        locator: Vec<BlockHash>,
+    ) {
+        let _ = locator;
+        self.update_wallet_synced_height(wallet_id, height);
+    }
+
     /// Drop what every wallet recorded from blocks above `height`, including
     /// their sync heights, so blocks above it are processed again, and emit a
-    /// [`WalletEvent::ChainTruncated`] per wallet that processed a block above
-    /// it. A wallet that did not is left as it is. Called when a fork replaces
-    /// the chain above `height`.
+    /// [`WalletEvent::ChainTruncated`] per wallet that processed a block, or
+    /// holds its synced checkpoint, above it. A wallet with neither is left as
+    /// it is, and never refuses. Called when a fork replaces the chain above
+    /// `height`.
     ///
     /// Fails with [`WalletError::TruncateBelowChainLock`] and changes no wallet
-    /// when `height` is below any wallet's applied ChainLock.
+    /// when `height` is below the refusal floor of any wallet not left as it
+    /// is: its finality floor, at or above its applied ChainLock.
+    /// A record written before the floor existed refuses only below its
+    /// applied ChainLock.
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError>;
+
+    /// [`Self::truncate_above`] with a height per wallet: each wallet in
+    /// `owed` above the lower of its own height and `all_above`, every other
+    /// wallet above `all_above`, if given. A wallet with nothing above its
+    /// height is left as it is; an `owed` wallet not managed here counts as
+    /// paid. Fails with [`WalletError::TruncateBelowChainLock`] and changes no
+    /// wallet when any wallet with something above its height has its refusal
+    /// floor above it; else one [`WalletEvent::ChainTruncated`] per wallet
+    /// changed. The default makes one [`Self::truncate_above`] at the lowest
+    /// height given, which can rewind a wallet below its own height and refuse
+    /// for a wallet not owed.
+    fn rewind_wallets_above(
+        &mut self,
+        all_above: Option<CoreBlockHeight>,
+        owed: &BTreeMap<WalletId, CoreBlockHeight>,
+    ) -> Result<(), WalletError> {
+        match owed.values().copied().chain(all_above).min() {
+            Some(height) => self.truncate_above(height),
+            None => Ok(()),
+        }
+    }
+
+    /// Drop what one wallet recorded from blocks above `height`, so they are
+    /// processed again, and emit one [`WalletEvent::ChainTruncated`] for it
+    /// when anything changed. Only that wallet is read or changed. Nothing
+    /// mined at or below `height` is dropped, except by the reset below. A
+    /// wallet with neither a processed block nor its synced checkpoint above
+    /// `height` is left as it is for either kind, whatever its floor: no
+    /// reset, no refusal, no event.
+    ///
+    /// * [`RewindKind::Live`] fails with [`WalletError::TruncateBelowChainLock`]
+    ///   and changes nothing when `height` is below the wallet's refusal
+    ///   floor, as [`Self::truncate_above`] counts it: blocks up to it are
+    ///   final, and a truncation could not undo them.
+    /// * [`RewindKind::Open`] below the wallet's open reset floor, where a
+    ///   truncation may no longer undo its blocks, resets the wallet to its
+    ///   birth instead and drops its ChainLock. That floor is the refusal
+    ///   floor, or for a record written before the floor existed, the higher
+    ///   of it and the synced height the record had then. Only `Open` may drop it. The
+    ///   reset keeps the wallet's unmined transactions, as a truncation does.
+    ///
+    /// The stored checkpoint locator is kept by a truncation: its entries
+    /// above `height` are on the dropped branch, so the next check finds the
+    /// fork again. Fails with [`WalletError::WalletNotFound`] for an unknown
+    /// wallet. The default truncates every wallet for `Live` and refuses
+    /// `Open` with [`WalletError::Unsupported`].
+    fn rewind_wallet_above(
+        &mut self,
+        wallet_id: &WalletId,
+        height: CoreBlockHeight,
+        kind: RewindKind,
+    ) -> Result<(), WalletError> {
+        let _ = wallet_id;
+        match kind {
+            RewindKind::Live => self.truncate_above(height),
+            RewindKind::Open => Err(WalletError::Unsupported("per-wallet rewind".into())),
+        }
+    }
 
     /// Advance one wallet's last-processed height after a block has been applied
     /// to its state. Implementations must only advance forward.
@@ -194,12 +347,13 @@ pub trait WalletInterface: Send + Sync + 'static {
         height: CoreBlockHeight,
     );
 
-    /// Hash of the monitored addresses and watched outpoints. It changes when
-    /// either set changes, so the mempool manager can tell when its bloom
-    /// filter is stale.
+    /// Hash of the monitored addresses, extra scripts and watched outpoints. It
+    /// changes when any of the sets changes, so the mempool manager can tell when
+    /// its bloom filter is stale.
     fn monitor_hash(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         self.monitored_addresses().hash(&mut hasher);
+        self.monitored_extra_scripts().hash(&mut hasher);
         self.watched_outpoints().hash(&mut hasher);
         hasher.finish()
     }

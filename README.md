@@ -22,19 +22,13 @@
 <details>
 <summary>Per-crate coverage</summary>
 
-| Crate | Coverage |
-|-------|----------|
-| dashcore | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dashcore)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dashcore) |
-| dashcore_hashes | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dashcore_hashes)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dashcore_hashes) |
-| dashcore-private | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dashcore-private)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dashcore-private) |
-| dashcore-crypto | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dashcore-crypto)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dashcore-crypto) |
-| dash-network | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dash-network)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dash-network) |
-| dash-network-seeds | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dash-network-seeds)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dash-network-seeds) |
-| key-wallet | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=key-wallet)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=key-wallet) |
-| key-wallet-manager | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=key-wallet-manager)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=key-wallet-manager) |
-| dash-spv | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dash-spv)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dash-spv) |
-| dashcore-rpc | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dashcore-rpc)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dashcore-rpc) |
-| dashcore-rpc-json | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=dashcore-rpc-json)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=dashcore-rpc-json) |
+| Group | Crates | Coverage |
+|-------|--------|----------|
+| core | dashcore, dashcore_hashes, dashcore-private | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=core)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=core) |
+| spv | dash-spv | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=spv)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=spv) |
+| wallet | key-wallet | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=wallet)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=wallet) |
+| ffi | dash-spv-ffi, key-wallet-ffi | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=ffi)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=ffi) |
+| rpc | dashcore-rpc, dashcore-rpc-json | [![codecov](https://codecov.io/gh/dashpay/rust-dashcore/graph/badge.svg?flag=rpc)](https://codecov.io/gh/dashpay/rust-dashcore?flags[0]=rpc) |
 
 </details>
 
@@ -50,6 +44,7 @@ Supports (or should support)
 * Private keys and address creation, de/serialization and validation (including full BIP32 support)
 * Pay-to-contract support as in Appendix A of the [Blockstream sidechains whitepaper](https://www.blockstream.com/sidechains.pdf)
 * JSONRPC interaction with Dash Core
+* FFI bindings for C/Swift integration (dash-spv-ffi, key-wallet-ffi)
 * High-level wallet management with transaction building and UTXO management
 * Dash special transaction data types, including DIP4 coinbase payloads and
   quorum commitments
@@ -64,7 +59,9 @@ This workspace contains reusable building blocks for applications that need to
 verify Dash-specific data without making an RPC call for every operation.
 `dashcore` provides the protocol types, hashing, simplified masternode list and
 LLMQ machinery, while `dash-spv` adds peer synchronization, persistent header
-and compact-filter storage, and ChainLock and InstantSend processing.
+and compact-filter storage, and ChainLock and InstantSend processing. The
+`dash-spv-ffi` crate exposes the SPV client through a C-compatible API suitable
+for C, C++, Swift, and other languages that can call a C ABI.
 
 These components do not together form a standalone implementation of all Dash
 Core consensus rules. See the consensus limitations below before choosing a
@@ -137,6 +134,7 @@ See `client/examples/` for more usage examples.
 This library provides comprehensive wallet functionality through multiple components:
 
 * **key-wallet**: Low-level cryptographic primitives for HD wallets, mnemonic generation, and key derivation; and high-level wallet management with transaction building, UTXO tracking, and coin selection
+* **key-wallet-ffi**: C/Swift FFI bindings for mobile integration
 * **dash-spv**: SPV (Simplified Payment Verification) client implementation
 
 # Supported Dash Core Versions
@@ -149,7 +147,7 @@ The following versions are officially supported:
 * 0.23.x
 
 # Minimum Supported Rust Version (MSRV)
-This workspace compiles on Rust 1.89 or newer. Crates use mixed editions (2021 and 2024). See AGENTS.md for common commands and CI expectations.
+This workspace compiles on Rust 1.89 or newer. Crates use mixed editions (2021 and 2024). See CLAUDE.md/AGENTS.md for common commands and CI expectations.
 
 
 # Documentation

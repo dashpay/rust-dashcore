@@ -1,0 +1,47 @@
+# rdashd as a system service, after Core's contrib/init/dashd.service. Change it with
+# `systemctl edit rdashd.service`: an upgrade replaces this file. An option given in ExecStart=
+# wins over the one in /etc/rdashd/dash.conf.
+
+[Unit]
+Description=Dash daemon (rdashd)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Ready once the node has started: an upgrade of the databases, or a -reindex, comes before.
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/bin/rdashd -pid=/run/rdashd/rdashd.pid \
+                          -conf=/etc/rdashd/dash.conf \
+                          -datadir=/var/lib/rdashd \
+                          -startupnotify='systemd-notify --ready' \
+                          -shutdownnotify='systemd-notify --stopping'
+# Reopens debug.log, for logrotate.
+ExecReload=/bin/sh -c 'kill -HUP "$MAINPID"'
+PIDFile=/run/rdashd/rdashd.pid
+Restart=on-failure
+TimeoutStartSec=infinity
+TimeoutStopSec=600
+
+User=rdashd
+Group=rdashd
+# /run/rdashd, /etc/rdashd and /var/lib/rdashd
+RuntimeDirectory=rdashd
+RuntimeDirectoryMode=0710
+ConfigurationDirectory=rdashd
+ConfigurationDirectoryMode=0710
+StateDirectory=rdashd
+StateDirectoryMode=0710
+# The configuration can carry RPC credentials: readable by the service's group only.
+ExecStartPre=+/bin/chgrp rdashd /etc/rdashd
+
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+PrivateDevices=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -148,7 +148,8 @@ fn reads_a_payload_without_credit_outputs(prefix: &str) {
 }
 
 /// An asset lock with no inputs before the segwit flag is read in the BIP144 form, as a
-/// classic transaction is. Its witnesses are not part of the txid.
+/// classic transaction is. Its witnesses are not part of the txid, and this crate writes it in
+/// Dash Core's form, which has no marker, flag or witnesses.
 #[test_case("24" ; "the payload length")]
 #[test_case("00" ; "zero")]
 fn reads_the_witness_form(prefix: &str) {
@@ -160,7 +161,7 @@ fn reads_the_witness_form(prefix: &str) {
 
     assert_eq!(tx.txid(), txid(TXID));
     assert_eq!(tx.input[0].witness, Witness::from_slice(&[[0xaa]]));
-    assert_eq!(serialize(&tx), witness_form(PAYLOAD_LENGTH));
+    assert_eq!(serialize(&tx), core_asset_lock(PAYLOAD_LENGTH));
 }
 
 /// The witness form needs a witness on one input, not on every input.
@@ -188,7 +189,9 @@ fn reads_the_witness_form_with_a_witness_on_one_of_two_inputs(prefix: &str) {
     assert_eq!(tx.input.len(), 2);
     assert!(tx.input[1].witness.is_empty());
     assert_eq!(tx.txid(), txid("5b5c481f959cf0ea6e00c9d3a9850494b79945022d46741e54096d4f58a138ae"));
-    assert_eq!(serialize(&tx), witness_form(PAYLOAD_LENGTH));
+    let core_form =
+        tx_bytes(&[HEADER, "02", input, input, OUTPUTS, LOCK_TIME, PAYLOAD_LENGTH, &payload(1)]);
+    assert_eq!(serialize(&tx), core_form);
 }
 
 #[test_case("24" ; "the payload length")]
@@ -201,7 +204,11 @@ fn reads_an_asset_lock_without_inputs(prefix: &str) {
 
     assert!(tx.input.is_empty());
     assert_eq!(tx.txid(), txid("325f4b5a15524d45dbdee47a7a69e17c1863682cb25d6ab85bcb71ddd63b0ec7"));
-    assert_eq!(serialize(&tx), without_inputs(PAYLOAD_LENGTH));
+    // Dash Core's form: the input count 00, then the outputs, with no marker and flag.
+    assert_eq!(
+        serialize(&tx),
+        tx_bytes(&[HEADER, "00", OUTPUTS, LOCK_TIME, PAYLOAD_LENGTH, &payload(1)])
+    );
 }
 
 #[test_case("24" ; "the payload length")]
@@ -393,7 +400,13 @@ fn what_it_decodes_round_trips_through_its_encoding() {
         if encoded != bytes {
             decoded_from_other_bytes += 1;
         }
-        assert_eq!(decode(&encoded).ok().as_ref(), Some(&tx), "{bytes:02x?}");
+        // This crate writes Dash Core's form, without the witnesses the BIP144 form carries.
+        let mut core_form = tx.clone();
+        core_form.input.iter_mut().for_each(|input| input.witness = Witness::default());
+        // Without inputs the legacy framing reads the BIP144 form, which Core's form is not.
+        if !tx.input.is_empty() {
+            assert_eq!(decode(&encoded).ok().as_ref(), Some(&core_form), "{bytes:02x?}");
+        }
         if let Some(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
             version: 1,
             ..
@@ -401,7 +414,7 @@ fn what_it_decodes_round_trips_through_its_encoding() {
         {
             assert_eq!(
                 deserialize::<Transaction>(&encoded).ok().as_ref(),
-                Some(&tx),
+                Some(&core_form),
                 "{bytes:02x?}"
             );
         }

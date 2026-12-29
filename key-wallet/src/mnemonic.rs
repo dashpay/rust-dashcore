@@ -8,12 +8,21 @@ use crate::error::{Error, Result};
 #[cfg(feature = "bincode")]
 use bincode_derive::{Decode, Encode};
 use bip39 as bip39_crate;
-use dashcore_hashes::{sha512, Hash, HashEngine, HmacEngine};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+mod compat;
+mod dash_core;
+
+pub use compat::{MnemonicCompat, MnemonicError, Portability, WalletMnemonic};
+pub use dash_core::{
+    core_check, core_check_passphrase, core_seed, DashCoreMnemonic,
+    CORE_LEGACY_MAX_PASSPHRASE_BYTES, CORE_LONG_MAX_PASSPHRASE_BYTES, CORE_MAX_PASSPHRASE_BYTES,
+    CORE_SALT_MAX_BYTES,
+};
 
 /// Language for mnemonic generation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +100,27 @@ impl Language {
     /// normalization, and NFC/NFD equivalence, but it does not remove
     /// diacritics — so a caller checking "cafe" against "café" still misses.
     pub fn word_list(&self) -> &'static [&'static str] {
-        bip39_crate::Language::from(*self).word_list()
+        bip39_word_list((*self).into())
     }
+}
+
+/// `language`'s 2048-word list, borrowed from bip39.
+///
+/// `bip39::Language::word_list` is `#[inline]` and returns a reference to a `const`, and
+/// rustc emits a promoted constant once per codegen unit that uses it: each copy of all
+/// ten lists is about 0.8 MiB of relocated data the loader writes at startup. Calling
+/// `word_list`, `find_word` or `Mnemonic::words` from key-wallet adds a copy (clippy
+/// `disallowed-methods` rejects them). `words_by_prefix` is not inlined, so every
+/// key-wallet word lookup shares the one copy of bip39's `language` module. That is still
+/// not the copy bip39's parser uses, so the phrase and seed paths, which every wallet
+/// takes, use none of this: [`Mnemonic::phrase`] writes through bip39's
+/// `Display`, which shares the parser's copy.
+pub(crate) fn bip39_word_list(language: bip39_crate::Language) -> &'static [&'static str; 2048] {
+    #[expect(
+        deprecated,
+        reason = "the empty prefix matches every word, so the slice is the whole list"
+    )]
+    language.words_by_prefix("").try_into().expect("a bip39 word list has 2048 words")
 }
 
 /// Ideographic space (U+3000), inserted between CJK words by
@@ -153,53 +181,6 @@ fn phrase_is_valid_any(normalized: &str) -> bool {
     Mnemonic::from_phrase(normalized).is_ok()
 }
 
-/// An HMAC-SHA512 engine whose inner and outer states are erased on zeroize.
-struct SeedHmacEngine {
-    engine: HmacEngine<sha512::HashEngine>,
-}
-
-impl Zeroize for SeedHmacEngine {
-    fn zeroize(&mut self) {
-        self.engine.non_secure_erase();
-    }
-}
-
-/// Returns the BIP39 seed of `phrase` and `passphrase`: PBKDF2-HMAC-SHA512 over
-/// the phrase, 2048 rounds, salt `"mnemonic"` + NFKD(passphrase). `phrase` must
-/// already be NFKD, as every bip39 wordlist is.
-fn bip39_seed(phrase: &str, passphrase: &str) -> Zeroizing<[u8; 64]> {
-    let salt = collect_zeroizing("mnemonic".chars().chain(passphrase.nfkd()));
-    pbkdf2_hmac_sha512_one_block(phrase.as_bytes(), salt.as_bytes())
-}
-
-/// Returns PBKDF2-HMAC-SHA512 with BIP39's 2048 rounds. A 64-byte output is one
-/// SHA-512 output (dkLen = hLen), so block index 1 is the whole output.
-/// Erases the keyed engine `hmac`, but not each round's clone of it, which `finalize`
-/// consumes, or the value `finalize` returns.
-fn pbkdf2_hmac_sha512_one_block(password: &[u8], salt: &[u8]) -> Zeroizing<[u8; 64]> {
-    const ROUNDS: u32 = 2048;
-    let hmac = Zeroizing::new(SeedHmacEngine {
-        engine: HmacEngine::new(password),
-    });
-
-    let mut engine = hmac.engine.clone();
-    engine.input(salt);
-    engine.input(&1u32.to_be_bytes());
-    let mut u = Zeroizing::new([0; 64]);
-    u.copy_from_slice(engine.finalize().as_byte_array());
-    let mut out = Zeroizing::new([0; 64]);
-    out.copy_from_slice(&u[..]);
-    for _ in 1..ROUNDS {
-        let mut engine = hmac.engine.clone();
-        engine.input(&u[..]);
-        u.copy_from_slice(engine.finalize().as_byte_array());
-        for (o, x) in out.iter_mut().zip(u.iter()) {
-            *o ^= x;
-        }
-    }
-    out
-}
-
 /// BIP39 Mnemonic phrase
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -217,18 +198,20 @@ impl fmt::Debug for Mnemonic {
     }
 }
 
+/// The phrase as a string (`String`'s layout), written from a wiped buffer.
 #[cfg(feature = "bincode")]
 impl bincode::Encode for Mnemonic {
     fn encode<E: bincode::enc::Encoder>(
         &self,
         encoder: &mut E,
     ) -> core::result::Result<(), bincode::error::EncodeError> {
-        // Store mnemonic as its phrase string
-        let phrase = self.phrase();
-        phrase.encode(encoder)
+        self.phrase().as_str().encode(encoder)
     }
 }
 
+/// Reads the phrase into a wiped buffer, then parses it with the same deterministic
+/// per-language walk as `from_phrase` (bip39's autodetect can fail with
+/// `AmbiguousLanguages` on shared words).
 #[cfg(feature = "bincode")]
 impl<C> bincode::Decode<C> for Mnemonic {
     fn decode<D: bincode::de::Decoder<Context = C>>(
@@ -247,13 +230,12 @@ impl<C> bincode::Decode<C> for Mnemonic {
                 });
             }
         };
-        // Same deterministic per-language walk as `from_phrase`
-        // (bip39's autodetect can fail with AmbiguousLanguages on shared words).
         Mnemonic::from_phrase(&phrase)
             .map_err(|e| bincode::error::DecodeError::OtherString(e.to_string()))
     }
 }
 
+/// Delegates to `Decode`: the phrase never aliases the input buffer.
 #[cfg(feature = "bincode")]
 impl<'de, C> bincode::BorrowDecode<'de, C> for Mnemonic {
     fn borrow_decode<D: bincode::de::BorrowDecoder<'de, Context = C>>(
@@ -280,7 +262,7 @@ impl Mnemonic {
         };
 
         // Generate random entropy
-        let mut entropy = vec![0u8; entropy_bytes];
+        let mut entropy = Zeroizing::new(vec![0u8; entropy_bytes]);
         getrandom::fill(&mut entropy)
             .map_err(|e| Error::InvalidMnemonic(format!("Failed to generate entropy: {}", e)))?;
 
@@ -376,16 +358,22 @@ impl Mnemonic {
     ///
     /// The buffer is allocated with its exact final capacity up front, so it
     /// never reallocates and leaves no partial copy of the phrase behind.
+    ///
+    /// Written by bip39's `Display`, which reads the parser's copy of the word lists
+    /// (see `bip39_word_list`); a first pass only counts the bytes.
     pub fn phrase(&self) -> Zeroizing<String> {
-        let capacity = self.inner.words().map(str::len).sum::<usize>()
-            + self.inner.word_count().saturating_sub(1);
-        let mut phrase = Zeroizing::new(String::with_capacity(capacity));
-        for (i, word) in self.inner.words().enumerate() {
-            if i > 0 {
-                phrase.push(' ');
+        struct Len(usize);
+        impl fmt::Write for Len {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                self.0 += s.len();
+                Ok(())
             }
-            phrase.push_str(word);
         }
+        let mut len = Len(0);
+        fmt::write(&mut len, format_args!("{}", self.inner)).expect("counting cannot fail");
+        let mut phrase = Zeroizing::new(String::with_capacity(len.0));
+        fmt::write(&mut *phrase, format_args!("{}", self.inner))
+            .expect("writing to a String cannot fail");
         phrase
     }
 
@@ -404,9 +392,10 @@ impl Mnemonic {
         })
     }
 
-    /// The BIP39 seed for `passphrase`, wiped when dropped.
+    /// The BIP39 seed for `passphrase` (NFKD-normalised), wiped when dropped. The
+    /// phrase, the salt and the seed are built in zeroizing buffers.
     pub fn to_seed(&self, passphrase: &str) -> Zeroizing<[u8; 64]> {
-        bip39_seed(&self.phrase(), passphrase)
+        dash_core::bip39_seed(self.phrase().as_bytes(), passphrase)
     }
 
     /// Derive extended private key from this mnemonic
@@ -592,6 +581,7 @@ impl fmt::Display for Mnemonic {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use hex_conservative::{decode_to_vec, DisplayHex};
@@ -1185,6 +1175,20 @@ mod tests {
 
     fn word_in_english(w: &str) -> bool {
         Language::English.word_list().contains(&w)
+    }
+
+    #[test]
+    fn phrase_is_the_words_in_an_exact_buffer() {
+        for lang in Language::ALL {
+            let list = lang.word_list();
+            for len in [16, 32] {
+                let mnemonic = Mnemonic::from_entropy(&[0x5a; 32][..len], lang).unwrap();
+                let words: Vec<&str> = mnemonic.inner.word_indices().map(|i| list[i]).collect();
+                let phrase = mnemonic.phrase();
+                assert_eq!(phrase.as_str(), words.join(" "), "{lang:?}");
+                assert_eq!(phrase.capacity(), phrase.len(), "{lang:?}: the buffer grew");
+            }
+        }
     }
 
     #[test]

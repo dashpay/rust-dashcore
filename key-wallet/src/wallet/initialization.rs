@@ -2,13 +2,17 @@
 //!
 //! This module contains all methods for creating and initializing wallets.
 
+use super::encrypted::SecretKind;
+use super::imported::ImportedKeys;
 use super::root_extended_keys::{RootExtendedPrivKey, RootExtendedPubKey};
 use super::{Wallet, WalletType};
 use crate::account::account_collection::AccountCollection;
 use crate::account::AccountType;
 use crate::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
-use crate::error::Result;
-use crate::mnemonic::{Language, Mnemonic};
+use crate::crypto::CryptoError;
+use crate::error::{Error, Result};
+use crate::mnemonic::{Language, Mnemonic, MnemonicCompat, MnemonicError, WalletMnemonic};
+use crate::secret::Passphrase;
 use crate::seed::Seed;
 use crate::Network;
 use std::collections::BTreeSet;
@@ -94,6 +98,31 @@ pub enum WalletAccountCreationOptions {
     None,
 }
 
+/// Why [`Wallet::upgrade_to_hd`] refused.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum UpgradeError {
+    /// Core -4: the wallet has a seed or root key already.
+    #[error("the wallet has a root key already")]
+    AlreadyHd,
+    /// Core -4: the wallet cannot hold secret keys.
+    #[error("the wallet cannot hold secret keys")]
+    PrivateKeysDisabled,
+    /// The wallet holds accounts, which the new seed would not derive.
+    /// [`Wallet::remove_account`] takes them out.
+    #[error("the wallet holds accounts of another origin")]
+    HasAccounts,
+    /// The phrase was refused.
+    #[error(transparent)]
+    Mnemonic(#[from] MnemonicError),
+    /// The encrypted wallet could not be unlocked.
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    /// The passphrase was refused, or an account could not be created.
+    #[error(transparent)]
+    Wallet(#[from] Error),
+}
+
 impl Wallet {
     /// Create a new wallet with a randomly generated mnemonic
     ///
@@ -129,8 +158,9 @@ impl Wallet {
     /// [`Wallet::new_watch_only`] or [`Wallet::new_external_signable`] for those.
     ///
     /// # Panics
-    /// Panics if `wallet_type` is `WalletType::WatchOnly` or
-    /// `WalletType::ExternalSignable`.
+    /// Panics if `wallet_type` is `WalletType::WatchOnly`, `WalletType::ExternalSignable`,
+    /// `WalletType::Seedless` or `WalletType::Encrypted`, which belongs to the wallet it was
+    /// encrypted in.
     pub fn from_wallet_type(network: Network, wallet_type: WalletType) -> Self {
         // Compute wallet ID from root public key
         let root_pub_key = match &wallet_type {
@@ -142,14 +172,19 @@ impl Wallet {
                 root_extended_private_key,
                 ..
             }
-            | WalletType::ExtendedPrivKey(root_extended_private_key) => {
-                root_extended_private_key.to_root_extended_pub_key()
-            }
-            WalletType::ExternalSignable | WalletType::WatchOnly => {
+            | WalletType::ExtendedPrivKey(root_extended_private_key)
+            | WalletType::MnemonicWithPassphrase {
+                root_extended_private_key,
+                ..
+            } => root_extended_private_key.to_root_extended_pub_key(),
+            WalletType::ExternalSignable
+            | WalletType::WatchOnly
+            | WalletType::Seedless
+            | WalletType::Encrypted(_) => {
                 panic!(
-                    "Wallet::from_wallet_type cannot be used with WalletType::WatchOnly or \
-                     WalletType::ExternalSignable — use Wallet::new_watch_only or \
-                     Wallet::new_external_signable instead"
+                    "Wallet::from_wallet_type needs a wallet type with a root key — use \
+                     Wallet::new_watch_only, Wallet::new_external_signable or \
+                     Wallet::new_seedless instead"
                 );
             }
         };
@@ -161,6 +196,8 @@ impl Wallet {
             wallet_id,
             wallet_type,
             accounts: AccountCollection::new(),
+            imported: ImportedKeys::default(),
+            stored_id: false,
         }
     }
 
@@ -185,6 +222,8 @@ impl Wallet {
             wallet_id,
             wallet_type: WalletType::WatchOnly,
             accounts,
+            imported: ImportedKeys::default(),
+            stored_id: false,
         }
     }
 
@@ -208,6 +247,8 @@ impl Wallet {
             wallet_id,
             wallet_type: WalletType::ExternalSignable,
             accounts,
+            imported: ImportedKeys::default(),
+            stored_id: false,
         }
     }
 
@@ -236,6 +277,158 @@ impl Wallet {
         wallet.create_accounts_from_options(account_creation_options.clone())?;
 
         Ok(wallet)
+    }
+
+    /// Create a wallet from a mnemonic and a BIP39 passphrase, under the mnemonic's
+    /// rules ([`WalletMnemonic::to_seed`]).
+    ///
+    /// [`WalletMnemonic::Bip39`] with an empty passphrase gives exactly
+    /// [`Wallet::from_mnemonic`]'s wallet ([`WalletType::Mnemonic`], the same bytes
+    /// and wallet ID); anything else, a [`WalletMnemonic::DashCore`] with an empty
+    /// passphrase included, is [`WalletType::MnemonicWithPassphrase`].
+    ///
+    /// # Errors
+    /// `Error::InvalidMnemonic` when a BIP39 mnemonic gets a passphrase that is not
+    /// UTF-8; the message names no secret.
+    pub fn from_mnemonic_with_passphrase(
+        mnemonic: WalletMnemonic,
+        passphrase: Passphrase,
+        network: Network,
+        account_creation_options: WalletAccountCreationOptions,
+    ) -> Result<Self> {
+        if let WalletMnemonic::Bip39(bip39) = &mnemonic {
+            if passphrase.is_empty() {
+                return Self::from_mnemonic(bip39.clone(), network, account_creation_options);
+            }
+        }
+        let seed = mnemonic.to_seed(&passphrase)?;
+        let root_extended_private_key = RootExtendedPrivKey::new_master(&seed[..])?;
+
+        let mut wallet = Self::from_wallet_type(
+            network,
+            WalletType::MnemonicWithPassphrase {
+                mnemonic,
+                passphrase,
+                root_extended_private_key,
+            },
+        );
+
+        wallet.create_accounts_from_options(account_creation_options)?;
+
+        Ok(wallet)
+    }
+
+    /// Parse `phrase` under `compat` and create the wallet as
+    /// [`Wallet::from_mnemonic_with_passphrase`] does.
+    ///
+    /// # Errors
+    /// `Error::InvalidMnemonic` when the phrase is refused; the message gives a
+    /// position or count, never a word.
+    pub fn from_phrase(
+        phrase: &str,
+        passphrase: Passphrase,
+        compat: MnemonicCompat,
+        network: Network,
+        account_creation_options: WalletAccountCreationOptions,
+    ) -> Result<Self> {
+        let mnemonic = WalletMnemonic::parse(phrase, compat)?;
+        Self::from_mnemonic_with_passphrase(mnemonic, passphrase, network, account_creation_options)
+    }
+
+    /// A wallet that can hold secret keys but has no seed (Core `createwallet blank=true`),
+    /// with a random ID.
+    ///
+    /// # Errors
+    /// The system random number generator failed.
+    #[cfg(feature = "getrandom")]
+    pub fn new_seedless(network: Network) -> Result<Self> {
+        let mut wallet_id = [0; 32];
+        getrandom::fill(&mut wallet_id)
+            .map_err(|_| Error::InvalidState("random number generator failed".into()))?;
+        Ok(Self::new_seedless_with_id(network, wallet_id))
+    }
+
+    /// [`Wallet::new_seedless`] with an ID the caller chose, for a wallet that had one before.
+    pub fn new_seedless_with_id(network: Network, wallet_id: [u8; 32]) -> Self {
+        Self {
+            network,
+            wallet_id,
+            wallet_type: WalletType::Seedless,
+            accounts: AccountCollection::new(),
+            imported: ImportedKeys::default(),
+            stored_id: true,
+        }
+    }
+
+    /// Core's `upgradetohd`: gives a [`WalletType::Seedless`] wallet the seed of a mnemonic, as
+    /// [`Wallet::from_phrase`] would, and that wallet's accounts. The wallet keeps its ID and
+    /// what was imported into it.
+    ///
+    /// # Errors
+    /// The wallet is unchanged. In Core's order (`wallet/rpc/wallet.cpp`):
+    /// `Crypto(EmptyPassphrase)` for an encrypted wallet, whose upgrade needs its passphrase,
+    /// `AlreadyHd`, `PrivateKeysDisabled`, then `HasAccounts`, then a refused mnemonic.
+    ///
+    /// The length limit of Core's RPC for `passphrase` depends on a node option:
+    /// [`core_check_passphrase`](crate::mnemonic::core_check_passphrase) is the caller's.
+    pub fn upgrade_to_hd(
+        &mut self,
+        phrase: &str,
+        compat: MnemonicCompat,
+        passphrase: Passphrase,
+        account_creation_options: WalletAccountCreationOptions,
+    ) -> core::result::Result<(), UpgradeError> {
+        if matches!(self.wallet_type, WalletType::Encrypted(_)) {
+            return Err(CryptoError::EmptyPassphrase.into());
+        }
+        self.check_upgradable()?;
+        // The seed cannot derive the accounts a caller gave the wallet, so they cannot stay
+        // beside it.
+        if self.accounts.count() != 0 {
+            return Err(UpgradeError::HasAccounts);
+        }
+        let mnemonic = WalletMnemonic::parse(phrase, compat)?;
+        let mut hd = self.hd_with_same_id(mnemonic, passphrase, account_creation_options)?;
+        core::mem::swap(&mut self.wallet_type, &mut hd.wallet_type);
+        core::mem::swap(&mut self.accounts, &mut hd.accounts);
+        self.stored_id = true;
+        Ok(())
+    }
+
+    /// The wallet of `mnemonic`, under this wallet's ID, which its accounts carry too.
+    pub(super) fn hd_with_same_id(
+        &self,
+        mnemonic: WalletMnemonic,
+        passphrase: Passphrase,
+        account_creation_options: WalletAccountCreationOptions,
+    ) -> Result<Self> {
+        let none = WalletAccountCreationOptions::None;
+        let mut hd = Self::from_mnemonic_with_passphrase(mnemonic, passphrase, self.network, none)?;
+        hd.wallet_id = self.wallet_id;
+        hd.create_accounts_from_options(account_creation_options)?;
+        Ok(hd)
+    }
+
+    /// Core's first checks in `upgradetohd`: only a seedless wallet can get a seed.
+    pub(super) fn check_upgradable(&self) -> core::result::Result<(), UpgradeError> {
+        match &self.wallet_type {
+            WalletType::Seedless => Ok(()),
+            WalletType::Encrypted(encrypted) if encrypted.kind == SecretKind::Seedless => Ok(()),
+            WalletType::WatchOnly | WalletType::ExternalSignable => {
+                Err(UpgradeError::PrivateKeysDisabled)
+            }
+            WalletType::Mnemonic {
+                ..
+            }
+            | WalletType::Seed {
+                ..
+            }
+            | WalletType::ExtendedPrivKey(_)
+            | WalletType::MnemonicWithPassphrase {
+                ..
+            }
+            | WalletType::Encrypted(_) => Err(UpgradeError::AlreadyHd),
+        }
     }
 
     /// Create a watch-only or externally signable wallet from an extended public key.

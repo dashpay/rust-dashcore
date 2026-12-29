@@ -1,0 +1,2 @@
+# S3is: a valid lock on a transaction found nowhere: class pending.
+islock is_lock_no_tx 0

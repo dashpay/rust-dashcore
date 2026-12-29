@@ -1,0 +1,5 @@
+# S3is: a block of spends (plain coins for the operator), a valid lock on a fresh transaction, then is_conflict_block on the next block, refused with conflict-tx-lock.
+extend main 1 tx=spends
+islock is_lock_unmined 0
+mutate_evo is_conflict_block
+extend main 1

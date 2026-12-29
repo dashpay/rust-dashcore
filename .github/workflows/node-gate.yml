@@ -1,0 +1,2143 @@
+# node-gate: local tier 1 (gate-fast) as GitHub jobs on the personal fork (DEC-650 Stage 2, DEC-700).
+#
+# Runs on the parentless `ci/<short sha>` snapshot commits CI-S0's export pushes (DEC-670 option c),
+# whose message names the node/integration commit they snapshot. Fork-only: the export drops the
+# inherited upstream workflows, and this file never fires outside `ci/**` except as the nightly.
+#
+# Jobs:
+#   deps     builds the shard matrix from .github/ci-groups.yml and owns the ONE dependency-closure
+#            cache (DEC-699): third-party artifacts only, keyed on CACHE_GEN + toolchain + Cargo.lock +
+#            manifests (features) + ci-groups.yml. On a miss in a default-branch run it builds every
+#            selection cold, strips the workspace crates' units and saves; only macos saves otherwise.
+#            In default-branch runs it also saves ~/.rust-dashcore-test (the dashd releases and regtest
+#            data) under a key of their versions, which the shards and the nightly restore (DEC-1392).
+#   static   chainparams-upstream (builds and tests dash-chainparams on upstream base-sdk, v22), fmt,
+#            fmt-workspaces (the separate cargo workspaces, v24),
+#            pins, deny, layers, groups, self-devdep, sb12a-captures, release-refs, protocol-tables
+#            (no cache).
+#   shard    restores the cache, then one of: a test shard (`cargo test --no-fail-fast -p ...`; the
+#            `features` shard runs the test targets whose required features the workspace resolve
+#            leaves off, BL-608), the `gate-lib` shard (each crate's lib tests behind its
+#            [package.metadata.gate] test-features, BL-608 phase 2), clippy (then rustdoc
+#            -D warnings with all features, default features, and each crate alone: BL-731,
+#            BL-731b), or extras (no-libm, public-api, pure, shared, planted, private tests skip
+#            cleanly).
+#   macos    BL-556: cargo check --all-targets of the node crates and an rdashd link on macOS arm64;
+#            its own third-party cache, saved by default-branch dispatches only.
+#   summary  one table: cache hit/miss, restore bytes and seconds, per-job build/test wall and CPU.
+#   nightly  instead of static, shard and summary, on the schedule (or a `nightly` dispatch): CH3b b4b's
+#            -dbcrashratio reorg loop (contrib/node/b4b-nightly.sh) on `nightly/integration`, the GREEN
+#            train snapshot CI-S0 moves it to at each merge. Never part of a verdict; saves no cache.
+#            A scheduled run skips it when a nightly of its UTC date already ran (v20).
+#   selftest beside nightly, gated the same way: contrib/node/selftest-checks.sh --shard I/K, one job
+#            per shard (v23, DEC-1695). Never part of a verdict; saves no cache.
+#   mobile   beside nightly, gated the same way: contrib/node/check-mobile.sh (L6/L7/O5) with
+#            the build host's NDK and API, so the stripped-size baseline holds (DEC-1862). Never part of a verdict.
+#            Then it links the node's binaries for Windows, which static only checks.
+#   cj1      beside nightly, gated the same way: contrib/node/cj1-nightly.sh (CJ1-W7). Never part of a verdict; saves no cache.
+#   crash    beside nightly, gated the same way: contrib/node/crash-nightly.sh, the CRASH scenarios no gate runs (BL-126).
+#            Never part of a verdict; saves no cache.
+#
+# An `arm` dispatch runs deps and the shards that test, all on ubuntu-24.04-arm, and nothing else (DEC-3600):
+# Linux on ARM is a tier-1 platform, and the gate's own runs are x86-64. It restores and saves no cache.
+# Never part of a verdict.
+#
+# Every job prints its metrics to the log too (step summaries are not readable through the API).
+#
+# Known differences from local tier 1 (the step-inventory diff tracks them):
+# - a shard's `cargo test -p <its crates>` gets its crates' workspace-resolved features passed in
+#   (`--features crate/feature`), but the members it builds only as dependencies, and third-party
+#   crates, still unify per shard (cargo cannot name a member that is not a direct dependency); the
+#   plan step prints each shard's member differences;
+# - no BL-20 rerun and no per-binary time limit (test-run.py); the job timeout bounds a hang;
+# - pure, shared and planted always run (no merge base to trigger on); oracle-diff stays local, and so do the
+#   test targets that need `oracle`, `sut` or `l3` (the plan step counts them);
+# - static, extras, mobile and selftest clone the public base SDK fork (ci-base-sdk-clone.sh), whose
+#   history check-base-sdk-pins.sh and the pure lane's audit stamp read.
+#
+# Cache scope (DEC-713): GitHub lets a run restore caches saved on its own branch or the default branch,
+# never another branch's. So only runs on the default branch (master) build and save the closure; the
+# gating push runs on `ci/<sha>` only restore it. When a push run's key is not in master's scope, the
+# shards restore the newest closure with the same toolchain and build their changed dependencies
+# themselves. A save (`deps_only` dispatch on master) is only worth its 3.4 GB of the free 10 GB
+# (DEC-699) for the integration tip, and only when its shards rebuilt third-party units: Summary
+# prints the dispatch then, and the cache metric (exact hits, MB restored) on every run.
+name: node-gate
+run-name: node-gate ${{ (github.event_name == 'schedule' || inputs.nightly) && 'nightly ' || inputs.arm && 'arm ' || '' }}${{ inputs.snapshot || ((github.event_name == 'schedule' || inputs.nightly) && 'nightly/integration') || github.ref_name }} ${{ github.event.head_commit.message || (inputs.deps_only && 'deps only') || (inputs.source && format('ci snapshot of {0} {1}', inputs.source_ref, inputs.source)) || github.sha }}
+
+on:
+  push:
+    branches: ["ci/**"]
+  # The default branch's copy alone schedules; b4b-nightly.sh's seed is the UTC date.
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: "ci/<12-hex> snapshot branch to check out (default: the dispatched ref)"
+        required: false
+        type: string
+      source:
+        description: "Full SHA the snapshot was made from; names the run like a push run (deps checks it)"
+        required: false
+        type: string
+      source_ref:
+        description: "Branch the snapshot was made from, as in its message; required with source"
+        required: false
+        type: string
+      deps_only:
+        description: "Only build and save the dependency closure, and the macOS cache (run on the default branch to share them)"
+        required: false
+        type: boolean
+        default: false
+      nightly:
+        description: "Run the nightly job instead of the gate (snapshot default: nightly/integration)"
+        required: false
+        type: boolean
+        default: false
+      b4b_seed:
+        description: "With nightly: B4B_SEED to replay a night (default: the UTC date)"
+        required: false
+        type: string
+      arm:
+        description: "Run the test shards alone, on ubuntu-24.04-arm (weekly and on a release commit, DEC-3600)"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  # The nightly holds its group for hours: its own, so master's deps_only dispatches never queue behind it.
+  group: node-gate-${{ (github.event_name == 'schedule' || inputs.nightly) && 'nightly-' || inputs.arm && 'arm-' || '' }}${{ github.ref }}-${{ inputs.snapshot }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  # Test executables are ~280 MB each with full debuginfo; line tables keep panic locations and
+  # backtraces and fit the runner's disk. Tests do not read their own debuginfo.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_NET_RETRY: "10"
+  RUST_BACKTRACE: "1"
+  # Bumping this drops every cached dependency closure: do it when the deps job's build list changes
+  # (the key covers the toolchain, Cargo.lock, the manifests and ci-groups.yml, not this file).
+  CACHE_GEN: v6
+  # `<CACHE_GEN>-<hash of the deps job's build list>`, which the deps job checks (BL-520): a change
+  # to that list fails every run until CACHE_GEN is bumped and this re-pinned to the hash it prints.
+  # v3: v16's features shard (BL-608). v4: v17's gate-lib selections (BL-608 phase 2).
+  # v5: gate-lib lib-features runs (DEC-1881).
+  CACHE_GEN_BUILDS: v6-aaccc05a1bba9e24
+  # Third-party units the closure in use lacks, which Summary's save rule leaves out (BL-520): the
+  # rdashd shard's cbindgen (its --bin/--test selection leaves clap build-only, so cbindgen links
+  # debuginfo-0 clap units and gets its own hash), which v8's deps job, the one that saved the v2
+  # closure, never built. Empty this once a v9+ deps job has saved the closure for a new key.
+  ALWAYS_REBUILT: cbindgen
+
+jobs:
+  deps:
+    name: Deps
+    runs-on: ${{ inputs.arm && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read  # the day's earlier nightlies, for a scheduled run
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      prefix: ${{ steps.key.outputs.prefix }}
+      matrix: ${{ steps.split.outputs.matrix }}
+      hit: ${{ steps.lookup.outputs.cache-hit }}
+      dashd_key: ${{ steps.dashd.outputs.key }}
+      commit: ${{ steps.checkout.outputs.commit }}
+      nightly_ran: ${{ steps.once.outputs.ran }}
+    steps:
+      # The fork's schedule fires hours late, often after the 06:47 UTC fallback dispatch from the build host
+      # has run the day's nightly (CI-FORK.md). A scheduled run then skips the nightly job. A failed
+      # lookup runs it: a second nightly costs less than none.
+      - name: Once a day
+        id: once
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mine=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) || { echo "::warning::own run lookup failed; running the nightly"; exit 0; }
+          day=${mine%%T*}
+          # A cancelled, skipped or never-started earlier run did not run the nightly; a failed one did.
+          # Only master dispatches of nightly/integration count: an item nightly (ci/<12hex>) is not the integration nightly (BL-933).
+          earlier=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/node-gate.yml/runs?created=>=$day&per_page=100" \
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.created_at | startswith(\"$day\")) and .created_at < \"$mine\"
+                    and (.event == \"schedule\" or (.event == \"workflow_dispatch\" and .head_branch == \"master\" and (.display_title | startswith(\"node-gate nightly nightly/integration \"))))
+                    and ((.conclusion // \"\") | IN(\"cancelled\", \"skipped\", \"startup_failure\") | not))
+                  | \"\(.id) \(.event) \(.created_at) \(.conclusion // .status)\"") || { echo "::warning::run lookup failed; running the nightly"; exit 0; }
+          earlier=$(paste -sd ' ' <<< "$earlier")
+          if [ -n "$earlier" ]; then
+            echo "::notice::the nightly of $day already ran ($earlier); this scheduled run skips it"
+            echo "ran=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no earlier nightly on $day"
+          fi
+
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.snapshot || ((github.event_name == 'schedule' || inputs.nightly) && 'nightly/integration') || github.sha }}
+          persist-credentials: false
+
+      # A dispatch runs the default branch's copy of this file on the snapshot's tree, a push run the
+      # snapshot's own copy. CACHE_GEN and the build list come from the copy that runs, so a deps_only
+      # save made with another copy can miss the key, or the closure, the snapshot's push run uses.
+      - name: Same workflow as the snapshot
+        if: ${{ inputs.snapshot != '' }}
+        env:
+          DEPS_ONLY: ${{ inputs.deps_only }}
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          if git diff --quiet FETCH_HEAD HEAD -- .github/workflows/node-gate.yml; then
+            echo "the snapshot carries this run's node-gate.yml ($GITHUB_SHA)"
+          elif [ "$DEPS_ONLY" = true ]; then
+            echo "::error::the snapshot's node-gate.yml differs from $GITHUB_SHA's; its push run would not use this closure. Re-export it with the default branch's workflow."
+            exit 1
+          else
+            echo "::warning::the snapshot's node-gate.yml differs from $GITHUB_SHA's; this run gates with $GITHUB_SHA's"
+          fi
+
+      - name: Toolchain
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+          SOURCE: ${{ inputs.source }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          echo "job_t0=$(date +%s)" >> "$GITHUB_ENV"
+          [ -z "$SNAPSHOT" ] || [[ "$SNAPSHOT" =~ ^ci/[0-9a-f]{12}$ ]] || { echo "::error::snapshot '$SNAPSHOT' is not ci/<12-hex>"; exit 1; }
+          # A dispatched run named after a source commit must be running that commit's snapshot.
+          if [ -n "$SOURCE" ]; then
+            if ! [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]] || ! [[ "$SOURCE_REF" =~ ^[A-Za-z0-9._/-]+$ ]] \
+              || [ "ci/${SOURCE:0:12}" != "$SNAPSHOT" ] \
+              || [ "$(git log -1 --format=%B)" != "ci snapshot of $SOURCE_REF $SOURCE" ]; then
+              # Fixed text: the inputs failed their checks and may hold anything.
+              echo "::error::source and source_ref do not name what the snapshot snapshots (both are needed)"; exit 1
+            fi
+          fi
+          git log -1 --format='%H %s'
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+          rustc -Vv
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
+
+      # BL-520: the key does not cover this file, so a closure saved under one build list keeps
+      # hitting after the list changes (v9's rdashd shard ran on v8's closure). The build list is how
+      # this job plans, builds, strips and saves, read from the copy of this file that runs, without
+      # comments or blank lines.
+      - name: CACHE_GEN covers the build list
+        shell: python3 {0}
+        run: |
+          import hashlib, os, subprocess, sys, yaml
+          sha = os.environ["GITHUB_SHA"]
+          subprocess.run(["git", "fetch", "-q", "--depth=1", "origin", sha], check=True)
+          text = subprocess.run(["git", "show", "FETCH_HEAD:.github/workflows/node-gate.yml"],
+                                check=True, capture_output=True, text=True).stdout
+          steps = {s.get("name"): s for s in yaml.safe_load(text)["jobs"]["deps"]["steps"]}
+          parts = ["\n".join(line.rstrip() for line in steps[name]["run"].splitlines()
+                             if line.strip() and not line.strip().startswith("#"))
+                   for name in ("Shard plan", "Strip script", "Build every selection")]
+          parts.append(steps["Save the dependency closure"]["with"]["path"])
+          build_hash = hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
+          gen, pin = os.environ["CACHE_GEN"], os.environ["CACHE_GEN_BUILDS"]
+          want = f"{gen}-{build_hash}"
+          if pin == want:
+              print(f"CACHE_GEN {gen} covers this build list ({build_hash}, {sha})")
+              sys.exit(0)
+          if pin.startswith(f"{gen}-"):
+              print(f"::error::the deps job's build list changed ({build_hash}) under CACHE_GEN {gen}: "
+                    f"bump CACHE_GEN and set CACHE_GEN_BUILDS to <new CACHE_GEN>-{build_hash}")
+          else:
+              print(f"::error::CACHE_GEN_BUILDS {pin} is not CACHE_GEN {gen}'s pin: set it to {want}")
+          sys.exit(1)
+
+      # The dashd cache (DEC-1392, CI-FORK.md): outside the build list CACHE_GEN covers. An empty key
+      # (the versions moved out of these patterns) leaves every install downloading, which the shards'
+      # dashd_cache metric shows.
+      - name: dashd cache key
+        id: dashd
+        run: |
+          lanes=$(sed -n 's/^DASHVERSION = os.environ.get("DASHVERSION", "\(.*\)")$/\1/p' contrib/setup-dashd.py || true)
+          data=$(sed -n 's/^TEST_DATA_VERSION = os.environ.get("TEST_DATA_VERSION", "\(.*\)")$/\1/p' contrib/setup-dashd.py || true)
+          pin=$(sed -n 's/^pub const CORE_VERSION: &str = "v\(.*\)";$/\1/p' rdashd/tests/common/mod.rs || true)
+          # The shards' ST2_DASHD, read as gate-fast's oracle-diff reads it.
+          v24=$({ grep -oE 'DASHVERSION: *"?24\.[^"[:space:]]*' .github/workflows/node-gate.yml || true; } | sed -E 's/^DASHVERSION: *"?//' | sort -u)
+          if [ -z "$lanes" ] || [ -z "$data" ] || [ -z "$pin" ] || [ "$(grep -c . <<< "$v24")" != 1 ]; then
+            echo "::warning::no dashd cache: cannot read the versions (setup-dashd.py '$lanes' '$data', CORE_VERSION '$pin', DASHVERSION 24 '$v24')"
+            exit 0
+          fi
+          versions=$(printf '%s\n' "$lanes" "$v24" "$pin" | sort -uV | paste -sd ' ')
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          [ "$RUNNER_ARCH" = X64 ] || exit 0  # the cache holds x86-64 binaries
+          echo "key=node-dashd-v1-$RUNNER_OS-${versions// /+}-$data" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Look up the dashd cache
+        id: dashd_lookup
+        if: steps.dashd.outputs.key != '' && (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch)
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ steps.dashd.outputs.key }}
+          path: ~/.rust-dashcore-test
+          lookup-only: true
+
+      # A failed fetch saves nothing and must not fail Deps: the shards would download on their own.
+      - name: Fetch dashd and the regtest data
+        id: dashd_fetch
+        if: steps.dashd_lookup.outcome == 'success' && steps.dashd_lookup.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONS: ${{ steps.dashd.outputs.versions }}
+        run: |
+          for v in $VERSIONS; do DASHVERSION=$v python3 contrib/setup-dashd.py > /dev/null; done
+          du -sh ~/.rust-dashcore-test/*
+
+      - name: Save the dashd cache
+        if: steps.dashd_fetch.outcome == 'success'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ steps.dashd.outputs.key }}
+          path: ~/.rust-dashcore-test
+
+      - name: Shard plan
+        id: plan
+        shell: python3 {0}
+        run: |
+          import json, os, subprocess, yaml
+          # Test shards by ci-groups.yml group; every workspace member lands in exactly one (the
+          # groups' crates, plus the excluded and unassigned members in the last shard), so the
+          # shards together run what local tier 1's `cargo test --workspace` runs. rdashd's
+          # differential suites against dashd v24 take ~10 of node-runtime's ~16 test minutes, so
+          # they get a shard of their own: it builds node-runtime's whole selection and features
+          # (the dashd-* crates rdashd links are only transitive dependencies, which `--features`
+          # cannot name) and runs only rdashd's targets ("targets_of"); "skip" leaves rdashd out
+          # of runtime. rdashd's tests start the binary cargo builds for them; only dash-testkit
+          # needs RDASHD_PATH.
+          SHARDS = [("conformance", ["node-conformance"], {}),
+                    ("rdashd", ["node-runtime"], {"targets_of": "rdashd"}),
+                    ("runtime", ["node-runtime"], {"rdashd": True, "skip": ["rdashd"]}),
+                    ("app-pure-shared", ["node-app", "node-pure", "node-shared"], {}),
+                    ("core-spv-wallet-ffi-rpc", ["core", "spv", "wallet", "ffi", "rpc"], {"rest": True})]
+          groups = yaml.safe_load(open(".github/ci-groups.yml"))["groups"]
+          named = [g for _, gs, _ in SHARDS for g in gs]
+          if set(named) != set(groups):
+              raise SystemExit(f"shard groups {sorted(set(named))} != ci-groups.yml groups {sorted(groups)}")
+          meta = json.loads(subprocess.run(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+                                           check=True, capture_output=True, text=True).stdout)
+          members = {p["name"] for p in meta["packages"] if p["id"] in meta["workspace_members"]}
+          grouped = {c for gs in groups.values() for c in gs}
+          # `cargo test -p <crates>` unifies features across those crates only; local tier 1's
+          # `cargo test --workspace` unifies them across the workspace (dash-p2p's eviction test needs
+          # `inbound`, which only another crate's dev-dependency turns on). Each shard therefore asks for
+          # the features the workspace-wide resolve gives its own crates.
+          def member_features(args):
+              out = subprocess.run(["cargo", "tree", "--locked", *args, "-e", "normal,dev", "-f", "{p}|{f}",
+                                    "--prefix", "depth"], check=True, capture_output=True, text=True).stdout
+              got = {}
+              for line in out.splitlines():
+                  pkg, _, feats = line.lstrip("0123456789").removesuffix(" (*)").partition("|")
+                  name = pkg.split(" ")[0]
+                  if name in members and " (/" in pkg:
+                      got.setdefault(name, set()).update(f for f in feats.split(",") if f)
+              return got
+          workspace_wide = member_features(["--workspace"])
+          resolved = {c: fs - {"default"} for c, fs in workspace_wide.items()}
+          include = []
+          for name, gs, opt in SHARDS:
+              crates = [c for g in gs for c in groups[g] if c not in opt.get("skip", [])]
+              if opt.get("rest"):
+                  crates += sorted(members - grouped)
+              if len(set(crates)) != len(crates):
+                  raise SystemExit(f"shard {name}: a crate is listed twice: {crates}")
+              missing = [c for c in crates if c not in members]
+              if missing:
+                  raise SystemExit(f"shard {name}: not workspace members: {missing}")
+              feats = ",".join(f"{c}/{f}" for c in crates for f in sorted(resolved.get(c, ())))
+              targets, runs = "", crates
+              if opt.get("targets_of"):
+                  own = opt["targets_of"]
+                  if own not in crates:
+                      raise SystemExit(f"shard {name}: {own} is not in {gs}")
+                  pkg = next(p for p in meta["packages"] if p["name"] == own)
+                  # What a plain `cargo test` runs of it: the bins and tests it tests (`test = true`)
+                  # whose required features the workspace resolve enables; naming any other target
+                  # is an error. An example without `test = true` has nothing to run, and clippy's
+                  # --all-targets compiles it. Any other kind (a lib's doc tests, benches) would be
+                  # skipped, so it fails closed.
+                  odd = [t["name"] for t in pkg["targets"] if t["kind"][0] not in ("bin", "test", "custom-build")
+                         and (t["kind"][0] != "example" or t.get("test", True))]
+                  if odd:
+                      raise SystemExit(f"shard {name}: {own} has targets targets_of would skip: {odd}")
+                  picked, left = [], []
+                  for t in pkg["targets"]:
+                      if t["kind"][0] not in ("bin", "test"):
+                          continue
+                      need = set(t.get("required-features") or ())
+                      if any("/" in f for f in need):
+                          raise SystemExit(f"shard {name}: {own} {t['name']} requires {sorted(need)}")
+                      if t.get("test", True) and need <= workspace_wide.get(own, set()):
+                          picked.append(f"--{t['kind'][0]} {t['name']}")
+                      else:
+                          left.append(t["name"])
+                  print(f"shard {name}: {own} targets not run, as in `cargo test --workspace`: {left}")
+                  names = {(t["kind"][0], t["name"]) for c in crates if c != own for t in
+                           next(p for p in meta["packages"] if p["name"] == c)["targets"]}
+                  clash = [t for t in picked if tuple(t[2:].split(" ")) in names]
+                  if clash:
+                      raise SystemExit(f"shard {name}: {clash} would also run another crate's target")
+                  targets, runs = " ".join(picked), [own]
+              include.append({"shard": name, "kind": "test", "packages": " ".join(f"-p {c}" for c in crates),
+                              "features": f"--features {feats}" if feats else "", "targets": targets,
+                              "runs": runs, "rdashd": bool(opt.get("rdashd"))})
+              # Members this shard only builds as dependencies can still resolve fewer features than in
+              # `cargo test --workspace`; the step inventory tracks these.
+              args = include[-1]["packages"].split() + include[-1]["features"].split()
+              # (Plain lines: GitHub shows at most 10 annotations per step.)
+              differ = 0
+              for c, fs in sorted(member_features(args).items()):
+                  if fs != workspace_wide.get(c, set()):
+                      differ += 1
+                      print(f"feature diff, shard {name}: {c} builds with [{','.join(sorted(fs))}], "
+                            f"workspace-wide [{','.join(sorted(workspace_wide.get(c, ())))}]")
+              if differ:
+                  print(f"::notice::shard {name}: {differ} dependency-only members resolve other features "
+                        "than in `cargo test --workspace` (feature diff lines in this step's log)")
+          covered = [c for e in include for c in e["runs"]]
+          if len(set(covered)) != len(covered):
+              raise SystemExit("a crate is in two shards")
+          if set(covered) != members:
+              raise SystemExit(f"members in no shard: {sorted(members - set(covered))}")
+          # BL-608: a test target whose required features the workspace resolve leaves off is in no
+          # shard above, as it is not in `cargo test --workspace`. The "features" shard runs every such
+          # target in one selection, which the deps job prebuilds like the others (one
+          # `-p X --features X/f` per crate would unify third-party features anew each time). The
+          # exceptions are a target that needs a LOCAL feature, and one an explicit step runs. A target
+          # that needs an ALONE feature (one that changes other code once unified into a shared
+          # selection) and has no step fails the plan.
+          LOCAL = {"oracle": "the Core oracle archives stay local (DEC-650)",
+                   "sut": "Diff mode links the Core shim: the local oracle lane (BL-563)",
+                   "l3": "links the Core shim: the local oracle lane (BL-563)"}
+          ALONE = {"planted-bugs", "blst-no-threads"}
+          def step_for(crate, target, need):
+              if crate == "rdashd" and need == {"test-hooks"}:
+                  return "rdashd shard, step rdashd test-hooks"
+              if (crate, target) == ("dashd-chainstate", "crash_planted"):
+                  return "extras, step planted"
+              if (crate, target) == ("rdashd", "tripwire"):
+                  return "extras, step tripwire"
+              if crate in ("dash-spv", "dash-spv-ffi") and target == "thread_count":
+                  return "extras, step thread-count"
+          picked, local = [], {}
+          for p in sorted((p for p in meta["packages"] if p["name"] in members), key=lambda p: p["name"]):
+              for t in p["targets"]:
+                  need = set(t.get("required-features") or ())
+                  if t["kind"][0] != "test" or not t.get("test", True) or need <= workspace_wide.get(p["name"], set()):
+                      continue
+                  if need & LOCAL.keys():
+                      why = "; ".join(LOCAL[f] for f in sorted(need & LOCAL.keys()))
+                      local[why] = local.get(why, 0) + 1
+                      continue
+                  where = step_for(p["name"], t["name"], need)
+                  if where is None and need & ALONE:
+                      raise SystemExit(f"{p['name']} test {t['name']} requires {sorted(need & ALONE)}, which "
+                                       "must not be unified into the features shard: give it its own step")
+                  print(f"feature-gated: {p['name']} {t['name']} [{','.join(sorted(need))}]: {where or 'features shard'}")
+                  if where is None:
+                      picked.append((p["name"], t["name"], need))
+          for why, n in sorted(local.items()):
+              print(f"feature-gated: {n} targets not in fork CI: {why}")
+          if picked:
+              crates = sorted({c for c, _, _ in picked})
+              # `--test <name>` picks that name in every selected crate.
+              owners = {}
+              for p in meta["packages"]:
+                  for t in p["targets"] if p["name"] in crates else ():
+                      if t["kind"][0] == "test" and t["name"] in {n for _, n, _ in picked}:
+                          owners.setdefault(t["name"], []).append(p["name"])
+              clash = {n: cs for n, cs in owners.items() if len(cs) > 1}
+              if clash:
+                  raise SystemExit(f"shard features: a test name is in more than one selected crate: {clash}")
+              feats = sorted({f"{c}/{f}" for c in crates for f in resolved.get(c, ())} |
+                             {f"{c}/{f}" for c, _, need in picked for f in need})
+              include.append({"shard": "features", "kind": "test", "packages": " ".join(f"-p {c}" for c in crates),
+                              "features": f"--features {','.join(feats)}",
+                              "targets": " ".join(f"--test {n}" for _, n, _ in picked),
+                              "runs": [], "rdashd": False})
+          # BL-608 phase 2: lib tests behind a feature that no test target requires, which the crate
+          # declares as [package.metadata.gate] test-features (test-filter: the test names that need
+          # it). Until v17 only the nightly feature-tests step ran them. One run per crate, as there:
+          # a shared selection would unify planted-bugs into the other crates' code. Each run asks for
+          # the crate's workspace-resolved features too, so its lib builds as in tier 1 plus the gate's.
+          lib = []
+          for p in sorted((p for p in meta["packages"] if p["name"] in members), key=lambda p: p["name"]):
+              gate = (p.get("metadata") or {}).get("gate") or {}
+              want, names = set(gate.get("test-features") or ()), list(gate.get("test-filter") or ())
+              if names and not want:
+                  raise SystemExit(f"{p['name']}: [package.metadata.gate] test-filter without test-features")
+              for f in sorted(want & LOCAL.keys()):
+                  print(f"gate-lib: {p['name']} drops test feature {f}: {LOCAL[f]}")
+              want -= LOCAL.keys()
+              if not want:
+                  continue
+              if not any(t["kind"][0] == "lib" or "lib" in t["kind"] for t in p["targets"]):
+                  raise SystemExit(f"{p['name']}: [package.metadata.gate] test-features on a crate with no lib")
+              feats = sorted({f"{p['name']}/{f}" for f in resolved.get(p["name"], ()) | want})
+              lib.append({"crate": p["name"], "tag": "", "features": ",".join(feats), "filter": " ".join(names)})
+              print(f"gate-lib: {p['name']} --lib --features {','.join(feats)}" + (f" -- {' '.join(names)}" if names else ""))
+          # A product feature off by default gets its own whole-lib run, [package.metadata.gate]
+          # lib-features: its code is in no other run. No crate lists one since DK1-L4 made dkg-runtime default.
+          for p in sorted((p for p in meta["packages"] if p["name"] in members), key=lambda p: p["name"]):
+              listed = ((p.get("metadata") or {}).get("gate") or {}).get("lib-features", [])
+              if not isinstance(listed, list) or not all(isinstance(f, str) for f in listed) or len(set(listed)) != len(listed):
+                  raise SystemExit(f"{p['name']}: [package.metadata.gate] lib-features must be a list of distinct feature names")
+              for f in sorted(listed):
+                  if f not in p["features"]:
+                      raise SystemExit(f"{p['name']}: [package.metadata.gate] lib-features names {f}, which it lacks")
+                  if f in LOCAL:
+                      raise SystemExit(f"{p['name']}: lib-features {f} is local-only: {LOCAL[f]}")
+                  if f in resolved.get(p["name"], ()):
+                      raise SystemExit(f"{p['name']}: lib-features {f} is already on in the workspace resolve")
+                  feats = sorted({f"{p['name']}/{x}" for x in resolved.get(p["name"], set()) | {f}})
+                  lib.append({"crate": p["name"], "tag": f"_{f.replace('-', '_')}", "features": ",".join(feats), "filter": ""})
+                  print(f"gate-lib: {p['name']} --lib --features {','.join(feats)} (lib-features, whole lib)")
+          if lib:
+              include.append({"shard": "gate-lib", "kind": "lib", "packages": "", "features": "", "targets": "",
+                              "runs": [], "rdashd": False, "lib": lib})
+          include += [{"shard": k, "kind": k, "packages": "", "features": "", "targets": "", "runs": [], "rdashd": False}
+                      for k in ("clippy", "extras")]
+          for e in include:
+              print(f"{e['shard']}: {e['packages'] or e['kind']} {e['features']} {e['targets']}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"matrix={json.dumps({'include': include})}\n")
+
+      # The long shards are cut here, after the plan, into parts that build the plan's own selection
+      # (same packages and features), so the build list "Build every selection" reads, and CACHE_GEN,
+      # are unchanged. A part is a complement of the others by construction, so no test drops out:
+      #   rdashd           its targets run one after another; rpc_diff, rpc_diff_evo and the other
+      #                    *_rpc_diff suites (~27, ~25 and ~24 min in T610) get a shard each. The rest,
+      #                    the test-hooks step and the dbcrash nightly's selection stay with rdashd.
+      #   app-pure-shared  dashd-chainstate's lib tests (~22 of its ~35 test minutes) run in
+      #                    chainstate-lib; `only`/`skip` name the test binary the test step's cargo
+      #                    runner picks or leaves out.
+      #   conformance      dashd-node's lib tests (11 of its 38 test minutes in T619) run in node-lib.
+      #                    Its DKG and governance suites against dashd (19 of its 43 test minutes in
+      #                    T717) run in conformance-dkg, which builds only those two targets.
+      #   runtime          dashd-wallet's lib tests (15 of its 39 test minutes in T647) run in wallet-lib.
+      #   core-spv-…-rpc   dash-spv's lib tests (13 of its 21 test minutes in T621) run in spv-lib,
+      #                    with those of its binary, whose test binary has the same name.
+      #   gate-lib         dashd-chainstate's run (~31 of ~56 min) moves to gate-lib-chainstate.
+      - name: Split the long shards
+        id: split
+        shell: python3 {0}
+        env:
+          MATRIX: ${{ steps.plan.outputs.matrix }}
+          ARM: ${{ inputs.arm }}
+        run: |
+          import json, os
+          include = json.loads(os.environ["MATRIX"])["include"]
+          def entry(shard):
+              found = [e for e in include if e["shard"] == shard]
+              if len(found) != 1:
+                  raise SystemExit(f"split: the plan has {len(found)} {shard} shards")
+              return found[0]
+          def add(after, part):
+              if any(x["shard"] == part["shard"] for x in include):
+                  raise SystemExit(f"split: the plan already has a {part['shard']} shard")
+              include.insert(include.index(after) + 1, part)
+          e = entry("rdashd")
+          words = e["targets"].split()
+          pairs = list(zip(words[::2], words[1::2]))
+          if len(words) % 2 or any(kind not in ("--bin", "--test") for kind, _ in pairs):
+              raise SystemExit(f"split: cannot read the rdashd shard's targets: {e['targets']}")
+          def part_of(kind, name):
+              if kind == "--test" and name in ("rpc_diff", "rpc_diff_evo"):
+                  return {"rpc_diff": "rdashd-diff", "rpc_diff_evo": "rdashd-diff-evo"}[name]
+              return "rdashd-diff-rest" if kind == "--test" and name.endswith("_rpc_diff") else "rdashd"
+          parts = {}
+          for kind, name in pairs:
+              parts.setdefault(part_of(kind, name), []).append(f"{kind} {name}")
+          if set(parts) != {"rdashd", "rdashd-diff", "rdashd-diff-evo", "rdashd-diff-rest"}:
+              raise SystemExit(f"split: the rdashd targets fill only {sorted(parts)}")
+          for name in ("rdashd-diff-rest", "rdashd-diff-evo", "rdashd-diff"):
+              add(e, {**e, "shard": name, "runs": [], "targets": " ".join(parts[name])})
+          e["targets"] = " ".join(parts["rdashd"])
+          for shard, crate, part, targets in (("app-pure-shared", "dashd-chainstate", "chainstate-lib", "--lib"),
+                                              ("conformance", "dashd-node", "node-lib", "--lib"),
+                                              ("runtime", "dashd-wallet", "wallet-lib", "--lib"),
+                                              ("core-spv-wallet-ffi-rpc", "dash-spv", "spv-lib", "--lib --bins")):
+              e = entry(shard)
+              if e["targets"] or crate not in e["packages"].split():
+                  raise SystemExit(f"split: {shard} does not run all of {crate}")
+              binary = crate.replace("-", "_")
+              add(e, {**e, "shard": part, "runs": [], "rdashd": False, "targets": targets, "only": binary, "binaries": len(targets.split())})
+              e.update(skip=binary, binaries=len(targets.split()))
+          e = entry("conformance")
+          suites = ("dk1_dkg_dashd", "gs1e_gov_dashd")
+          add(e, {**e, "shard": "conformance-dkg", "runs": [], "rdashd": False, "binaries": len(suites), "skip": "",
+                  "only": f"({'|'.join(suites)})", "targets": " ".join(f"--test {t}" for t in suites)})
+          e.update(skip=f"({'|'.join((e['skip'], *suites))})", binaries=e["binaries"] + len(suites))
+          e = entry("gate-lib")
+          own = [r for r in e["lib"] if r["crate"] == "dashd-chainstate"]
+          rest = [r for r in e["lib"] if r["crate"] != "dashd-chainstate"]
+          if not own or not rest:
+              raise SystemExit(f"split: gate-lib would keep {len(rest)} runs and give {len(own)} away")
+          add(e, {**e, "shard": "gate-lib-chainstate", "lib": own})
+          e["lib"] = rest
+          if os.environ["ARM"] == "true":
+              include = [x for x in include if x["kind"] in ("test", "lib")]
+          for x in include:
+              print(f"{x['shard']}: {x['targets'] or x['kind']}" + "".join(f" {k}={x[k]}" for k in ("only", "skip") if x.get(k))
+                    + "".join(f" {r['crate']}{r['tag']}" for r in x.get("lib", ())))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"matrix={json.dumps({'include': include})}\n")
+
+      - name: Cache key
+        id: key
+        run: |
+          rustc_hash=$(rustc -Vv | sha256sum | cut -c1-16)
+          prefix=node-deps-$CACHE_GEN-${{ runner.os }}-$rustc_hash-
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "key=${prefix}${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '**/Cargo.toml', '.github/ci-groups.yml') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Look up the dependency closure
+        id: lookup
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          lookup-only: true
+
+      - name: Free disk space
+        if: steps.lookup.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch && !(github.event_name == 'schedule' || inputs.nightly)
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: true
+          docker-images: true
+          large-packages: false  # its apt purge of llvm-* takes libclang, which bindgen needs
+
+      # A unit's fingerprint dir is .fingerprint/<package>-<16 hex>; the same hash names its files in
+      # deps/ and its build/ dir. strip.py drops every unit of a workspace member (lib, test and bin
+      # targets, build scripts) and the final binaries, so the cache holds third-party units only.
+      - name: Strip script
+        if: steps.lookup.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch && !(github.event_name == 'schedule' || inputs.nightly)
+        run: |
+          cat > "$RUNNER_TEMP/strip.py" <<'PY'
+          import glob, json, os, re, shutil, subprocess
+          meta = json.loads(subprocess.run(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+                                           check=True, capture_output=True, text=True).stdout)
+          members = {p["name"] for p in meta["packages"] if p["id"] in meta["workspace_members"]}
+          gone = 0
+          for prof in glob.glob("target/debug") + glob.glob("target/release"):
+              for fp in os.listdir(f"{prof}/.fingerprint"):
+                  m = re.fullmatch(r"(.+)-([0-9a-f]{16})", fp)
+                  if not m or m.group(1) not in members:
+                      continue
+                  h = m.group(2)
+                  for p in glob.glob(f"{prof}/deps/*-{h}*") + glob.glob(f"{prof}/build/{m.group(1)}-{h}"):
+                      shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+                  shutil.rmtree(f"{prof}/.fingerprint/{fp}")
+                  gone += 1
+              for p in os.listdir(prof):
+                  q = f"{prof}/{p}"
+                  if os.path.isfile(q) or p in ("examples", "incremental"):
+                      shutil.rmtree(q) if os.path.isdir(q) else os.remove(q)
+          print(f"strip: dropped {gone} workspace units")
+          PY
+
+      # Cold on purpose: building over an older closure would carry its stale units into the new one.
+      # Workspace units are stripped after each selection, so the disk holds one shard's at a time.
+      - name: Build every selection
+        if: steps.lookup.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch && !(github.event_name == 'schedule' || inputs.nightly)
+        env:
+          MATRIX: ${{ steps.plan.outputs.matrix }}
+        run: |
+          t0=$SECONDS
+          build() {
+            echo "::group::$*"
+            local s=$SECONDS
+            "$@" || exit 1
+            python3 -I "$RUNNER_TEMP/strip.py"
+            echo "$(( SECONDS - s )) s; target $(du -sh target | cut -f1); $(df -h --output=avail / | tail -1) free"
+            echo "::endgroup::"
+          }
+          while read -r selection; do
+            # shellcheck disable=SC2086
+            build cargo test --locked --no-run $selection
+          done < <(jq -r '.include[] | select(.kind == "test") | "\(.packages) \(.features) \(.targets)"' <<<"$MATRIX")
+          while read -r crate feats; do
+            build cargo test --locked --no-run -p "$crate" --features "$feats" --lib
+          done < <(jq -r '.include[] | select(.kind == "lib") | .lib[] | "\(.crate) \(.features)"' <<<"$MATRIX")
+          build cargo build --locked -p rdashd
+          build cargo test --locked --no-run -p dashd-chainstate --features crash,planted-bugs --test crash_planted
+          build cargo test --locked --no-run -p rdashd --features planted-bugs --test tripwire
+          build cargo build --locked --release -p dash-consensus --lib
+          build cargo clippy --locked --workspace --all-features --all-targets
+          echo "deps build: $((SECONDS - t0)) s"
+          du -sh target ~/.cargo/registry ~/.cargo/git
+
+      - name: Save the dependency closure
+        id: save
+        if: steps.lookup.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch && !(github.event_name == 'schedule' || inputs.nightly)
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+
+      - name: Key not in master's scope
+        if: steps.lookup.outputs.cache-hit != 'true' && github.ref_name != github.event.repository.default_branch
+        run: |
+          msg="this key's dependency closure is not in master's scope: the shards restore the newest one and build what changed; Summary says whether a save is worth it"
+          echo "::notice::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Metrics
+        if: always()
+        run: |
+          line="deps key=${{ steps.key.outputs.key }} lookup=${{ steps.lookup.outputs.cache-hit == 'true' && 'hit' || 'miss' }} saved=${{ steps.save.outcome == 'success' && 'yes' || 'no' }} job_s=$(( $(date +%s) - ${job_t0:-0} ))"
+          echo "NODE-GATE-METRIC $line"
+          echo "NODE-GATE-METRIC $line" >> "$GITHUB_STEP_SUMMARY"
+
+  static:
+    name: Static
+    if: ${{ !inputs.deps_only && !inputs.arm && !(github.event_name == 'schedule' || inputs.nightly) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.snapshot || github.sha }}
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-deny@0.20.2
+
+      - name: PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
+
+      # v22 (POL-3c-4b): dash-chainparams on upstream base-sdk at the script's CERTIFIED rev, not only on
+      # the fork the [patch] names. It builds in its own target and fetches upstream (~95 s cold on
+      # the build host), on the tree as exported; the steps below run whatever its result.
+      - name: chainparams-upstream
+        if: ${{ !cancelled() }}
+        run: contrib/node/check-chainparams-upstream.sh "$RUNNER_TEMP/chainparams-upstream"
+
+      # The checks below read the fork's history (base_sdk_pins.py).
+      - name: Base SDK clone
+        if: ${{ !cancelled() }}
+        run: contrib/node/ci-base-sdk-clone.sh "$RUNNER_TEMP/base-sdk"
+
+      # The same steps, in the same order, as gate-fast's static lane. r2 runs when its script exists.
+      - name: fmt
+        if: ${{ !cancelled() }}
+        run: cargo fmt --check
+      # v24 (BL-917): every other cargo workspace, with its own manifest; the root run never reaches them.
+      - name: fmt-workspaces
+        if: ${{ !cancelled() && hashFiles('contrib/node/check-fmt-workspaces.sh') != '' }}
+        run: contrib/node/check-fmt-workspaces.sh
+      - name: pins
+        if: ${{ !cancelled() }}
+        run: contrib/node/check-base-sdk-pins.sh
+      - name: deny
+        if: ${{ !cancelled() }}
+        run: cargo deny check
+      - name: r2
+        if: ${{ !cancelled() && hashFiles('contrib/node/check-r2.sh') != '' }}
+        run: contrib/node/check-r2.sh
+      - name: layers
+        if: ${{ !cancelled() }}
+        run: python3 contrib/node/check-layers.py
+      # O2b-4 D50: no shipping product resolves a test-only feature; the controls first.
+      - name: test-features
+        if: ${{ !cancelled() }}
+        run: python3 -I contrib/node/check-test-features.py --selftest && python3 -I contrib/node/check-test-features.py
+      # verify-groups ends by comparing build-and-test.yml's group matrix with ci-groups.yml; the
+      # export drops that upstream workflow, so a stand-in carrying ci-groups.yml's groups takes its
+      # place (the crate assignment and layer checks run unchanged).
+      - name: groups
+        if: ${{ !cancelled() }}
+        run: |
+          f=.github/workflows/build-and-test.yml
+          if [ ! -e "$f" ]; then
+            groups=$(python3 -c 'import yaml; print(", ".join(yaml.safe_load(open(".github/ci-groups.yml"))["groups"]))')
+            printf 'jobs:\n  test:\n    strategy:\n      matrix:\n        group: [%s]\n' "$groups" > "$f"
+            echo "::notice::$f is not in the snapshot; its matrix check compares ci-groups.yml with itself"
+          fi
+          python3 .github/scripts/ci_config.py verify-groups
+      # gate-fast runs its own copy of this check; the tree's copy lands with node/ci-stage0.
+      - name: self-devdep
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -e contrib/node/check-self-devdep.py ]; then python3 -I contrib/node/check-self-devdep.py
+          else echo "::warning::self-devdep NOT RUN: no contrib/node/check-self-devdep.py in this tree"; fi
+      - name: sb12a-captures
+        if: ${{ !cancelled() }}
+        run: python3 -I -B contrib/node/test-sb12a-captures.py
+      - name: node-bench tests
+        if: ${{ !cancelled() }}
+        run: python3 -B -m unittest discover -v -s node-bench/tests  # -v names each skip's reason
+      - name: devnet harness tests
+        if: ${{ !cancelled() }}
+        run: python3 -B -m unittest discover -s contrib/node/devnet
+      - name: release-refs
+        if: ${{ !cancelled() }}
+        run: contrib/node/pin-delta/check-release-refs.sh --selftest && contrib/node/pin-delta/check-release-refs.sh
+      # The extraction reads Core's sources at the script's pinned tag; a shallow fetch of that one
+      # tag from the public repository is enough (the script checks it peels to EXPECTED_COMMIT).
+      - name: protocol-tables
+        if: ${{ !cancelled() }}
+        run: |
+          tag=$(sed -n 's/^TAG = "\(.*\)"$/\1/p' contrib/node/core-protocol-tables.py)
+          [ -n "$tag" ] || { echo "::error::no TAG in core-protocol-tables.py"; exit 1; }
+          git init -q "$RUNNER_TEMP/dash"
+          git -C "$RUNNER_TEMP/dash" fetch -q --depth 1 https://github.com/dashpay/dash "refs/tags/$tag:refs/tags/$tag"
+          python3 -I contrib/node/core-protocol-tables.py --core "$RUNNER_TEMP/dash" --check
+      # Without a RocksDB library the C++ build of RocksDB is left out: a check needs only its bindings.
+      - name: windows
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q g++-mingw-w64-x86-64-posix
+          rustup target add x86_64-pc-windows-gnu
+          ROCKSDB_LIB_DIR=/nonexistent contrib/node/check-windows.sh
+
+  # Loom models (check-loom.sh) on every run (BL-931).
+  loom:
+    name: Loom
+    if: ${{ !inputs.deps_only && !inputs.arm && !(github.event_name == 'schedule' || inputs.nightly) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.snapshot || github.sha }}
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+
+      - name: check-loom
+        run: contrib/node/check-loom.sh
+
+  shard:
+    name: ${{ matrix.shard }}
+    needs: deps
+    # A failed deps build (a workspace compile error, say) still gives every lane its own verdict.
+    if: ${{ !cancelled() && !inputs.deps_only && !(github.event_name == 'schedule' || inputs.nightly) && needs.deps.outputs.matrix != '' }}
+    runs-on: ${{ inputs.arm && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.arm && 240 || 120 }}  # ARM has no dependency cache
+    permissions:
+      contents: read
+      actions: read  # the cache's stored size, for the metrics
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.arm && 10 || 256 }}  # an ARM run leaves the trains their runners
+      matrix: ${{ fromJSON(needs.deps.outputs.matrix) }}
+    env:
+      METRICS: ${{ github.workspace }}/../metrics-${{ matrix.shard }}.txt
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.snapshot || github.sha }}
+          persist-credentials: false
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: true
+          docker-images: true
+          large-packages: false  # its apt purge of llvm-* takes libclang, which bindgen needs
+          android: ${{ matrix.kind != 'extras' }}  # pure and shared lint for aarch64-linux-android
+
+      - name: Toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+          echo "restore_t0=$(date +%s.%N)" >> "$GITHUB_ENV"
+
+      - name: Restore the dependency closure
+        id: restore
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ needs.deps.outputs.key }}
+          restore-keys: ${{ needs.deps.outputs.prefix }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+
+      - name: Restore metrics
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.restore.outputs.cache-matched-key || needs.deps.outputs.key }}
+          HIT: ${{ steps.restore.outputs.cache-hit == 'true' && 'hit' || (steps.restore.outputs.cache-matched-key != '' && 'partial' || 'miss') }}
+        run: |
+          secs=$(awk -v a="$(date +%s.%N)" -v b="$restore_t0" 'BEGIN { print a - b }')
+          stored=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$KEY" \
+            --jq "[.actions_caches[] | select(.key == \"$KEY\")] | max_by(.last_accessed_at) | .size_in_bytes // 0" 2>/dev/null || echo "?")
+          unpacked=$(du -sb target ~/.cargo/registry ~/.cargo/git 2>/dev/null | awk '{s+=$1} END {print s+0}')
+          printf 'cache=%s restore_s=%.1f stored_bytes=%s unpacked_bytes=%s\n' "$HIT" "$secs" "$stored" "$unpacked" | tee -a "$METRICS"
+          df -h / | tail -1
+
+      # The feature-scope tests run `cargo tree --target all --offline`, which needs every crate in
+      # Cargo.lock, other platforms' included. A closure the deps job saved holds them all (its plan's
+      # `cargo tree` downloads them); a cold or partial restore holds only what that closure built
+      # (v16's first run under CACHE_GEN v3, 41248794453).
+      - name: Fetch every locked crate
+        if: matrix.kind == 'test' || matrix.kind == 'lib'
+        run: /usr/bin/time -f 'fetch_s=%e' -a -o "$METRICS" cargo fetch --locked
+
+      - name: Restore dashd and the regtest data
+        id: dashd_cache
+        if: (matrix.kind == 'test' || matrix.kind == 'extras' || matrix.kind == 'lib') && needs.deps.outputs.dashd_key != ''
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ needs.deps.outputs.dashd_key }}
+          path: ~/.rust-dashcore-test
+
+      - name: dashd 23.1.0 and the regtest data
+        if: matrix.kind == 'test' || matrix.kind == 'extras' || matrix.kind == 'lib'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DASHD_CACHE: ${{ steps.dashd_cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
+        run: |
+          echo "dashd_cache=$DASHD_CACHE" | tee -a "$METRICS"
+          python3 contrib/setup-dashd.py >> "$GITHUB_ENV"
+
+      # gate-fast's ST2_DASHD; the tests that want v24 also find it in ~/.rust-dashcore-test.
+      - name: dashd 24.0.7
+        if: matrix.kind == 'test' || matrix.kind == 'lib'
+        env:
+          DASHVERSION: 24.0.7
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          v=$(python3 contrib/setup-dashd.py | sed -n 's/^DASHD_PATH=//p')
+          [ -x "$v" ] || { echo "::error::no dashd 24.0.7 (gate_env's ST2_DASHD)"; exit 1; }
+          echo "ST2_DASHD=$v" >> "$GITHUB_ENV"
+
+      # dash-testkit starts the rdashd at RDASHD_PATH: built without features (no test hooks), copied
+      # out before the shard's test build overwrites target/debug/rdashd (gate-fast build_rdashd).
+      - name: rdashd-build
+        if: matrix.rdashd
+        run: |
+          /usr/bin/time -f 'rdashd_build_s=%e rdashd_build_cpu_s=%U+%S' -a -o "$METRICS" cargo build --locked -p rdashd
+          mkdir -p "$RUNNER_TEMP/rdashd-under-test"
+          cp target/debug/rdashd "$RUNNER_TEMP/rdashd-under-test/rdashd"
+          echo "RDASHD_PATH=$RUNNER_TEMP/rdashd-under-test/rdashd" >> "$GITHUB_ENV"
+
+      - name: test-build
+        if: matrix.kind == 'test'
+        run: |
+          rc=0
+          /usr/bin/time -f 'build_s=%e build_cpu_s=%U+%S build_peak_kb=%M' -a -o "$METRICS" \
+            cargo test --locked --no-run --message-format=json-render-diagnostics ${{ matrix.packages }} ${{ matrix.features }} ${{ matrix.targets }} > "$RUNNER_TEMP/build.json" || rc=$?
+          # Third-party units the restored closure should have held (0 on a good hit), by name.
+          jq -rs '[.[] | select(.reason == "compiler-artifact" and .fresh == false and (.package_id | startswith("path+") | not)) | ((.package_id | split("#") | last) as $t | if ($t | contains("@")) then ($t | split("@")[0]) else .target.name end)] | "rebuilt_third_party=\(length) rebuilt_units=\(unique | join(",") | if . == "" then "-" else . end)"' "$RUNNER_TEMP/build.json" | tee -a "$METRICS"
+          exit "$rc"
+
+      - name: test
+        if: matrix.kind == 'test'
+        env:
+          DASHD_TEST_RETAIN_DIR: ${{ runner.temp }}/dashd-test-logs
+          SPLIT_ONLY: ${{ matrix.only }}
+          SPLIT_SKIP: ${{ matrix.skip }}
+          SPLIT_BINARIES: ${{ matrix.binaries }}
+        run: |
+          # The dashd tests return early, and pass, when SKIP_DASHD_TESTS is set; libtest keeps their
+          # skip line out of the log, so a set variable fails the shard instead (BL-608).
+          [ -z "${SKIP_DASHD_TESTS+x}" ] || { echo "::error::SKIP_DASHD_TESTS is set: the dashd tests would pass without running"; exit 1; }
+          # dash-sha256's and dash-x11's comparisons fail if this CPU doesn't give them the ARM code.
+          [ "$RUNNER_ARCH" != ARM64 ] || export DASH_SHA256_EXPECT='standard;arm_shani(1way,2way)' DASH_X11_EXPECT=aes
+          # A part of a split shard: cargo hands every test binary to this runner, which runs or leaves
+          # out the test binaries `only` or `skip` names (a regex). Cargo still prints "Running"
+          # for a binary left out; the runner's own line follows it.
+          if [ -n "$SPLIT_ONLY$SPLIT_SKIP" ]; then
+            cat > "$RUNNER_TEMP/split-runner" <<'SH'
+          #!/usr/bin/env bash
+          name=$(basename "$1")
+          if [[ "$name" =~ ^${SPLIT_ONLY:-$SPLIT_SKIP}-[0-9a-f]{16}$ ]]; then match=1; else match=; fi
+          if [ "${SPLIT_ONLY:+1}" = "$match" ]; then
+            [ -z "$match" ] || echo "$name" >> "$SPLIT_LOG"
+            exec "$@"
+          fi
+          echo "split: $name runs in another shard"
+          [ -z "$match" ] || echo "$name" >> "$SPLIT_LOG"
+          SH
+            chmod +x "$RUNNER_TEMP/split-runner"
+            CARGO_HOST=$(rustc -vV | sed -n 's/^host: //p' | tr - _)
+            export SPLIT_LOG=$RUNNER_TEMP/split.log "CARGO_TARGET_${CARGO_HOST^^}_RUNNER=$RUNNER_TEMP/split-runner"
+            : > "$SPLIT_LOG"
+          fi
+          /usr/bin/time -f 'test_s=%e test_cpu_s=%U+%S test_peak_kb=%M' -a -o "$METRICS" \
+            cargo test --locked --no-fail-fast ${{ matrix.packages }} ${{ matrix.features }} ${{ matrix.targets }} 2>&1 | tee "$RUNNER_TEMP/test.log"
+          rc=${PIPESTATUS[0]}
+          grep -E "^test result" "$RUNNER_TEMP/test.log" | awk '{p+=$4; f+=$6; i+=$8} END {printf "tests_passed=%d tests_failed=%d tests_ignored=%d\n", p, f, i}' | tee -a "$METRICS"
+          echo "skipped_lines=$(grep -ciE 'skipped|skipping' "$RUNNER_TEMP/test.log")" | tee -a "$METRICS"
+          if [ -n "$SPLIT_ONLY$SPLIT_SKIP" ] && [ "$(wc -l < "$SPLIT_LOG")" -ne "$SPLIT_BINARIES" ]; then
+            echo "::error::the split matched $(wc -l < "$SPLIT_LOG") test binaries of ${SPLIT_ONLY:-$SPLIT_SKIP}, not $SPLIT_BINARIES"; exit 1
+          fi
+          exit "$rc"
+
+      # SB18 S6, build-and-test.yml's step of the same name: dash-spv's dashd_sync suite against an
+      # rdashd process, in the shard that builds all of dash-spv's targets. The test step's own binary
+      # runs again, so only rdashd builds here. The checker fails the step when a test neither started
+      # rdashd nor said why it stays in-process.
+      - name: dashd_sync against rdashd -spv
+        if: ${{ matrix.kind == 'test' && matrix.targets == '' && contains(format('{0} ', matrix.packages), '-p dash-spv ') && !cancelled() && hashFiles('contrib/check-rdashd-spv-suite.py') != '' }}
+        env:
+          SPV_IMPL: rdashd
+          DASHD_TEST_RETAIN_DIR: ${{ runner.temp }}/dashd-test-logs
+        run: |
+          set -o pipefail
+          [ -z "${SKIP_DASHD_TESTS+x}" ] || { echo "::error::SKIP_DASHD_TESTS is set: the dashd tests would pass without running"; exit 1; }
+          mapfile -t suite < <(jq -r 'select(.reason == "compiler-artifact" and .target.name == "dashd_sync"
+            and (.manifest_path | endswith("/dash-spv/Cargo.toml"))) | .executable // empty' "$RUNNER_TEMP/build.json")
+          [ "${#suite[@]}" -eq 1 ] || { echo "::error::${#suite[@]} dashd_sync test binaries of dash-spv, not 1"; exit 1; }
+          /usr/bin/time -f 'spv_rdashd_build_s=%e' -a -o "$METRICS" cargo build --locked -p rdashd
+          mkdir -p "$RUNNER_TEMP/rdashd-under-test"
+          cp target/debug/rdashd "$RUNNER_TEMP/rdashd-under-test/rdashd"
+          export RDASHD_PATH=$RUNNER_TEMP/rdashd-under-test/rdashd
+          (cd dash-spv && /usr/bin/time -f 'spv_rdashd_s=%e' -a -o "$METRICS" "${suite[0]}" --test-threads=4 --show-output) \
+            | tee "$RUNNER_TEMP/dashd-sync-rdashd.out"
+          python3 contrib/check-rdashd-spv-suite.py "$RUNNER_TEMP/dashd-sync-rdashd.out"
+
+      # DEC-3574 (M5 exit 3): the ignored `tests_rdashd` of dash-spv's dashd_masternode suite, rdashd -spv
+      # beside a masternode network, with the rdashd the step above copied out. The count in the file is
+      # the count that must pass, so a renamed module or a filter that matches nothing fails.
+      - name: dashd_masternode against rdashd -spv
+        if: ${{ matrix.kind == 'test' && matrix.targets == '' && contains(format('{0} ', matrix.packages), '-p dash-spv ') && !cancelled() && hashFiles('dash-spv/tests/dashd_masternode/tests_rdashd.rs') != '' }}
+        env:
+          DASHD_TEST_RETAIN_DIR: ${{ runner.temp }}/dashd-test-logs
+        run: |
+          set -o pipefail
+          [ -z "${SKIP_DASHD_TESTS+x}" ] || { echo "::error::SKIP_DASHD_TESTS is set: the dashd tests would pass without running"; exit 1; }
+          mapfile -t suite < <(jq -r 'select(.reason == "compiler-artifact" and .target.name == "dashd_masternode"
+            and (.manifest_path | endswith("/dash-spv/Cargo.toml"))) | .executable // empty' "$RUNNER_TEMP/build.json")
+          [ "${#suite[@]}" -eq 1 ] || { echo "::error::${#suite[@]} dashd_masternode test binaries of dash-spv, not 1"; exit 1; }
+          export RDASHD_PATH=$RUNNER_TEMP/rdashd-under-test/rdashd
+          [ -x "$RDASHD_PATH" ] || { echo "::error::no rdashd from the dashd_sync step"; exit 1; }
+          want=$(grep -c '^#\[ignore' dash-spv/tests/dashd_masternode/tests_rdashd.rs)
+          (cd dash-spv && /usr/bin/time -f 'mn_rdashd_s=%e' -a -o "$METRICS" "${suite[0]}" --ignored tests_rdashd --test-threads=2 --show-output) \
+            | tee "$RUNNER_TEMP/dashd-mn-rdashd.out"
+          grep -q "^test result: ok\. $want passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/dashd-mn-rdashd.out" \
+            || { echo "::error::not all $want tests of tests_rdashd passed"; exit 1; }
+          # A test that finds no RPC miner in dashd says so, and passes.
+          ! grep -m1 '^Skipping ' "$RUNNER_TEMP/dashd-mn-rdashd.out" || { echo "::error::a test was skipped"; exit 1; }
+
+      # rdashd's targets that require `test-hooks` alone (hooks; CH3b F01's f01_restart): no workspace
+      # resolve turns the feature on, so the test step above logs them as not run. They build with the
+      # shard's own packages and features plus `rdashd/test-hooks`: `-p rdashd` alone unifies third-party
+      # features differently and rebuilt 48 of them, RocksDB included (10 min, proof 41206013077). This
+      # way only the workspace crates that test-hooks reaches rebuild (dashd-chainstate and dependents).
+      # Last in the shard; the tests start cargo's own hooked rdashd (CARGO_BIN_EXE_rdashd), and
+      # f01_restart needs the v24 dashd above. `--test <name>` picks that name in every selected crate,
+      # so another shard crate's test of the same name fails the step (as the plan's targets_of check).
+      - name: rdashd test-hooks
+        if: ${{ matrix.shard == 'rdashd' && !cancelled() }}
+        env:
+          DASHD_TEST_RETAIN_DIR: ${{ runner.temp }}/dashd-test-logs
+        run: |
+          meta=$(cargo metadata --locked --no-deps --format-version 1)
+          mapfile -t names < <(jq -r '.packages[] | select(.name == "rdashd") | .targets[]
+            | select(.kind[0] == "test" and .["required-features"] == ["test-hooks"]) | .name' <<< "$meta")
+          [ "${#names[@]}" -gt 0 ] || { echo "::error::no rdashd test target requires test-hooks"; exit 1; }
+          echo "rdashd test-hooks targets: ${names[*]}"
+          crates=$(sed -E 's/(^| )-p /\1/g' <<< "${{ matrix.packages }}")
+          clash=$(jq -r --arg crates "$crates" --args '($crates | split(" ")) as $c | [.packages[]
+            | select(.name != "rdashd" and (.name | IN($c[]))) | .name as $p | .targets[]
+            | select(.kind[0] == "test" and (.name | IN($ARGS.positional[]))) | "\($p)/\(.name)"] | join(" ")' \
+            "${names[@]}" <<< "$meta")
+          [ -z "$clash" ] || { echo "::error::another shard crate has a test of the same name: $clash"; exit 1; }
+          args=()
+          for n in "${names[@]}"; do args+=(--test "$n"); done
+          /usr/bin/time -f 'test_hooks_s=%e test_hooks_cpu_s=%U+%S' -a -o "$METRICS" \
+            cargo test --locked --no-fail-fast ${{ matrix.packages }} ${{ matrix.features }} --features rdashd/test-hooks "${args[@]}"
+
+      # One `cargo test -p <crate> --lib` per crate the plan lists; a run that fails, runs no test, or
+      # has a test-filter entry that matches no passing test fails the shard. Every run goes, whatever
+      # the others do.
+      - name: lib tests
+        if: matrix.kind == 'lib'
+        env:
+          LIB: ${{ toJSON(matrix.lib) }}
+          DASHD_TEST_RETAIN_DIR: ${{ runner.temp }}/dashd-test-logs
+        run: |
+          [ -z "${SKIP_DASHD_TESTS+x}" ] || { echo "::error::SKIP_DASHD_TESTS is set: the dashd tests would pass without running"; exit 1; }
+          # The list must decode to a nonempty array, and every entry must run: a jq failure inside the
+          # process substitution below would otherwise end the loop early, green.
+          want=$(jq -e 'if type == "array" and length > 0 then length else error("no gate-lib runs") end' <<< "$LIB")
+          bad=0 rebuilt=0 units=() ran=0 t0=$SECONDS
+          # fd 3: the tests must not read the list on stdin.
+          while read -r -u 3 crate tag feats filter; do
+            tag=${tag#-}
+            echo "::group::$crate${tag:+ [${tag#_}]}"
+            s=$SECONDS
+            rc=0
+            : > "$RUNNER_TEMP/lib.log"
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p "$crate" --features "$feats" --lib > "$RUNNER_TEMP/build.json" || rc=$?
+            mapfile -t new < <(jq -r 'select(.reason == "compiler-artifact" and .fresh == false and (.package_id | startswith("path+") | not)) | ((.package_id | split("#") | last) as $t | if ($t | contains("@")) then ($t | split("@")[0]) else .target.name end)' "$RUNNER_TEMP/build.json")
+            rebuilt=$((rebuilt + ${#new[@]})); units+=("${new[@]}")
+            if [ "$rc" -eq 0 ]; then
+              # shellcheck disable=SC2086
+              # libtest's lines alone (stdout): a child process's stderr could split a `test ... ok` line.
+              cargo test --locked --no-fail-fast -p "$crate" --features "$feats" --lib -- $filter | tee "$RUNNER_TEMP/lib.log"
+              # The step's shell has no pipefail: tee's own status would pass a failed test.
+              rc=${PIPESTATUS[0]}
+            fi
+            passed=$(awk '/^test result/ {p += $4} END {print p + 0}' "$RUNNER_TEMP/lib.log")
+            # BL-763: each test-filter entry must match a passing test, or a renamed module would drop
+            # its tests while the crate's other entries keep the run's count above 0.
+            unmatched=()
+            read -ra entries <<< "$filter"
+            for f in "${entries[@]}"; do
+              awk -v f="$f" '$1 == "test" && $NF == "ok" && index($2, f) { m = 1 } END { exit !m }' "$RUNNER_TEMP/lib.log" \
+                || unmatched+=("$f")
+            done
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::gate-lib $crate${tag:+ [${tag#_}]} failed (rc=$rc)"; bad=$((bad + 1))
+            elif [ "$passed" -eq 0 ]; then
+              echo "::error::gate-lib $crate${tag:+ [${tag#_}]} ran no test${filter:+ (filter: $filter)}"; bad=$((bad + 1))
+            elif [ "${#unmatched[@]}" -gt 0 ]; then
+              echo "::error::gate-lib $crate${tag:+ [${tag#_}]}: test-filter ${unmatched[*]} matched no passing test"; bad=$((bad + 1))
+            fi
+            echo "lib_${crate//-/_}${tag}_s=$((SECONDS - s)) lib_${crate//-/_}${tag}_passed=$passed" | tee -a "$METRICS"
+            rm -f "$RUNNER_TEMP/lib.log"
+            ran=$((ran + 1))
+          done 3< <(jq -r '.[] | "\(.crate) -\(.tag) \(.features) \(.filter)"' <<< "$LIB")
+          list=$(printf '%s\n' "${units[@]}" | sort -u | paste -sd, -)
+          echo "rebuilt_third_party=$rebuilt rebuilt_units=${list:--} lib_s=$((SECONDS - t0))" | tee -a "$METRICS"
+          [ "$ran" -eq "$want" ] || { echo "::error::gate-lib ran $ran of $want crates"; exit 1; }
+          exit $((bad > 0))
+
+      - name: clippy
+        if: matrix.kind == 'clippy'
+        run: |
+          rc=0
+          /usr/bin/time -f 'clippy_s=%e clippy_cpu_s=%U+%S clippy_peak_kb=%M' -a -o "$METRICS" \
+            cargo clippy --locked --workspace --all-features --all-targets --message-format=json-render-diagnostics -- -D warnings > "$RUNNER_TEMP/clippy.json" || rc=$?
+          # Third-party units the restored closure should have held (0 on a good hit), by name.
+          jq -rs '[.[] | select(.reason == "compiler-artifact" and .fresh == false and (.package_id | startswith("path+") | not)) | ((.package_id | split("#") | last) as $t | if ($t | contains("@")) then ($t | split("@")[0]) else .target.name end)] | "rebuilt_third_party=\(length) rebuilt_units=\(unique | join(",") | if . == "" then "-" else . end)"' "$RUNNER_TEMP/clippy.json" | tee -a "$METRICS"
+          exit "$rc"
+
+      # LQ4b m2-r: dkg-runtime is a default feature, so no other step builds the no-DKG paths.
+      - name: clippy no-dkg
+        if: ${{ matrix.kind == 'clippy' && !cancelled() }}
+        env:
+          ROCKSDB_LIB_DIR: /nonexistent-clippy-links-nothing  # as in "rustdoc default features"
+        run: |
+          /usr/bin/time -f 'clippy_nodkg_s=%e' -a -o "$METRICS" \
+            cargo clippy --locked --no-default-features -p rdashd -p dashd-node -p dashd-quorums -- -D warnings
+
+      # BL-731 (DEC-1327): the workspace's docs build with no rustdoc warning. After clippy, whose
+      # check units of the third-party crates it documents against. Its rebuilt units are its own
+      # metric, outside Summary's save rule: the closure holds no doc-only units.
+      - name: rustdoc
+        if: ${{ matrix.kind == 'clippy' && !cancelled() }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          rc=0
+          /usr/bin/time -f 'rustdoc_s=%e rustdoc_cpu_s=%U+%S rustdoc_peak_kb=%M' -a -o "$METRICS" \
+            cargo doc --locked --workspace --no-deps --all-features --keep-going --message-format=json-render-diagnostics > "$RUNNER_TEMP/doc.json" || rc=$?
+          jq -rs '[.[] | select(.reason == "compiler-artifact" and .fresh == false and (.package_id | startswith("path+") | not)) | ((.package_id | split("#") | last) as $t | if ($t | contains("@")) then ($t | split("@")[0]) else .target.name end)] | "rustdoc_rebuilt_third_party=\(length) rustdoc_rebuilt_units=\(unique | join(",") | if . == "" then "-" else . end)"' "$RUNNER_TEMP/doc.json" | tee -a "$METRICS"
+          exit "$rc"
+
+      # v21 (BL-731b): the same with default features. The workspace run unifies the members'
+      # features, so each crate then documents alone with its own defaults: 7 of BL-731b's 17 sites
+      # showed only that way. Every member with a lib (any crate type), bin or proc-macro target runs,
+      # whatever the others do. The selections change the features of librocksdb-sys's dependencies
+      # (zstd-sys, libc, bindgen's build deps), so each new set rebuilt it and compiled RocksDB's C++
+      # again (~510 s apiece, three in clippy per v21 proof run); ROCKSDB_LIB_DIR makes its build
+      # script skip that and only run bindgen, which is all rustdoc reads, since nothing links.
+      - name: rustdoc default features
+        if: ${{ matrix.kind == 'clippy' && !cancelled() }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+          ROCKSDB_LIB_DIR: /nonexistent-rustdoc-links-nothing
+        run: |
+          /usr/bin/time -f 'rustdoc_default_s=%e' -a -o "$METRICS" cargo doc --locked --workspace --no-deps --keep-going
+      - name: rustdoc each crate
+        if: ${{ matrix.kind == 'clippy' && !cancelled() }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+          ROCKSDB_LIB_DIR: /nonexistent-rustdoc-links-nothing
+        run: |
+          mapfile -t crates < <(cargo metadata --locked --no-deps --format-version 1 | jq -r '.workspace_members[] as $id | .packages[]
+            | select(.id == $id and any(.targets[]; .kind - ["test", "bench", "example", "custom-build"] | length > 0)) | .name')
+          [ "${#crates[@]}" -gt 0 ] || { echo "::error::cargo metadata lists no documentable member"; exit 1; }
+          bad=() t0=$SECONDS
+          for c in "${crates[@]}"; do
+            echo "::group::$c"
+            cargo doc --locked --no-deps -p "$c" || bad+=("$c")
+            echo "::endgroup::"
+          done
+          echo "rustdoc_crates_s=$((SECONDS - t0)) rustdoc_crates=${#crates[@]} rustdoc_crates_failed=${#bad[@]}" | tee -a "$METRICS"
+          [ "${#bad[@]}" -eq 0 ] || { echo "::error::rustdoc with default features failed for: ${bad[*]}"; exit 1; }
+
+      - name: Extras setup
+        if: matrix.kind == 'extras'
+        run: |
+          rustup target add aarch64-linux-android
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
+
+      # The checks below read the fork's history (base_sdk_pins.py).
+      - name: Base SDK clone
+        if: matrix.kind == 'extras'
+        run: contrib/node/ci-base-sdk-clone.sh "$RUNNER_TEMP/base-sdk"
+
+      - name: Install cargo-deny
+        if: matrix.kind == 'extras'
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-deny@0.20.2
+
+      - name: no-libm
+        if: matrix.kind == 'extras'
+        run: /usr/bin/time -f 'no_libm_s=%e' -a -o "$METRICS" contrib/node/check-no-libm.sh
+
+      # Local tier 1 runs pure, shared and planted only when their trigger finds a change since the merge
+      # base with node/integration; a snapshot has no history, so they always run here.
+      - name: pure
+        if: ${{ matrix.kind == 'extras' && !cancelled() }}
+        run: /usr/bin/time -f 'pure_s=%e' -a -o "$METRICS" contrib/node/check-pure.sh
+
+      - name: shared
+        if: ${{ matrix.kind == 'extras' && !cancelled() }}
+        run: /usr/bin/time -f 'shared_s=%e' -a -o "$METRICS" contrib/node/check-shared.sh
+
+      - name: planted
+        if: ${{ matrix.kind == 'extras' && !cancelled() && hashFiles('dashd-chainstate/tests/crash_planted.rs') != '' }}
+        run: /usr/bin/time -f 'planted_s=%e' -a -o "$METRICS" cargo test --locked -p dashd-chainstate --features crash,planted-bugs --test crash_planted
+
+      # O15-4's forced divergence (US-NODE-22): rdashd's plant build on the recorded ChainLock run.
+      # `planted-bugs` is ALONE, so the target has this step rather than the features shard.
+      - name: tripwire
+        if: ${{ matrix.kind == 'extras' && !cancelled() && hashFiles('rdashd/tests/tripwire.rs') != '' }}
+        run: /usr/bin/time -f 'tripwire_s=%e' -a -o "$METRICS" cargo test --locked -p rdashd --features planted-bugs --test tripwire
+
+      # DEC-900 ruling 1's evidence (ADAPT-902 §5.1): the SB13 thread bound. `thread_count` requires
+      # `blst-no-threads`, which no workspace member turns on, so no test shard builds it. It runs on
+      # the regtest masternode data from the setup-dashd step. The test returns early, and passes,
+      # when its masternode context can't start, so a "Skipping" line fails the step.
+      # The test lives in dash-spv-ffi until #1251 (rdc step 2 of the upstream sync) and in dash-spv after.
+      - name: thread-count
+        if: ${{ matrix.kind == 'extras' && !cancelled() }}
+        run: |
+          if [ -f dash-spv/tests/thread_count.rs ]; then pkg=dash-spv
+          elif [ -f dash-spv-ffi/tests/thread_count.rs ]; then pkg=dash-spv-ffi
+          else echo "::error::no thread_count test in dash-spv or dash-spv-ffi"; exit 1; fi
+          /usr/bin/time -f 'thread_count_s=%e' -a -o "$METRICS" \
+            cargo test --locked -p "$pkg" --features blst-no-threads --test thread_count -- --nocapture 2>&1 | tee "$RUNNER_TEMP/thread_count.log"
+          rc=${PIPESTATUS[0]}
+          [ "$rc" = 0 ] || exit "$rc"
+          if grep -qE 'Skipping (dashd integration|masternode) test' "$RUNNER_TEMP/thread_count.log"; then echo "::error::thread_count skipped instead of running"; exit 1; fi
+          grep -qE 'threads: baseline [0-9]+, peak [0-9]+ \(bound [0-9]+' "$RUNNER_TEMP/thread_count.log" || { echo "::error::thread_count passed without its completion line"; exit 1; }
+
+      - name: private tests skip cleanly
+        if: ${{ matrix.kind == 'extras' && !cancelled() }}
+        run: |
+          if grep -q -- '--expect-skipped' contrib/node/check-private-tests.sh; then
+            /usr/bin/time -f 'private_s=%e' -a -o "$METRICS" contrib/node/check-private-tests.sh --expect-skipped
+          else
+            echo "::warning::private tests skip check NOT RUN: this tree's check-private-tests.sh has no --expect-skipped"
+          fi
+
+      - name: public-api
+        if: ${{ matrix.kind == 'extras' && !cancelled() }}
+        run: |
+          t0=$SECONDS
+          toolchain=$(sed -n 's/^toolchain=//p' contrib/node/check-public-api.sh)
+          version=$(sed -n 's/^version=//p' contrib/node/check-public-api.sh)
+          rustup toolchain install "$toolchain" --profile minimal
+          cargo install --locked cargo-public-api --version "$version"
+          contrib/node/check-public-api.sh
+          echo "public_api_s=$((SECONDS - t0))" >> "$METRICS"
+
+      - name: Upload failed dashd test logs
+        if: failure() && (matrix.kind == 'test' || matrix.kind == 'lib')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashd-test-logs-${{ matrix.shard }}
+          path: ${{ runner.temp }}/dashd-test-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Metrics
+        if: always()
+        run: |
+          df -h / | tail -1
+          line="${{ matrix.shard }} $(tr '\n' ' ' < "$METRICS" 2>/dev/null)disk_used=$(df --output=used -BG / | tail -1 | tr -d ' ')"
+          echo "NODE-GATE-METRIC $line"
+          echo "NODE-GATE-METRIC $line" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/metrics" && echo "$line" > "$RUNNER_TEMP/metrics/${{ matrix.shard }}.txt"
+
+      - name: Upload metrics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metrics-${{ matrix.shard }}
+          path: ${{ runner.temp }}/metrics/${{ matrix.shard }}.txt
+          retention-days: 30
+
+  # BL-556 (DEC-968/972): Linux lanes never compile the node crates for Apple targets (BL-555's
+  # posix_fallocate). This lane checks them, with every target, and links rdashd on macOS arm64, next
+  # to the Linux lanes. Its cache holds third-party units only, keyed on the toolchain, the lock and
+  # manifests, and a hash of MACOS_BUILD and strip.py, so a change to how it builds makes a new key
+  # without a CACHE_GEN bump. Like the closure, only default-branch runs (dispatches) build it cold and
+  # save it; push runs restore the newest one with the same toolchain and build list. `--keep-going`
+  # makes one run list every crate that fails.
+  macos:
+    name: macOS
+    # Not on the nightly: its default-branch runs would build and save this lane's cache.
+    if: ${{ !inputs.arm && !(github.event_name == 'schedule' || inputs.nightly) }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      MACOS_BUILD: |
+        cargo check --locked --keep-going --all-targets -p rdashd -p rdash-cli -p dashd-store -p dashd-chainstate -p dashd-node -p dash-kv -p dashd-wallet -p dashd-wallet-api -p dash-sqlite-crash -p dash-spv-ffi -p key-wallet-ffi
+        cargo build --locked -p rdashd
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.snapshot || github.sha }}
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          echo "job_t0=$(date +%s)" >> "$GITHUB_ENV"
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+          rustc -Vv
+          df -h /
+
+      # The deps job's strip.py: it drops every unit of a workspace member and the final binaries.
+      - name: Strip script
+        run: |
+          cat > "$RUNNER_TEMP/strip.py" <<'PY'
+          import glob, json, os, re, shutil, subprocess
+          meta = json.loads(subprocess.run(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+                                           check=True, capture_output=True, text=True).stdout)
+          members = {p["name"] for p in meta["packages"] if p["id"] in meta["workspace_members"]}
+          gone = 0
+          for prof in glob.glob("target/debug") + glob.glob("target/release"):
+              for fp in os.listdir(f"{prof}/.fingerprint"):
+                  m = re.fullmatch(r"(.+)-([0-9a-f]{16})", fp)
+                  if not m or m.group(1) not in members:
+                      continue
+                  h = m.group(2)
+                  for p in glob.glob(f"{prof}/deps/*-{h}*") + glob.glob(f"{prof}/build/{m.group(1)}-{h}"):
+                      shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+                  shutil.rmtree(f"{prof}/.fingerprint/{fp}")
+                  gone += 1
+              for p in os.listdir(prof):
+                  q = f"{prof}/{p}"
+                  if os.path.isfile(q) or p in ("examples", "incremental"):
+                      shutil.rmtree(q) if os.path.isdir(q) else os.remove(q)
+          print(f"strip: dropped {gone} workspace units")
+          PY
+
+      - name: Cache key
+        id: key
+        run: |
+          rustc_hash=$(rustc -Vv | shasum -a 256 | cut -c1-16)
+          build_hash=$({ printf '%s' "$MACOS_BUILD"; cat "$RUNNER_TEMP/strip.py"; } | shasum -a 256 | cut -c1-16)
+          prefix=node-macos-$CACHE_GEN-$rustc_hash-$build_hash-
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "key=${prefix}${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '**/Cargo.toml') }}" >> "$GITHUB_OUTPUT"
+
+      # A default-branch run builds cold unless its key is there, so no stale unit is saved; a push run
+      # also takes the newest cache with the same toolchain and build list.
+      - name: Restore the macOS dependency cache
+        id: restore
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ steps.key.outputs.key }}
+          restore-keys: ${{ github.ref_name != github.event.repository.default_branch && steps.key.outputs.prefix || '' }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+
+      - name: Check and link
+        env:
+          HIT: ${{ steps.restore.outputs.cache-hit == 'true' && 'hit' || (steps.restore.outputs.cache-matched-key != '' && 'partial' || 'miss') }}
+        run: |
+          metrics="macos_cache=$HIT"
+          echo "metrics=$metrics" >> "$GITHUB_ENV"
+          n=0
+          while read -r -a cmd; do
+            [ ${#cmd[@]} -gt 0 ] || continue
+            n=$((n + 1))
+            s=$SECONDS
+            # Diagnostics stream to the log; stdout keeps the JSON the rebuilt-unit count reads.
+            rc=0
+            "${cmd[@]}" --message-format=json-render-diagnostics > "$RUNNER_TEMP/step$n.json" || rc=$?
+            fresh=$(jq -rs '[.[] | select(.reason == "compiler-artifact" and .fresh == false and (.package_id | startswith("path+") | not))] | length' "$RUNNER_TEMP/step$n.json")
+            metrics+=" ${cmd[1]}_s=$((SECONDS - s)) ${cmd[1]}_rebuilt_third_party=$fresh"
+            [ "$rc" = 0 ] || metrics+=" ${cmd[1]}=failed"
+            echo "metrics=$metrics" >> "$GITHUB_ENV"
+            [ "$rc" = 0 ] || exit "$rc"
+          done <<<"$MACOS_BUILD"
+          du -sh target
+          df -h /
+
+      # Before the strip step, which removes the binary. The condition is for snapshots of older heads.
+      - name: Run rdashd under launchd
+        if: ${{ hashFiles('contrib/node/release/launchd-smoke.sh') != '' }}
+        timeout-minutes: 5
+        run: contrib/node/release/launchd-smoke.sh target/debug/rdashd
+
+      - name: Strip the macOS dependency cache
+        id: strip
+        if: steps.restore.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch
+        run: python3 -I "$RUNNER_TEMP/strip.py" && du -sh target
+
+      - name: Save the macOS dependency cache
+        id: save
+        if: steps.strip.outcome == 'success'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+
+      - name: Metrics
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/metrics"
+          line="macos key=${{ steps.key.outputs.key || '-' }} ${metrics:-macos_cache=-} saved=${{ steps.save.outcome == 'success' && 'yes' || 'no' }} job_s=$(( $(date +%s) - ${job_t0:-0} ))"
+          echo "NODE-GATE-METRIC $line"
+          echo "NODE-GATE-METRIC $line" >> "$GITHUB_STEP_SUMMARY"
+          echo "$line" > "$RUNNER_TEMP/metrics/macOS.txt"
+
+      - name: Upload metrics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metrics-macOS
+          path: ${{ runner.temp }}/metrics/macOS.txt
+          retention-days: 30
+
+  summary:
+    name: Summary
+    needs: [deps, static, loom, shard, macos]
+    # Not after a cancel: its failure on cancelled shards would make the cancelled run look red to
+    # rdc-ci-verdict.sh, which counts a cancelled run with a failed job as red.
+    if: ${{ !cancelled() && !inputs.deps_only && !inputs.arm && !(github.event_name == 'schedule' || inputs.nightly) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      - name: Download metrics
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: metrics-*
+          path: metrics
+          merge-multiple: true
+
+      # DEC-699 / manager 10-29: save a closure only for the integration tip, and only when its shards
+      # rebuilt third-party units a save would have held; task branches restore master's and save nothing.
+      - name: Cache
+        env:
+          HIT: ${{ needs.deps.outputs.hit }}
+          TITLE: ${{ github.event.head_commit.message || format('ci snapshot of {0} {1}', inputs.source_ref, inputs.source) }}
+          SNAPSHOT: ${{ inputs.snapshot || github.ref_name }}
+          MASTER: ${{ github.event.repository.default_branch }}
+        shell: python3 {0}
+        run: |
+          import glob, os
+          shards = {}
+          for path in glob.glob("metrics/*.txt"):
+              kv = dict(t.split("=", 1) for line in open(path) for t in line.split() if "=" in t)
+              if "cache" in kv:
+                  shards[os.path.basename(path)[:-4]] = kv
+          known = set(os.environ["ALWAYS_REBUILT"].split())
+          exact = sum(v["cache"] == "hit" for v in shards.values())
+          partial = sum(v["cache"] == "partial" for v in shards.values())
+          mb = sum(int(v.get("stored_bytes") or 0) for v in shards.values() if v["cache"] != "miss") / 1e6
+          units = sorted({u for v in shards.values() for u in v.get("rebuilt_units", "-").split(",")} - {"-"})
+          fixable = [u for u in units if u not in known]
+          tip = os.environ["TITLE"].startswith("ci snapshot of node/integration ")
+          if os.environ["HIT"] == "true":
+              why = "no: the key is in master's scope"
+          elif not tip:
+              why = "no: not an integration-tip snapshot (task branches restore master's closure)"
+          elif not fixable:
+              why = "no: the shards rebuilt no third-party unit a save would hold"
+          else:
+              why = "yes"
+          print(f"NODE-GATE-METRIC cache shards={len(shards)} exact={exact} partial={partial} "
+                f"restored_mb={mb:.0f} rebuilt_units={','.join(units) or '-'} save={why.split(':')[0]}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(f"cache: {exact}/{len(shards)} exact hits, {partial} partial, {mb:.0f} MB restored; "
+                        f"rebuilt third-party units: {', '.join(units) or 'none'}; save: {why}\n\n")
+          if why == "yes":
+              print(f"::warning::the integration tip rebuilt {', '.join(fixable)}: save its closure with "
+                    f"gh workflow run node-gate.yml -R {os.environ['GITHUB_REPOSITORY']} --ref {os.environ['MASTER']} "
+                    f"-f snapshot={os.environ['SNAPSHOT']} -f deps_only=true")
+
+      - name: Table
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.snapshot || github.ref_name }}
+        run: |
+          {
+            echo "## node-gate $REF"
+            echo
+            echo "deps: ${{ needs.deps.result }}, static: ${{ needs.static.result }}, loom: ${{ needs.loom.result }}, shards: ${{ needs.shard.result }}, macOS: ${{ needs.macos.result }}"
+            echo
+            echo "| job | conclusion | wall (min) |"
+            echo "|---|---|---|"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name != "Summary") | "| \(.name) | \(.conclusion // .status) | \(if .completed_at then (((.completed_at | fromdate) - (.started_at | fromdate)) / 60 | floor) else "-" end) |"'
+            echo
+            echo '```'
+            cat metrics/*.txt 2>/dev/null
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "${{ needs.deps.result }}" = success ] && [ "${{ needs.static.result }}" = success ] && [ "${{ needs.loom.result }}" = success ] \
+            && [ "${{ needs.shard.result }}" = success ] \
+            && [ "${{ needs.macos.result }}" = success ]
+
+  # CH3b b4b's L1 nightly. The dbcrash binary builds with the rdashd shard's packages and features, so
+  # it restores that shard's third-party units: the script's own `cargo test -p rdashd` unifies them
+  # differently (as `-p rdashd` did in v15, 10 min). dbcrash compares against the dashd its tree pins
+  # (rdashd/tests/common's CORE_VERSION), so the job installs that one rather than the lanes'.
+  nightly:
+    name: b4b nightly
+    needs: deps
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) && needs.deps.outputs.matrix != '' && needs.deps.outputs.nightly_ran != 'true' }}
+    runs-on: ubuntu-24.04
+    # The build, then three components of at most 3600 s each.
+    timeout-minutes: 200
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The commit deps planned, not the ref again: CI-S0 may move nightly/integration in between.
+          ref: ${{ needs.deps.outputs.commit }}
+          persist-credentials: false
+
+      - name: Snapshot
+        run: |
+          [ -x contrib/node/b4b-nightly.sh ] || { echo "::error::this snapshot has no contrib/node/b4b-nightly.sh"; exit 1; }
+          line="nightly snapshot $(git rev-parse HEAD): $(git log -1 --format=%s)"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: true
+          docker-images: true
+          large-packages: false  # its apt purge of llvm-* takes libclang, which bindgen needs
+
+      - name: Toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+
+      - name: Restore the dependency closure
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ needs.deps.outputs.key }}
+          restore-keys: ${{ needs.deps.outputs.prefix }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+
+      - name: Restore dashd and the regtest data
+        if: needs.deps.outputs.dashd_key != ''
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ needs.deps.outputs.dashd_key }}
+          path: ~/.rust-dashcore-test
+
+      - name: dashd at the tree's pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          version=$(sed -n 's/^pub const CORE_VERSION: &str = "v\(.*\)";$/\1/p' rdashd/tests/common/mod.rs)
+          [ -n "$version" ] || { echo "::error::no CORE_VERSION in rdashd/tests/common/mod.rs"; exit 1; }
+          v=$(DASHVERSION=$version python3 contrib/setup-dashd.py | sed -n 's/^DASHD_PATH=//p')
+          [ -x "$v" ] || { echo "::error::no dashd $version"; exit 1; }
+          echo "DASHD_V24_PATH=$v" >> "$GITHUB_ENV"
+
+      - name: Build dbcrash
+        env:
+          MATRIX: ${{ needs.deps.outputs.matrix }}
+        run: |
+          selection=$(jq -r '.include[] | select(.shard == "rdashd") | "\(.packages) \(.features)"' <<< "$MATRIX")
+          [ -n "$selection" ] || { echo "::error::the plan has no rdashd shard"; exit 1; }
+          # shellcheck disable=SC2086
+          /usr/bin/time -f 'build_s=%e build_cpu_s=%U+%S' cargo test --locked --no-run --message-format=json-render-diagnostics \
+            $selection --test dbcrash > "$RUNNER_TEMP/build.json"
+          bin=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable
+                            and .target.name == "dbcrash" and (.package_id | contains("rdashd"))) | .executable' "$RUNNER_TEMP/build.json")
+          [ -x "$bin" ] || { echo "::error::no dbcrash test binary in the build"; exit 1; }
+          echo "B4B_NIGHTLY_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: b4b-nightly.sh
+        env:
+          SEED: ${{ inputs.b4b_seed }}
+        run: |
+          # The dashd components return early, and pass, when SKIP_DASHD_TESTS is set (BL-608).
+          [ -z "${SKIP_DASHD_TESTS+x}" ] || { echo "::error::SKIP_DASHD_TESTS is set: the dashd components would pass without running"; exit 1; }
+          # The nightly runs both storage profiles. The script runs one when B4B_STORAGE names it (with
+          # B4B_CALIBRATE=1), which is for calibration, so this job never sets either.
+          [ -z "${B4B_STORAGE+x}" ] || { echo "::error::B4B_STORAGE is set: the nightly would not run both storage legs"; exit 1; }
+          [ -z "$SEED" ] || export B4B_SEED=$SEED
+          echo "open files: $(ulimit -Sn)"
+          rc=0
+          contrib/node/b4b-nightly.sh "$RUNNER_TEMP/b4b" || rc=$?
+          { echo '```'; cat "$RUNNER_TEMP/b4b/summary.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Upload the run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: b4b-nightly
+          path: ${{ runner.temp }}/b4b/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # DEC-1862: check-mobile.sh with the build host's NDK and API. L7 measures against the merge base with
+  # refs/heads/node/integration, so the runner layout is committed as in selftest.
+  mobile:
+    name: mobile
+    needs: deps
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) && needs.deps.outputs.matrix != '' && needs.deps.outputs.nightly_ran != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      # the build host's NDK and API: check-layers.py's size baseline records both.
+      NDK_PIN: "29.0.14206865"
+      ANDROID_API: "24"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.deps.outputs.commit }}
+          persist-credentials: false
+
+      - name: Snapshot
+        run: |
+          [ -x contrib/node/check-mobile.sh ] || { echo "::error::this snapshot has no contrib/node/check-mobile.sh"; exit 1; }
+          echo "mobile snapshot $(git rev-parse HEAD): $(git log -1 --format=%s)"
+
+      - name: Toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy
+          rustup target add aarch64-linux-android
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          android: false
+          tool-cache: true
+          docker-images: true
+          large-packages: false  # its apt purge of llvm-* takes libclang, which bindgen needs
+
+      - name: NDK
+        run: |
+          sdkmanager=$(ls -d "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager)
+          yes | "$sdkmanager" --install "ndk;$NDK_PIN" > "$RUNNER_TEMP/sdkmanager.log" 2>&1 || { cat "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          ndk=$ANDROID_HOME/ndk/$NDK_PIN
+          rev=$(sed -n 's/^Pkg\.Revision *= *//p' "$ndk/source.properties")
+          [ "$rev" = "$NDK_PIN" ] || { cat "$RUNNER_TEMP/sdkmanager.log"; echo "::error::$ndk is NDK '$rev', not $NDK_PIN"; exit 1; }
+          for v in ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK ANDROID_NDK_LATEST_HOME; do echo "$v=$ndk" >> "$GITHUB_ENV"; done
+          echo "NDK $rev, API $ANDROID_API"
+
+      # The checks below read the fork's history (base_sdk_pins.py).
+      - name: Base SDK clone
+        run: contrib/node/ci-base-sdk-clone.sh "$RUNNER_TEMP/base-sdk"
+
+      - name: Commit the runner layout
+        run: |
+          git config --global user.name node-gate
+          git config --global user.email node-gate@users.noreply.github.com
+          git add -u
+          git update-ref refs/heads/node/integration HEAD
+          git commit -q --no-verify --allow-empty -m "node-gate: the mobile job's runner layout"
+          echo "merge base with node/integration: $(git merge-base HEAD refs/heads/node/integration)"
+
+      - name: check-mobile.sh
+        run: |
+          mkdir -p "$RUNNER_TEMP/mobile"
+          t0=$SECONDS
+          # The step's shell has no pipefail: the script's status is taken from PIPESTATUS, not tee's.
+          set +e
+          contrib/node/check-mobile.sh 2>&1 | tee "$RUNNER_TEMP/mobile/log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          line="mobile: exit $rc in $((SECONDS - t0)) s, NDK $NDK_PIN, API $ANDROID_API"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      # Static only checks this target (linking takes 15 minutes); here the binaries are linked, without
+      # debug info, as nothing keeps them.
+      - name: windows
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q g++-mingw-w64-x86-64-posix
+          rustup target add x86_64-pc-windows-gnu
+          CARGO_PROFILE_DEV_DEBUG=0 contrib/node/check-windows.sh --build
+          ls -l target/x86_64-pc-windows-gnu/debug/{rdashd,rdash-cli,rdash-wallet}.exe
+
+      - name: Upload the run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile
+          path: ${{ runner.temp }}/mobile/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # v23 (DEC-1695): selftest-checks.sh, which plants each violation in a worktree of HEAD and asserts
+  # its check fails, as a matrix of K shards (K is the list's length; case n is shard (n-1)%K+1's, and
+  # every shard also runs the clean-tree cases). Each shard builds in its own cold target/ under
+  # TMPDIR (~11 GiB per shard), so no closure is restored; the cargo home only needs every locked crate.
+  # The script wants a clone of the base SDK fork, and the build host's layout committed in HEAD:
+  # build-and-test.yml, which the export drops.
+  selftest:
+    name: selftest ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: deps
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) && needs.deps.outputs.matrix != '' && needs.deps.outputs.nightly_ran != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The commit deps planned, not the ref again: CI-S0 may move nightly/integration in between.
+          ref: ${{ needs.deps.outputs.commit }}
+          persist-credentials: false
+
+      - name: Snapshot
+        env:
+          I: ${{ matrix.shard }}
+          N: ${{ strategy.job-index }}
+        run: |
+          [ -x contrib/node/selftest-checks.sh ] || { echo "::error::this snapshot has no contrib/node/selftest-checks.sh"; exit 1; }
+          [ "$I" = $((N + 1)) ] || { echo "::error::matrix shard $I is job $((N + 1)): the shard list must be 1..K"; exit 1; }
+          echo "selftest snapshot $(git rev-parse HEAD): $(git log -1 --format=%s)"
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          android: false  # the pure, spv and shared checks build for aarch64-linux-android with the NDK
+          tool-cache: true
+          docker-images: true
+          large-packages: false  # its apt purge of llvm-* takes libclang, which bindgen needs
+
+      # The cases' checks lint for aarch64-linux-android and link through clang and mold, as on the build host.
+      - name: Toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          rustup target add aarch64-linux-android
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+          sudo apt-get update -qq
+          sudo apt-get install -y mold
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
+          mkdir -p ~/.cargo
+          printf '[target.x86_64-unknown-linux-gnu]\nlinker = "clang"\nrustflags = ["-C", "link-arg=-fuse-ld=mold"]\n' > ~/.cargo/config.toml
+          # Some cases commit in their worktree or in repositories of their own.
+          git config --global user.name node-gate
+          git config --global user.email node-gate@users.noreply.github.com
+          clang --version | head -1
+          mold --version
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-deny@0.20.2
+
+      # The checks below read the fork's history (base_sdk_pins.py).
+      - name: Base SDK clone
+        run: contrib/node/ci-base-sdk-clone.sh "$RUNNER_TEMP/base-sdk"
+
+      # check-quirks.py's owner rule reads the program's PLAN.md §4, which only the build host has, and
+      # skips without one, so the cases planting a task that is no row ("quirk 13") would pass.
+      # The stub's §4 lists exactly the tasks this tree's register names: the rule runs, the
+      # clean register passes it, and the planted tasks fail it. L7's decision log needs no stub:
+      # selftest-checks.sh plants its own fixture log.
+      - name: Program-doc stub
+        run: |
+          if [ ! -f docs/node-program/quirks.toml ]; then
+            echo "quirk register absent (fork snapshot); runs in the local post-cut tests"
+            exit 0
+          fi
+          plan=$RUNNER_TEMP/program-docs/PLAN.md
+          mkdir -p "${plan%/*}"
+          python3 - "$plan" <<'EOF'
+          import sys, tomllib
+          entries = tomllib.load(open("docs/node-program/quirks.toml", "rb")).get("quirk", [])
+          tasks = sorted({t for q in entries for t in [q.get("owner")] + list(q.get("also", [])) if isinstance(t, str)})
+          rows = "".join(f"| {t} | stub |\n" for t in tasks)
+          open(sys.argv[1], "w").write(f"# PLAN stub (node-gate selftest)\n\n## 4. Tasks\n\n| ID | Task |\n|---|---|\n{rows}\n## 5. End\n")
+          print(f"PLAN stub: {len(tasks)} task rows")
+          EOF
+          echo "NODE_PROGRAM_PLAN=$plan" >> "$GITHUB_ENV"
+
+      # selftest-checks.sh works on worktrees of HEAD and builds RocksDB from source when the lock or
+      # manifests differ from HEAD (BL-133), so the layout above is committed, here only.
+      # L7 measures against the merge base with refs/heads/node/integration, which a checkout of one
+      # commit lacks: the branch is set to the snapshot, and the layout commit (made even when empty)
+      # puts HEAD one commit on, as a change on node/integration is on the build host.
+      - name: Commit the runner layout
+        run: |
+          f=.github/workflows/build-and-test.yml
+          if [ ! -e "$f" ]; then
+            groups=$(python3 -c 'import yaml; print(", ".join(yaml.safe_load(open(".github/ci-groups.yml"))["groups"]))')
+            printf 'jobs:\n  test:\n    strategy:\n      matrix:\n        group: [%s]\n' "$groups" > "$f"
+            git add "$f"
+          fi
+          git add -u
+          git update-ref refs/heads/node/integration HEAD
+          git commit -q --no-verify --allow-empty -m "node-gate: the selftest's runner layout"
+          git status --porcelain
+          git log -2 --format='%H %s'
+          echo "merge base with node/integration: $(git merge-base HEAD refs/heads/node/integration)"
+
+      # The cases' private cargo home is offline and shares this registry and git database.
+      - name: Fetch every locked crate
+        run: cargo fetch --locked
+
+      - name: selftest-checks.sh
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/selftest"
+          results=$RUNNER_TEMP/selftest/results
+          : > "$results"
+          # The step's shell has no pipefail: the script's status is taken from PIPESTATUS, not tee's.
+          set +e
+          SELFTEST_RESULTS=$results contrib/node/selftest-checks.sh --shard "$SHARD" 2>&1 | tee "$RUNNER_TEMP/selftest/log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          # The line the --shards merge prints for each shard, from the cases this one recorded. A
+          # FAIL row or a missing `end` record fails the step even when the script exited 0.
+          clean=0
+          line=$(awk -F'\t' -v s="$SHARD" -v rc="$rc" '$1 == "end" { end = 1; next }
+            $2 != "skip" { n++; ok += $2 == "ok"; fail += $2 == "FAIL" }
+            END { printf "shard %s: %d ok, %d FAIL, %d run, exit %d%s", s, ok, fail, n, rc, end ? "" : ", did not finish cleanly"
+                  exit !(end && fail == 0 && n > 0) }' "$results") || clean=1
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" != 0 ]; then exit "$rc"; fi
+          if [ "$clean" != 0 ]; then echo "::error::$line"; exit 1; fi
+
+      - name: Upload the run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selftest-${{ matrix.shard }}
+          path: ${{ runner.temp }}/selftest/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # CJ1-W7 item nightly: builds dashd-node's lib test binary and runs its four legs through
+  # contrib/node/cj1-nightly.sh. Restores the third-party closure and dashd cache (never saves
+  # either). The 86-minute job budget: at most 16 minutes of preparation steps (each has its own
+  # timeout), a 65-minute run step, and 3 minutes for the status file and the upload. Inside the
+  # run step, the legs at CJ1_NIGHTLY_SECONDS=720 plus 70 s of kill grace and reaping each take at
+  # most 3160 s, leaving about 12 minutes for the build and the harness setup.
+  cj1:
+    name: cj1
+    needs: deps
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) && needs.deps.outputs.matrix != '' && needs.deps.outputs.nightly_ran != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 86
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The commit deps planned, not the ref again: CI-S0 may move nightly/integration in between.
+          ref: ${{ needs.deps.outputs.commit }}
+          persist-credentials: false
+        timeout-minutes: 2
+
+      - name: Snapshot
+        id: snapshot
+        timeout-minutes: 1
+        run: |
+          [ -x contrib/node/cj1-nightly.sh ] || { echo "::error::this snapshot has no contrib/node/cj1-nightly.sh"; exit 1; }
+          line="cj1 snapshot $(git rev-parse HEAD): $(git log -1 --format=%s)"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+
+      # Bounded and non-fatal: a real disk shortage shows up as the run step's failure. Its 10 minutes
+      # sit 7 above the preparation budget, so a step that uses them all leaves the run step less.
+      - name: Free disk space
+        id: disk
+        timeout-minutes: 10
+        continue-on-error: true
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup "$AGENT_TOOLSDIRECTORY"
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+
+      - name: Toolchain
+        id: toolchain
+        timeout-minutes: 2
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+
+      - name: Install uv
+        id: uv
+        timeout-minutes: 1
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: uv@0.13.6
+
+      # A slow or failed restore only costs build time.
+      - name: Restore the dependency closure
+        id: deps_cache
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ needs.deps.outputs.key }}
+          restore-keys: ${{ needs.deps.outputs.prefix }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+
+      - name: Restore dashd and the regtest data
+        id: dashd_cache
+        if: needs.deps.outputs.dashd_key != ''
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ needs.deps.outputs.dashd_key }}
+          path: ~/.rust-dashcore-test
+
+      # A restore that failed or timed out may have left partial files: start those paths cold.
+      - name: Discard partial restores
+        id: discard
+        if: steps.deps_cache.outcome == 'failure' || steps.dashd_cache.outcome == 'failure'
+        timeout-minutes: 1
+        env:
+          DEPS: ${{ steps.deps_cache.outcome }}
+          DASHD: ${{ steps.dashd_cache.outcome }}
+        run: |
+          if [ "$DEPS" = failure ]; then
+            echo "::warning::the dependency closure restore did not finish; building cold"
+            rm -rf ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db target
+          fi
+          if [ "$DASHD" = failure ]; then
+            echo "::warning::the dashd cache restore did not finish; downloading again"
+            rm -rf ~/.rust-dashcore-test
+          fi
+
+      - name: dashd environment
+        id: dashd_env
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 contrib/setup-dashd.py >> "$GITHUB_ENV"
+
+      - name: cj1-nightly.sh
+        id: run
+        timeout-minutes: 65
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CJ1_NIGHTLY_SECONDS: "720"
+          CJ1_WALLET_LEG_SECONDS: "600"
+        run: |
+          # The restored dashd cache already holds regtest-mn: self-setup reuses it.
+          export CJ1_CACHE_DIR="$HOME/.rust-dashcore-test"
+          rc=0
+          contrib/node/cj1-nightly.sh "$RUNNER_TEMP/cj1" || rc=$?
+          if [ -f "$RUNNER_TEMP/cj1/summary.txt" ]; then
+            { echo '```'; cat "$RUNNER_TEMP/cj1/summary.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+
+      # Every outcome leaves a record, a failure before the run step too.
+      - name: Status
+        if: always()
+        timeout-minutes: 1
+        env:
+          COMMIT: ${{ needs.deps.outputs.commit }}
+          OUTCOMES: >-
+            checkout=${{ steps.checkout.outcome }} snapshot=${{ steps.snapshot.outcome }}
+            disk=${{ steps.disk.outcome }} discard=${{ steps.discard.outcome }}
+            toolchain=${{ steps.toolchain.outcome }} uv=${{ steps.uv.outcome }}
+            deps_cache=${{ steps.deps_cache.outcome }} dashd_cache=${{ steps.dashd_cache.outcome }}
+            dashd_env=${{ steps.dashd_env.outcome }} run=${{ steps.run.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cj1"
+          { echo "commit $COMMIT"; printf '%s\n' $OUTCOMES; } > "$RUNNER_TEMP/cj1/job-status.txt"
+          cat "$RUNNER_TEMP/cj1/job-status.txt"
+
+      - name: Upload the run
+        if: always()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cj1-nightly
+          # Older snapshots' self-setup kept its downloads under cj1/cache.
+          path: |
+            ${{ runner.temp }}/cj1/
+            !${{ runner.temp }}/cj1/cj1/venv
+            !${{ runner.temp }}/cj1/cj1/venv/**
+            !${{ runner.temp }}/cj1/cj1/cache
+            !${{ runner.temp }}/cj1/cj1/cache/**
+          retention-days: 14
+          if-no-files-found: error
+
+  # BL-126: the ignored CRASH scenarios, about 65 CPU-seconds after the build.
+  crash:
+    name: crash
+    needs: deps
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) && needs.deps.outputs.matrix != '' && needs.deps.outputs.nightly_ran != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The commit deps planned, not the ref again: CI-S0 may move nightly/integration in between.
+          ref: ${{ needs.deps.outputs.commit }}
+          persist-credentials: false
+        timeout-minutes: 2
+
+      - name: Snapshot
+        timeout-minutes: 1
+        run: |
+          [ -x contrib/node/crash-nightly.sh ] || { echo "::error::this snapshot has no contrib/node/crash-nightly.sh"; exit 1; }
+          line="crash snapshot $(git rev-parse HEAD): $(git log -1 --format=%s)"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Free disk space
+        timeout-minutes: 10
+        continue-on-error: true
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup "$AGENT_TOOLSDIRECTORY"
+          df -h /
+
+      - name: Toolchain
+        timeout-minutes: 2
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"  # scripts default TMPDIR to the build host paths
+
+      # A slow or failed restore only costs build time.
+      - name: Restore the dependency closure
+        id: deps_cache
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          key: ${{ needs.deps.outputs.key }}
+          restore-keys: ${{ needs.deps.outputs.prefix }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+
+      # A restore that failed or timed out may have left partial files: start those paths cold.
+      - name: Discard a partial restore
+        if: steps.deps_cache.outcome == 'failure'
+        timeout-minutes: 1
+        run: |
+          echo "::warning::the dependency closure restore did not finish; building cold"
+          rm -rf ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db target
+
+      - name: crash-nightly.sh
+        timeout-minutes: 40
+        run: |
+          rc=0
+          contrib/node/crash-nightly.sh "$RUNNER_TEMP/crash" || rc=$?
+          { echo '```'; cat "$RUNNER_TEMP/crash/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Upload the run
+        if: always()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-nightly
+          path: ${{ runner.temp }}/crash/
+          retention-days: 14
+          if-no-files-found: ignore

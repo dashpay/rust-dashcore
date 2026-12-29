@@ -68,7 +68,6 @@ mod newtypes {
 
     use std::cmp::Ordering;
 
-    #[cfg(feature = "core-block-hash-use-x11")]
     use hashes::hash_x11;
     use hashes::{hash_newtype, hash_newtype_no_ord, hash160, sha256, sha256d};
     use hex_conservative::DecodeFixedLengthBytesError as Error;
@@ -96,24 +95,13 @@ mod newtypes {
         )*};
     }
 
-    #[cfg(feature = "core-block-hash-use-x11")]
+    /// Engine of the hash that [`BlockHash`] wraps.
+    pub(crate) type BlockHashEngine = hash_x11::HashEngine;
+
     hash_newtype! {
         /// A dash block hash.
         pub struct BlockHash(hash_x11::Hash);
-    }
-    #[cfg(not(feature = "core-block-hash-use-x11"))]
-    hash_newtype! {
-        /// A dash block hash.
-        pub struct BlockHash(sha256d::Hash);
-    }
 
-    /// Engine of the hash that [`BlockHash`] wraps.
-    #[cfg(feature = "core-block-hash-use-x11")]
-    pub(crate) type BlockHashEngine = hash_x11::HashEngine;
-    #[cfg(not(feature = "core-block-hash-use-x11"))]
-    pub(crate) type BlockHashEngine = sha256d::HashEngine;
-
-    hash_newtype! {
         /// A dash transaction hash/transaction ID.
         pub struct Txid(sha256d::Hash);
 

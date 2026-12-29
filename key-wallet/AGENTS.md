@@ -22,7 +22,7 @@ This crate handles key material. Correctness comes before performance, and priva
 - `TransactionRouter::get_relevant_account_types` decides which accounts see a transaction type. An account type it does not list never matches, so update the router and its tests in `transaction_checking/transaction_router/tests/` together.
 - An address pool derives up to `highest_used + gap_limit`, or `gap_limit` addresses while none is used. After marking addresses used, call `maintain_gap_limit` so the pool keeps watching ahead. `set_gap_limit` clamps to `MAX_GAP_LIMIT`.
 - Add accounts to a live wallet with the `add_managed_*` methods of `ManagedAccountOperations`. For a core account they rewind the sync checkpoint so its history gets scanned. Inserting into `ManagedWalletInfo::accounts` directly skips that. A Platform payment account needs no rescan, because its addresses are not in core blocks.
-- `Wallet::backup` and the `serde`/`bincode` encodings have no format version. Applications persist these bytes, so a change to a serialized type must keep existing data decodable.
+- Applications persist the bytes of `Wallet::backup` and of the `serde`/`bincode` encodings, so a change to a serialized type must keep existing data decodable. Only `Wallet::backup` (the wallet file, `wallet/file.rs`) has a format version. The other encodings have none and depend on the `bls` and `eddsa` features.
 - Library code never panics. Return `key_wallet::Error` through `Result`, including for malformed or untrusted input such as a corrupt backup.
 
 ## Features

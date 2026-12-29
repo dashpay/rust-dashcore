@@ -1,0 +1,35 @@
+[package]
+name = "dashd-wallet-api"
+description = "The Rust Dash node's wallet interface: the loader, wallet and chain traits, their value types and the error type"
+authors.workspace = true
+edition.workspace = true
+# Ports Dash Core code (MIT); see LICENSE and DEC-07.
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+name = "dashd_wallet_api"
+path = "src/lib.rs"
+
+[features]
+# The chain and the wallets in memory for other crates' unit tests.
+fake = []
+
+[dependencies]
+bitcoin_hashes = { workspace = true, features = ["std"] }
+bitflags = "2.6"
+dash-consensus = { path = "../dash-consensus" }
+# `WalletKey` and `SecretBytes`, in the memory Core's `secure_allocator` gives `CKey` and
+# `SecureString`.
+dashd-lockedpool = { path = "../dashd-lockedpool" }
+# The version dash-consensus pins.
+secp256k1 = "=0.33.1"
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# Asserts that the secret types do not implement its traits.
+serde = { workspace = true }

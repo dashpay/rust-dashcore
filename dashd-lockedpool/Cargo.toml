@@ -1,0 +1,33 @@
+[package]
+name = "dashd-lockedpool"
+description = "The Rust Dash node's locked memory: Dash Core's LockedPool, the secure chunks key data lives in, and glibc's malloc_info for getmemoryinfo"
+publish = false
+# Ports Dash Core code (MIT): support/lockedpool.{h,cpp}, support/allocators/secure.h and
+# rpc/node.cpp's RPCMallocInfo.
+license = "MIT"
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# Observes cleansed chunks immediately before they return to the pool, for key-hygiene tests.
+test-support = []
+
+[dependencies]
+# `memory_cleanse`.
+zeroize = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# mmap, mlock, madvise, getrlimit; open_memstream and malloc_info on glibc.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# VirtualAlloc, VirtualLock and GetProcessWorkingSetSize.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }

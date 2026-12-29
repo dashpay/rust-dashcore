@@ -222,8 +222,8 @@ mod tests {
 
     /// An opener that opened the file before its holder dropped it, and locks it after, holds
     /// an unlinked file while a later opener holds the one at the path: it must open again.
-    #[cfg(unix)]
     #[test]
+    #[cfg(unix)]
     fn a_lock_on_an_unlinked_file_is_not_held() {
         let temp_dir = TempDir::new().expect("Failed to create temp directory");
         let lock_path = temp_dir.path().join(".lock");

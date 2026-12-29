@@ -50,6 +50,7 @@ use crate::storage::{
 use crate::test_utils::MockNetworkManager;
 use dashcore::bip158::BlockFilterWriter;
 use dashcore::consensus::encode::serialize;
+use dashcore::hash_types::FilterHeader;
 use dashcore::{
     Address, Block, BlockHash, Network, OutPoint, Transaction, TxIn, TxOut, Txid, Witness,
 };
@@ -112,7 +113,6 @@ async fn new_manager() -> (CjFiltersManager, Arc<RwLock<WalletManager<ManagedWal
         storage.block_headers(),
         storage.filter_headers(),
         storage.filters(),
-        0,
     )
     .await
     .unwrap();
@@ -217,6 +217,7 @@ async fn drive_to_quiescence(
         for event in events.drain(..) {
             if let SyncEvent::BlocksNeeded {
                 blocks: needed,
+                ..
             } = event
             {
                 for (key, wallets) in needed {
@@ -231,7 +232,7 @@ async fn drive_to_quiescence(
         let mut next_events = Vec::new();
         for ((height, block_hash), wallets) in pending {
             let block = blocks.get(&block_hash).expect("BlocksNeeded for an unknown test block");
-            let event = process_block(wallet, wallets, block, height).await;
+            let event = process_block(wallet, wallets, block, height, manager.scan).await;
             *passes.entry(block_hash).or_default() += 1;
             next_events
                 .extend(manager.handle_sync_event(&event, &network).await.expect("BlockProcessed"));
@@ -483,13 +484,22 @@ async fn store_chain(
 ) {
     anchor_headers_at(&manager.header_storage, heights.start, heights.len() as u32).await;
     let mut filters = manager.filter_storage.write().await;
-    for height in heights {
+    for height in heights.clone() {
         let stored = matched
             .iter()
             .find(|(_, key)| key.height() == height)
             .map_or_else(|| BlockFilter::new(&[0; 32]), |(filter, _)| filter.clone());
         filters.store_filter(height, &stored.content).await.unwrap();
     }
+    // The manager drops an event above the stored filter headers; only their tip is read here.
+    let filter_headers = vec![FilterHeader::from_byte_array([1; 32]); heights.len()];
+    manager
+        .filter_header_storage
+        .write()
+        .await
+        .store_filter_headers_at_height(&filter_headers, heights.start)
+        .await
+        .unwrap();
 }
 
 /// Applies `block` to `wallets` and returns the `BlockProcessed` event the blocks
@@ -499,6 +509,7 @@ async fn process_block(
     wallets: impl IntoIterator<Item = WalletId>,
     block: &Block,
     height: u32,
+    scan: u64,
 ) -> SyncEvent {
     let wallets: BTreeSet<_> = wallets.into_iter().collect();
     let hash = block.block_hash();
@@ -511,6 +522,7 @@ async fn process_block(
         wallets,
         new_scripts: result.new_scripts,
         confirmed_txids,
+        scan,
     }
 }
 
@@ -559,11 +571,11 @@ async fn a_pass_queued_over_an_account_rescan_does_not_hide_its_block(queued: bo
     let mut started = manager.handle_sync_event(&stored, &network).await.unwrap();
     started.extend(manager.tick(&network).await.unwrap());
     let requested = started.iter().any(
-        |event| matches!(event, SyncEvent::BlocksNeeded { blocks } if blocks.contains_key(&key)),
+        |event| matches!(event, SyncEvent::BlocksNeeded { blocks, .. } if blocks.contains_key(&key)),
     );
     assert!(requested, "the second batch requests the block");
     assert_eq!(manager.progress.committed_height(), 4_999);
-    let event = process_block(&wallet, [wallet_id], &block, 5_600).await;
+    let event = process_block(&wallet, [wallet_id], &block, 5_600, manager.scan).await;
 
     add_account(&mut *wallet.write().await, &wallet_id, SECOND_BIP44);
     let mut events = vec![];

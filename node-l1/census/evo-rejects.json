@@ -1,0 +1,538 @@
+{
+  "rejects": [
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_dup_key_list",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#16:bad-protx-dup-key"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_dup_key_block",
+      "occurrence": "specialtxman.cpp:ApplyTxToList#8:bad-protx-dup-key"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_dup_netinfo",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#11:bad-protx-dup-netinfo-entry"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_netinfo_bad",
+      "occurrence": "providertx.cpp:CheckNetInfo#6:bad-protx-netinfo-entry"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_dup_netinfo_block",
+      "occurrence": "specialtxman.cpp:ApplyTxToList#3:bad-protx-dup-netinfo-entry"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_dup_platformnodeid",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#18:bad-protx-dup-platformnodeid"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_collateral_missing",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#4:bad-protx-collateral"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_collateral_amount",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#8:bad-protx-collateral"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_collateral_index",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#7:bad-protx-collateral-index"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_collateral_nodest",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#10:bad-protx-collateral-dest"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_collateral_reuse",
+      "occurrence": "providertx.cpp:IsPayoutListKeySafe#1:bad-protx-collateral-reuse"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_payee_reuse_key",
+      "occurrence": "providertx.cpp:IsPayoutListTriviallyValid#6:bad-protx-payee-reuse"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_payee_reuse_collateral",
+      "occurrence": "providertx.cpp:IsPayoutListKeySafe#2:bad-protx-payee-reuse"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_sig_external",
+      "occurrence": "specialtxman.cpp:CheckStringSig#1:bad-protx-sig"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_sig_internal_nonempty",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#20:bad-protx-sig"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_version_disallowed",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#1:bad-protx-version-disallowed"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_payload_version",
+      "occurrence": "specialtxman.cpp:GetValidatedPayload#3:bad-protx-version"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_inputs_hash",
+      "occurrence": "providertx.h:CheckInputsHash#1:bad-protx-inputs-hash"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_operator_reward",
+      "occurrence": "providertx.cpp:CProRegTx::IsTriviallyValid#13:bad-protx-operator-reward"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_shares_evo",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#2:bad-protx-shares-evo"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_payouts_evo",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#3:bad-protx-payouts-evo"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upserv_hash",
+      "occurrence": "specialtxman.cpp:CheckProUpServTx#1:bad-protx-hash"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upserv_type_mismatch",
+      "occurrence": "specialtxman.cpp:CheckProUpServTx#2:bad-protx-type-mismatch"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upserv_dup_netinfo",
+      "occurrence": "specialtxman.cpp:CheckProUpServTx#5:bad-protx-dup-netinfo-entry"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upserv_dup_platformnodeid",
+      "occurrence": "specialtxman.cpp:CheckProUpServTx#8:bad-protx-dup-platformnodeid"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upserv_operator_payee",
+      "occurrence": "specialtxman.cpp:CheckProUpServTx#9:bad-protx-operator-payee"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upserv_sig",
+      "occurrence": "specialtxman.cpp:CheckHashSig(CBLSPublicKey)#1:bad-protx-sig"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upreg_hash",
+      "occurrence": "specialtxman.cpp:CheckProUpRegTx#1:bad-protx-hash"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upreg_dup_key",
+      "occurrence": "specialtxman.cpp:CheckProUpRegTx#3:bad-protx-dup-key"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upreg_collateral_reuse",
+      "occurrence": "providertx.cpp:IsPayoutListKeySafe#1:bad-protx-collateral-reuse"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upreg_payee_reuse_key",
+      "occurrence": "providertx.cpp:IsPayoutListTriviallyValid#6:bad-protx-payee-reuse"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upreg_sig",
+      "occurrence": "specialtxman.cpp:CheckHashSig(PKHash)#1:bad-protx-sig"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upreg_dup_key_block",
+      "occurrence": "specialtxman.cpp:ApplyTxToList#21:bad-protx-dup-key"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_uprev_hash",
+      "occurrence": "specialtxman.cpp:CheckProUpRevTx#1:bad-protx-hash"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_uprev_sig",
+      "occurrence": "specialtxman.cpp:CheckHashSig(CBLSPublicKey)#1:bad-protx-sig"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_version_downgrade",
+      "occurrence": "specialtxman.cpp:IsVersionChangeValid#1:bad-protx-version-downgrade"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_payload_garbage",
+      "occurrence": "specialtxman.cpp:GetValidatedPayload#2:bad-protx-payload"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.cb_payee_wrong",
+      "occurrence": "validation.cpp:ConnectBlock#10:bad-cb-payee"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.cbtx_mnmerkleroot",
+      "occurrence": "specialtxman.cpp:ProcessSpecialTxsInBlock#4:bad-cbtx-mnmerkleroot"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.cb_amount_high",
+      "occurrence": "validation.cpp:ConnectBlock#9:bad-cb-amount"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_reg_collateral_pkh",
+      "occurrence": "specialtxman.cpp:CheckProRegTx#6:bad-protx-collateral-pkh"
+    },
+    {
+      "family": "protx",
+      "row": "evo.reject.protx_upserv_dup_netinfo_block",
+      "occurrence": "specialtxman.cpp:ApplyTxToList#12:bad-protx-dup-netinfo-entry"
+    },
+    {
+      "family": "cbcl",
+      "row": "evo.reject.cbtx_cl_null_after_nonnull",
+      "occurrence": "specialtxman.cpp:CheckCbTxBestChainlock#1:bad-cbtx-null-clsig"
+    },
+    {
+      "family": "cbcl",
+      "row": "evo.reject.cbtx_cl_older",
+      "occurrence": "specialtxman.cpp:CheckCbTxBestChainlock#2:bad-cbtx-older-clsig"
+    },
+    {
+      "family": "cbcl",
+      "row": "evo.reject.cbtx_cl_invalid_sig",
+      "occurrence": "specialtxman.cpp:CheckCbTxBestChainlock#5:bad-cbtx-invalid-clsig"
+    },
+    {
+      "family": "cbcl",
+      "row": "evo.reject.cbtx_cl_sig_encoding",
+      "occurrence": "specialtxman.cpp:ProcessSpecialTxsInBlock#2:bad-cbtx-payload"
+    },
+    {
+      "family": "cbcl",
+      "row": "evo.reject.cbtx_height",
+      "occurrence": "cbtx.cpp:CheckCbTx#2:bad-cbtx-height"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_no_return",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#5:bad-assetlocktx-no-return"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_multiple_return",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#4:bad-assetlocktx-multiple-return"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_return_nonempty",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#2:bad-assetlocktx-non-empty-return"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_return_amount",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#3:bad-assetlocktx-opreturn-outofrange"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_creditamount",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#13:bad-assetlocktx-creditamount"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_empty_credit",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#9:bad-assetlocktx-emptycreditoutputs"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_credit_script",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#12:bad-assetlocktx-pubKeyHash",
+      "at_v24": false
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_credit_script",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#11:bad-assetlocktx-script-pubkey",
+      "at_v24": true
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_version",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#8:bad-assetlocktx-version-2",
+      "at_v24": false
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.lock_version",
+      "occurrence": "assetlocktx.cpp:CheckAssetLockTx#7:bad-assetlocktx-version",
+      "at_v24": true
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_have_input",
+      "occurrence": "assetlocktx.cpp:CheckAssetUnlockTxImpl#2:bad-assetunlocktx-have-input"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_too_many_outs",
+      "occurrence": "assetlocktx.cpp:CheckAssetUnlockTxImpl#3:bad-assetunlocktx-too-many-outs"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_dup_index_block",
+      "occurrence": "creditpool.cpp:CCreditPoolDiff::Unlock#2:failed-creditpool-unlock-duplicated-index"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_dup_index_earlier",
+      "occurrence": "assetlocktx.cpp:CheckAssetUnlockTxImpl#7:bad-assetunlock-duplicated-index"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_reuse_old_index",
+      "occurrence": "assetlocktx.cpp:CheckAssetUnlockTxImpl#7:bad-assetunlock-duplicated-index"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_too_much",
+      "occurrence": "creditpool.cpp:CCreditPoolDiff::Unlock#1:failed-creditpool-unlock-too-much"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_quorum_hash",
+      "occurrence": "assetlocktx.cpp:CheckAssetUnlockTxImpl#8:bad-assetunlock-quorum-hash"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_too_old_quorum",
+      "occurrence": "assetlocktx.cpp:VerifyAssetUnlockSig#1:bad-assetunlock-too-old-quorum"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_too_late",
+      "occurrence": "assetlocktx.cpp:VerifyAssetUnlockSig#2:bad-assetunlock-too-late"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_sig",
+      "occurrence": "assetlocktx.cpp:VerifyAssetUnlockSig#4:bad-assetunlock-not-verified"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.unlock_fee",
+      "occurrence": "assetlocktx.cpp:GetAssetUnlockFee#2:bad-txns-assetunlock-fee-outofrange"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.cbtx_assetlocked_amount",
+      "occurrence": "specialtxman.cpp:CheckCreditPoolDiffForBlock#1:bad-cbtx-assetlocked-amount"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.cbtx_assetunlock_root",
+      "occurrence": "validation.cpp:CheckMerkleRoot#3:bad-cbtx-assetunlockmerkleroot"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.cbtx_version",
+      "occurrence": "cbtx.cpp:CheckCbTx#5:bad-cbtx-version"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.cb_type_not_cbtx",
+      "occurrence": "validation.cpp:ContextualCheckBlock#5:bad-cb-type"
+    },
+    {
+      "family": "credit",
+      "row": "evo.reject.cb_v3_wrong_type",
+      "occurrence": "validation.cpp:ContextualCheckTransaction#2:bad-txns-cb-type"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_version",
+      "occurrence": "mnhftx.cpp:MNHFTxPayload::IsTriviallyValid#1:bad-mnhf-version"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_bit_oob",
+      "occurrence": "mnhftx.cpp:MNHFTxPayload::IsTriviallyValid#2:bad-mnhf-nbit-out-of-bounds"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_payload",
+      "occurrence": "mnhftx.cpp:CheckMNHFTxImpl#2:bad-mnhf-payload"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_non_ehf",
+      "occurrence": "mnhftx.cpp:CheckMNHFTxImpl#3:bad-mnhf-non-ehf"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_quorum_hash_unknown",
+      "occurrence": "mnhftx.cpp:CheckMNHFTxImpl#4:bad-mnhf-quorum-hash"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_quorum_hash_offchain",
+      "occurrence": "mnhftx.cpp:CheckMNHFTxImpl#5:bad-mnhf-quorum-hash"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_missing_quorum",
+      "occurrence": "mnhftx.cpp:CheckMNHFTxImpl#6:bad-mnhf-missing-quorum"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_sig",
+      "occurrence": "mnhftx.cpp:CheckMNHFTxImpl#7:bad-mnhf-invalid"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_dup_in_block",
+      "occurrence": "mnhftx.cpp:extractSignals#1:bad-mnhf-duplicates-in-block"
+    },
+    {
+      "family": "mnhf",
+      "row": "evo.reject.mnhf_dup_signalled",
+      "occurrence": "mnhftx.cpp:CMNHFManager::ProcessBlock#1:bad-mnhf-duplicate"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_missing",
+      "occurrence": "blockprocessor.cpp:ProcessBlock#2:bad-qc-missing"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_not_allowed",
+      "occurrence": "blockprocessor.cpp:ProcessBlock#1:bad-qc-not-allowed"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_remine_same_chain",
+      "occurrence": "blockprocessor.cpp:ProcessBlock#1:bad-qc-not-allowed"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_previous_interval_base",
+      "occurrence": "blockprocessor.cpp:ProcessCommitment#2:bad-qc-block"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_payload_height",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#4:bad-qc-height"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_quorum_hash_unknown",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#5:bad-qc-quorum-hash"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_quorum_hash_offchain",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#6:bad-qc-quorum-hash"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_quorum_hash_not_base",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_invalid_null",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#7:bad-qc-invalid-null"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_members_sig",
+      "occurrence": "blockprocessor.cpp:ProcessBlock#4:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_quorum_sig",
+      "occurrence": "blockprocessor.cpp:ProcessBlock#4:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_signers_size",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_too_few_signers",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_tx_version",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#3:bad-qc-version"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_commitment_version",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_commitment_type",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#2:bad-qc-commitment-type"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.qc_payload",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#1:bad-qc-payload"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.cbtx_quorummerkleroot",
+      "occurrence": "specialtxman.cpp:ProcessSpecialTxsInBlock#5:bad-cbtx-quorummerkleroot"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.rot_wrong_quorum_index",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.rot_members_from_old_cycle",
+      "occurrence": "blockprocessor.cpp:ProcessBlock#4:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.rot_signer_bit_false",
+      "occurrence": "commitment.cpp:CheckLLMQCommitment#8:bad-qc-invalid"
+    },
+    {
+      "family": "quorum",
+      "row": "evo.reject.rot_cycle_base_fail_late",
+      "occurrence": "specialtxman.cpp:ProcessSpecialTxsInBlock#4:bad-cbtx-mnmerkleroot"
+    },
+    {
+      "family": "is",
+      "row": "evo.reject.is_conflict_block",
+      "occurrence": "validation.cpp:ConnectBlock#8:conflict-tx-lock"
+    }
+  ]
+}

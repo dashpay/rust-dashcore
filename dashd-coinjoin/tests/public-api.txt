@@ -1,0 +1,300 @@
+pub mod dashd_coinjoin
+pub mod dashd_coinjoin::adapters
+pub struct dashd_coinjoin::adapters::ActiveMnAdapter(pub alloc::sync::Arc<dashd_masternode::active::ActiveMasternode>)
+impl core::clone::Clone for dashd_coinjoin::adapters::ActiveMnAdapter
+pub fn dashd_coinjoin::adapters::ActiveMnAdapter::clone(&self) -> dashd_coinjoin::adapters::ActiveMnAdapter
+impl dashd_coinjoin::env::ActiveMn for dashd_coinjoin::adapters::ActiveMnAdapter
+pub fn dashd_coinjoin::adapters::ActiveMnAdapter::outpoint(&self) -> dash_primitives::transaction::OutPoint
+pub fn dashd_coinjoin::adapters::ActiveMnAdapter::pro_tx_hash(&self) -> dash_primitives::transaction::TxHash
+pub fn dashd_coinjoin::adapters::ActiveMnAdapter::sign_basic(&mut self, &dash_num::hash::Hash256) -> alloc::vec::Vec<u8>
+pub struct dashd_coinjoin::adapters::MetaManMixing(pub alloc::sync::Arc<dashd_masternode::meta::MasternodeMetaMan>)
+impl core::clone::Clone for dashd_coinjoin::adapters::MetaManMixing
+pub fn dashd_coinjoin::adapters::MetaManMixing::clone(&self) -> dashd_coinjoin::adapters::MetaManMixing
+impl core::fmt::Debug for dashd_coinjoin::adapters::MetaManMixing
+pub fn dashd_coinjoin::adapters::MetaManMixing::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl dash_coinjoin::queue::MixingMeta for dashd_coinjoin::adapters::MetaManMixing
+pub fn dashd_coinjoin::adapters::MetaManMixing::allow_mixing(&mut self, &dash_primitives::transaction::TxHash)
+pub fn dashd_coinjoin::adapters::MetaManMixing::disallow_mixing(&mut self, &dash_primitives::transaction::TxHash)
+pub fn dashd_coinjoin::adapters::MetaManMixing::is_mixing_threshold_exceeded(&self, &dash_primitives::transaction::TxHash, i32) -> bool
+pub fn dashd_coinjoin::adapters::MetaManMixing::is_valid_for_mixing_txes(&self, &dash_primitives::transaction::TxHash) -> bool
+pub mod dashd_coinjoin::client_env
+pub struct dashd_coinjoin::client_env::NodeClientEnv<'a, C, P, R, H>
+pub dashd_coinjoin::client_env::NodeClientEnv::adjusted_time: i64
+pub dashd_coinjoin::client_env::NodeClientEnv::chain: &'a C
+pub dashd_coinjoin::client_env::NodeClientEnv::host: &'a H
+pub dashd_coinjoin::client_env::NodeClientEnv::list: alloc::sync::Arc<dash_dml::list::MnList>
+pub dashd_coinjoin::client_env::NodeClientEnv::mempool: &'a P
+pub dashd_coinjoin::client_env::NodeClientEnv::meta: &'a dashd_masternode::meta::MasternodeMetaMan
+pub dashd_coinjoin::client_env::NodeClientEnv::now: i64
+pub dashd_coinjoin::client_env::NodeClientEnv::random: &'a mut R
+impl<C, P, R, H> dash_coinjoin::manager::ClientEnv for dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H> where C: dashd_coinjoin::env::ChainView, P: dashd_coinjoin::env::Mempool, R: dashd_coinjoin::server::RandomSource, H: dashd_coinjoin::client_env::ClientHost
+pub type dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::Address = dash_netaddr::netaddr::Service
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::add_used(&mut self, &dash_primitives::transaction::TxHash)
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::adjusted_time(&self) -> i64
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::enabled_count(&self) -> i32
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::has_disk_space(&self) -> bool
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::is_masternode_or_disconnect_requested(&self, &dash_netaddr::netaddr::Service) -> bool
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::is_mixing_threshold_exceeded(&self, &dash_primitives::transaction::TxHash, i32) -> bool
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::is_synced(&self) -> bool
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::is_used(&self, &dash_primitives::transaction::TxHash) -> bool
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::list_height(&self) -> i32
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::masternode_address(&self, &dash_primitives::transaction::TxHash) -> core::option::Option<dash_netaddr::netaddr::Service>
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::network(&self) -> dash_chainparams::network::Network
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::now(&self) -> i64
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::peer_version(&self, &dash_netaddr::netaddr::Service) -> core::option::Option<dash_p2p_core::version::ProtocolVersion>
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::rand_below(&mut self, u32) -> u32
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::remove_used(&mut self, usize)
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::used_count(&self) -> usize
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::v24_active_after_tip(&self) -> bool
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::v24_active_at_tip(&self) -> bool
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::valid_masternodes(&self) -> alloc::vec::Vec<dash_coinjoin::manager::ClientMasternode<dash_netaddr::netaddr::Service>>
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::valid_mn_by_collateral(&self, &dash_primitives::transaction::OutPoint) -> core::option::Option<dash_coinjoin::manager::ClientMasternode<dash_netaddr::netaddr::Service>>
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::weighted_count(&self) -> i32
+impl<C, P: dash_coinjoin::collateral::MempoolAccept, R, H> dash_coinjoin::collateral::MempoolAccept for dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::test_accept(&self, &dash_primitives::transaction::Transaction) -> core::option::Option<i64>
+impl<C, P: dash_coinjoin::inouts::CoinView, R, H> dash_coinjoin::inouts::CoinView for dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::coin(&self, &dash_primitives::transaction::OutPoint) -> core::option::Option<dash_coinjoin::inouts::ViewCoin>
+pub fn dashd_coinjoin::client_env::NodeClientEnv<'_, C, P, R, H>::is_instantsend_locked(&self, &dash_primitives::transaction::TxHash) -> bool
+pub trait dashd_coinjoin::client_env::ClientHost
+pub fn dashd_coinjoin::client_env::ClientHost::has_disk_space(&self) -> bool
+pub fn dashd_coinjoin::client_env::ClientHost::is_masternode_or_disconnect_requested(&self, &dash_netaddr::netaddr::Service) -> bool
+pub fn dashd_coinjoin::client_env::ClientHost::network(&self) -> dash_chainparams::network::Network
+pub fn dashd_coinjoin::client_env::ClientHost::peer_version(&self, &dash_netaddr::netaddr::Service) -> core::option::Option<dash_p2p_core::version::ProtocolVersion>
+pub mod dashd_coinjoin::clients
+pub struct dashd_coinjoin::clients::Clients(_)
+impl dashd_coinjoin::clients::Clients
+pub fn dashd_coinjoin::clients::Clients::check_pending(&self)
+pub fn dashd_coinjoin::clients::Clients::masternodes(&self) -> alloc::vec::Vec<dash_netaddr::netaddr::Service>
+pub fn dashd_coinjoin::clients::Clients::stop(&self)
+pub fn dashd_coinjoin::clients::Clients::tick(&self)
+pub fn dashd_coinjoin::clients::Clients::updated_block_tip(&self, i32)
+impl core::clone::Clone for dashd_coinjoin::clients::Clients
+pub fn dashd_coinjoin::clients::Clients::clone(&self) -> dashd_coinjoin::clients::Clients
+impl core::fmt::Debug for dashd_coinjoin::clients::Clients
+pub fn dashd_coinjoin::clients::Clients::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl dash_coinjoin::queue::ClientQueueSessions for dashd_coinjoin::clients::Clients
+pub fn dashd_coinjoin::clients::Clients::is_mixing_on(&self, &dash_primitives::transaction::OutPoint) -> bool
+pub fn dashd_coinjoin::clients::Clients::try_submit_denominate(&mut self, &dash_primitives::transaction::TxHash) -> bool
+pub mod dashd_coinjoin::dsq
+pub struct dashd_coinjoin::dsq::DsqMaintenance<C>
+impl<C: dashd_coinjoin::env::ChainView> dashd_coinjoin::dsq::DsqMaintenance<C>
+pub fn dashd_coinjoin::dsq::DsqMaintenance<C>::tick(&self, i64, bool)
+pub struct dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>
+impl<C: dashd_coinjoin::env::ChainView, M: dashd_coinjoin::env::MnLists, Meta: dash_coinjoin::queue::MixingMeta> dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::get(&self, &dash_num::hash::Hash256) -> core::option::Option<dash_p2p_core::msg::coinjoin::DsQueue>
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::is_empty(&self) -> bool
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::joinable(&self) -> dashd_coinjoin::dsq::SharedQueues
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::len(&self) -> usize
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::new(bool, alloc::sync::Arc<C>, alloc::sync::Arc<M>, alloc::sync::Arc<std::sync::poison::mutex::Mutex<Meta>>) -> Self
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::schedule(&self) -> core::option::Option<dashd_coinjoin::dsq::DsqMaintenance<C>>
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::with_clients(self, dashd_coinjoin::clients::Clients) -> Self
+impl<C, M, Meta> core::clone::Clone for dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::clone(&self) -> Self
+impl<C, M, Meta> dashd_p2p::processing::registry::NetHandler for dashd_coinjoin::dsq::DsqRuntime<C, M, Meta> where C: dashd_coinjoin::env::ChainView + core::marker::Send + core::marker::Sync, M: dashd_coinjoin::env::MnLists + core::marker::Send + core::marker::Sync, Meta: dash_coinjoin::queue::MixingMeta + core::marker::Send
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::already_have(&self, &dash_p2p_core::msg::inv::Inventory) -> bool
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::commands(&self) -> &'static [dash_p2p_core::command::CommandString]
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::extension(&self) -> core::option::Option<dashd_p2p::processing::registry::Extension>
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::process_getdata(&mut self, &mut dashd_p2p::processing::registry::HandlerCx<'_>, &dash_p2p_core::msg::inv::Inventory) -> bool
+pub fn dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>::process_message(&mut self, &mut dashd_p2p::processing::registry::HandlerCx<'_>, &dash_p2p_core::command::CommandString, &[u8]) -> core::result::Result<(), dash_p2p::policy::Throw>
+pub struct dashd_coinjoin::dsq::SharedQueues(_)
+impl dashd_coinjoin::dsq::SharedQueues
+pub fn dashd_coinjoin::dsq::SharedQueues::size(&self) -> core::option::Option<usize>
+impl core::clone::Clone for dashd_coinjoin::dsq::SharedQueues
+pub fn dashd_coinjoin::dsq::SharedQueues::clone(&self) -> dashd_coinjoin::dsq::SharedQueues
+impl core::fmt::Debug for dashd_coinjoin::dsq::SharedQueues
+pub fn dashd_coinjoin::dsq::SharedQueues::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl dash_coinjoin::queue::JoinableQueues for dashd_coinjoin::dsq::SharedQueues
+pub fn dashd_coinjoin::dsq::SharedQueues::get_queue_item_and_try(&mut self, i64, i32) -> core::option::Option<dash_coinjoin::queue::QueueEntry>
+pub fn dashd_coinjoin::dsq::already_have_queue(&dash_coinjoin::queue::QueueManager, &dash_p2p_core::msg::inv::Inventory) -> bool
+pub fn dashd_coinjoin::dsq::process_queue_getdata(&dash_coinjoin::queue::QueueManager, &dashd_p2p::processing::registry::HandlerCx<'_>, &dash_p2p_core::msg::inv::Inventory) -> bool
+pub mod dashd_coinjoin::dstx
+pub struct dashd_coinjoin::dstx::DstxRuntime
+impl dashd_coinjoin::dstx::DstxRuntime
+pub fn dashd_coinjoin::dstx::DstxRuntime::announce_kind(&self, &dash_primitives::transaction::TxHash, dash_p2p_core::version::ProtocolVersion) -> dash_coinjoin::relay::TxInvKind
+pub fn dashd_coinjoin::dstx::DstxRuntime::block_connected(&self, impl core::iter::traits::collect::IntoIterator<Item = dash_primitives::transaction::TxHash>, i32)
+pub fn dashd_coinjoin::dstx::DstxRuntime::block_disconnected(&self, impl core::iter::traits::collect::IntoIterator<Item = dash_primitives::transaction::TxHash>)
+pub fn dashd_coinjoin::dstx::DstxRuntime::check<C, Meta>(&self, &dash_p2p_core::msg::coinjoin::DsTx, &dash_primitives::transaction::TxHash, &mut Meta, &C, i64) -> dash_coinjoin::dstx::DstxValidation where C: dash_coinjoin::dstx::DstxChain + ?core::marker::Sized, Meta: dash_coinjoin::queue::MixingMeta + ?core::marker::Sized
+pub fn dashd_coinjoin::dstx::DstxRuntime::contains(&self, &dash_primitives::transaction::TxHash) -> bool
+pub fn dashd_coinjoin::dstx::DstxRuntime::get(&self, &dash_primitives::transaction::TxHash) -> core::option::Option<dash_coinjoin::dstx::StoredDstx>
+pub fn dashd_coinjoin::dstx::DstxRuntime::new(dash_coinjoin::dstx::PoolLimits) -> Self
+pub fn dashd_coinjoin::dstx::DstxRuntime::notify_chain_lock<C: dashd_coinjoin::env::ChainView + ?core::marker::Sized>(&self, core::option::Option<(i32, dash_primitives::block::BlockHash)>, &C, i64)
+pub fn dashd_coinjoin::dstx::DstxRuntime::on_accepted(&self, dash_p2p_core::msg::coinjoin::DsTx)
+pub fn dashd_coinjoin::dstx::DstxRuntime::updated_block_tip<C: dashd_coinjoin::env::ChainView + ?core::marker::Sized>(&self, core::option::Option<(i32, dash_primitives::block::BlockHash)>, core::option::Option<(i32, dash_primitives::block::BlockHash)>, bool, &C, i64)
+pub fn dashd_coinjoin::dstx::DstxRuntime::validate<C, M, Meta>(&self, &dash_p2p_core::msg::coinjoin::DsTx, &dash_primitives::transaction::TxHash, &mut Meta, &C, &mut M, i64) -> core::result::Result<(), i32> where C: dash_coinjoin::dstx::DstxChain + ?core::marker::Sized, M: dashd_coinjoin::env::Mempool + ?core::marker::Sized, Meta: dash_coinjoin::queue::MixingMeta + ?core::marker::Sized
+impl core::fmt::Debug for dashd_coinjoin::dstx::DstxRuntime
+pub fn dashd_coinjoin::dstx::DstxRuntime::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl dashd_coinjoin::env::MempoolListener for dashd_coinjoin::dstx::DstxRuntime
+pub fn dashd_coinjoin::dstx::DstxRuntime::transaction_added_to_mempool(&self, &dash_primitives::transaction::TxHash)
+pub mod dashd_coinjoin::env
+pub struct dashd_coinjoin::env::AdapterPin
+impl core::clone::Clone for dashd_coinjoin::env::AdapterPin
+pub fn dashd_coinjoin::env::AdapterPin::clone(&self) -> dashd_coinjoin::env::AdapterPin
+impl core::default::Default for dashd_coinjoin::env::AdapterPin
+pub fn dashd_coinjoin::env::AdapterPin::default() -> dashd_coinjoin::env::AdapterPin
+impl core::fmt::Debug for dashd_coinjoin::env::AdapterPin
+pub fn dashd_coinjoin::env::AdapterPin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for dashd_coinjoin::env::AdapterPin
+impl<C: dashd_coinjoin::env::ChainView + ?core::marker::Sized, M: dashd_coinjoin::env::MnLists + ?core::marker::Sized> dashd_coinjoin::env::PinDstxChain<C, M> for dashd_coinjoin::env::AdapterPin
+pub fn dashd_coinjoin::env::AdapterPin::pin<'a>(&self, &'a C, &'a M) -> impl dash_coinjoin::dstx::DstxChain + 'a
+pub struct dashd_coinjoin::env::DstxChainAdapter<'a, C: ?core::marker::Sized, M: ?core::marker::Sized>
+pub dashd_coinjoin::env::DstxChainAdapter::chain: &'a C
+pub dashd_coinjoin::env::DstxChainAdapter::mns: &'a M
+impl<C: dashd_coinjoin::env::ChainView + ?core::marker::Sized, M: dashd_coinjoin::env::MnLists + ?core::marker::Sized> dash_coinjoin::dstx::DstxChain for dashd_coinjoin::env::DstxChainAdapter<'_, C, M>
+pub fn dashd_coinjoin::env::DstxChainAdapter<'_, C, M>::mn_at_depth(&self, i32, &dash_primitives::transaction::TxHash) -> core::option::Option<dash_coinjoin::queue::MixingMasternode>
+pub fn dashd_coinjoin::env::DstxChainAdapter<'_, C, M>::tip_height(&self) -> core::option::Option<i32>
+pub fn dashd_coinjoin::env::DstxChainAdapter<'_, C, M>::v24_active_after_tip(&self) -> bool
+pub fn dashd_coinjoin::env::DstxChainAdapter<'_, C, M>::v24_active_at_tip(&self) -> bool
+pub struct dashd_coinjoin::env::Unavailable
+pub dashd_coinjoin::env::Unavailable::thrown: bool
+pub dashd_coinjoin::env::Unavailable::what: alloc::string::String
+impl dashd_coinjoin::env::Unavailable
+pub fn dashd_coinjoin::env::Unavailable::new(impl core::convert::Into<alloc::string::String>, bool) -> Self
+impl core::clone::Clone for dashd_coinjoin::env::Unavailable
+pub fn dashd_coinjoin::env::Unavailable::clone(&self) -> dashd_coinjoin::env::Unavailable
+impl core::cmp::Eq for dashd_coinjoin::env::Unavailable
+impl core::cmp::PartialEq for dashd_coinjoin::env::Unavailable
+pub fn dashd_coinjoin::env::Unavailable::eq(&self, &dashd_coinjoin::env::Unavailable) -> bool
+impl core::fmt::Debug for dashd_coinjoin::env::Unavailable
+pub fn dashd_coinjoin::env::Unavailable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for dashd_coinjoin::env::Unavailable
+pub trait dashd_coinjoin::env::ActiveMn
+pub fn dashd_coinjoin::env::ActiveMn::outpoint(&self) -> dash_primitives::transaction::OutPoint
+pub fn dashd_coinjoin::env::ActiveMn::pro_tx_hash(&self) -> dash_primitives::transaction::TxHash
+pub fn dashd_coinjoin::env::ActiveMn::sign_basic(&mut self, &dash_num::hash::Hash256) -> alloc::vec::Vec<u8>
+impl dashd_coinjoin::env::ActiveMn for dashd_coinjoin::adapters::ActiveMnAdapter
+pub fn dashd_coinjoin::adapters::ActiveMnAdapter::outpoint(&self) -> dash_primitives::transaction::OutPoint
+pub fn dashd_coinjoin::adapters::ActiveMnAdapter::pro_tx_hash(&self) -> dash_primitives::transaction::TxHash
+pub fn dashd_coinjoin::adapters::ActiveMnAdapter::sign_basic(&mut self, &dash_num::hash::Hash256) -> alloc::vec::Vec<u8>
+pub trait dashd_coinjoin::env::AsyncMempool: core::marker::Send + core::marker::Sync
+pub fn dashd_coinjoin::env::AsyncMempool::coins(&self, alloc::vec::Vec<dash_primitives::transaction::OutPoint>) -> dashd_coinjoin::env::Pending<alloc::vec::Vec<core::option::Option<dash_coinjoin::inouts::ViewCoin>>>
+pub fn dashd_coinjoin::env::AsyncMempool::coins_then_test_accept(&self, alloc::vec::Vec<dash_primitives::transaction::OutPoint>, dash_primitives::transaction::Transaction, dashd_coinjoin::env::Wanted) -> dashd_coinjoin::env::Pending<(alloc::vec::Vec<core::option::Option<dash_coinjoin::inouts::ViewCoin>>, core::option::Option<dashd_coinjoin::env::Answer<core::option::Option<i64>>>)>
+pub fn dashd_coinjoin::env::AsyncMempool::instantsend_locked(&self, alloc::vec::Vec<dash_primitives::transaction::TxHash>) -> dashd_coinjoin::env::Pending<dashd_coinjoin::env::Answer<alloc::vec::Vec<bool>>>
+pub fn dashd_coinjoin::env::AsyncMempool::prioritise(&self, dash_primitives::transaction::TxHash, i64) -> dashd_coinjoin::env::Pending<()>
+pub fn dashd_coinjoin::env::AsyncMempool::submit_if_sane_fee(&self, dash_primitives::transaction::Transaction) -> dashd_coinjoin::env::Pending<dashd_coinjoin::env::Answer<bool>>
+pub fn dashd_coinjoin::env::AsyncMempool::test_accept(&self, dash_primitives::transaction::Transaction) -> dashd_coinjoin::env::Pending<dashd_coinjoin::env::Answer<core::option::Option<i64>>>
+pub trait dashd_coinjoin::env::ChainView
+pub fn dashd_coinjoin::env::ChainView::blockchain_synced(&self) -> bool
+pub fn dashd_coinjoin::env::ChainView::has_chain_lock(&self, i32, &dash_primitives::block::BlockHash) -> bool
+pub fn dashd_coinjoin::env::ChainView::tip(&self) -> core::option::Option<(i32, dash_primitives::block::BlockHash)>
+pub fn dashd_coinjoin::env::ChainView::v24_active_after_tip(&self) -> bool
+pub fn dashd_coinjoin::env::ChainView::v24_active_at_tip(&self) -> bool
+pub trait dashd_coinjoin::env::IsLocks
+pub fn dashd_coinjoin::env::IsLocks::is_locked(&self, &dash_primitives::transaction::TxHash) -> bool
+impl<T: dash_coinjoin::inouts::CoinView + ?core::marker::Sized> dashd_coinjoin::env::IsLocks for T
+pub fn T::is_locked(&self, &dash_primitives::transaction::TxHash) -> bool
+pub trait dashd_coinjoin::env::Mempool: dash_coinjoin::collateral::MempoolAccept + dash_coinjoin::inouts::CoinView
+pub fn dashd_coinjoin::env::Mempool::awaitable(&self) -> core::option::Option<alloc::sync::Arc<dyn dashd_coinjoin::env::AsyncMempool>>
+pub fn dashd_coinjoin::env::Mempool::checked_instantsend_locked(&self, &dash_primitives::transaction::TxHash) -> dashd_coinjoin::env::Answer<bool>
+pub fn dashd_coinjoin::env::Mempool::checked_submit(&mut self, &dash_primitives::transaction::Transaction) -> dashd_coinjoin::env::Answer<bool>
+pub fn dashd_coinjoin::env::Mempool::checked_test_accept(&self, &dash_primitives::transaction::Transaction) -> dashd_coinjoin::env::Answer<core::option::Option<i64>>
+pub fn dashd_coinjoin::env::Mempool::prioritise(&mut self, &dash_primitives::transaction::TxHash, i64)
+pub fn dashd_coinjoin::env::Mempool::sig_verifier(&self) -> &dyn dash_consensus::script::checker::SigVerifier
+pub fn dashd_coinjoin::env::Mempool::submit(&mut self, &dash_primitives::transaction::Transaction) -> bool
+pub fn dashd_coinjoin::env::Mempool::uncaught(&self, &dashd_coinjoin::env::Unavailable)
+pub trait dashd_coinjoin::env::MempoolListener
+pub fn dashd_coinjoin::env::MempoolListener::transaction_added_to_mempool(&self, &dash_primitives::transaction::TxHash)
+impl dashd_coinjoin::env::MempoolListener for dashd_coinjoin::dstx::DstxRuntime
+pub fn dashd_coinjoin::dstx::DstxRuntime::transaction_added_to_mempool(&self, &dash_primitives::transaction::TxHash)
+pub trait dashd_coinjoin::env::MnLists: dash_coinjoin::queue::TipMasternodes
+pub fn dashd_coinjoin::env::MnLists::mn_at_depth(&self, i32, &dash_primitives::transaction::TxHash) -> core::option::Option<dash_coinjoin::queue::MixingMasternode>
+pub fn dashd_coinjoin::env::MnLists::valid_by_collateral(&self, &dash_primitives::transaction::OutPoint) -> core::option::Option<dash_coinjoin::queue::MixingMasternode>
+pub trait dashd_coinjoin::env::PeerSink
+pub fn dashd_coinjoin::env::PeerSink::erase_object_request(&mut self, dash_p2p::conn::PeerId, dash_p2p_core::msg::inv::Inventory)
+pub fn dashd_coinjoin::env::PeerSink::forget_object_request(&mut self, dash_p2p_core::msg::inv::Inventory)
+pub fn dashd_coinjoin::env::PeerSink::is_connected(&self, &dash_netaddr::netaddr::Service) -> bool
+pub fn dashd_coinjoin::env::PeerSink::misbehaving(&mut self, dash_p2p::conn::PeerId, i32, &str)
+pub fn dashd_coinjoin::env::PeerSink::push_to(&mut self, dash_p2p::conn::PeerId, dash_p2p_transport::message::OutMsg)
+pub fn dashd_coinjoin::env::PeerSink::push_to_addr(&mut self, &dash_netaddr::netaddr::Service, dash_p2p_transport::message::OutMsg) -> bool
+pub fn dashd_coinjoin::env::PeerSink::relay_dsq(&mut self, &dash_p2p_core::msg::coinjoin::DsQueue)
+pub fn dashd_coinjoin::env::PeerSink::relay_inv(&mut self, dash_p2p_core::msg::inv::Inventory)
+pub fn dashd_coinjoin::env::PeerSink::relay_transaction(&mut self, &dash_primitives::transaction::TxHash)
+pub fn dashd_coinjoin::env::PeerSink::relay_tx_inv(&mut self, dash_p2p_core::msg::inv::Inventory)
+pub trait dashd_coinjoin::env::PinDstxChain<C: ?core::marker::Sized, M: ?core::marker::Sized>
+pub fn dashd_coinjoin::env::PinDstxChain::pin<'a>(&self, &'a C, &'a M) -> impl dash_coinjoin::dstx::DstxChain + 'a
+impl<C: dashd_coinjoin::env::ChainView + ?core::marker::Sized, M: dashd_coinjoin::env::MnLists + ?core::marker::Sized> dashd_coinjoin::env::PinDstxChain<C, M> for dashd_coinjoin::env::AdapterPin
+pub fn dashd_coinjoin::env::AdapterPin::pin<'a>(&self, &'a C, &'a M) -> impl dash_coinjoin::dstx::DstxChain + 'a
+pub type dashd_coinjoin::env::Answer<T> = core::result::Result<T, dashd_coinjoin::env::Unavailable>
+pub type dashd_coinjoin::env::Pending<T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::option::Option<T>> + core::marker::Send)>>
+pub type dashd_coinjoin::env::Wanted = alloc::boxed::Box<(dyn core::ops::function::FnOnce(&[core::option::Option<dash_coinjoin::inouts::ViewCoin>]) -> bool + core::marker::Send)>
+pub mod dashd_coinjoin::objects
+pub struct dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P>
+impl<C, M, Cl, Meta, P> dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P>
+pub fn dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P>::with_pin<Q>(self, Q) -> dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, Q>
+impl<C, M, Cl, Meta> dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta>
+pub fn dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta>::new(alloc::sync::Arc<dashd_coinjoin::dstx::DstxRuntime>, alloc::sync::Arc<C>, alloc::sync::Arc<M>, alloc::sync::Arc<std::sync::poison::mutex::Mutex<Meta>>, core::option::Option<dashd_coinjoin::dsq::DsqRuntime<C, M, Meta>>, Cl) -> Self
+impl<C, M, Cl, Meta, P> dashd_p2p::processing::seams::CoinJoinObjects for dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P> where C: dashd_coinjoin::env::ChainView + core::marker::Send + core::marker::Sync, M: dashd_coinjoin::env::MnLists + core::marker::Send + core::marker::Sync, Cl: dashd_coinjoin::server::ServerClock + core::marker::Send + core::marker::Sync, Meta: dash_coinjoin::queue::MixingMeta + core::marker::Send, P: dashd_coinjoin::env::PinDstxChain<C, M> + core::marker::Send + core::marker::Sync
+pub fn dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P>::add_dstx(&self, dash_p2p_core::msg::coinjoin::DsTx)
+pub fn dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P>::dstx_by_hash(&self, &dash_primitives::transaction::TxHash) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P>::enabled(&self) -> bool
+pub fn dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P>::queue_by_hash(&self, &[u8; 32]) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn dashd_coinjoin::objects::RuntimeObjects<C, M, Cl, Meta, P>::validate_dstx(&self, &dash_p2p_core::msg::coinjoin::DsTx, dash_p2p::conn::PeerId) -> dashd_p2p::processing::seams::DstxCheck
+pub mod dashd_coinjoin::server
+pub struct dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>
+impl<C, M, A, P, S, Cl, R, Meta> dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta> where C: dashd_coinjoin::env::ChainView, M: dashd_coinjoin::env::MnLists, A: dashd_coinjoin::env::ActiveMn, P: dashd_coinjoin::env::Mempool, S: dashd_coinjoin::env::PeerSink, Cl: dashd_coinjoin::server::ServerClock, R: dashd_coinjoin::server::RandomSource, Meta: dash_coinjoin::queue::MixingMeta
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::active(&self) -> &A
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::chain(&self) -> &C
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::clock(&self) -> &Cl
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::commit_to_mempool(&mut self, &dash_primitives::transaction::Transaction) -> bool
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::dstx(&self) -> &alloc::sync::Arc<dashd_coinjoin::dstx::DstxRuntime>
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::execute_effects(&mut self, alloc::vec::Vec<dash_coinjoin::server::ServerEffect<dash_netaddr::netaddr::Service>>)
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::info(&self) -> dashd_coinjoin::server::ServerInfo
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::masternode(&self) -> bool
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::mempool(&self) -> &P
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::mempool_mut(&mut self) -> &mut P
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::meta(&self) -> &Meta
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::meta_mut(&mut self) -> &mut Meta
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::mns(&self) -> &M
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::mns_mut(&mut self) -> &mut M
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::new(dash_coinjoin::dstx::PoolLimits, C, M, A, P, S, Cl, R, Meta, alloc::sync::Arc<dashd_coinjoin::dstx::DstxRuntime>) -> Self
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::peers(&self) -> &S
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::peers_mut(&mut self) -> &mut S
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::process_dsa(&mut self, dash_netaddr::netaddr::Service, dash_p2p_core::version::ProtocolVersion, &dash_p2p_core::msg::coinjoin::DsAccept)
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::process_dsi(&mut self, dash_netaddr::netaddr::Service, dash_p2p_core::msg::coinjoin::DsEntry)
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::process_dsq(&mut self, dash_p2p_core::msg::coinjoin::DsQueue) -> dash_coinjoin::queue::DsqOutcome
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::process_dss(&mut self, dash_netaddr::netaddr::Service, dash_coinjoin::server::SignedInputs)
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::random(&self) -> &R
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::random_mut(&mut self) -> &mut R
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::session(&self) -> &dash_coinjoin::server::ServerSession<dash_netaddr::netaddr::Service>
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::session_mut(&mut self) -> &mut dash_coinjoin::server::ServerSession<dash_netaddr::netaddr::Service>
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::set_masternode(&mut self, bool)
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::tick(&mut self, bool)
+impl<C, M, A, P, S, Cl, R, Meta> dashd_p2p::processing::registry::NetHandler for dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta> where C: dashd_coinjoin::env::ChainView + core::marker::Send, M: dashd_coinjoin::env::MnLists + core::marker::Send, A: dashd_coinjoin::env::ActiveMn + core::marker::Send, P: dashd_coinjoin::env::Mempool + core::marker::Send, S: dashd_coinjoin::env::PeerSink + core::marker::Send, Cl: dashd_coinjoin::server::ServerClock + core::marker::Send, R: dashd_coinjoin::server::RandomSource + core::marker::Send, Meta: dash_coinjoin::queue::MixingMeta + core::marker::Send
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::already_have(&self, &dash_p2p_core::msg::inv::Inventory) -> bool
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::commands(&self) -> &'static [dash_p2p_core::command::CommandString]
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::core_handler(&self) -> core::option::Option<dashd_p2p::processing::registry::CoreHandler>
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::process_getdata(&mut self, &mut dashd_p2p::processing::registry::HandlerCx<'_>, &dash_p2p_core::msg::inv::Inventory) -> bool
+pub fn dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>::process_message(&mut self, &mut dashd_p2p::processing::registry::HandlerCx<'_>, &dash_p2p_core::command::CommandString, &[u8]) -> core::result::Result<(), dash_p2p::policy::Throw>
+pub struct dashd_coinjoin::server::ServerInfo
+pub dashd_coinjoin::server::ServerInfo::denomination: i64
+pub dashd_coinjoin::server::ServerInfo::entries_count: usize
+pub dashd_coinjoin::server::ServerInfo::queue_size: usize
+pub dashd_coinjoin::server::ServerInfo::state: dash_coinjoin::pool::PoolState
+impl core::clone::Clone for dashd_coinjoin::server::ServerInfo
+pub fn dashd_coinjoin::server::ServerInfo::clone(&self) -> dashd_coinjoin::server::ServerInfo
+impl core::cmp::Eq for dashd_coinjoin::server::ServerInfo
+impl core::cmp::PartialEq for dashd_coinjoin::server::ServerInfo
+pub fn dashd_coinjoin::server::ServerInfo::eq(&self, &dashd_coinjoin::server::ServerInfo) -> bool
+impl core::fmt::Debug for dashd_coinjoin::server::ServerInfo
+pub fn dashd_coinjoin::server::ServerInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for dashd_coinjoin::server::ServerInfo
+pub struct dashd_coinjoin::server::SharedServer<T>(_)
+impl<C, M, A, P, S, Cl, R, Meta> dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>> where C: dashd_coinjoin::env::ChainView + core::marker::Send + 'static, M: dashd_coinjoin::env::MnLists + core::marker::Send + 'static, A: dashd_coinjoin::env::ActiveMn + core::marker::Send + 'static, P: dashd_coinjoin::env::Mempool + core::marker::Send + 'static, S: dashd_coinjoin::env::PeerSink + core::marker::Send + 'static, Cl: dashd_coinjoin::server::ServerClock + core::marker::Send + 'static, R: dashd_coinjoin::server::RandomSource + core::marker::Send + 'static, Meta: dash_coinjoin::queue::MixingMeta + core::marker::Send + 'static
+pub fn dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>>::info(&self) -> dashd_coinjoin::server::ServerInfo
+pub fn dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>>::tick(&self, bool)
+impl<T> dashd_coinjoin::server::SharedServer<T>
+pub fn dashd_coinjoin::server::SharedServer<T>::lock(&self) -> std::sync::poison::mutex::MutexGuard<'_, T>
+pub fn dashd_coinjoin::server::SharedServer<T>::new(T) -> Self
+impl<C, M, A, P, S, Cl, R, Meta> dashd_p2p::processing::registry::NetHandler for dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>> where C: dashd_coinjoin::env::ChainView + core::marker::Send + 'static, M: dashd_coinjoin::env::MnLists + core::marker::Send + 'static, A: dashd_coinjoin::env::ActiveMn + core::marker::Send + 'static, P: dashd_coinjoin::env::Mempool + core::marker::Send + 'static, S: dashd_coinjoin::env::PeerSink + core::marker::Send + 'static, Cl: dashd_coinjoin::server::ServerClock + core::marker::Send + 'static, R: dashd_coinjoin::server::RandomSource + core::marker::Send + 'static, Meta: dash_coinjoin::queue::MixingMeta + core::marker::Send + 'static
+pub fn dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>>::already_have(&self, &dash_p2p_core::msg::inv::Inventory) -> bool
+pub fn dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>>::commands(&self) -> &'static [dash_p2p_core::command::CommandString]
+pub fn dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>>::core_handler(&self) -> core::option::Option<dashd_p2p::processing::registry::CoreHandler>
+pub fn dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>>::process_getdata(&mut self, &mut dashd_p2p::processing::registry::HandlerCx<'_>, &dash_p2p_core::msg::inv::Inventory) -> bool
+pub fn dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>>::process_message(&mut self, &mut dashd_p2p::processing::registry::HandlerCx<'_>, &dash_p2p_core::command::CommandString, &[u8]) -> core::result::Result<(), dash_p2p::policy::Throw>
+pub fn dashd_coinjoin::server::SharedServer<dashd_coinjoin::server::CoinJoinServer<C, M, A, P, S, Cl, R, Meta>>::process_message_result(&mut self, &mut dashd_p2p::processing::registry::HandlerCx<'_>, &dash_p2p_core::command::CommandString, &[u8]) -> core::result::Result<dashd_p2p::processing::registry::HandlerResult, dash_p2p::policy::Throw>
+impl<T> core::clone::Clone for dashd_coinjoin::server::SharedServer<T>
+pub fn dashd_coinjoin::server::SharedServer<T>::clone(&self) -> Self
+pub trait dashd_coinjoin::server::RandomSource
+pub fn dashd_coinjoin::server::RandomSource::below(&mut self, u32) -> u32
+pub trait dashd_coinjoin::server::ServerClock
+pub fn dashd_coinjoin::server::ServerClock::adjusted_time(&self) -> i64
+pub fn dashd_coinjoin::server::ServerClock::now(&self) -> i64

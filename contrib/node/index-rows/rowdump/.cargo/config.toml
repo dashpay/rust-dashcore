@@ -1,0 +1,6 @@
+# leveldb-sys 2.0.9's bundled LevelDB 1.22 CMake HAVE_CLANG_THREAD_SAFETY check falsely passes
+# under GCC 15 when `-w` is set, then fails on `-Wthread-safety`. Default to clang/clang++ unless
+# the caller overrides CC/CXX.
+[env]
+CC = { value = "clang", force = false }
+CXX = { value = "clang++", force = false }

@@ -1,5 +1,4 @@
 target
-Cargo.lock
 
 #fuzz
 fuzz/hfuzz_target
@@ -26,6 +25,9 @@ coordination.md
 
 # Build artifacts
 **/*.rs.bk
+dash-spv-ffi/include/
+key-wallet-ffi/include/
+dash-spv-ffi/build/
 *.a
 *.so
 *.dylib

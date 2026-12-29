@@ -1,0 +1,6 @@
+# S3 (W-P4a, no reopen): a block of spends (plain coins for the operator), then two valid ProRegTx in one block,
+# in descending txid order, both sides accept; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo protx_two_reg_one_block
+extend main 1
+extend main 1

@@ -1,0 +1,6 @@
+# S3: a session masternode registered banned (an empty service), then its ProUpServTx reviving it, both sides accept; then the chain goes on.
+extend main 1 tx=spends
+mutate_evo protx_reg_empty_netinfo_ban
+extend main 1 tx=spends
+mutate_evo protx_upserv_revive
+extend main 1

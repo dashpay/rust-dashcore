@@ -12,6 +12,11 @@
 //! is an alternative to Bloom filters, as used in BIP 37, that minimizes filter
 //! size by using Golomb-Rice coding for compression.
 //!
+//! The codec, the Dash element set (including the special-transaction payload fields of Dash Core
+//! v24) and the filter-header chain live in the `dash-filters` crate (SB9), which the node and
+//! SPV share. What is here are the dashcore types and signatures that existed before the move,
+//! converting to its base-sdk types and calling it.
+//!
 //! ### Relevant BIPS
 //!
 //! * [BIP 157 - Client Side Block Filtering](https://github.com/bitcoin/bips/blob/master/bip-0157.mediawiki)
@@ -39,25 +44,26 @@
 //!  ```
 //!
 
-use core::cmp::{self, Ordering};
-use core::convert::TryInto;
+use core::cmp;
 use core::fmt::{self, Display, Formatter};
 
-use hashes::{sha256d, siphash24};
+use dash_filters::{self as filters, FilterError, GcsParams};
+use dash_num::Hash256;
+use dash_primitives::Transaction as BaseTransaction;
+use dash_types::Numeric as _;
+use dash_types::codec::BaseCodec as _;
 use internals::write_err;
 
 use crate::blockdata::block::Block;
 use crate::blockdata::script::Script;
 use crate::blockdata::transaction::OutPoint;
-use crate::consensus::encode::VarInt;
-use crate::consensus::{Decodable, Encodable};
+use crate::blockdata::transaction::special_transaction::TransactionPayload;
+use crate::consensus::encode::serialize;
 use crate::hash_types::{BlockHash, FilterHash, FilterHeader};
 use crate::io;
 use crate::prelude::*;
 
-/// Golomb encoding parameter as in BIP-158, see also https://gist.github.com/sipa/576d5f09c3b86c3b1b75598d799fc845
-const P: u8 = 19;
-const M: u64 = 784931;
+pub use dash_filters::FilterQuery;
 
 /// Errors for blockfilter.
 #[derive(Debug)]
@@ -95,6 +101,23 @@ impl From<io::Error> for Error {
     }
 }
 
+impl From<FilterError> for Error {
+    fn from(e: FilterError) -> Self {
+        Error::Io(match e {
+            FilterError::Truncated => io::Error::from(io::ErrorKind::UnexpectedEof),
+            e => io::Error::new(io::ErrorKind::InvalidData, e),
+        })
+    }
+}
+
+fn to_hash256(bytes: [u8; 32]) -> Hash256 {
+    Hash256::from_lendian(bytes)
+}
+
+fn to_filter_header(header: Hash256) -> FilterHeader {
+    FilterHeader::from_byte_array(header.to_lendian())
+}
+
 /// A block filter, as described by BIP 158.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockFilter {
@@ -105,10 +128,10 @@ pub struct BlockFilter {
 impl FilterHash {
     /// Computes the filter header from a filter hash and previous filter header.
     pub fn filter_header(&self, previous_filter_header: &FilterHeader) -> FilterHeader {
-        let mut header_data = [0u8; 64];
-        header_data[0..32].copy_from_slice(&self[..]);
-        header_data[32..64].copy_from_slice(&previous_filter_header[..]);
-        FilterHeader::from_raw_hash(sha256d::Hash::hash(&header_data))
+        to_filter_header(filters::filter_header(
+            &to_hash256(self.to_byte_array()),
+            &to_hash256(previous_filter_header.to_byte_array()),
+        ))
     }
 }
 
@@ -120,7 +143,8 @@ impl BlockFilter {
         }
     }
 
-    /// Computes a SCRIPT_FILTER that contains spent and output scripts.
+    /// Computes a SCRIPT_FILTER that contains spent and output scripts, and the fields of the
+    /// special transactions Dash Core's filter carries.
     pub fn new_script_filter<M, S>(block: &Block, script_for_coin: M) -> Result<BlockFilter, Error>
     where
         M: Fn(&OutPoint) -> Result<S, Error>,
@@ -130,6 +154,7 @@ impl BlockFilter {
         let mut writer = BlockFilterWriter::new(&mut out, block);
 
         writer.add_output_scripts();
+        writer.add_special_tx_elements();
         writer.add_input_scripts(script_for_coin)?;
         writer.finish()?;
 
@@ -142,20 +167,22 @@ impl BlockFilter {
     ///
     /// [BIP 157]: <https://github.com/bitcoin/bips/blob/master/bip-0157.mediawiki#Filter_Headers>
     pub fn filter_header(&self, previous_filter_header: &FilterHeader) -> FilterHeader {
-        let filter_hash = FilterHash::from_raw_hash(sha256d::Hash::hash(self.content.as_slice()));
-        filter_hash.filter_header(previous_filter_header)
+        to_filter_header(filters::filter_header(
+            &filters::filter_hash(&self.content),
+            &to_hash256(previous_filter_header.to_byte_array()),
+        ))
     }
 
     /// Returns true if any element of `query` matches against this [`BlockFilter`].
     pub fn match_any(&self, block_hash: &BlockHash, query: &FilterQuery) -> Result<bool, Error> {
-        let filter_reader = BlockFilterReader::new(block_hash);
-        filter_reader.match_any(&mut self.content.as_slice(), query)
+        let params = GcsParams::basic(&block_hash.to_byte_array());
+        Ok(filters::match_any(&params, &self.content, query)?)
     }
 
     /// Returns true if all elements of `query` match against this [`BlockFilter`].
     pub fn match_all(&self, block_hash: &BlockHash, query: &FilterQuery) -> Result<bool, Error> {
-        let filter_reader = BlockFilterReader::new(block_hash);
-        filter_reader.match_all(&mut self.content.as_slice(), query)
+        let params = GcsParams::basic(&block_hash.to_byte_array());
+        Ok(filters::match_all(&params, &self.content, query)?)
     }
 }
 
@@ -168,13 +195,10 @@ pub struct BlockFilterWriter<'a, W> {
 impl<'a, W: io::Write> BlockFilterWriter<'a, W> {
     /// Creates a new [`BlockFilterWriter`] from `block`.
     pub fn new(writer: &'a mut W, block: &'a Block) -> BlockFilterWriter<'a, W> {
-        let block_hash_as_int = block.block_hash().to_byte_array();
-        let k0 = u64::from_le_bytes(block_hash_as_int[0..8].try_into().expect("8 byte slice"));
-        let k1 = u64::from_le_bytes(block_hash_as_int[8..16].try_into().expect("8 byte slice"));
-        let writer = GcsFilterWriter::new(writer, k0, k1, M, P);
+        let params = GcsParams::basic(&block.block_hash().to_byte_array());
         BlockFilterWriter {
             block,
-            writer,
+            writer: GcsFilterWriter::with_params(writer, Some(params)),
         }
     }
 
@@ -185,6 +209,30 @@ impl<'a, W: io::Write> BlockFilterWriter<'a, W> {
                 if !output.script_pubkey.is_op_return() {
                     self.add_element(output.script_pubkey.as_bytes());
                 }
+            }
+        }
+    }
+
+    /// Adds the fields of the block's special transactions that Dash Core's filter carries
+    /// (`ExtractSpecialTxFilterElements`): collateral outpoints, owner and voting key ids, payout
+    /// scripts, ProTx hashes and asset-lock credit outputs.
+    pub fn add_special_tx_elements(&mut self) {
+        for transaction in &self.block.txdata {
+            // The coinbase and quorum commitment payloads, which are in nearly every block, add
+            // nothing, so they are not re-serialized.
+            if matches!(
+                transaction.special_transaction_payload,
+                None | Some(
+                    TransactionPayload::CoinbasePayloadType(_)
+                        | TransactionPayload::QuorumCommitmentPayloadType(_)
+                )
+            ) {
+                continue;
+            }
+            // dash-filters reads base-sdk values; a transaction it cannot decode adds nothing,
+            // as a payload Core's `GetTxPayload` rejects does.
+            if let Ok(tx) = BaseTransaction::decode(&mut serialize(transaction).as_slice()) {
+                filters::elements::add_special_tx_elements(&mut self.writer.elements, &tx);
             }
         }
     }
@@ -228,11 +276,10 @@ pub struct BlockFilterReader {
 impl BlockFilterReader {
     /// Creates a new [`BlockFilterReader`] from `block_hash`.
     pub fn new(block_hash: &BlockHash) -> BlockFilterReader {
-        let block_hash_as_int = block_hash.to_byte_array();
-        let k0 = u64::from_le_bytes(block_hash_as_int[0..8].try_into().expect("8 byte slice"));
-        let k1 = u64::from_le_bytes(block_hash_as_int[8..16].try_into().expect("8 byte slice"));
         BlockFilterReader {
-            reader: GcsFilterReader::new(k0, k1, M, P),
+            reader: GcsFilterReader::with_params(Some(GcsParams::basic(
+                &block_hash.to_byte_array(),
+            ))),
         }
     }
 
@@ -253,278 +300,90 @@ impl BlockFilterReader {
     }
 }
 
+/// The parameters of a filter whose keys, `m` and `p` came in as plain numbers: `None` for a `p`
+/// above 63, which the old reader and writer could not shift by either.
+fn gcs_params(k0: u64, k1: u64, m: u64, p: u8) -> Option<GcsParams> {
+    GcsParams::new(k0, k1, p, m).ok()
+}
+
+fn invalid_params() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "unsupported GCS filter parameters")
+}
+
+/// An `io::Read` as the byte source of `dash-filters`' matchers: one single-byte `read_exact` per
+/// byte the match needs, as the bit stream reader of this module always read.
+struct IoSource<'a, R: ?Sized>(&'a mut R);
+
+impl<R: io::Read + ?Sized> filters::ByteSource for IoSource<'_, R> {
+    type Error = Error;
+
+    fn next_byte(&mut self) -> Result<u8, Error> {
+        let mut byte = [0u8];
+        self.0.read_exact(&mut byte)?;
+        Ok(byte[0])
+    }
+}
+
 /// Golomb-Rice encoded filter reader.
 pub struct GcsFilterReader {
-    filter: GcsFilter,
-    m: u64,
+    params: Option<GcsParams>,
 }
 
 impl GcsFilterReader {
     /// Creates a new [`GcsFilterReader`] with specific seed to siphash.
     pub fn new(k0: u64, k1: u64, m: u64, p: u8) -> GcsFilterReader {
+        GcsFilterReader::with_params(gcs_params(k0, k1, m, p))
+    }
+
+    fn with_params(params: Option<GcsParams>) -> GcsFilterReader {
         GcsFilterReader {
-            filter: GcsFilter::new(k0, k1, p),
-            m,
+            params,
         }
     }
 
-    /// Returns true if any element of `query` matches against this [`GcsFilterReader`].
+    fn params(&self) -> Result<GcsParams, Error> {
+        self.params.ok_or_else(|| invalid_params().into())
+    }
+
+    /// Returns true if any element of `query` matches against this [`GcsFilterReader`]. It reads
+    /// the filter's count and then only the values up to the one that decides the result, never
+    /// beyond the filter, so a stream with further filters, or with nothing more yet, is not
+    /// disturbed. A count that cannot be read, because the stream failed on it too, is no elements.
     pub fn match_any<R>(&self, reader: &mut R, query: &FilterQuery) -> Result<bool, Error>
     where
         R: io::Read + ?Sized,
     {
-        let mut decoder = reader;
-        let n_elements: VarInt = Decodable::consensus_decode(&mut decoder).unwrap_or(VarInt(0));
-        let reader = &mut decoder;
-        // For an empty query set, "any" should be false (no items to match).
-        if query.is_empty() || n_elements.0 == 0 {
-            return Ok(false);
-        }
-        let nm = self.hash_range(n_elements.0)?;
-        let mut mapped = self.filter.hash_query(query, nm);
-
-        let mut reader = BitStreamReader::new(reader);
-        // Probing decodes the whole filter but skips the sort. It wins once the query is at
-        // least as long as the filter.
-        if n_elements.0 <= mapped.len() as u64 {
-            return self.match_any_probing(&mut reader, n_elements.0, &mapped);
-        }
-        // sort
-        mapped.sort_unstable();
-        self.match_any_merging(&mut reader, n_elements.0, &mapped)
+        filters::match_any_from(&self.params()?, IoSource(reader), query)
     }
 
-    /// The end of the range `[0, n_elements * m)` hashes are mapped to. A filter whose range does
-    /// not fit in 64 bits is refused, as no block has that many elements.
-    fn hash_range(&self, n_elements: u64) -> Result<u64, Error> {
-        n_elements.checked_mul(self.m).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "impossible element count").into()
-        })
-    }
-
-    /// Returns true if any of the sorted `mapped` values is among the `n_elements` values
-    /// of `reader`, stopping the decode as soon as the answer is known.
-    fn match_any_merging<R>(
-        &self,
-        reader: &mut BitStreamReader<'_, R>,
-        n_elements: u64,
-        mapped: &[u64],
-    ) -> Result<bool, Error>
-    where
-        R: io::Read,
-    {
-        // find first match in two sorted arrays in one read pass
-        let mut data = self.filter.golomb_rice_decode(reader)?;
-        let mut remaining = n_elements - 1;
-        for &p in mapped {
-            loop {
-                match data.cmp(&p) {
-                    Ordering::Equal => return Ok(true),
-                    Ordering::Less => {
-                        if remaining > 0 {
-                            data += self.filter.golomb_rice_decode(reader)?;
-                            remaining -= 1;
-                        } else {
-                            return Ok(false);
-                        }
-                    }
-                    Ordering::Greater => break,
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    /// Returns true if any of the `mapped` values, in any order, is among the `n_elements`
-    /// values of `reader`. `n_elements` must not exceed `mapped.len()`, which bounds the
-    /// allocation when a malformed filter declares a huge count.
-    fn match_any_probing<R>(
-        &self,
-        reader: &mut BitStreamReader<'_, R>,
-        n_elements: u64,
-        mapped: &[u64],
-    ) -> Result<bool, Error>
-    where
-        R: io::Read,
-    {
-        let mut values = Vec::with_capacity(n_elements as usize);
-        let mut decode_error = None;
-        let mut data = 0;
-        for _ in 0..n_elements {
-            match self.filter.golomb_rice_decode(reader) {
-                Ok(delta) => {
-                    data += delta;
-                    values.push(data);
-                }
-                Err(e) => {
-                    decode_error = Some(e);
-                    break;
-                }
-            }
-        }
-
-        // At least 64 bits per value, so nearly every miss ends at the bitmap. The low bits
-        // are enough: the values are uniform, and a collision only costs a binary search.
-        let mut bitmap = vec![0u64; values.len().next_power_of_two()];
-        let mask = bitmap.len() * 64 - 1;
-        for value in &values {
-            let bit = *value as usize & mask;
-            bitmap[bit / 64] |= 1 << (bit % 64);
-        }
-        let matched = mapped.iter().any(|p| {
-            let bit = *p as usize & mask;
-            bitmap[bit / 64] >> (bit % 64) & 1 == 1 && values.binary_search(p).is_ok()
-        });
-        if matched {
-            return Ok(true);
-        }
-
-        // A truncated filter only fails a query that reaches past its last readable value.
-        match decode_error {
-            Some(e) if values.last().is_none_or(|last| mapped.iter().any(|p| p > last)) => {
-                Err(e.into())
-            }
-            _ => Ok(false),
-        }
-    }
-
-    /// Returns true if all elements of `query` match against this [`GcsFilterReader`].
+    /// Returns true if all elements of `query` match against this [`GcsFilterReader`], reading as
+    /// [`GcsFilterReader::match_any`] does.
     pub fn match_all<R>(&self, reader: &mut R, query: &FilterQuery) -> Result<bool, Error>
     where
         R: io::Read + ?Sized,
     {
-        let mut decoder = reader;
-        let n_elements: VarInt = Decodable::consensus_decode(&mut decoder).unwrap_or(VarInt(0));
-        let reader = &mut decoder;
-        if query.is_empty() {
-            return Ok(true);
-        }
-        let nm = self.hash_range(n_elements.0)?;
-        let mut mapped = self.filter.hash_query(query, nm);
-        // sort
-        mapped.sort_unstable();
-        mapped.dedup();
-        if n_elements.0 == 0 {
-            return Ok(false);
-        }
-
-        // figure if all mapped are there in one read pass
-        let mut reader = BitStreamReader::new(reader);
-        let mut data = self.filter.golomb_rice_decode(&mut reader)?;
-        let mut remaining = n_elements.0 - 1;
-        for p in mapped {
-            loop {
-                match data.cmp(&p) {
-                    Ordering::Equal => break,
-                    Ordering::Less => {
-                        if remaining > 0 {
-                            data += self.filter.golomb_rice_decode(&mut reader)?;
-                            remaining -= 1;
-                        } else {
-                            return Ok(false);
-                        }
-                    }
-                    Ordering::Greater => return Ok(false),
-                }
-            }
-        }
-        Ok(true)
-    }
-}
-
-/// Fast reduction of hash to [0, nm) range.
-fn map_to_range(hash: u64, nm: u64) -> u64 {
-    ((hash as u128 * nm as u128) >> 64) as u64
-}
-
-/// Byte length of a standard P2PKH scriptPubKey
-const P2PKH_SCRIPT_LEN: usize = 25;
-/// Byte length of a standard P2SH scriptPubKey
-const P2SH_SCRIPT_LEN: usize = 23;
-
-/// A set of elements (scriptPubKeys) to match against GCS filters, bucketed by length
-/// so each bucket hashes through the fixed-length SIMD [`siphash24::siphash_batch`]. The
-/// two standard Dash sizes (P2PKH = 25, P2SH = 23) get their own buckets; the rest go to
-/// `other`. Build once and reuse across filters to avoid re-bucketing per match.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FilterQuery {
-    p2pkh: Vec<[u8; P2PKH_SCRIPT_LEN]>,
-    p2sh: Vec<[u8; P2SH_SCRIPT_LEN]>,
-    other: Vec<Vec<u8>>,
-}
-
-impl FilterQuery {
-    /// Creates an empty query.
-    pub fn new() -> FilterQuery {
-        FilterQuery::default()
-    }
-
-    /// Adds one element (e.g. a scriptPubKey), routing it to its length bucket.
-    pub fn push(&mut self, element: &[u8]) {
-        // The length guards make `copy_from_slice` into the fixed-size array infallible.
-        match element.len() {
-            P2PKH_SCRIPT_LEN => {
-                let mut buf = [0u8; P2PKH_SCRIPT_LEN];
-                buf.copy_from_slice(element);
-                self.p2pkh.push(buf);
-            }
-            P2SH_SCRIPT_LEN => {
-                let mut buf = [0u8; P2SH_SCRIPT_LEN];
-                buf.copy_from_slice(element);
-                self.p2sh.push(buf);
-            }
-            _ => self.other.push(element.to_vec()),
-        }
-    }
-
-    /// Total number of elements across all buckets.
-    pub fn len(&self) -> usize {
-        self.p2pkh.len() + self.p2sh.len() + self.other.len()
-    }
-
-    /// Whether the query has no elements.
-    pub fn is_empty(&self) -> bool {
-        self.p2pkh.is_empty() && self.p2sh.is_empty() && self.other.is_empty()
-    }
-
-    /// Deduplicates each length bucket (sorting as a side effect). Used by the writer, since
-    /// BIP158 hashes each distinct element once; the matcher tolerates duplicates.
-    fn dedup(&mut self) {
-        self.p2pkh.sort_unstable();
-        self.p2pkh.dedup();
-        self.p2sh.sort_unstable();
-        self.p2sh.dedup();
-        self.other.sort_unstable();
-        self.other.dedup();
-    }
-}
-
-impl<S: AsRef<[u8]>> FromIterator<S> for FilterQuery {
-    fn from_iter<I: IntoIterator<Item = S>>(iter: I) -> FilterQuery {
-        let mut query = FilterQuery::new();
-        for element in iter {
-            query.push(element.as_ref());
-        }
-        query
+        filters::match_all_from(&self.params()?, IoSource(reader), query)
     }
 }
 
 /// Golomb-Rice encoded filter writer.
 pub struct GcsFilterWriter<'a, W> {
-    filter: GcsFilter,
     writer: &'a mut W,
+    params: Option<GcsParams>,
     elements: FilterQuery,
-    m: u64,
 }
 
 impl<'a, W: io::Write> GcsFilterWriter<'a, W> {
     /// Creates a new [`GcsFilterWriter`] wrapping a generic writer, with specific seed to siphash.
     pub fn new(writer: &'a mut W, k0: u64, k1: u64, m: u64, p: u8) -> GcsFilterWriter<'a, W> {
+        GcsFilterWriter::with_params(writer, gcs_params(k0, k1, m, p))
+    }
+
+    fn with_params(writer: &'a mut W, params: Option<GcsParams>) -> GcsFilterWriter<'a, W> {
         GcsFilterWriter {
-            filter: GcsFilter::new(k0, k1, p),
             writer,
+            params,
             elements: FilterQuery::new(),
-            m,
         }
     }
 
@@ -537,117 +396,17 @@ impl<'a, W: io::Write> GcsFilterWriter<'a, W> {
 
     /// Writes the filter to the wrapped writer.
     pub fn finish(&mut self) -> Result<usize, io::Error> {
-        // BIP158 counts distinct elements; the query keeps duplicates, so fold them here.
-        self.elements.dedup();
-        let nm = self.elements.len() as u64 * self.m;
-
-        let mut mapped = self.filter.hash_query(&self.elements, nm);
-        mapped.sort_unstable();
-
-        // write number of elements as varint
-        let mut wrote = VarInt(mapped.len() as u64).consensus_encode(&mut self.writer)?;
-
-        // write out deltas of sorted values into a Golonb-Rice coded bit stream
-        let mut writer = BitStreamWriter::new(self.writer);
-        let mut last = 0;
-        for data in mapped {
-            wrote += self.filter.golomb_rice_encode(&mut writer, data - last)?;
-            last = data;
-        }
-        wrote += writer.flush()?;
-        Ok(wrote)
+        let params = self.params.ok_or_else(invalid_params)?;
+        // BIP158 counts distinct elements; the encoder folds the duplicates.
+        let encoded = filters::encode(&params, &mut self.elements)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        self.writer.write_all(&encoded)?;
+        Ok(encoded.len())
     }
 }
 
-/// Golomb Coded Set Filter.
-struct GcsFilter {
-    k0: u64, // sip hash key
-    k1: u64, // sip hash key
-    p: u8,
-}
-
-impl GcsFilter {
-    /// Creates a new [`GcsFilter`].
-    fn new(k0: u64, k1: u64, p: u8) -> GcsFilter {
-        GcsFilter {
-            k0,
-            k1,
-            p,
-        }
-    }
-
-    /// Golomb-Rice encodes a number `n` to a bit stream (parameter 2^k).
-    fn golomb_rice_encode<W>(
-        &self,
-        writer: &mut BitStreamWriter<'_, W>,
-        n: u64,
-    ) -> Result<usize, io::Error>
-    where
-        W: io::Write,
-    {
-        let mut wrote = 0;
-        let mut q = n >> self.p;
-        while q > 0 {
-            let nbits = cmp::min(q, 64);
-            wrote += writer.write(!0u64, nbits as u8)?;
-            q -= nbits;
-        }
-        wrote += writer.write(0, 1)?;
-        wrote += writer.write(n, self.p)?;
-        Ok(wrote)
-    }
-
-    /// Golomb-Rice decodes a number from a bit stream (parameter 2^k).
-    fn golomb_rice_decode<R>(&self, reader: &mut BitStreamReader<R>) -> Result<u64, io::Error>
-    where
-        R: io::Read,
-    {
-        let mut q = 0u64;
-        while reader.read(1)? == 1 {
-            q += 1;
-        }
-        let r = reader.read(self.p)?;
-        Ok((q << self.p) + r)
-    }
-
-    /// Hashes each length bucket of `query` with this filter's keys (fixed-length buckets via
-    /// the SIMD [`siphash24::siphash_batch`], `other` via the scalar one-shot) and maps the
-    /// results into `[0, nm)`, returned unsorted.
-    fn hash_query(&self, query: &FilterQuery, nm: u64) -> Vec<u64> {
-        let mut mapped = vec![0u64; query.len()];
-        let mut off = 0;
-
-        if !query.p2pkh.is_empty() {
-            let end = off + query.p2pkh.len();
-            siphash24::siphash_batch::<P2PKH_SCRIPT_LEN>(
-                self.k0,
-                self.k1,
-                &query.p2pkh,
-                &mut mapped[off..end],
-            );
-            off = end;
-        }
-        if !query.p2sh.is_empty() {
-            let end = off + query.p2sh.len();
-            siphash24::siphash_batch::<P2SH_SCRIPT_LEN>(
-                self.k0,
-                self.k1,
-                &query.p2sh,
-                &mut mapped[off..end],
-            );
-            off = end;
-        }
-        for e in &query.other {
-            mapped[off] = siphash24::siphash(self.k0, self.k1, e);
-            off += 1;
-        }
-
-        for m in &mut mapped {
-            *m = map_to_range(*m, nm);
-        }
-        mapped
-    }
-}
+// The bit streams below are not used by the filter codec any more (dash-filters has its own bit
+// reader and writer); they stay for callers of these public types.
 
 /// Bitwise stream reader.
 pub struct BitStreamReader<'a, R> {
@@ -757,35 +516,9 @@ mod test {
     use crate::hash_types::BlockHash;
     use crate::internal_macros::hex;
 
-    /// Asserts that `match_any` and both its strategies give the same answer on `content`.
-    /// Returns that answer, `None` being a decode error.
-    fn assert_match_any_agrees(
-        reader: &GcsFilterReader,
-        content: &[u8],
-        query: &FilterQuery,
-    ) -> Option<bool> {
-        let answer = reader.match_any(&mut &content[..], query).ok();
-        let mut body = content;
-        let n_elements = VarInt::consensus_decode(&mut body).map_or(0, |n| n.0);
-        if query.is_empty() || n_elements == 0 {
-            assert_eq!(answer, Some(false));
-            return answer;
-        }
-
-        let mapped = reader.filter.hash_query(query, n_elements * reader.m);
-        let mut sorted = mapped.clone();
-        sorted.sort_unstable();
-        let mut merge_body = body;
-        let mut merge_reader = BitStreamReader::new(&mut merge_body);
-        let merged = reader.match_any_merging(&mut merge_reader, n_elements, &sorted).ok();
-        let mut probe_body = body;
-        let mut probe_reader = BitStreamReader::new(&mut probe_body);
-        let probed = reader.match_any_probing(&mut probe_reader, n_elements, &mapped).ok();
-
-        assert_eq!(probed, merged);
-        assert_eq!(answer, merged);
-        answer
-    }
+    /// Golomb encoding parameter as in BIP-158, see also https://gist.github.com/sipa/576d5f09c3b86c3b1b75598d799fc845
+    const P: u8 = filters::BASIC_FILTER_P;
+    const M: u64 = filters::BASIC_FILTER_M;
 
     #[test]
     fn test_blockfilters() {
@@ -833,20 +566,12 @@ mod test {
                 txmap.values().filter(|s| !s.is_empty()).map(|s| s.as_bytes()).collect();
             assert!(filter.match_all(block_hash, &all).unwrap());
 
-            let reader = BlockFilterReader::new(block_hash).reader;
-            assert_match_any_agrees(&reader, &filter.content, &all);
             for script in txmap.values() {
                 if !script.is_empty() {
                     let query: FilterQuery = core::iter::once(script.as_bytes()).collect();
                     assert!(filter.match_any(block_hash, &query).unwrap());
-                    assert_eq!(
-                        assert_match_any_agrees(&reader, &filter.content, &query),
-                        Some(true)
-                    );
                 }
             }
-            let misses: FilterQuery = [b"not".as_slice(), b"in", b"filter"].into_iter().collect();
-            assert_match_any_agrees(&reader, &filter.content, &misses);
 
             assert_eq!(filter_header, filter.filter_header(&previous_filter_header));
         }
@@ -910,73 +635,6 @@ mod test {
     }
 
     #[test]
-    fn a_filter_with_an_impossible_element_count_is_refused() {
-        let mut content = Vec::new();
-        VarInt(u64::MAX).consensus_encode(&mut content).unwrap();
-        content.extend([0; 64]);
-        let filter = BlockFilter::new(&content);
-        let hash = BlockHash::dummy(1);
-        let query: FilterQuery = [b"element"].into_iter().collect();
-
-        for result in [filter.match_any(&hash, &query), filter.match_all(&hash, &query)] {
-            let Err(Error::Io(e)) = result else {
-                panic!("{result:?}");
-            };
-            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
-        }
-    }
-
-    #[test]
-    fn test_match_any_strategies_agree() {
-        let bytes = |seed: u64, i: u64, len: usize| {
-            let mut bytes = siphash24::siphash(seed, i, b"").to_le_bytes().repeat(4);
-            bytes.truncate(len);
-            bytes
-        };
-        // One element per `FilterQuery` length bucket.
-        let element = |seed: u64, i: u64| bytes(seed, i, [25, 23, 8][i as usize % 3]);
-
-        let mut outcomes = BTreeSet::new();
-        // The tiny range puts duplicates in the filter and collisions in the query.
-        for (m, p) in [(M, P), (4, 2)] {
-            for n_elements in [0, 1, 2, 3, 7, 64, 65, 300, 1000] {
-                let mut content = Vec::new();
-                let mut writer = GcsFilterWriter::new(&mut content, 1, 2, m, p);
-                for i in 0..n_elements {
-                    writer.add_element(&element(1, i));
-                }
-                writer.finish().unwrap();
-                let reader = GcsFilterReader::new(1, 2, m, p);
-
-                let mut garbage = Vec::new();
-                VarInt(n_elements).consensus_encode(&mut garbage).unwrap();
-                garbage.extend(bytes(n_elements, 0, 32));
-
-                for query_len in [0, 1, 2, 10, 100, 1000] {
-                    let misses: FilterQuery = (0..query_len).map(|i| element(2, i)).collect();
-                    let mut hit = misses.clone();
-                    hit.push(&element(1, n_elements / 2));
-                    let mut duplicates = misses.clone();
-                    (0..query_len).for_each(|i| duplicates.push(&element(2, i)));
-
-                    assert_match_any_agrees(&reader, &garbage, &misses);
-                    for query in [&misses, &hit, &duplicates] {
-                        assert_match_any_agrees(&reader, &content, query);
-                        for cut in (0..content.len()).step_by(content.len().div_ceil(16).max(1)) {
-                            outcomes.insert(assert_match_any_agrees(
-                                &reader,
-                                &content[..cut],
-                                query,
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(outcomes, BTreeSet::from([None, Some(false), Some(true)]));
-    }
-
-    #[test]
     fn test_bit_stream() {
         let mut out = Vec::new();
         {
@@ -1007,6 +665,172 @@ mod test {
             assert_eq!(reader.read(7).unwrap(), 7);
             // 4 bits remained
             assert!(reader.read(5).is_err());
+        }
+    }
+
+    /// The filter of `elements` with keys (0, 0), as the old writer wrote it.
+    fn written(m: u64, p: u8, elements: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut writer = GcsFilterWriter::new(&mut out, 0, 0, m, p);
+        for element in elements {
+            writer.add_element(element);
+        }
+        let wrote = writer.finish().unwrap();
+        assert_eq!(wrote, out.len());
+        out
+    }
+
+    /// A stream that has `data` and then no more yet: `WouldBlock`, as a socket with the rest of
+    /// the message still on the wire.
+    struct ThenWouldBlock<'a>(&'a [u8]);
+
+    impl io::Read for ThenWouldBlock<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            io::Read::read(&mut self.0, buf)
+        }
+    }
+
+    fn is_would_block(e: &Error) -> bool {
+        matches!(e, Error::Io(e) if e.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    fn query(elements: &[&[u8]]) -> FilterQuery {
+        elements.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_matching_filter_needs_no_end_of_stream() {
+        let hello = query(&[b"hello"]);
+        let other = query(&[b"other"]);
+        let bytes = written(M, P, &[b"hello"]);
+        let reader = GcsFilterReader::new(0, 0, M, P);
+        // The whole filter is there and then the stream stalls: the match must not wait for more.
+        assert!(reader.match_any(&mut ThenWouldBlock(&bytes), &hello).unwrap());
+        assert!(reader.match_all(&mut ThenWouldBlock(&bytes), &hello).unwrap());
+        assert!(!reader.match_any(&mut ThenWouldBlock(&bytes), &other).unwrap());
+        assert!(!reader.match_all(&mut ThenWouldBlock(&bytes), &other).unwrap());
+        // A stream that stalls inside the filter is the caller's error, as before.
+        let cut = &bytes[..bytes.len() - 1];
+        let err = reader.match_any(&mut ThenWouldBlock(cut), &hello).unwrap_err();
+        assert!(is_would_block(&err), "{err:?}");
+        // The block filter reader reads the same way.
+        let hash = BlockHash::from_byte_array([7; 32]);
+        let mut out = Vec::new();
+        let mut writer =
+            GcsFilterWriter::with_params(&mut out, Some(GcsParams::basic(&hash.to_byte_array())));
+        writer.add_element(b"hello");
+        writer.finish().unwrap();
+        let block_reader = BlockFilterReader::new(&hash);
+        assert!(block_reader.match_any(&mut ThenWouldBlock(&out), &hello).unwrap());
+        assert!(block_reader.match_all(&mut ThenWouldBlock(&out), &hello).unwrap());
+    }
+
+    #[test]
+    fn a_match_stops_reading_at_the_matching_value() {
+        let elements: [&[u8]; 4] = [b"one", b"two", b"three", b"four"];
+        let bytes = written(M, P, &elements);
+        let reader = GcsFilterReader::new(0, 0, M, P);
+        // Some element is decided before the filter ends: the stream is left with bytes, and a
+        // stream that stalls right after them still matches.
+        let left: Vec<usize> = elements
+            .iter()
+            .map(|e| {
+                let mut stream = bytes.as_slice();
+                assert!(reader.match_any(&mut stream, &query(&[e])).unwrap());
+                stream.len()
+            })
+            .collect();
+        let early = left.iter().copied().max().unwrap();
+        assert!(early > 0, "{left:?}");
+        let e = elements[left.iter().position(|&l| l == early).unwrap()];
+        let cut = &bytes[..bytes.len() - early];
+        assert!(reader.match_any(&mut ThenWouldBlock(cut), &query(&[e])).unwrap());
+    }
+
+    #[test]
+    fn concatenated_filters_are_not_consumed() {
+        let first = written(M, P, &[b"hello"]);
+        let second = written(M, P, &[b"world", b"hello"]);
+        let mut both = first.clone();
+        both.extend_from_slice(&second);
+        let reader = GcsFilterReader::new(0, 0, M, P);
+
+        let mut stream = both.as_slice();
+        assert!(reader.match_any(&mut stream, &query(&[b"hello"])).unwrap());
+        assert_eq!(stream, second.as_slice());
+        // Matching every element of the second one takes the stream to its end.
+        assert!(reader.match_all(&mut stream, &query(&[b"world", b"hello"])).unwrap());
+        assert!(stream.is_empty());
+
+        // A miss on a one-element filter takes exactly that filter too.
+        let mut stream = both.as_slice();
+        assert!(!reader.match_any(&mut stream, &query(&[b"nothing"])).unwrap());
+        assert_eq!(stream, second.as_slice());
+    }
+
+    #[test]
+    fn an_empty_query_reads_only_the_count() {
+        let reader = GcsFilterReader::new(0, 0, M, P);
+        let empty = FilterQuery::new();
+        // A count of one, and then a body that cannot be read.
+        let mut stream = ThenWouldBlock(&[1]);
+        assert!(!reader.match_any(&mut stream, &empty).unwrap());
+        assert!(stream.0.is_empty());
+        let mut stream = ThenWouldBlock(&[1, 0xff]);
+        assert!(reader.match_all(&mut stream, &empty).unwrap());
+        assert_eq!(stream.0, [0xff]);
+        // A count that cannot be read is no elements, as before.
+        let hello = query(&[b"hello"]);
+        assert!(!reader.match_any(&mut ThenWouldBlock(&[]), &hello).unwrap());
+        assert!(!reader.match_any(&mut ThenWouldBlock(&[0xfd, 1, 0]), &hello).unwrap());
+    }
+
+    #[test]
+    fn the_generic_parameter_domain_is_kept() {
+        // What the old writer wrote for one element with these parameters: sizes in bytes.
+        for (m, p, size) in [(M, 33, 6), (1u64 << 32, 19, 567)] {
+            let bytes = written(m, p, &[b"hello"]);
+            assert_eq!(bytes.len(), size, "m {m} p {p}");
+            let hello = query(&[b"hello"]);
+            let reader = GcsFilterReader::new(0, 0, m, p);
+            assert!(reader.match_any(&mut bytes.as_slice(), &hello).unwrap(), "m {m} p {p}");
+            assert!(reader.match_all(&mut bytes.as_slice(), &hello).unwrap(), "m {m} p {p}");
+        }
+        // A shift the old code could not make is refused, not wrapped.
+        let reader = GcsFilterReader::new(0, 0, M, 64);
+        let hello = query(&[b"hello"]);
+        assert!(matches!(reader.match_any(&mut [1u8, 0].as_slice(), &hello), Err(Error::Io(_))));
+    }
+
+    /// Core accepts no count above its largest vector, so such a filter holds no elements here, and
+    /// its range is never worked out.
+    #[test]
+    fn a_filter_with_an_impossible_element_count_matches_nothing() {
+        let mut content = vec![0xff; 9];
+        content.extend([0; 64]);
+        let filter = BlockFilter::new(&content);
+        let hash = BlockHash::from_byte_array([1; 32]);
+        let element = query(&[b"element"]);
+        assert!(!filter.match_any(&hash, &element).unwrap());
+        assert!(!filter.match_all(&hash, &element).unwrap());
+    }
+
+    #[test]
+    fn a_filter_whose_range_overflows_is_refused() {
+        let reader = GcsFilterReader::new(0, 0, u64::MAX, P);
+        let element = query(&[b"element"]);
+        let filter = [2u8, 0, 0, 0, 0, 0, 0, 0];
+        for result in [
+            reader.match_any(&mut filter.as_slice(), &element),
+            reader.match_all(&mut filter.as_slice(), &element),
+        ] {
+            let Err(Error::Io(e)) = result else {
+                panic!("{result:?}");
+            };
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         }
     }
 }

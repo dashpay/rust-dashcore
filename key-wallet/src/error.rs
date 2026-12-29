@@ -51,11 +51,13 @@ pub enum Error {
         /// What must be supplied instead, e.g. `"extended public key (xpub)"`.
         required_key: &'static str,
     },
-    /// A truncation below the wallet's applied ChainLock, whose blocks are final.
+    /// A truncation below the height up to which the wallet's blocks are final.
     TruncateBelowChainLock {
         /// The height asked to truncate above.
         height: u32,
-        /// The height of the wallet's applied ChainLock.
+        /// The wallet's refusal floor, at or above its applied ChainLock:
+        /// blocks up to it are final. A record written before the floor
+        /// existed reports its applied ChainLock's height.
         chain_locked: u32,
     },
 }
@@ -95,7 +97,7 @@ impl fmt::Display for Error {
                 chain_locked,
             } => write!(
                 f,
-                "Cannot truncate above {}: blocks up to the ChainLock at {} are final",
+                "Cannot truncate above {}: blocks up to {} are final",
                 height, chain_locked
             ),
         }

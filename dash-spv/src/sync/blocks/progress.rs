@@ -10,6 +10,7 @@ pub struct BlocksProgress {
     state: SyncState,
     /// Last processed block height.
     last_processed: CoreBlockHeight,
+    pub(super) stalled_height: Option<CoreBlockHeight>,
     /// Total blocks requested from filter matches in the current sync session.
     requested: u32,
     /// Blocks loaded from local storage in the current sync session.
@@ -31,6 +32,7 @@ impl Default for BlocksProgress {
         Self {
             state: Default::default(),
             last_processed: 0,
+            stalled_height: None,
             requested: 0,
             from_storage: 0,
             downloaded: 0,
@@ -49,6 +51,11 @@ impl BlocksProgress {
 
     pub fn last_processed(&self) -> CoreBlockHeight {
         self.last_processed
+    }
+
+    /// Lowest block waiting at the storage re-apply bound, including exhausted retries.
+    pub fn stalled_height(&self) -> Option<CoreBlockHeight> {
+        self.stalled_height
     }
 
     pub fn requested(&self) -> u32 {

@@ -1,0 +1,476 @@
+{
+ "dashd": "bb066ae4a07eb3681f766bfe2f29443527b58ddb49b82cb3875f6c0db6776d5e",
+ "keyed": {
+  "created": 1700000000,
+  "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+  "passphrase": "TREZOR",
+  "sizes": [
+   {
+    "step": "create",
+    "keypoolsize": 1000,
+    "keypoolsize_hd_internal": 1000
+   },
+   {
+    "step": "three external",
+    "keypoolsize": 999,
+    "keypoolsize_hd_internal": 1000
+   },
+   {
+    "step": "two internal",
+    "keypoolsize": 999,
+    "keypoolsize_hd_internal": 999
+   },
+   {
+    "step": "refill 1005",
+    "keypoolsize": 1005,
+    "keypoolsize_hd_internal": 1005
+   },
+   {
+    "step": "a block pays index 8",
+    "keypoolsize": 1000,
+    "keypoolsize_hd_internal": 1005
+   },
+   {
+    "step": "load",
+    "keypoolsize": 1000,
+    "keypoolsize_hd_internal": 1005
+   }
+  ],
+  "start": [
+   {
+    "desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "timestamp": 1700000000,
+    "active": true,
+    "internal": false,
+    "range": [
+     0,
+     999
+    ],
+    "next": 0,
+    "next_index": 0
+   },
+   {
+    "desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/1/*)#7t5a6cnf",
+    "timestamp": 1700000000,
+    "active": true,
+    "internal": true,
+    "range": [
+     0,
+     999
+    ],
+    "next": 0,
+    "next_index": 0
+   },
+   {
+    "desc": "pkh([1ddb040f/9h/1h/4h/0h]tpubDDxxDm6TcYmTX81w9HBkZiZdfW2yvUiBn2JvjCG25adnFJMSmHE8LtB49vZSJVDELL2tYtQVHDTdcsZWLeqV8x8uKtoSe8bbo7cbLSzDTUa/0/*)#epj3l7jh",
+    "timestamp": 1700000000,
+    "active": false,
+    "coinjoin": true,
+    "range": [
+     0,
+     999
+    ],
+    "next": 0,
+    "next_index": 0
+   }
+  ],
+  "external": [
+   "yLysyyQbUN8AHKPkqYuxzaSvwBUkkrJHBE",
+   "yd5gjLZUx6fKUqXTb2pVTNmFz9jAmGhDHR",
+   "yQeRssiaNHWBjwWXYy8fVqtJebWec478Pu"
+  ],
+  "internal": [
+   "yT179gLvZod2e85FYzFEyVjYvesQjjXwr8",
+   "ySwdAuY3Ne77WyLJ8C8deuTLAk67NyRUW6"
+  ],
+  "info": [
+   {
+    "address": "yLysyyQbUN8AHKPkqYuxzaSvwBUkkrJHBE",
+    "scriptPubKey": "76a9140744c98e75b377b1cd8df7fffd0e64da6821d3a788ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/0]0305909d1ed907b0cc1682a12b1faf83560b8efe06b757a95538376db0ba37b3e8)#d89qx6dg",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "0305909d1ed907b0cc1682a12b1faf83560b8efe06b757a95538376db0ba37b3e8",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/0",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": [
+     ""
+    ]
+   },
+   {
+    "address": "yd5gjLZUx6fKUqXTb2pVTNmFz9jAmGhDHR",
+    "scriptPubKey": "76a914b7dfe7152f0a00457a5f8688db92acf721a9c78088ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/1]03aedea28c361fede4604a7bc3dab96f7b0e4c8c973a85d2288d6cfdc3919f9dba)#5y67dp2m",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "03aedea28c361fede4604a7bc3dab96f7b0e4c8c973a85d2288d6cfdc3919f9dba",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/1",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": [
+     "a"
+    ]
+   },
+   {
+    "address": "yQeRssiaNHWBjwWXYy8fVqtJebWec478Pu",
+    "scriptPubKey": "76a9142f779880f8095966cf0c6189ac71bbaa53e3e98d88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/2]0227793d99dec8d1c7b81b70712b45092f0481a0cbb6bf957d865e5da843f7b4e5)#ja2c5rga",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "0227793d99dec8d1c7b81b70712b45092f0481a0cbb6bf957d865e5da843f7b4e5",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/2",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": [
+     "b"
+    ]
+   },
+   {
+    "address": "yT179gLvZod2e85FYzFEyVjYvesQjjXwr8",
+    "scriptPubKey": "76a9144950f314e56531f4ab032e291dc9417c9a43f02a88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/1/0]032b5c6c21871bfaf00db74964a36ba4307d9afaa8c10ad3e18578e258ae8546f5)#p78hmhdj",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/1/*)#7t5a6cnf",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "032b5c6c21871bfaf00db74964a36ba4307d9afaa8c10ad3e18578e258ae8546f5",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/1/0",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": []
+   },
+   {
+    "address": "ySwdAuY3Ne77WyLJ8C8deuTLAk67NyRUW6",
+    "scriptPubKey": "76a91448a85899b091057df5bac2f52a514477ecdca7bd88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/1/1]03d1e3ba07f0d6f6538e4c6315f7aacc3afd7328612bf065c928b0ee59335e28c8)#cqdjpq3q",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/1/*)#7t5a6cnf",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "03d1e3ba07f0d6f6538e4c6315f7aacc3afd7328612bf065c928b0ee59335e28c8",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/1/1",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": []
+   },
+   {
+    "address": "yMoqWToBTgDWUEB8rsVyr3favpm5E4joNL",
+    "scriptPubKey": "76a9141056b02342f3697da2019b1e7f6c8125596589f688ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/7]02c540fbb035cc076f4f570f5a865068cf5da96fdee21b5a513fbd6402e3dd84ea)#u4euxffy",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "02c540fbb035cc076f4f570f5a865068cf5da96fdee21b5a513fbd6402e3dd84ea",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/7",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": []
+   },
+   {
+    "address": "yYgunGaURufW75wtRoBsNWiLiwFv3hmjVx",
+    "scriptPubKey": "76a91487b0b9f8d359fb2cec24b58ff96a0dfe1572126088ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/8]03a8fabc7168d7eda3c688dd21e6882a6bb92b4f3e34d09f0905e3e0926f2e38c1)#dv75mhej",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "03a8fabc7168d7eda3c688dd21e6882a6bb92b4f3e34d09f0905e3e0926f2e38c1",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/8",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": []
+   },
+   {
+    "address": "yMCQi3jgNPn2H5rAFLmANXbB6H4rkRjSKv",
+    "scriptPubKey": "76a91409a36d5aa69f85e54b2f32699b92158a75799c4a88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/9]0239d8f57c8cb06952d5a20fb2b954f505eda88cc05c276813a41c8257246568f3)#7l4zyhgd",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "0239d8f57c8cb06952d5a20fb2b954f505eda88cc05c276813a41c8257246568f3",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/9",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": []
+   }
+  ],
+  "signature": {
+   "message": "wl2a",
+   "signature": "ICrFWZYivjBsUQbBdft0KM7pyXmF2OtgsA0fHfRPO8iCWLIzqc9LFWNaMZ9uHbKxU/Ix5n40NZpKjAyxIfqzvP0="
+  },
+  "used": [
+   {
+    "address": "yMoqWToBTgDWUEB8rsVyr3favpm5E4joNL",
+    "scriptPubKey": "76a9141056b02342f3697da2019b1e7f6c8125596589f688ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/7]02c540fbb035cc076f4f570f5a865068cf5da96fdee21b5a513fbd6402e3dd84ea)#u4euxffy",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "02c540fbb035cc076f4f570f5a865068cf5da96fdee21b5a513fbd6402e3dd84ea",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/7",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": [
+     ""
+    ]
+   },
+   {
+    "address": "yYgunGaURufW75wtRoBsNWiLiwFv3hmjVx",
+    "scriptPubKey": "76a91487b0b9f8d359fb2cec24b58ff96a0dfe1572126088ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/8]03a8fabc7168d7eda3c688dd21e6882a6bb92b4f3e34d09f0905e3e0926f2e38c1)#dv75mhej",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "03a8fabc7168d7eda3c688dd21e6882a6bb92b4f3e34d09f0905e3e0926f2e38c1",
+    "iscompressed": true,
+    "ischange": false,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/8",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": [
+     ""
+    ]
+   },
+   {
+    "address": "yMCQi3jgNPn2H5rAFLmANXbB6H4rkRjSKv",
+    "scriptPubKey": "76a91409a36d5aa69f85e54b2f32699b92158a75799c4a88ac",
+    "ismine": true,
+    "solvable": true,
+    "desc": "pkh([1ddb040f/44h/1h/0h/0/9]0239d8f57c8cb06952d5a20fb2b954f505eda88cc05c276813a41c8257246568f3)#7l4zyhgd",
+    "parent_desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "iswatchonly": false,
+    "isscript": false,
+    "pubkey": "0239d8f57c8cb06952d5a20fb2b954f505eda88cc05c276813a41c8257246568f3",
+    "iscompressed": true,
+    "ischange": true,
+    "timestamp": 1700000000,
+    "hdkeypath": "m/44h/1h/0h/0/9",
+    "hdmasterfingerprint": "1ddb040f",
+    "labels": []
+   }
+  ],
+  "parent_descs": [
+   "pkh(tpubD6NzVbkrYhZ4WxRSZp4LrtkC27vA1NF5JRxjEqLrFVjDGcn3wFAmBiJCEYNDjfd4YuXrwEh2MK7gwKD7rUe3ohMb7pHgs83R6niDEJFscst/44h/1h/0h/0/*)#0a0epxye"
+  ],
+  "labels": {
+   "yLysyyQbUN8AHKPkqYuxzaSvwBUkkrJHBE": {
+    "purpose": "receive"
+   },
+   "yMoqWToBTgDWUEB8rsVyr3favpm5E4joNL": {
+    "purpose": "receive"
+   },
+   "yNFcQZSojxiomLKGqUHCjVZNmpFUQsZGCL": {
+    "purpose": "receive"
+   },
+   "yPvhhcHWks79UUADLeGTUbBkZvjuFadSiV": {
+    "purpose": "receive"
+   },
+   "ySp24QW7rBtGW91Mr3DYYDBagPYfFB7c4c": {
+    "purpose": "receive"
+   },
+   "yYgunGaURufW75wtRoBsNWiLiwFv3hmjVx": {
+    "purpose": "receive"
+   },
+   "ycENCtzmUp9Cri22aVX2qcdGuTCC7krL6J": {
+    "purpose": "receive"
+   }
+  },
+  "next": "yMCQi3jgNPn2H5rAFLmANXbB6H4rkRjSKv",
+  "descriptors": [
+   {
+    "desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/0/*)#0l3u8dr3",
+    "timestamp": 1700000000,
+    "active": true,
+    "internal": false,
+    "range": [
+     0,
+     1009
+    ],
+    "next": 10,
+    "next_index": 10
+   },
+   {
+    "desc": "pkh([1ddb040f/44h/1h/0h]tpubDCcSf3bv2kQiwxRJCbsknqJtWXkcW5bS5yfkqqp9RW2th2ZLFwDWvFo5DqHeZQUdgDh1KV7QaGujkJSWTY4EWtw8EgKpQCvacxkZw4CFox9/1/*)#7t5a6cnf",
+    "timestamp": 1700000000,
+    "active": true,
+    "internal": true,
+    "range": [
+     0,
+     1006
+    ],
+    "next": 2,
+    "next_index": 2
+   },
+   {
+    "desc": "pkh([1ddb040f/9h/1h/4h/0h]tpubDDxxDm6TcYmTX81w9HBkZiZdfW2yvUiBn2JvjCG25adnFJMSmHE8LtB49vZSJVDELL2tYtQVHDTdcsZWLeqV8x8uKtoSe8bbo7cbLSzDTUa/0/*)#epj3l7jh",
+    "timestamp": 1700000000,
+    "active": false,
+    "coinjoin": true,
+    "range": [
+     0,
+     999
+    ],
+    "next": 0,
+    "next_index": 0
+   }
+  ],
+  "with_secrets": [
+   {
+    "desc": "pkh(tprv8ZgxMBicQKsPdVPegAPkTV65T6QDr34Aj8MwxKJYqDvpS8XHJrMB1DgL4Rg2TyFBERBY4fEWXVKroiZ2E1HajGjXK8LHttb5Cn95Sb7WxK3/44h/1h/0h/0/*)#0rv2k3st",
+    "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    "mnemonicpassphrase": "TREZOR",
+    "timestamp": 1700000000,
+    "active": true,
+    "internal": false,
+    "range": [
+     0,
+     1009
+    ],
+    "next": 10,
+    "next_index": 10
+   },
+   {
+    "desc": "pkh(tprv8ZgxMBicQKsPdVPegAPkTV65T6QDr34Aj8MwxKJYqDvpS8XHJrMB1DgL4Rg2TyFBERBY4fEWXVKroiZ2E1HajGjXK8LHttb5Cn95Sb7WxK3/44h/1h/0h/1/*)#7hfttyqn",
+    "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    "mnemonicpassphrase": "TREZOR",
+    "timestamp": 1700000000,
+    "active": true,
+    "internal": true,
+    "range": [
+     0,
+     1006
+    ],
+    "next": 2,
+    "next_index": 2
+   },
+   {
+    "desc": "pkh(tprv8ZgxMBicQKsPdVPegAPkTV65T6QDr34Aj8MwxKJYqDvpS8XHJrMB1DgL4Rg2TyFBERBY4fEWXVKroiZ2E1HajGjXK8LHttb5Cn95Sb7WxK3/9h/1h/4h/0h/0/*)#6jaf3k7h",
+    "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    "mnemonicpassphrase": "TREZOR",
+    "timestamp": 1700000000,
+    "active": false,
+    "coinjoin": true,
+    "range": [
+     0,
+     999
+    ],
+    "next": 0,
+    "next_index": 0
+   }
+  ]
+ },
+ "mnemonic_used_twice": true,
+ "blank": {
+  "getnewaddress": {
+   "code": -4,
+   "message": "Error: This wallet has no available keys"
+  },
+  "getrawchangeaddress": {
+   "code": -4,
+   "message": "Error: This wallet has no available keys"
+  },
+  "keypoolrefill": {
+   "result": null
+  },
+  "listdescriptors": {
+   "result": {
+    "wallet_name": "blank",
+    "descriptors": []
+   }
+  },
+  "keypoolsize": 0,
+  "keypoolsize_hd_internal": 0
+ },
+ "watch_only": {
+  "getnewaddress": {
+   "code": -4,
+   "message": "Error: This wallet has no available keys"
+  },
+  "getrawchangeaddress": {
+   "code": -4,
+   "message": "Error: This wallet has no available keys"
+  },
+  "keypoolrefill": {
+   "result": null
+  },
+  "listdescriptors": {
+   "result": {
+    "wallet_name": "watch-only",
+    "descriptors": []
+   }
+  },
+  "keypoolsize": 0,
+  "keypoolsize_hd_internal": 0
+ },
+ "refused": {
+  "checksum": {
+   "error": {
+    "code": -1,
+    "message": "SetupDescriptorScriptPubKeyMans: invalid mnemonic"
+   },
+   "again": {
+    "code": -1,
+    "message": "SetupDescriptorScriptPubKeyMans: invalid mnemonic"
+   }
+  },
+  "passphrase of 249": {
+   "error": {
+    "code": -4,
+    "message": "Mnemonic passphrase is too long, must be at most 248 bytes. Use -allow-deprecated-long-mnemonics only to recover an existing wallet."
+   },
+   "again": {
+    "code": -4,
+    "message": "Mnemonic passphrase is too long, must be at most 248 bytes. Use -allow-deprecated-long-mnemonics only to recover an existing wallet."
+   }
+  },
+  "passphrase of 257, long allowed": {
+   "error": {
+    "code": -4,
+    "message": "Mnemonic passphrase is too long, must be at most 256 bytes."
+   },
+   "again": {
+    "code": -4,
+    "message": "Mnemonic passphrase is too long, must be at most 256 bytes."
+   }
+  }
+ }
+}

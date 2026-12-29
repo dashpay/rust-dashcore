@@ -1,0 +1,50 @@
+int, int               emplace          counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, int               insert           counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, int               operator[]       counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, int               try_emplace      counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, int               insert_or_assign counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, int               emplace_hint     counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, char              emplace          counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, string            emplace          counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, shared_ptr        emplace          counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, 500 bytes         emplace          counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int, 500 bytes         operator[]       counts cee5974acdbee7fc order 90fb59255b5e325d bucket is not hash % count: 0
+int64, int             emplace          counts cee5974acdbee7fc order 662e646600000000 bucket is not hash % count: 0
+string, int            emplace          counts cee5974acdbee7fc order d5f0dca4a7826e23 bucket is not hash % count: 0
+string, int            operator[]       counts cee5974acdbee7fc order d5f0dca4a7826e23 bucket is not hash % count: 0
+known key into a full map, emplace: 13 buckets
+known key into a full map, insert: 13 buckets
+known key into a full map, operator[]: 13 buckets
+known key into a full map, try_emplace: 13 buckets
+known key into a full map, insert_or_assign: 13 buckets
+known key into a full map, emplace_hint: 13 buckets
+huge 1 0 18446744073709551615 2
+huge 1 0 18446744073709551614 2
+huge 1 0 18446744073709550615 2
+huge 1 0 18446744073709550593 2
+huge 1 0 18446744073709550592 2
+huge 13 1 18446744073709551615 2
+huge 13 1 18446744073709551614 2
+huge 13 1 18446744073709550615 2
+huge 13 1 18446744073709550593 2
+huge 13 1 18446744073709550592 2
+huge 13 5 18446744073709551615 7
+huge 13 5 18446744073709551614 7
+huge 13 5 18446744073709550615 7
+huge 13 5 18446744073709550593 7
+huge 13 5 18446744073709550592 7
+huge 13 13 18446744073709551615 17
+huge 13 13 18446744073709551614 17
+huge 13 13 18446744073709550615 17
+huge 13 13 18446744073709550593 17
+huge 13 13 18446744073709550592 17
+huge 29 14 18446744073709551615 17
+huge 29 14 18446744073709551614 17
+huge 29 14 18446744073709550615 17
+huge 29 14 18446744073709550593 17
+huge 29 14 18446744073709550592 17
+huge 127 100 18446744073709551615 103
+huge 127 100 18446744073709551614 103
+huge 127 100 18446744073709550615 103
+huge 127 100 18446744073709550593 103
+huge 127 100 18446744073709550592 103

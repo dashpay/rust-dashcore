@@ -1,0 +1,2 @@
+# S3is: a lock whose cycle hash names no block: class unknown-cycle.
+islock is_lock_unknown_cycle 0

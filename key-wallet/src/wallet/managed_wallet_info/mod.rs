@@ -306,6 +306,7 @@ impl ManagedWalletInfo {
                 birth_height,
                 synced_height: initial_height,
                 last_processed_height: initial_height,
+                finality_floor: Some(0),
                 ..WalletMetadata::default()
             },
             accounts: ManagedAccountCollection::from_account_collection(&wallet.accounts),
@@ -385,9 +386,6 @@ impl ManagedWalletInfo {
     ///
     /// **Limits:**
     ///
-    /// * Only transactions processed by the wallet are guarded:
-    ///   `ManagedAccountRefMut::record_transaction` and `confirm_transaction`
-    ///   drive one account and credit a restored outpoint.
     /// * [`restore_utxos`](Self::restore_utxos) does not consult claims: it
     ///   credits a restored UTXO a claim names, called before or after this.
     /// * A claim restored once the funding is held as a txid only —
@@ -579,6 +577,30 @@ impl ManagedWalletInfo {
         };
         let boundary = final_height.min(self.metadata.synced_height);
         self.observed_spent_outpoints.retain(|_, height| *height > boundary);
+        self.raise_finality_floor(boundary);
+    }
+
+    /// Raise [`WalletMetadata::finality_floor`] to `height`, never lowering it.
+    /// Call it wherever the wallet discards state for finality up to `height`.
+    pub(crate) fn raise_finality_floor(&mut self, height: CoreBlockHeight) {
+        self.keep_unstored_finality_floor();
+        self.metadata.finality_floor = Some(self.finality_floor().max(height));
+    }
+
+    /// Store the floors a record without one counts before `synced_height`
+    /// moves, so neither follows the checkpoint up nor down: the applied
+    /// ChainLock's height as [`WalletMetadata::finality_floor`], and
+    /// `synced_height` as [`WalletMetadata::inherited_synced_height`].
+    pub(crate) fn keep_unstored_finality_floor(&mut self) {
+        if self.metadata.finality_floor.is_none() {
+            self.metadata.finality_floor = Some(self.applied_chain_lock_height());
+            self.metadata.inherited_synced_height = Some(self.metadata.synced_height);
+        }
+    }
+
+    /// The applied ChainLock's height, 0 with none.
+    pub(crate) fn applied_chain_lock_height(&self) -> CoreBlockHeight {
+        self.metadata.last_applied_chain_lock.as_ref().map_or(0, |cl| cl.block_height)
     }
 
     /// Invalidate the wallet's sync certificate when an account is added.
@@ -598,6 +620,7 @@ impl ManagedWalletInfo {
     /// left as-is: they are chain facts, not coverage facts, and keeping the
     /// chainlock is what lets the backfilled history arrive born-chainlocked.
     fn rewind_sync_checkpoint_for_new_account(&mut self) {
+        self.keep_unstored_finality_floor();
         let floor = self.metadata.birth_height.saturating_sub(1);
         self.metadata.synced_height = self.metadata.synced_height.min(floor);
         // Bump unconditionally — even when the checkpoint was already at or

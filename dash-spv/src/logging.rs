@@ -1,42 +1,63 @@
 //! Logging configuration and file rotation for the Dash SPV client.
 //!
-//! This module provides configurable logging with optional file output and automatic rotation.
+//! This module provides configurable logging. File output with automatic rotation needs the
+//! `log-file` feature, and reading the filter from `RUST_LOG` the `env-filter` feature; both are
+//! off by default, so a host that only wants console logging does not link them.
 
+#[cfg(feature = "log-file")]
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+#[cfg(feature = "log-file")]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(feature = "log-file")]
 use std::time::SystemTime;
 
+#[cfg(feature = "log-file")]
 use time::macros::format_description;
+#[cfg(feature = "log-file")]
 use time::OffsetDateTime;
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::{set_default, DefaultGuard};
+#[cfg(feature = "log-file")]
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
-use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+#[cfg(feature = "env-filter")]
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::error::{LoggingError, LoggingResult};
 
 /// Prefix for archived log files.
+#[cfg(feature = "log-file")]
 const LOG_FILE_PREFIX: &str = "dash-spv.";
 /// Name of the active log file.
+#[cfg(feature = "log-file")]
 const ACTIVE_LOG_NAME: &str = "run.log";
+
+/// Keeps the file writer's background thread flushing; nothing without `log-file`.
+#[cfg(feature = "log-file")]
+type FileWorkerGuard = WorkerGuard;
+#[cfg(not(feature = "log-file"))]
+type FileWorkerGuard = std::convert::Infallible;
 
 /// Guard that must be kept alive to ensure log flushing on shutdown.
 /// When this guard is dropped, all buffered log entries will be flushed.
 /// For thread-local logging (tests), also holds the subscriber scope guard.
 #[derive(Debug)]
 pub struct LoggingGuard {
-    _worker_guard: Option<WorkerGuard>,
+    _worker_guard: Option<FileWorkerGuard>,
     _default_guard: Option<DefaultGuard>,
 }
 
 /// Configuration for logging output.
 #[derive(Debug, Clone)]
 pub struct LoggingConfig {
-    /// Log level filter. If None, falls back to INFO.
+    /// Log level filter. If None, falls back to `RUST_LOG` with the `env-filter` feature
+    /// (INFO when it is unset or invalid), and to INFO without it.
     pub level: Option<LevelFilter>,
     /// Whether to output logs to console (stderr).
     pub console: bool,
-    /// Optional file logging configuration.
+    /// Optional file logging configuration. Needs the `log-file` feature: without it,
+    /// `init_logging` fails with [`LoggingError::FileLoggingUnavailable`].
     pub file: Option<LogFileConfig>,
     /// Use a thread-local subscriber instead of the global one.
     /// Allows multiple independent loggers in the same process (e.g. parallel tests).
@@ -79,6 +100,7 @@ pub fn init_console_logging(level: LevelFilter) -> LoggingResult<LoggingGuard> {
 /// # Errors
 ///
 /// Returns an error if:
+/// - File logging is requested without the `log-file` feature
 /// - The log directory cannot be created
 /// - The tracing subscriber cannot be initialized
 ///
@@ -100,7 +122,7 @@ pub fn init_console_logging(level: LevelFilter) -> LoggingResult<LoggingGuard> {
 ///     thread_local: false,
 /// }).unwrap();
 ///
-/// // File logging only (CLI default)
+/// // File logging only (CLI default; needs the `log-file` feature)
 /// let _guard = init_logging(LoggingConfig {
 ///     level: Some(LevelFilter::INFO),
 ///     console: false,
@@ -120,24 +142,23 @@ pub fn init_logging(config: LoggingConfig) -> LoggingResult<LoggingGuard> {
         });
     }
 
-    // Build env filter from explicit level or RUST_LOG
-    let env_filter = match config.level {
+    // Build the filter from the explicit level or, with `env-filter`, RUST_LOG
+    #[cfg(feature = "env-filter")]
+    let filter = match config.level {
         Some(level) => EnvFilter::new(level.to_string()),
         None => EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| EnvFilter::new(LevelFilter::INFO.to_string())),
     };
+    #[cfg(not(feature = "env-filter"))]
+    let filter = config.level.unwrap_or(LevelFilter::INFO);
 
     // Set up file layer if requested
-    let (file_layer, guard) = if let Some(ref file_config) = config.file {
-        let (non_blocking, guard) = setup_file_logging(file_config)?;
-        let layer = fmt::layer()
-            .with_target(true)
-            .with_thread_ids(false)
-            .with_ansi(false)
-            .with_writer(non_blocking);
-        (Some(layer), Some(guard))
-    } else {
-        (None, None)
+    let (file_out, guard) = match config.file {
+        Some(ref file_config) => {
+            let (layer, guard) = file_layer(file_config)?;
+            (Some(layer), Some(guard))
+        }
+        None => (None, None),
     };
 
     // Set up console layer if requested
@@ -145,8 +166,7 @@ pub fn init_logging(config: LoggingConfig) -> LoggingResult<LoggingGuard> {
         config.console.then(|| fmt::layer().with_target(true).with_thread_ids(false));
 
     // Combine layers and initialize
-    let subscriber =
-        tracing_subscriber::registry().with(env_filter).with(file_layer).with(console_layer);
+    let subscriber = tracing_subscriber::registry().with(filter).with(file_out).with(console_layer);
 
     let default_guard = if config.thread_local {
         // Thread-local subscriber — allows multiple independent loggers per process
@@ -163,7 +183,33 @@ pub fn init_logging(config: LoggingConfig) -> LoggingResult<LoggingGuard> {
     })
 }
 
+/// The layer that writes the log file, and the guard that flushes it.
+#[cfg(feature = "log-file")]
+fn file_layer<S>(
+    config: &LogFileConfig,
+) -> LoggingResult<(impl tracing_subscriber::Layer<S> + use<S>, FileWorkerGuard)>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    let (non_blocking, guard) = setup_file_logging(config)?;
+    let layer = fmt::layer()
+        .with_target(true)
+        .with_thread_ids(false)
+        .with_ansi(false)
+        .with_writer(non_blocking);
+    Ok((layer, guard))
+}
+
+/// File logging is compiled out: say so rather than drop the request.
+#[cfg(not(feature = "log-file"))]
+fn file_layer(
+    _config: &LogFileConfig,
+) -> LoggingResult<(tracing_subscriber::layer::Identity, FileWorkerGuard)> {
+    Err(LoggingError::FileLoggingUnavailable)
+}
+
 /// Set up file logging: create directory, rotate old log, cleanup, and create writer.
+#[cfg(feature = "log-file")]
 fn setup_file_logging(config: &LogFileConfig) -> LoggingResult<(NonBlocking, WorkerGuard)> {
     // Create logs directory if needed
     fs::create_dir_all(&config.log_dir)?;
@@ -186,6 +232,7 @@ fn setup_file_logging(config: &LogFileConfig) -> LoggingResult<(NonBlocking, Wor
 ///
 /// If run.log exists, renames it to `dash-spv.YYYY-MM-DD.HHMMSS.log` based on
 /// the file modification time.
+#[cfg(feature = "log-file")]
 fn rotate_previous_log(log_dir: &Path) -> LoggingResult<()> {
     let run_log_path = log_dir.join(ACTIVE_LOG_NAME);
 
@@ -220,6 +267,7 @@ fn rotate_previous_log(log_dir: &Path) -> LoggingResult<()> {
 }
 
 /// Get file modification time in UTC.
+#[cfg(feature = "log-file")]
 fn get_file_modification_time(path: &Path) -> Option<OffsetDateTime> {
     let metadata = fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?;
@@ -228,6 +276,7 @@ fn get_file_modification_time(path: &Path) -> Option<OffsetDateTime> {
 
 /// Converts `system_time` to UTC, or `None` when it is outside the range `time` supports.
 /// The `From` impl of `time` panics there, and a file mtime can hold any value.
+#[cfg(feature = "log-file")]
 fn utc_from_system_time(system_time: SystemTime) -> Option<OffsetDateTime> {
     match system_time.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(after) => OffsetDateTime::UNIX_EPOCH.checked_add(after.try_into().ok()?),
@@ -239,6 +288,7 @@ fn utc_from_system_time(system_time: SystemTime) -> Option<OffsetDateTime> {
 ///
 /// Only deletes files matching the pattern `dash-spv.*.log`. The active `run.log`
 /// is never deleted.
+#[cfg(feature = "log-file")]
 fn cleanup_old_logs(log_dir: &Path, max_files: usize) -> LoggingResult<()> {
     let mut archived_logs: Vec<_> = fs::read_dir(log_dir)
         .map_err(|e| LoggingError::RotationFailed(format!("failed to read log dir: {}", e)))?
@@ -274,7 +324,7 @@ fn cleanup_old_logs(log_dir: &Path, max_files: usize) -> LoggingResult<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "log-file"))]
 mod tests {
     use super::*;
     use std::io::Write;
@@ -588,19 +638,6 @@ mod tests {
     }
 
     #[test]
-    fn test_init_logging_no_output_succeeds() {
-        // Neither console nor file is valid - tracing macros become no-ops
-        let result = init_logging(LoggingConfig {
-            level: Some(LevelFilter::INFO),
-            console: false,
-            file: None,
-            thread_local: false,
-        });
-
-        assert!(result.is_ok());
-    }
-
-    #[test]
     fn test_setup_file_logging_creates_directory() {
         let temp_dir = TempDir::new().unwrap();
         let log_dir = temp_dir.path().join("nested").join("logs");
@@ -663,5 +700,35 @@ mod tests {
 
         // New run.log should exist (and be empty or have just been created)
         assert!(log_dir.join(ACTIVE_LOG_NAME).exists());
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn test_init_logging_no_output_succeeds() {
+        // Neither console nor file is valid - tracing macros become no-ops
+        let result = init_logging(LoggingConfig {
+            level: Some(LevelFilter::INFO),
+            console: false,
+            file: None,
+            thread_local: false,
+        });
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_console_logging_thread_local() {
+        // Console-only logging needs neither optional feature.
+        let guard = init_logging(LoggingConfig {
+            level: Some(LevelFilter::WARN),
+            console: true,
+            file: None,
+            thread_local: true,
+        });
+        assert!(guard.is_ok());
     }
 }

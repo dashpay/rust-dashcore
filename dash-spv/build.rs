@@ -19,6 +19,7 @@ fn git(args: &[&str]) -> Option<String> {
 #[derive(Deserialize)]
 struct Checkpoint {
     height: u32,
+    chain_work: String,
     headers: Vec<Header>,
 }
 
@@ -43,13 +44,25 @@ fn hash_bytes(hex: &str) -> Vec<u8> {
     bytes
 }
 
+/// Absolute chain work, as Core prints it: 64 hex digits, big-endian. Zero is refused.
+fn chain_work_bytes(height: u32, hex: &str) -> Vec<u8> {
+    assert!(
+        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "chain_work {hex:?} of checkpoint {height} is not 64 hex digits"
+    );
+    let bytes: Vec<u8> =
+        (0..64).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    assert!(bytes.iter().any(|&b| b != 0), "chain_work of checkpoint {height} is zero");
+    bytes
+}
+
 /// Encodes `checkpoints/<network>.json` into the consensus format the crate embeds.
 fn encode_checkpoints(network: &str) {
     let json = format!("checkpoints/{network}.json");
     println!("cargo:rerun-if-changed={json}");
 
-    let checkpoints: Vec<Checkpoint> =
-        serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let checkpoints: Vec<Checkpoint> = serde_json::from_slice(&std::fs::read(&json).unwrap())
+        .unwrap_or_else(|e| panic!("{json}: {e}"));
 
     let mut bytes = Vec::new();
     for checkpoint in checkpoints {
@@ -62,6 +75,7 @@ fn encode_checkpoints(network: &str) {
             bytes.extend(header.bits.to_le_bytes());
             bytes.extend(header.nonce.to_le_bytes());
         }
+        bytes.extend(chain_work_bytes(checkpoint.height, &checkpoint.chain_work));
     }
 
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());

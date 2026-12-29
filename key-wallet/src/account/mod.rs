@@ -382,6 +382,7 @@ impl fmt::Display for Account {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::bip32::ChildNumber;

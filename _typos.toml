@@ -18,6 +18,28 @@ extend-ignore-re = [
 # Technical acronyms and abbreviations
 FPR = "FPR"  # False Positive Rate (bloom filter metric)
 
+[default.extend-identifiers]
+# Dash Core's names, kept in dash-sha256's port of its SHA-256 code
+SHUF_00BA = "SHUF_00BA"
+shuf_00ba = "shuf_00ba"
+aso0 = "aso0"
+aso1 = "aso1"
+# Dash Core's serialization types, in contrib/node/bs5-chainparams, dde-probe/bs9-judge and the
+# disconnect-pool vector generator (test-vectors/disconnect-pool/generator)
+SER_NETWORK = "SER_NETWORK"
+SER_GETHASH = "SER_GETHASH"
+SER_DISK = "SER_DISK"
+NetInfoSerWrapper = "NetInfoSerWrapper"
+# dash-coinjoin's `inouts` module and the `flate2` crate, as the repin-getters hand patches quote
+# them
+inouts = "inouts"
+flate2 = "flate2"
+# The node program's names: ND1 (its decisions are cited ND1-D10, ND1-D12, ...) and its devnet `nd1`,
+# and node-l1's l3 pair order `Order::Ba` (B's transactions before A's)
+ND1 = "ND1"
+nd1 = "nd1"
+Ba = "Ba"
+
 [files]
 # Exclude test data and binary files
 extend-exclude = [
@@ -27,4 +49,12 @@ extend-exclude = [
     "fuzz/hfuzz_input/**",
     "dash/tests/data/**",
     "key-wallet/tests/data/**",
+    "dash-sha256/tests/data/**",
+    # Dash Core's help text and client.cpp, verbatim (byte-equality with dashd is tested)
+    "dash-rpc-spec/src/generated.rs",
+    "dash-rpc-spec/tests/data/**",
 ]
+
+[type.coreimport-leveldb-seed]
+extend-glob = ["*.leveldb-seed"]
+check-file = false

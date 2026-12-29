@@ -17,7 +17,7 @@ use crate::consensus::{Decodable, Encodable};
 use crate::hash_types::ConfirmedHash;
 use crate::internal_macros::impl_consensus_encoding;
 use crate::sml::masternode_list_entry::net_info::{
-    Bip155Network, ExtNetInfo, NetInfoEntry, NetInfoPurpose,
+    Bip155Network, CoreStream, ExtNetInfo, NetInfoEntry, NetInfoPurpose, canonical_legacy_service,
 };
 use crate::{PlatformNodeId, ProTxHash, PubkeyHash};
 
@@ -155,11 +155,8 @@ impl PartialOrd for MasternodeListEntry {
 }
 
 impl MasternodeListEntry {
-    /// Encodes everything after the leading `version`, shared by the wire format and the hash
-    /// pre-image. Core's `CSimplifiedMNListEntry::CalcHash` uses `CHashWriter(SER_GETHASH, ...)`,
-    /// and `SER_GETHASH` does not set `SER_NETWORK`, so the leading `version` (which is
-    /// `SER_NETWORK`-gated in Core's `SERIALIZE_METHODS`) is excluded from the hash but present on
-    /// the wire. Every remaining field keys off the `version` member, identical in both contexts.
+    /// Encodes everything after the leading `version`, with the service address as decoded. The
+    /// hash pre-image is dash-evo's (`calculate_entry_hash`).
     fn consensus_encode_body<W: Write + ?Sized>(
         &self,
         writer: &mut W,
@@ -215,6 +212,13 @@ impl Encodable for MasternodeListEntry {
 
 impl Decodable for MasternodeListEntry {
     fn consensus_decode<R: Read + ?Sized>(reader: &mut R) -> Result<Self, Error> {
+        // Decoding the net info can leave bytes to be read again (see `CoreStream`).
+        CoreStream::decode(reader, Self::decode_fields)
+    }
+}
+
+impl MasternodeListEntry {
+    fn decode_fields<R: Read + ?Sized>(reader: &mut CoreStream<'_, R>) -> Result<Self, Error> {
         let version: u16 = Decodable::consensus_decode(reader)?;
         let pro_reg_tx_hash: ProTxHash = Decodable::consensus_decode(reader)?;
         let confirmed_hash: ConfirmedHash = Decodable::consensus_decode(reader)?;

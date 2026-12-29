@@ -3,15 +3,52 @@
 //! This module contains helper methods and utility functions for wallets.
 
 use super::initialization::WalletAccountCreationOptions;
+use super::root_extended_keys::SEEDLESS;
 use super::{Wallet, WalletType};
 use crate::account::{Account, AccountType, StandardAccountType};
+use crate::crypto::{CryptoError, SecretUse};
 use crate::derivation_hardened;
 use crate::derivation_p384::{self, ExtendedP384PrivKey};
 use crate::error::Result;
+use crate::secret::Passphrase;
 use crate::{ChildIndex, Error, HardenedKeyPath, P384KeyPath};
 use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSecretKey};
 use hex_conservative::DisplayHex;
 use zeroize::Zeroizing;
+
+impl WalletType {
+    /// The seed, when these secrets may be used for `use_`; `None` without one.
+    pub(super) fn seed(
+        &self,
+        use_: SecretUse,
+    ) -> core::result::Result<Option<Zeroizing<[u8; 64]>>, CryptoError> {
+        Ok(match self {
+            WalletType::Mnemonic {
+                mnemonic,
+                ..
+            } => Some(mnemonic.to_seed("")),
+            WalletType::Seed {
+                seed,
+                ..
+            } => Some(Zeroizing::new(*seed.as_bytes())),
+            WalletType::MnemonicWithPassphrase {
+                mnemonic,
+                passphrase,
+                ..
+            } => {
+                // Construction and decoding both refuse a BIP39 wallet whose passphrase is
+                // not UTF-8, the only failure; a wallet edited in memory to hold one has
+                // corrupt secrets.
+                Some(mnemonic.to_seed(passphrase).map_err(|_| CryptoError::Corrupt)?)
+            }
+            WalletType::ExtendedPrivKey(_)
+            | WalletType::ExternalSignable
+            | WalletType::WatchOnly
+            | WalletType::Seedless => None,
+            WalletType::Encrypted(encrypted) => return encrypted.open(use_)?.seed(use_),
+        })
+    }
+}
 
 impl Wallet {
     /// Get a bip44 account and index
@@ -65,12 +102,13 @@ impl Wallet {
     ///
     /// Preserves the wallet id so the downgraded copy stays addressable by the
     /// same identifier, and replaces every account with its watch-only
-    /// counterpart. The resulting wallet carries no key material on the
-    /// [`WalletType`] side — per-account xpubs inside `accounts` are the only
-    /// state needed for tracking.
+    /// counterpart, and every imported secret key with its public key. The
+    /// resulting wallet carries no key material on the [`WalletType`] side —
+    /// per-account xpubs inside `accounts` are the only state needed for tracking.
     pub fn to_watch_only(&self) -> Self {
         let mut watch_only = self.clone();
         watch_only.wallet_type = WalletType::WatchOnly;
+        watch_only.imported.drop_secrets();
 
         // Convert all accounts to watch-only
         for account in watch_only.accounts.all_accounts_mut() {
@@ -82,7 +120,22 @@ impl Wallet {
 
     /// Check if wallet has a mnemonic
     pub fn has_mnemonic(&self) -> bool {
-        matches!(self.wallet_type, WalletType::Mnemonic { .. })
+        match &self.wallet_type {
+            WalletType::Mnemonic {
+                ..
+            }
+            | WalletType::MnemonicWithPassphrase {
+                ..
+            } => true,
+            WalletType::Seed {
+                ..
+            }
+            | WalletType::ExtendedPrivKey(_)
+            | WalletType::ExternalSignable
+            | WalletType::WatchOnly
+            | WalletType::Seedless => false,
+            WalletType::Encrypted(encrypted) => encrypted.kind.has_mnemonic(),
+        }
     }
 
     /// Check if wallet is watch-only
@@ -97,34 +150,123 @@ impl Wallet {
 
     /// Check if wallet can sign transactions (has private keys or can get them)
     pub fn can_sign(&self) -> bool {
-        !matches!(self.wallet_type, WalletType::WatchOnly)
+        match &self.wallet_type {
+            WalletType::WatchOnly => false,
+            WalletType::Mnemonic {
+                ..
+            }
+            | WalletType::Seed {
+                ..
+            }
+            | WalletType::ExtendedPrivKey(_)
+            | WalletType::ExternalSignable
+            | WalletType::Seedless
+            | WalletType::MnemonicWithPassphrase {
+                ..
+            }
+            | WalletType::Encrypted(_) => true,
+        }
     }
 
-    /// Check if wallet has a seed
+    /// Check if wallet has a seed (whether or not it is currently readable).
     pub fn has_seed(&self) -> bool {
-        matches!(self.wallet_type, WalletType::Seed { .. } | WalletType::Mnemonic { .. })
+        match &self.wallet_type {
+            WalletType::Mnemonic {
+                ..
+            }
+            | WalletType::Seed {
+                ..
+            }
+            | WalletType::MnemonicWithPassphrase {
+                ..
+            } => true,
+            WalletType::ExtendedPrivKey(_)
+            | WalletType::ExternalSignable
+            | WalletType::WatchOnly
+            | WalletType::Seedless => false,
+            WalletType::Encrypted(encrypted) => encrypted.kind.has_seed(),
+        }
     }
 
     /// Get the wallet's 64-byte seed, if it has one, wiped when dropped.
     ///
-    /// For mnemonic wallets this is the BIP39 seed (empty passphrase — the
-    /// same convention wallet construction uses to derive the root key).
+    /// For mnemonic wallets this is the seed of the mnemonic with the wallet's
+    /// passphrase (empty for [`WalletType::Mnemonic`]) under its compat mode.
     /// Wallets created from an extended private key, watch-only wallets and
-    /// external-signable wallets have no seed and return `None`.
+    /// external-signable wallets have no seed and return `None`; so does a wallet
+    /// whose secrets cannot be exported now ([`Wallet::try_wallet_seed_bytes`] tells
+    /// the cases apart).
     pub fn wallet_seed_bytes(&self) -> Option<Zeroizing<[u8; 64]>> {
-        match &self.wallet_type {
-            WalletType::Mnemonic {
-                mnemonic,
-                ..
-            } => Some(mnemonic.to_seed("")),
-            WalletType::Seed {
-                seed,
-                ..
-            } => Some(Zeroizing::new(*seed.as_bytes())),
-            WalletType::ExtendedPrivKey(_)
-            | WalletType::ExternalSignable
-            | WalletType::WatchOnly => None,
+        self.try_wallet_seed_bytes().ok().flatten()
+    }
+
+    /// The wallet's 64-byte seed, wiped when dropped, or `None` for a wallet without
+    /// one (created from an extended private key, watch-only, external-signable).
+    /// For mnemonic wallets it is the seed of the mnemonic with the wallet's
+    /// passphrase under its compat mode.
+    ///
+    /// # Errors
+    /// The wallet's secrets may not be exported now ([`Wallet::require`] with
+    /// [`SecretUse::Export`]). An unencrypted wallet never fails.
+    pub fn try_wallet_seed_bytes(
+        &self,
+    ) -> core::result::Result<Option<Zeroizing<[u8; 64]>>, CryptoError> {
+        self.seed_for(SecretUse::Export)
+    }
+
+    /// [`Wallet::try_wallet_seed_bytes`] gated on `use_` instead of [`SecretUse::Export`],
+    /// for a caller that uses the seed without handing it out.
+    pub fn seed_for(
+        &self,
+        use_: SecretUse,
+    ) -> core::result::Result<Option<Zeroizing<[u8; 64]>>, CryptoError> {
+        self.wallet_type.seed(use_)
+    }
+
+    /// The `key_wallet::Error` of a secret-access failure on an existing API (D17): a
+    /// locked or mixing-only wallet is `InvalidState("wallet is locked")`.
+    pub(crate) fn secret_access_error(error: CryptoError) -> Error {
+        match error {
+            CryptoError::Locked | CryptoError::MixingOnly => {
+                Error::InvalidState(CryptoError::Locked.to_string())
+            }
+            other => Error::InvalidState(other.to_string()),
         }
+    }
+
+    /// The wallet's mnemonic passphrase, if it has a non-empty one (Core's
+    /// `dumphdinfo` / `listdescriptors true`).
+    ///
+    /// # Errors
+    /// `Error::InvalidState` when the wallet's secrets may not be exported now. An
+    /// unencrypted wallet never fails.
+    pub fn mnemonic_passphrase(&self) -> Result<Option<&Passphrase>> {
+        let wallet_type = match &self.wallet_type {
+            WalletType::Encrypted(encrypted) => {
+                encrypted.open(SecretUse::Export).map_err(|e| Error::InvalidState(e.to_string()))?
+            }
+            clear => clear,
+        };
+        Ok(match wallet_type {
+            WalletType::MnemonicWithPassphrase {
+                passphrase,
+                ..
+            } if !passphrase.is_empty() => Some(passphrase),
+            WalletType::Mnemonic {
+                ..
+            }
+            | WalletType::Seed {
+                ..
+            }
+            | WalletType::ExtendedPrivKey(_)
+            | WalletType::ExternalSignable
+            | WalletType::WatchOnly
+            | WalletType::Seedless
+            | WalletType::Encrypted(_)
+            | WalletType::MnemonicWithPassphrase {
+                ..
+            } => None,
+        })
     }
 
     /// Create accounts based on the provided creation options
@@ -387,6 +529,10 @@ impl Wallet {
                 ..
             } => root_extended_private_key.to_extended_priv_key(self.network),
             WalletType::ExtendedPrivKey(root_priv) => root_priv.to_extended_priv_key(self.network),
+            WalletType::MnemonicWithPassphrase {
+                root_extended_private_key,
+                ..
+            } => root_extended_private_key.to_extended_priv_key(self.network),
             WalletType::ExternalSignable => {
                 return Err(Error::InvalidParameter(
                     "External signable wallet has no private key".to_string(),
@@ -396,6 +542,10 @@ impl Wallet {
                 return Err(Error::InvalidParameter(
                     "Cannot derive private keys from watch-only wallet".to_string(),
                 ));
+            }
+            WalletType::Seedless => return Err(Error::InvalidParameter(SEEDLESS.into())),
+            WalletType::Encrypted(_) => {
+                self.root_extended_priv_key()?.to_extended_priv_key(self.network)
             }
         };
 
@@ -671,5 +821,25 @@ impl Wallet {
                 .map(|a| crate::KeySource::Public(a.account_xpub))
                 .unwrap_or(crate::KeySource::NoKeySource),
         }
+    }
+}
+
+#[cfg(all(test, any(feature = "bls", feature = "eddsa")))]
+mod tests {
+    use super::*;
+
+    /// Locked and mixing-only both read as Core's "wallet is locked" on the existing APIs.
+    #[test]
+    fn secret_access_errors() {
+        for error in [CryptoError::Locked, CryptoError::MixingOnly] {
+            assert_eq!(
+                Wallet::secret_access_error(error),
+                Error::InvalidState("wallet is locked".into())
+            );
+        }
+        assert_eq!(
+            Wallet::secret_access_error(CryptoError::Corrupt),
+            Error::InvalidState(CryptoError::Corrupt.to_string())
+        );
     }
 }

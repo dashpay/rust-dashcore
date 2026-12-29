@@ -17,6 +17,7 @@ bincode = ["key-wallet/bincode", "dep:bincode"]
 test-utils = ["key-wallet/test-utils"]
 bls = ["key-wallet/bls"]
 eddsa = ["key-wallet/eddsa"]
+encryption = ["key-wallet/encryption"]
 # Forward to `key-wallet/keep-finalized-transactions`. With this on,
 # every processed transaction (including chainlocked ones) stays in
 # the in-memory `transactions` map for the wallet's lifetime. With
@@ -37,14 +38,14 @@ async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tracing = { workspace = true }
 zeroize = { workspace = true }
-hex-conservative = { workspace = true }
+hex-conservative = { workspace = true, features = ["std"] }
 rayon = { workspace = true, optional = true }
 bincode = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 
 [dev-dependencies]
 bincode = { workspace = true, features = ["serde"] }
-key-wallet = { workspace = true, features = ["test-utils", "bincode"] }
+key-wallet = { workspace = true, features = ["test-utils", "bincode", "encryption", "insecure-test-kdf"] }
 dashcore = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 criterion = { workspace = true }

@@ -1,5 +1,7 @@
 use crate::events::{diff_account_balances, project_derived_addresses, DerivedAddress};
-use crate::wallet_interface::{BlockProcessingResult, MempoolTransactionResult, WalletInterface};
+use crate::wallet_interface::{
+    BlockProcessingResult, MempoolTransactionResult, RewindKind, WalletInterface,
+};
 use crate::{CheckTransactionsResult, WalletError, WalletEvent, WalletId, WalletManager};
 use async_trait::async_trait;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
@@ -442,12 +444,47 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             .collect()
     }
 
+    fn wallet_birth_height(&self, wallet_id: &WalletId) -> Option<CoreBlockHeight> {
+        self.wallet_infos.get(wallet_id).map(|info| info.birth_height())
+    }
+
     fn wallet_synced_height(&self, wallet_id: &WalletId) -> CoreBlockHeight {
         self.wallet_infos.get(wallet_id).map(|info| info.synced_height()).unwrap_or(0)
     }
 
+    fn wallet_synced_locator(&self, wallet_id: &WalletId) -> Option<Vec<BlockHash>> {
+        self.wallet_infos.get(wallet_id).map(|info| info.synced_locator().to_vec())
+    }
+
+    fn wallet_applied_blocks(&self, wallet_id: &WalletId) -> bool {
+        self.wallet_infos.get(wallet_id).is_none_or(|info| {
+            info.last_processed_height().max(info.synced_height()) >= info.birth_height()
+                || info.transaction_history().iter().any(|record| record.height().is_some())
+                || info.utxos().iter().any(|utxo| utxo.is_confirmed)
+        })
+    }
+
+    fn wallet_applied_height(&self, wallet_id: &WalletId) -> CoreBlockHeight {
+        let info = self.wallet_infos.get(wallet_id);
+        info.map_or(CoreBlockHeight::MAX, |i| i.last_processed_height().max(i.synced_height()))
+    }
+
+    fn wallet_block_records(&self, wallet_id: &WalletId) -> BTreeSet<(CoreBlockHeight, BlockHash)> {
+        let Some(info) = self.wallet_infos.get(wallet_id) else {
+            return BTreeSet::new();
+        };
+        let lock = info.last_applied_chain_lock().map(|l| (l.block_height, l.block_hash));
+        let txs = info.accounts().all_accounts().into_iter().flat_map(|a| a.transactions());
+        let blocks = txs.filter_map(|(_, r)| r.block_info().map(|b| (b.height(), b.block_hash())));
+        blocks.chain(lock).filter(|(h, _)| *h > info.synced_height()).collect()
+    }
+
     fn wallet_account_generation(&self, wallet_id: &WalletId) -> u64 {
         self.wallet_infos.get(wallet_id).map(|info| info.account_generation()).unwrap_or(0)
+    }
+
+    fn wallet_removals(&self, wallet_id: &WalletId) -> u64 {
+        self.removals.get(wallet_id).copied().unwrap_or(0)
     }
 
     fn update_wallet_synced_height(&mut self, wallet_id: &WalletId, height: CoreBlockHeight) {
@@ -457,31 +494,67 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
                 self.emit_event(WalletEvent::SyncHeightAdvanced {
                     wallet_id: *wallet_id,
                     height,
+                    locator: Vec::new(),
+                });
+            }
+        }
+    }
+
+    fn update_wallet_synced_checkpoint(
+        &mut self,
+        wallet_id: &WalletId,
+        height: CoreBlockHeight,
+        locator: Vec<BlockHash>,
+    ) {
+        if let Some(info) = self.wallet_infos.get_mut(wallet_id) {
+            if height > info.synced_height() {
+                info.update_synced_checkpoint(height, locator.clone());
+                self.emit_event(WalletEvent::SyncHeightAdvanced {
+                    wallet_id: *wallet_id,
+                    height,
+                    locator,
                 });
             }
         }
     }
 
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<(), WalletError> {
-        // Every wallet is checked first, so a refused truncation changes none.
+        self.rewind_wallets_above(Some(height), &BTreeMap::new())
+    }
+
+    fn rewind_wallets_above(
+        &mut self,
+        all_above: Option<CoreBlockHeight>,
+        owed: &BTreeMap<WalletId, CoreBlockHeight>,
+    ) -> Result<(), WalletError> {
+        // A wallet with neither a block nor its checkpoint above its height has
+        // nothing to drop, and never refuses. Every other wallet is checked
+        // first, so a refused truncation changes none.
+        let mut heights = BTreeMap::new();
         for (wallet_id, info) in &self.wallet_infos {
-            if let Some(chain_lock) =
-                info.last_applied_chain_lock().filter(|chain_lock| height < chain_lock.block_height)
-            {
+            let Some(height) = owed.get(wallet_id).copied().into_iter().chain(all_above).min()
+            else {
+                continue;
+            };
+            if info.last_processed_height().max(info.synced_height()) <= height {
+                continue;
+            }
+            let floor = info.finality_floor();
+            if height < floor {
                 return Err(WalletError::TruncateBelowChainLock {
                     wallet_id: *wallet_id,
                     height,
-                    chain_locked: chain_lock.block_height,
+                    chain_locked: floor,
                 });
             }
+            heights.insert(*wallet_id, height);
         }
 
         let mut events = Vec::new();
-        for (wallet_id, info) in self.wallet_infos.iter_mut() {
-            // A wallet that processed no block above `height` has nothing to drop.
-            if info.last_processed_height() <= height {
+        for (wallet_id, info) in &mut self.wallet_infos {
+            let Some(&height) = heights.get(wallet_id) else {
                 continue;
-            }
+            };
             let prior = info.account_balances();
             let truncation = info.truncate_above(height)?;
             events.push(WalletEvent::ChainTruncated {
@@ -490,6 +563,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
                 txids: truncation.txids,
                 unconfirmed_txids: truncation.unconfirmed_txids,
                 restored_outpoints: truncation.restored_outpoints,
+                reset: false,
                 balance: info.balance(),
                 account_balances: diff_account_balances(&prior, &info.account_balances()),
             });
@@ -497,6 +571,49 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
         for event in events {
             self.emit_event(event);
         }
+        Ok(())
+    }
+
+    fn rewind_wallet_above(
+        &mut self,
+        wallet_id: &WalletId,
+        height: CoreBlockHeight,
+        kind: RewindKind,
+    ) -> Result<(), WalletError> {
+        let info =
+            self.wallet_infos.get_mut(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
+        // A wallet with neither a block nor its checkpoint above `height` has
+        // nothing to drop, whatever its floor.
+        if info.last_processed_height().max(info.synced_height()) <= height {
+            return Ok(());
+        }
+        let prior = info.account_balances();
+        let reset = kind == RewindKind::Open && height < info.open_reset_floor();
+        let (event_height, truncation) = if reset {
+            (info.birth_height().saturating_sub(1), info.rewind_to_birth()?)
+        } else {
+            // Every applied ChainLock is at or below the refusal floor.
+            let floor = info.finality_floor();
+            if height < floor {
+                return Err(WalletError::TruncateBelowChainLock {
+                    wallet_id: *wallet_id,
+                    height,
+                    chain_locked: floor,
+                });
+            }
+            (height, info.truncate_above(height)?)
+        };
+        let event = WalletEvent::ChainTruncated {
+            wallet_id: *wallet_id,
+            height: event_height,
+            txids: truncation.txids,
+            unconfirmed_txids: truncation.unconfirmed_txids,
+            restored_outpoints: truncation.restored_outpoints,
+            reset,
+            balance: info.balance(),
+            account_balances: diff_account_balances(&prior, &info.account_balances()),
+        };
+        self.emit_event(event);
         Ok(())
     }
 
@@ -1317,6 +1434,7 @@ mod tests {
             if let WalletEvent::SyncHeightAdvanced {
                 wallet_id: evt_wallet_id,
                 height,
+                ..
             } = event
             {
                 assert_eq!(evt_wallet_id, wallet_id);

@@ -4,19 +4,33 @@
 //! downloaded in parallel from multiple peers. Each segment tracks its own
 //! progress and buffers headers until ready for ordered storage.
 
+use crate::bridge::headers::{block_hash_from_base, header_from_base};
+use crate::client::chain::HEADER_WINDOW;
+use crate::network::ledger::RequestRoute;
+use crate::network::{PeerRef, RequestKey};
 use dashcore::block::Header;
 use dashcore::pow::DGW_PAST_BLOCKS;
 use dashcore::BlockHash;
-use std::sync::Arc;
 
 use crate::chain::CheckpointManager;
 use crate::error::SyncResult;
-use crate::network::NetworkManager;
 use crate::sync::block_headers::segment_state::SegmentState;
-use crate::types::HashedBlockHeader;
+use std::collections::VecDeque;
+
+pub(super) type ReadyBatch = (u32, Vec<dash_consensus::Header>, Vec<(PeerRef, usize)>);
 
 /// Keep enough checkpoint segments active to saturate decompression while bounding buffered data.
 pub(super) const ACTIVE_SEGMENT_WINDOW: usize = 8;
+
+/// A fork of the stored chain: its first header not on that chain, and the height of the
+/// header below it.
+pub(super) struct Fork {
+    pub(super) first: BlockHash,
+    pub(super) parent: u32,
+}
+
+/// How many left forks are remembered.
+pub(super) const LEFT_FORKS: usize = 8;
 
 /// Pipeline for parallel header downloads across checkpoint-defined segments.
 ///
@@ -24,6 +38,15 @@ pub(super) const ACTIVE_SEGMENT_WINDOW: usize = 8;
 /// them in parallel. Headers are buffered and stored in order to maintain
 /// chain consistency.
 pub struct HeadersPipeline {
+    /// The fork the tip segment asks on from, until the chain takes it.
+    fork: Option<Fork>,
+    /// The chain's tip that forks were left for, and the first header of each of the last ones:
+    /// they are not followed again while the chain keeps that tip.
+    left: Option<(BlockHash, VecDeque<BlockHash>)>,
+    /// The headers a fork may have before the chain takes it, and how far below the chain's
+    /// tip it may start.
+    pub(super) fork_window: u32,
+    pub(super) requests: crate::sync::requests::ManagerRequests,
     /// Download segments (ordered by height).
     segments: Vec<SegmentState>,
     /// Index of the next segment to store (all previous must be complete).
@@ -32,9 +55,6 @@ pub struct HeadersPipeline {
     checkpoint_manager: &'static CheckpointManager,
     /// Whether the pipeline has been initialized.
     initialized: bool,
-    /// Segments syncing below the stored headers, highest first, each stored whole
-    /// once it and the ones above it are.
-    below: Vec<SegmentState>,
 }
 
 impl std::fmt::Debug for HeadersPipeline {
@@ -51,27 +71,24 @@ impl HeadersPipeline {
     /// Create a new headers pipeline with the given checkpoint manager.
     pub fn new(checkpoint_manager: &'static CheckpointManager) -> Self {
         Self {
+            fork: None,
+            left: None,
+            fork_window: HEADER_WINDOW,
+            requests: Default::default(),
             segments: Vec::new(),
             next_to_store: 0,
             checkpoint_manager,
             initialized: false,
-            below: Vec::new(),
         }
     }
 
     /// Initialize the pipeline for downloading from `current_height`, with a segment ending at
     /// every checkpoint above it. Peers do not decide which checkpoints are checked.
-    /// `ancestors` are the stored hashes below `current_hash` its locator also carries.
-    pub fn init(
-        &mut self,
-        current_height: u32,
-        current_hash: BlockHash,
-        ancestors: Vec<BlockHash>,
-    ) {
+    pub fn init(&mut self, current_height: u32, current_hash: BlockHash) {
         self.segments.clear();
+        self.fork = None;
         self.next_to_store = 0;
         self.initialized = true;
-        self.below.clear();
 
         // Find checkpoints above current_height
         let mut boundaries: Vec<(u32, BlockHash)> = Vec::new();
@@ -114,9 +131,6 @@ impl HeadersPipeline {
 
             self.segments.push(segment);
         }
-        if let Some(first) = self.segments.first_mut() {
-            first.ancestors = ancestors;
-        }
 
         tracing::info!(
             "HeadersPipeline initialized with {} segments from height {}",
@@ -125,61 +139,21 @@ impl HeadersPipeline {
         );
     }
 
-    /// Download `(start_height, end_height]` below the stored headers and the segments
-    /// already added, the block at `end_height` being `end_hash`.
-    pub(super) fn sync_below(
-        &mut self,
-        start_height: u32,
-        start_hash: BlockHash,
-        end_height: u32,
-        end_hash: BlockHash,
-    ) {
-        let mut segment = SegmentState::new(
-            self.segments.len() + self.below.len(),
-            start_height,
-            start_hash,
-            Some(end_height),
-            Some(end_hash),
-        );
-        segment.complete = start_height == end_height;
-        self.below.push(segment);
-    }
-
-    /// Whether a [`Self::sync_below`] segment is still to be stored.
-    pub(super) fn is_syncing_below(&self) -> bool {
-        !self.below.is_empty()
-    }
-
-    /// Headers of the highest [`Self::sync_below`] segment, once complete.
-    pub(super) fn take_below(&mut self) -> Option<Vec<HashedBlockHeader>> {
-        if !self.below.first()?.complete {
-            return None;
-        }
-        Some(self.below.remove(0).buffered_headers)
-    }
-
-    /// Drop the [`Self::sync_below`] segments, to sync below again from scratch.
-    pub(super) fn clear_below(&mut self) {
-        self.below.clear();
-    }
-
-    /// Declare the `getheaders` of the highest [`Self::sync_below`] segments still downloading.
-    pub(super) async fn send_below(&mut self, network: &Arc<dyn NetworkManager>) {
-        for below in
-            self.below.iter_mut().take(ACTIVE_SEGMENT_WINDOW).filter(|below| below.can_send())
-        {
-            below.send_request(network).await;
-        }
-    }
-
     /// Get the number of segments in the pipeline.
     pub fn segment_count(&self) -> usize {
         self.segments.len()
     }
 
-    /// Declare each non-complete segment's `getheaders`. Safe to call freely since the
-    /// broker de-duplicates. Returns the number of segments with a new request.
-    pub async fn send_pending(&mut self, network: &Arc<dyn NetworkManager>) -> SyncResult<usize> {
+    /// Declare incomplete segments within the active window and count new requests.
+    pub(super) fn send_pending(
+        &mut self,
+        pins: &std::collections::VecDeque<super::manager::PinnedAsk>,
+    ) -> SyncResult<usize> {
+        self.requests.retain_retries(|key| {
+            matches!(key, RequestKey::Headers(hash)
+            if pins.iter().any(|pin| pin.ask.locator_hashes.first() == Some(hash))
+            || self.segments.iter().any(|s| !s.complete && s.current_tip_hash == *hash))
+        });
         let mut sent = 0;
         let window_end = (self.next_to_store + ACTIVE_SEGMENT_WINDOW).min(self.segments.len());
         for segment in &mut self.segments[self.next_to_store..window_end] {
@@ -187,7 +161,7 @@ impl HeadersPipeline {
             if !segment.can_send() {
                 continue;
             }
-            if segment.send_request(network).await {
+            if segment.send_request(&mut self.requests)? {
                 sent += 1;
             }
         }
@@ -197,7 +171,11 @@ impl HeadersPipeline {
     /// Try to match incoming headers to the correct segment.
     /// Returns the segment index if matched, or None if headers don't belong to any segment.
     /// Returns an error if checkpoint validation fails.
-    pub fn receive_headers(&mut self, headers: &[HashedBlockHeader]) -> SyncResult<Option<usize>> {
+    pub fn receive_headers(
+        &mut self,
+        headers: &[dash_consensus::Header],
+        sender: Option<&PeerRef>,
+    ) -> SyncResult<Option<usize>> {
         if headers.is_empty() {
             // Empty response means the peer has no more headers after our locator.
             // Route to the tip segment (target_height is None) if it has in-flight requests.
@@ -216,14 +194,7 @@ impl HeadersPipeline {
             return Ok(None);
         }
 
-        let prev_hash = headers[0].header().prev_blockhash;
-
-        if let Some(below) =
-            self.below.iter_mut().find(|below| !below.complete && below.matches(&prev_hash))
-        {
-            below.receive_headers(headers)?;
-            return Ok(Some(below.segment_id));
-        }
+        let prev_hash = block_hash_from_base(&headers[0].prev_hash());
 
         // Find the segment that matches
         for (idx, segment) in self.segments.iter_mut().enumerate() {
@@ -244,14 +215,22 @@ impl HeadersPipeline {
                         segment.segment_id
                     );
                 }
-                segment.receive_headers(headers)?;
+                let before = segment.buffered_headers.len();
+                let received = segment.receive_headers(headers);
+                if let Some(peer) = sender {
+                    match &received {
+                        Ok(n) => segment.runs.push((peer.clone(), *n)),
+                        Err(_) => segment.buffered_headers.truncate(before),
+                    }
+                }
+                received?;
                 return Ok(Some(segment.segment_id));
             }
         }
 
         // Check if these are duplicate headers from another peer. The first
         // header's hash matches a segment's current tip, meaning we already have it.
-        let first_hash = *headers[0].hash();
+        let first_hash = block_hash_from_base(&headers[0].hash());
         if self.segments.iter().any(|s| s.current_tip_hash == first_hash) {
             tracing::debug!("Ignoring duplicate header {} from another peer", first_hash);
             return Ok(None);
@@ -278,15 +257,34 @@ impl HeadersPipeline {
         let ancestors = checkpoint
             .into_iter()
             .flat_map(|checkpoint| checkpoint.headers())
-            .chain(recent)
             .map(|header| *header.header())
+            .chain(recent.iter().map(|header| header_from_base(header.raw())))
             .collect();
         Some((segment.current_height, ancestors))
     }
 
+    /// Moves a complete, drained tip segment to the chain's tip at `height`, `hash`: after a
+    /// reorg its next request asks from the chain's tip, not the branch it left.
+    pub(super) fn follow_tip(&mut self, height: u32, hash: BlockHash) {
+        let tip = self.segments.iter_mut().find(|s| s.target_height.is_none());
+        if let Some(tip) = tip.filter(|s| s.complete && s.buffered_headers.is_empty()) {
+            (tip.current_height, tip.current_tip_hash) = (height, hash);
+        }
+    }
+
+    /// Whether segment `id` is the tip segment.
+    pub(super) fn is_tip(&self, id: usize) -> bool {
+        self.segments.iter().any(|s| s.segment_id == id && s.target_height.is_none())
+    }
+
+    /// The tip segment's declared and unanswered locator.
+    pub(super) fn tip_declared(&self) -> Option<BlockHash> {
+        self.segments.iter().find(|s| s.target_height.is_none())?.declared
+    }
+
     /// Get segments that are ready to store (complete and in order).
-    /// Returns tuples of (start_height, headers).
-    pub fn take_ready_to_store(&mut self) -> Vec<(u32, Vec<HashedBlockHeader>)> {
+    /// Returns tuples of (start_height, headers, the sender and length of each reply).
+    pub fn take_ready_to_store(&mut self) -> Vec<ReadyBatch> {
         let mut ready = Vec::new();
 
         while self.next_to_store < self.segments.len() {
@@ -320,7 +318,7 @@ impl HeadersPipeline {
                     headers.len(),
                     start_height
                 );
-                ready.push((start_height, headers));
+                ready.push((start_height, headers, std::mem::take(&mut segment.runs)));
             }
 
             // If this segment is complete and drained, move to next
@@ -334,15 +332,14 @@ impl HeadersPipeline {
         ready
     }
 
-    /// Whether all segments above the stored headers are complete. The segments below
-    /// do not count, so syncing below never holds back the sync to the tip.
+    /// Whether all segments are complete.
     pub fn is_complete(&self) -> bool {
         self.segments.iter().all(|s| s.complete && s.buffered_headers.is_empty())
     }
 
     /// Get the total number of buffered headers across all segments.
     pub fn total_buffered(&self) -> u32 {
-        self.segments.iter().chain(&self.below).map(|s| s.buffered_headers.len() as u32).sum()
+        self.segments.iter().map(|s| s.buffered_headers.len() as u32).sum()
     }
 
     /// Locator of the non-complete tip segment, used to key an empty `headers` response.
@@ -351,13 +348,6 @@ impl HeadersPipeline {
             .iter()
             .find(|s| !s.complete && s.target_height.is_none())
             .map(|s| s.current_tip_hash)
-    }
-
-    /// Sets the stored hashes the tip segment's locator carries below its tip.
-    pub(super) fn set_tip_ancestors(&mut self, ancestors: Vec<BlockHash>) {
-        if let Some(tip) = self.segments.iter_mut().find(|s| s.target_height.is_none()) {
-            tip.ancestors = ancestors;
-        }
     }
 
     /// Check if pipeline is initialized.
@@ -375,6 +365,7 @@ impl HeadersPipeline {
         for segment in &mut self.segments {
             if segment.target_height.is_none() && !segment.complete {
                 segment.complete = true;
+                segment.catchup_locator = None;
                 tracing::debug!(
                     "Tip segment {} marked complete at height {}",
                     segment.segment_id,
@@ -388,9 +379,134 @@ impl HeadersPipeline {
     /// Treats every segment's next request as new, for a sync that starts again after
     /// losing its peers, when queued requests may have been dropped.
     pub(super) fn forget_declared(&mut self) {
-        for segment in self.segments.iter_mut().chain(&mut self.below) {
+        for segment in &mut self.segments {
             segment.forget_declared();
         }
+    }
+
+    pub(super) fn reopen_at_locator(
+        &mut self,
+        height: u32,
+        locator: Vec<BlockHash>,
+        settled: bool,
+    ) {
+        if let Some((&hash, tip)) = locator.first().zip(self.segments.last_mut()) {
+            if tip.target_height.is_none() && tip.complete {
+                if settled || tip.current_height <= height {
+                    tip.current_height = height;
+                    tip.current_tip_hash = hash;
+                }
+                tip.catchup_locator = Some(locator);
+                self.reset_tip_segment();
+            }
+        }
+    }
+
+    pub(super) fn catchup_locator(&mut self, segment: usize) -> Option<&mut Vec<BlockHash>> {
+        self.segments.get_mut(segment)?.catchup_locator.as_mut()
+    }
+
+    /// The segment being stored, when its next request would name its tip alone and that tip
+    /// can be replaced: the tip segment, or one that asks from the `stored` tip. A peer that has
+    /// replaced it answers from the fork only when the request carries the chain's locator.
+    pub(super) fn unlocated(&mut self, stored: BlockHash) -> Option<&mut SegmentState> {
+        self.segments.get_mut(self.next_to_store).filter(|s| {
+            let key = RequestKey::Headers(s.current_tip_hash);
+            !s.complete
+                && s.catchup_locator.is_none()
+                && (s.target_height.is_none() || s.current_tip_hash == stored)
+                && self.requests.id(&key).is_none()
+                && !self.requests.delayed(&key, RequestRoute::TipLocator)
+        })
+    }
+
+    /// Whether a reply to `asked` that starts above `parent` starts at a fork below the tip its
+    /// segment asked from.
+    pub(super) fn starts_fork(&self, asked: &RequestKey, parent: BlockHash) -> bool {
+        self.segments.iter().any(|s| {
+            !s.complete
+                && s.catchup_locator.is_some()
+                && *asked == RequestKey::Headers(s.current_tip_hash)
+                && s.current_tip_hash != parent
+        })
+    }
+
+    /// Lets the segment that asked `key` take the chain's locator again for its next request.
+    pub(super) fn forget_locator(&mut self, key: &RequestKey) {
+        for s in &mut self.segments {
+            if *key == RequestKey::Headers(s.current_tip_hash) {
+                s.catchup_locator = None;
+            }
+        }
+    }
+
+    /// The locator that the segment asking `key` sends after its tip.
+    pub(super) fn locator_below(&mut self, key: &RequestKey) -> Option<&mut Vec<BlockHash>> {
+        let asks =
+            |s: &&mut SegmentState| !s.complete && *key == RequestKey::Headers(s.current_tip_hash);
+        self.segments.iter_mut().find(asks)?.catchup_locator.as_mut()
+    }
+
+    /// Moves the tip segment that asked `key` to `hash` at `height`, the last header of `fork`,
+    /// unless it has left that fork for the chain's `tip` before.
+    pub(super) fn follow_fork(
+        &mut self,
+        key: &RequestKey,
+        fork: Fork,
+        height: u32,
+        hash: BlockHash,
+        tip: BlockHash,
+    ) -> bool {
+        if self.left.as_ref().is_some_and(|(at, left)| *at == tip && left.contains(&fork.first)) {
+            return false;
+        }
+        let tip = self.segments.iter_mut().find(|s| s.target_height.is_none() && !s.complete);
+        let Some(tip) = tip.filter(|s| {
+            s.buffered_headers.is_empty() && *key == RequestKey::Headers(s.current_tip_hash)
+        }) else {
+            return false;
+        };
+        (tip.current_height, tip.current_tip_hash) = (height, hash);
+        tip.forget_declared();
+        self.fork = Some(fork);
+        true
+    }
+
+    /// Whether the tip segment, all its headers answered by the chain, leaves the fork it
+    /// follows for the chain's `tip`: the chain does not hold the fork's last header, as it
+    /// refused one, or it keeps `tip` over a window of them.
+    pub(super) fn leaves_fork(
+        &mut self,
+        tip: BlockHash,
+        holds: impl Fn(&BlockHash) -> bool,
+    ) -> bool {
+        let Some(fork) = &self.fork else {
+            return false;
+        };
+        let open = self.segments.last().filter(|s| !s.complete && s.current_tip_hash != tip);
+        let Some(segment) = open else {
+            self.fork = None;
+            return false;
+        };
+        if segment.current_height <= fork.parent.saturating_add(self.fork_window)
+            && holds(&segment.current_tip_hash)
+        {
+            return false;
+        }
+        let (at, left) = self.left.get_or_insert_with(|| (tip, VecDeque::new()));
+        if *at != tip {
+            *at = tip;
+            left.clear();
+        }
+        left.truncate(LEFT_FORKS - 1);
+        left.push_front(fork.first);
+        self.fork = None;
+        true
+    }
+
+    /// Whether the segment being stored asks from `tip`.
+    pub(super) fn continues(&self, tip: BlockHash) -> bool {
+        self.segments.get(self.next_to_store).is_some_and(|s| s.current_tip_hash == tip)
     }
 
     /// Reset the tip segment for continued syncing after initial sync completes.
@@ -434,9 +550,16 @@ mod tests {
     use dashcore::network::constants::NetworkExt;
     use dashcore::Network;
 
+    use crate::bridge::headers::{
+        header_to_consensus, headers_from_consensus, headers_to_consensus,
+    };
+    use crate::chain::checkpoints::CHECKPOINT_HEADERS;
+    use crate::chain::Checkpoint;
+    use crate::network::{MessageType, NetworkManager, SubCap};
     use crate::sync::block_headers::segment_state::SegmentState;
     use crate::test_utils::MockNetworkManager;
     use dashcore::network::message::NetworkMessage;
+    use std::sync::Arc;
 
     fn create_test_checkpoint_manager(is_testnet: bool) -> &'static CheckpointManager {
         let network = if is_testnet {
@@ -445,6 +568,10 @@ mod tests {
             Network::Mainnet
         };
         CheckpointManager::for_network(network)
+    }
+
+    fn hash_of(header: &dash_consensus::Header) -> BlockHash {
+        block_hash_from_base(&header.hash())
     }
 
     fn testnet_genesis_hash() -> BlockHash {
@@ -476,11 +603,26 @@ mod tests {
         let cm = create_test_checkpoint_manager(true);
         let mut pipeline = HeadersPipeline::new(cm);
 
-        pipeline.init(0, testnet_genesis_hash(), vec![]);
+        pipeline.init(0, testnet_genesis_hash());
 
         assert!(pipeline.is_initialized());
         // Should have segments: 0->500k, 500k->800k, 800k->1.1M, 1.1M->tip
         assert!(pipeline.segment_count() >= 3);
+    }
+
+    /// A finished segment ends at the hash the next one asks from; the locator is that one's.
+    #[test]
+    fn the_locator_below_a_request_is_an_open_segments() {
+        let mut pipeline = HeadersPipeline::new(create_test_checkpoint_manager(true));
+        pipeline.init(0, testnet_genesis_hash());
+        let boundary = pipeline.segments[1].current_tip_hash;
+        pipeline.segments[0].current_tip_hash = boundary;
+        pipeline.segments[0].complete = true;
+        for (segment, below) in pipeline.segments.iter_mut().zip([1, 2]) {
+            segment.catchup_locator = Some(vec![BlockHash::dummy(below)]);
+        }
+        let locator = pipeline.locator_below(&RequestKey::Headers(boundary));
+        assert_eq!(locator, Some(&mut vec![BlockHash::dummy(2)]));
     }
 
     #[test]
@@ -490,7 +632,7 @@ mod tests {
 
         // Start from checkpoint 500k
         let cp_500k = cm.last_checkpoint_before_height(500_000).unwrap();
-        pipeline.init(500_000, *cp_500k.hash(), vec![]);
+        pipeline.init(500_000, *cp_500k.hash());
 
         // Should have fewer segments since we're starting from 500k
         assert!(pipeline.is_initialized());
@@ -498,17 +640,66 @@ mod tests {
         assert!(pipeline.segment_count() >= 2);
     }
 
+    /// A chain past the last compiled checkpoint syncs to its tip: the open tip segment
+    /// follows the peer above the checkpoints, as on a client older than the chain.
+    #[tokio::test]
+    async fn sync_follows_the_chain_past_the_last_checkpoint() {
+        let genesis = Header::dummy(0);
+        let mut chain = vec![genesis];
+        chain.extend(Header::dummy_chain(6_500, genesis.block_hash()));
+        let chain = headers_to_consensus(&chain);
+        let checkpoints = (1..=5).map(|i| {
+            let height = i * 1_000;
+            let first = height + 1 - CHECKPOINT_HEADERS;
+            Checkpoint::new(height as u32, headers_from_consensus(&chain[first..=height])).unwrap()
+        });
+        let checkpoints = Box::leak(Box::new(CheckpointManager::new(checkpoints.collect())));
+        let mut pipeline = HeadersPipeline::new(checkpoints);
+        pipeline.init(0, genesis.block_hash());
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = pipeline
+            .requests
+            .subscribe(&network, &[MessageType::Headers], SubCap::for_kind(MessageType::Headers))
+            .await;
+
+        // Answers each request as a node does: up to 2000 headers after the locator.
+        let mut stored = 0;
+        while !pipeline.is_complete() {
+            pipeline.send_pending(&Default::default()).unwrap();
+            let locators = declared_locators(&mock).await;
+            mock.clear_sent().await;
+            assert!(!locators.is_empty(), "sync stalled at {stored}");
+            for locator in locators {
+                let start = chain.iter().position(|h| hash_of(h) == locator).unwrap() + 1;
+                let reply = &chain[start..chain.len().min(start + 2_000)];
+                pipeline.receive_headers(reply, None).unwrap();
+                pipeline.requests.cancel(&RequestKey::Headers(locator));
+                for (height, headers, _) in pipeline.take_ready_to_store() {
+                    assert_eq!(height, stored + 1);
+                    stored += headers.len() as u32;
+                }
+            }
+        }
+
+        assert_eq!(stored, 6_500);
+    }
+
     #[tokio::test]
     async fn test_pipeline_send_pending() {
         let cm = create_test_checkpoint_manager(true);
         let mut pipeline = HeadersPipeline::new(cm);
 
-        pipeline.init(0, testnet_genesis_hash(), vec![]);
+        pipeline.init(0, testnet_genesis_hash());
 
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = pipeline
+            .requests
+            .subscribe(&network, &[MessageType::Headers], SubCap::for_kind(MessageType::Headers))
+            .await;
 
-        let sent = pipeline.send_pending(&network).await.unwrap();
+        let sent = pipeline.send_pending(&Default::default()).unwrap();
 
         assert_eq!(sent, ACTIVE_SEGMENT_WINDOW.min(pipeline.segment_count()));
 
@@ -524,7 +715,7 @@ mod tests {
 
             // A tick re-declares the whole window, but only the segment exposed by
             // draining the head has a new request.
-            assert_eq!(pipeline.send_pending(&network).await.unwrap(), 1);
+            assert_eq!(pipeline.send_pending(&Default::default()).unwrap(), 1);
             assert!(declared_locators(&mock)
                 .await
                 .contains(&pipeline.segments[ACTIVE_SEGMENT_WINDOW].current_tip_hash));
@@ -536,7 +727,7 @@ mod tests {
         let cm = create_test_checkpoint_manager(true);
         let mut pipeline = HeadersPipeline::new(cm);
 
-        pipeline.init(0, testnet_genesis_hash(), vec![]);
+        pipeline.init(0, testnet_genesis_hash());
 
         assert!(!pipeline.is_complete());
     }
@@ -546,7 +737,7 @@ mod tests {
         let cm = create_test_checkpoint_manager(true);
         let mut pipeline = HeadersPipeline::new(cm);
 
-        pipeline.init(0, testnet_genesis_hash(), vec![]);
+        pipeline.init(0, testnet_genesis_hash());
 
         let ready = pipeline.take_ready_to_store();
         assert!(ready.is_empty());
@@ -573,7 +764,7 @@ mod tests {
         let mut header = Header::dummy(1);
         header.prev_blockhash = tip_hash;
 
-        let matched = pipeline.receive_headers(&[header.into()]).unwrap();
+        let matched = pipeline.receive_headers(&[header_to_consensus(&header)], None).unwrap();
         assert_eq!(matched, Some(0), "Tip segment should accept unsolicited post-sync headers");
 
         assert!(!pipeline.segments[0].complete, "Tip segment should be reset to non-complete");
@@ -593,37 +784,28 @@ mod tests {
         pipeline.next_to_store = 1;
         pipeline.segments = vec![tip];
 
-        let headers = Header::dummy_chain(2, tip_hash)
-            .into_iter()
-            .map(HashedBlockHeader::from)
-            .collect::<Vec<_>>();
-        let matched = pipeline.receive_headers(&headers).unwrap();
+        let headers = headers_to_consensus(&Header::dummy_chain(2, tip_hash));
+        let matched = pipeline.receive_headers(&headers, None).unwrap();
 
         assert_eq!(matched, Some(0));
         assert!(!pipeline.segments[0].complete);
-        assert_eq!(pipeline.segments[0].current_tip_hash, *headers[1].hash());
+        assert_eq!(pipeline.segments[0].current_tip_hash, hash_of(&headers[1]));
         assert_eq!(pipeline.segments[0].current_height, 1002);
         assert_eq!(pipeline.segments[0].buffered_headers, headers);
         assert_eq!(pipeline.next_to_store, 0);
-        assert_eq!(pipeline.take_ready_to_store(), vec![(1001, headers.clone())]);
+        assert_eq!(pipeline.take_ready_to_store(), vec![(1001, headers.clone(), vec![])]);
 
         // The next batch starts above the stored one, not at the segment start.
         pipeline.mark_tip_complete();
-        let next: Vec<HashedBlockHeader> = Header::dummy_chain(1, *headers[1].hash())
-            .iter()
-            .map(HashedBlockHeader::from)
-            .collect();
-        assert_eq!(pipeline.receive_headers(&next).unwrap(), Some(0));
-        assert_eq!(pipeline.take_ready_to_store(), vec![(1003, next)]);
+        let next = headers_to_consensus(&Header::dummy_chain(1, hash_of(&headers[1])));
+        assert_eq!(pipeline.receive_headers(&next, None).unwrap(), Some(0));
+        assert_eq!(pipeline.take_ready_to_store(), vec![(1003, next, vec![])]);
     }
 
     #[tokio::test]
     async fn test_reopened_tip_does_not_strand_unfinished_segments() {
-        let chain = Header::dummy_chain(6, BlockHash::dummy(0))
-            .into_iter()
-            .map(HashedBlockHeader::from)
-            .collect::<Vec<_>>();
-        let checkpoint_hash = *chain[3].hash();
+        let chain = headers_to_consensus(&Header::dummy_chain(6, BlockHash::dummy(0)));
+        let checkpoint_hash = hash_of(&chain[3]);
 
         for reopen_with_header in [true, false] {
             let cm = create_test_checkpoint_manager(true);
@@ -634,13 +816,13 @@ mod tests {
             ]);
 
             // Segment 0 is half downloaded while the tip segment already reached the peer's tip.
-            assert_eq!(pipeline.receive_headers(&chain[..2]).unwrap(), Some(0));
-            assert_eq!(pipeline.receive_headers(&chain[4..5]).unwrap(), Some(1));
-            assert_eq!(pipeline.receive_headers(&[]).unwrap(), Some(1));
+            assert_eq!(pipeline.receive_headers(&chain[..2], None).unwrap(), Some(0));
+            assert_eq!(pipeline.receive_headers(&chain[4..5], None).unwrap(), Some(1));
+            assert_eq!(pipeline.receive_headers(&[], None).unwrap(), Some(1));
             assert!(pipeline.is_tip_complete());
 
             let tip_end = if reopen_with_header {
-                assert_eq!(pipeline.receive_headers(&chain[5..]).unwrap(), Some(1));
+                assert_eq!(pipeline.receive_headers(&chain[5..], None).unwrap(), Some(1));
                 6
             } else {
                 assert!(pipeline.reset_tip_segment());
@@ -649,16 +831,24 @@ mod tests {
 
             let mock = Arc::new(MockNetworkManager::new());
             let network: Arc<dyn NetworkManager> = mock.clone();
-            pipeline.send_pending(&network).await.unwrap();
+            let _sub = pipeline
+                .requests
+                .subscribe(
+                    &network,
+                    &[MessageType::Headers],
+                    SubCap::for_kind(MessageType::Headers),
+                )
+                .await;
+            pipeline.send_pending(&Default::default()).unwrap();
             assert!(
-                declared_locators(&mock).await.contains(chain[1].hash()),
+                declared_locators(&mock).await.contains(&hash_of(&chain[1])),
                 "unfinished segment 0 stopped requesting its headers"
             );
 
-            assert_eq!(pipeline.receive_headers(&chain[2..4]).unwrap(), Some(0));
+            assert_eq!(pipeline.receive_headers(&chain[2..4], None).unwrap(), Some(0));
             assert_eq!(
                 pipeline.take_ready_to_store(),
-                vec![(1, chain[..4].to_vec()), (5, chain[4..tip_end].to_vec())]
+                vec![(1, chain[..4].to_vec(), vec![]), (5, chain[4..tip_end].to_vec(), vec![])]
             );
         }
     }
@@ -671,7 +861,7 @@ mod tests {
             let mut segment =
                 SegmentState::new(id, id as u32, start_hash, Some(id as u32 + 1), None);
             segment.complete = true;
-            segment.buffered_headers.push(Header::dummy(id as u32).into());
+            segment.buffered_headers.push(header_to_consensus(&Header::dummy(id as u32)));
             segments.push(segment);
         }
         segments.push(SegmentState::new(
@@ -688,11 +878,15 @@ mod tests {
 
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        let _sub = pipeline
+            .requests
+            .subscribe(&network, &[MessageType::Headers], SubCap::for_kind(MessageType::Headers))
+            .await;
 
-        assert_eq!(pipeline.send_pending(&network).await.unwrap(), 0);
+        assert_eq!(pipeline.send_pending(&Default::default()).unwrap(), 0);
         assert_eq!(pipeline.take_ready_to_store().len(), ACTIVE_SEGMENT_WINDOW);
         assert_eq!(pipeline.next_to_store, ACTIVE_SEGMENT_WINDOW);
-        assert_eq!(pipeline.send_pending(&network).await.unwrap(), 1);
+        assert_eq!(pipeline.send_pending(&Default::default()).unwrap(), 1);
 
         assert_eq!(
             declared_locators(&mock).await,
@@ -702,10 +896,10 @@ mod tests {
 
         // Re-declaring an unanswered request is not new. After an empty reply, the same
         // locator is a new request again.
-        assert_eq!(pipeline.send_pending(&network).await.unwrap(), 0);
-        assert_eq!(pipeline.receive_headers(&[]).unwrap(), Some(ACTIVE_SEGMENT_WINDOW));
+        assert_eq!(pipeline.send_pending(&Default::default()).unwrap(), 0);
+        assert_eq!(pipeline.receive_headers(&[], None).unwrap(), Some(ACTIVE_SEGMENT_WINDOW));
         assert!(pipeline.reset_tip_segment());
-        assert_eq!(pipeline.send_pending(&network).await.unwrap(), 1);
+        assert_eq!(pipeline.send_pending(&Default::default()).unwrap(), 1);
     }
 
     #[test]
@@ -735,7 +929,7 @@ mod tests {
         header.prev_blockhash = shared_hash;
 
         // Route headers should go to segment 1, not the completed segment 0
-        let matched = pipeline.receive_headers(&[header.into()]).unwrap();
+        let matched = pipeline.receive_headers(&[header_to_consensus(&header)], None).unwrap();
         assert_eq!(matched, Some(1), "Headers should route to segment 1, not completed segment 0");
 
         // Segment 0 should still have no extra buffered headers
@@ -763,7 +957,8 @@ mod tests {
 
         // Another peer sends the same header (prev_blockhash is old tip, first
         // header hash matches the segment's current tip)
-        let matched = pipeline.receive_headers(&[first_header.into()]).unwrap();
+        let matched =
+            pipeline.receive_headers(&[header_to_consensus(&first_header)], None).unwrap();
         assert_eq!(matched, None, "Duplicate headers should be silently ignored");
         assert!(pipeline.segments[0].buffered_headers.is_empty());
     }
@@ -775,11 +970,10 @@ mod tests {
         let cm = create_test_checkpoint_manager(true);
         let checkpoint = cm.checkpoints().next().unwrap();
         let segment = |id, start_height, start_hash| {
-            let buffered: Vec<HashedBlockHeader> =
-                Header::dummy_chain(30, start_hash).iter().map(HashedBlockHeader::from).collect();
+            let buffered = headers_to_consensus(&Header::dummy_chain(30, start_hash));
             let mut segment = SegmentState::new(id, start_height, start_hash, None, None);
             segment.current_height = start_height + 30;
-            segment.current_tip_hash = *buffered[29].hash();
+            segment.current_tip_hash = hash_of(&buffered[29]);
             segment.buffered_headers = buffered;
             segment
         };
@@ -791,7 +985,7 @@ mod tests {
             segment(1, checkpoint.height() + 100, BlockHash::dummy(10)),
         ];
         let recent = |segment: &SegmentState| -> Vec<Header> {
-            segment.buffered_headers[6..].iter().map(|header| *header.header()).collect()
+            segment.buffered_headers[6..].iter().map(|h| header_from_base(h.raw())).collect()
         };
 
         let at_checkpoint = &pipeline.segments[0];
@@ -823,12 +1017,12 @@ mod tests {
         completed.current_tip_hash = shared_hash;
         let mut completed_header = Header::dummy(1);
         completed_header.prev_blockhash = BlockHash::dummy(0);
-        completed.buffered_headers.push(HashedBlockHeader::from(completed_header));
+        completed.buffered_headers.push(header_to_consensus(&completed_header));
 
         let mut mid = SegmentState::new(1, 100, shared_hash, Some(200), None);
         let mut mid_header = Header::dummy(2);
         mid_header.prev_blockhash = shared_hash;
-        mid.receive_headers(&[mid_header.into()]).unwrap();
+        mid.receive_headers(&[header_to_consensus(&mid_header)]).unwrap();
         let mid_preserved_tip = mid.current_tip_hash;
         let mid_preserved_height = mid.current_height;
         let mid_preserved_buffered = mid.buffered_headers.len();
