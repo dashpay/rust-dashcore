@@ -1384,24 +1384,57 @@ mod tests {
         let storage = DiskStorageManager::new(&config).await.unwrap();
         // A file in place of the folder makes every save fail.
         fs::write(temp_dir.path().join("filters"), []).unwrap();
-        let mut manager = create_test_manager().await;
-        manager.filter_storage = storage.filters();
-        // The last batch reaches into a third segment, so one of the two in memory has to be saved.
-        for heights in [0..500, 500..1_500, 1_500..2_500, 2_500..3_500, 3_500..4_500] {
-            let (start, end) = (heights.start, heights.end - 1);
-            let filters = heights
-                .map(|h| (FilterMatchKey::new(h, BlockHash::dummy(h)), BlockFilter::new(&[1])))
-                .collect();
-            manager.pending_batches.insert(FiltersBatch::new(start, end, filters));
+        let headers: Vec<_> =
+            Header::dummy_batch(0..4_500).iter().map(HashedBlockHeader::from).collect();
+        storage.block_headers().write().await.store_headers(&headers).await.unwrap();
+        let filter = BlockFilter::new(&[0; 32]);
+        let mut filter_headers = vec![FilterHeader::from_byte_array([1; 32])];
+        for height in 0..4_000 {
+            filter_headers.push(filter.filter_header(&filter_headers[height]));
         }
+        let filter_header_storage = storage.filter_headers();
+        filter_header_storage
+            .write()
+            .await
+            .store_filter_headers_at_height(&filter_headers, 499)
+            .await
+            .unwrap();
+        let mut wallet = MockWallet::new();
+        wallet.update_wallet_synced_height(&MOCK_WALLET_ID, 499);
+        let mut manager = FiltersManager::new(
+            Arc::new(RwLock::new(wallet)),
+            storage.block_headers(),
+            filter_header_storage,
+            storage.filters(),
+            0,
+        )
+        .await
+        .unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let event = SyncEvent::FilterHeadersSyncComplete {
+            tip_height: 4_499,
+        };
+        manager.handle_sync_event(&event, &network).await.unwrap();
 
-        let result = manager.store_and_match_batches().await;
+        // The fourth batch reaches into a third segment, so one of the two in memory has to be
+        // saved. It is stored with its last filter.
+        let mut result = Ok(vec![]);
+        for header in &headers[500..] {
+            result.unwrap();
+            let message = NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: *header.hash(),
+                filter: filter.content.clone(),
+            });
+            result = manager.handle_message(test_socket_address(1), message.into(), &network).await;
+        }
 
         assert!(matches!(result, Err(SyncError::Storage(StorageError::WriteFailed(_)))));
         let filters = storage.filters();
         let filters = filters.read().await;
         assert_eq!(filters.filter_tip_height().await.unwrap(), 3_999);
-        assert_eq!(filters.load_filters(0..4_000).await.unwrap(), vec![vec![1]; 4_000]);
+        let stored = filters.load_filters(500..4_000).await.unwrap();
+        assert!(stored.iter().all(|stored| *stored == filter.content));
     }
 
     async fn create_multi_test_manager<W: WalletInterface>(

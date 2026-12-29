@@ -1063,11 +1063,16 @@ mod tests {
         )
         .await
         .unwrap();
-        manager.pipeline.init(20_009, *chain[20_009].hash(), vec![]);
-        manager.pipeline.sync_below(9_999, *chain[9_999].hash(), 10_009, *chain[10_009].hash());
-        manager.pipeline.receive_headers(&chain[10_000..10_010]).unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        manager.start_sync(&network).await.unwrap();
+        let event = SyncEvent::HeadersBackfillNeeded {
+            height: 9_990,
+        };
+        manager.handle_sync_event(&event, &network).await.unwrap();
 
-        let result = manager.store_ready_batches(vec![]).await;
+        let below = chain[10_000..10_010].iter().map(|header| *header.header()).collect();
+        let message = NetworkMessage::Headers(below).into();
+        let result = manager.handle_message(test_socket_address(1), message, &network).await;
 
         assert!(matches!(result, Err(SyncError::Storage(StorageError::WriteFailed(_)))));
     }
