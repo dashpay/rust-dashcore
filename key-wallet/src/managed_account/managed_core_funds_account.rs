@@ -717,69 +717,6 @@ impl ManagedCoreFundsAccount {
         }
     }
 
-    /// Returns the recorded unconfirmed transactions that `tx` provably beat to one of its
-    /// inputs.
-    ///
-    /// When `tx` arrives with a final context — in a block, or InstantSend
-    /// locked — every input it spends is settled under Dash consensus. Any
-    /// *other* transaction we recorded that spends the same outpoint can
-    /// therefore never confirm, and the UTXOs it contributed (its change) are
-    /// money that does not exist. Nothing else removes them: the loser is not
-    /// in a block, so no block processing revisits it, and mempool expiry in
-    /// dash-spv only drops its own tracking without telling the wallet. Left
-    /// alone they are counted permanently — and as *confirmed*, not merely
-    /// unconfirmed, whenever the trusted-self-send rule applies to them,
-    /// which also makes them selectable by coin selection.
-    ///
-    /// This is deliberately narrow. It fires only on proof — a conflicting
-    /// spend that is itself final — never on a timeout: the p2p network has no
-    /// negative signal (modern Dash Core removed BIP61 `reject`), so a
-    /// transaction that merely went quiet may still be alive in a miner's
-    /// mempool, and un-applying it would re-expose its inputs to coin
-    /// selection and invite a double-spend.
-    pub(crate) fn transactions_beaten_by(
-        &self,
-        tx: &Transaction,
-        context: &TransactionContext,
-    ) -> BTreeSet<Txid> {
-        if !(context.confirmed() || context.is_instant_send()) {
-            return BTreeSet::new();
-        }
-        let mut unconfirmed =
-            self.keys.transactions().iter().filter(|(_, record)| !record.is_confirmed()).peekable();
-        // Each account is asked, so the hash of a large transaction is worth avoiding.
-        if unconfirmed.peek().is_none() {
-            return BTreeSet::new();
-        }
-
-        let winner = tx.txid();
-        let spent: BTreeSet<OutPoint> =
-            tx.input.iter().map(|input| input.previous_output).collect();
-
-        // A finalized transaction keeps only its txid, so a chainlocked record
-        // can never be a loser here — and must not be, since it is settled.
-        unconfirmed
-            .filter(|(txid, record)| {
-                // Precedence, per DIP-10: a chainlock is final over
-                // everything, an InstantSend lock is final against a double
-                // spend, and a plain block is provisional until its own
-                // chainlock lands. So an IS-locked record may only be evicted
-                // by a chainlocked arrival — a plain `InBlock` winner cannot
-                // overrule a lock the network already signed, and the block
-                // it arrived in can still reorg away.
-                let loser_is_locked = record.context.is_instant_send();
-                **txid != winner
-                    && (!loser_is_locked || context.is_chain_locked())
-                    && record
-                        .transaction
-                        .input
-                        .iter()
-                        .any(|input| spent.contains(&input.previous_output))
-            })
-            .map(|(txid, _)| *txid)
-            .collect()
-    }
-
     /// Drop the outputs and the unconfirmed records of `losers`: transactions that `winner` beat,
     /// and their descendants. The coins in `spent` stay spent, because a final transaction took
     /// them.
@@ -1580,6 +1517,67 @@ fn adopt_owned_outputs(
         record.recompute_net_and_direction();
     }
     adopted
+}
+
+/// Returns the recorded unconfirmed transactions that `tx` provably beat to one of its
+/// inputs.
+///
+/// When `tx` arrives with a final context — in a block, or InstantSend
+/// locked — every input it spends is settled under Dash consensus. Any
+/// *other* transaction we recorded that spends the same outpoint can
+/// therefore never confirm, and the UTXOs it contributed (its change) are
+/// money that does not exist. Nothing else removes them: the loser is not
+/// in a block, so no block processing revisits it, and mempool expiry in
+/// dash-spv only drops its own tracking without telling the wallet. Left
+/// alone they are counted permanently — and as *confirmed*, not merely
+/// unconfirmed, whenever the trusted-self-send rule applies to them,
+/// which also makes them selectable by coin selection.
+///
+/// This is deliberately narrow. It fires only on proof — a conflicting
+/// spend that is itself final — never on a timeout: the p2p network has no
+/// negative signal (modern Dash Core removed BIP61 `reject`), so a
+/// transaction that merely went quiet may still be alive in a miner's
+/// mempool, and un-applying it would re-expose its inputs to coin
+/// selection and invite a double-spend.
+pub(crate) fn transactions_beaten_by<'a>(
+    records: impl Iterator<Item = &'a TransactionRecord>,
+    tx: &Transaction,
+    context: &TransactionContext,
+) -> BTreeSet<Txid> {
+    if !(context.confirmed() || context.is_instant_send()) {
+        return BTreeSet::new();
+    }
+    let mut unconfirmed = records.filter(|record| !record.is_confirmed()).peekable();
+    // The hash of a large transaction is worth avoiding.
+    if unconfirmed.peek().is_none() {
+        return BTreeSet::new();
+    }
+
+    let winner = tx.txid();
+    let spent: BTreeSet<OutPoint> = tx.input.iter().map(|input| input.previous_output).collect();
+
+    // A finalized transaction keeps only its txid, so a chainlocked record
+    // can never be a loser here — and must not be, since it is settled.
+    unconfirmed
+        .filter(|record| {
+            // Precedence, per DIP-10: a chainlock is final over
+            // everything, an InstantSend lock is final against a double
+            // spend, and a plain block is provisional until its own
+            // chainlock lands. So an IS-locked record may only be evicted
+            // by a chainlocked arrival — a plain `InBlock` winner cannot
+            // overrule a lock the network already signed, and the block
+            // it arrived in can still reorg away.
+            let loser_is_locked = record.context.is_instant_send();
+            record.txid != winner
+                && (!loser_is_locked || context.is_chain_locked())
+                && record
+                    .transaction
+                    .input
+                    .iter()
+                    .any(|input| spent.contains(&input.previous_output))
+        })
+        .map(|record| record.txid)
+        .collect()
 }
 
 /// Adds to `losers` every unconfirmed, unlocked transaction in `records` that is built on one of

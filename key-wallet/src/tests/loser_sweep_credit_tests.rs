@@ -7,7 +7,7 @@ use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 #[cfg(not(feature = "keep-finalized-transactions"))]
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::{Address, BlockHash, OutPoint, Transaction, TxIn, TxOut};
+use dashcore::{Address, BlockHash, OutPoint, Transaction, TxIn, TxOut, Txid};
 use test_case::test_case;
 
 use crate::managed_account::managed_account_ref::ManagedAccountRef;
@@ -162,10 +162,12 @@ async fn a_coin_whose_funding_the_same_sweep_removed_is_not_credited(l2_loses_an
     assert_eq!(ctx.managed_wallet.balance.total(), 0);
 }
 
-/// L loses to W. An asset lock spends an output of L that pays someone else and credits our
-/// identity key, so only the identity account records it. It goes with L.
+/// An asset lock spends a coin that is not ours and credits our identity key, so only the
+/// identity account records it. It goes when it loses to W, or when its parent L does.
+#[test_case(true; "its parent loses")]
+#[test_case(false; "it shares an input with w")]
 #[tokio::test]
-async fn an_asset_lock_only_the_identity_account_holds_is_swept_with_its_parent() {
+async fn an_asset_lock_only_the_identity_account_holds_is_swept(built_on_a_loser: bool) {
     let (mut ctx, a, _) = funded().await;
     let xpub = ctx.wallet.accounts.identity_registration.as_ref().expect("account").account_xpub;
     let identity_address = ctx
@@ -175,15 +177,23 @@ async fn an_asset_lock_only_the_identity_account_holds_is_swept_with_its_parent(
         .next_address(Some(&xpub))
         .expect("identity address");
 
-    let loser = spend(&[a], A - 1_000);
-    ctx.check_transaction(&loser, TransactionContext::Mempool).await;
-    let mut asset_lock = spend(&[OutPoint::new(loser.txid(), 0)], A - 2_000);
+    let foreign = OutPoint::new(Txid::from_byte_array([9; 32]), 0);
+    let (input, contested) = if built_on_a_loser {
+        let loser = spend(&[a], A - 1_000);
+        ctx.check_transaction(&loser, TransactionContext::Mempool).await;
+        (OutPoint::new(loser.txid(), 0), a)
+    } else {
+        (foreign, foreign)
+    };
+    let credited = A - 2_000;
+    let mut asset_lock = spend(&[input], credited);
     asset_lock.version = 3;
+    asset_lock.output[0].script_pubkey = ScriptBuf::new_op_return(&[]);
     asset_lock.special_transaction_payload =
         Some(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
             version: 1,
             credit_outputs: vec![TxOut {
-                value: A - 2_000,
+                value: credited,
                 script_pubkey: identity_address.script_pubkey(),
             }],
         }));
@@ -194,7 +204,7 @@ async fn an_asset_lock_only_the_identity_account_holds_is_swept_with_its_parent(
     assert_eq!(holders.len(), 1);
     assert!(holders[0].as_funds().is_none(), "only the identity account holds it");
 
-    let winner = spend(&[a], A - 3_000);
+    let winner = spend(&[contested], A - 3_000);
     let result = ctx.check_transaction(&winner, TransactionContext::InBlock(block_info(101))).await;
     assert!(result.swept_transactions.contains(&asset_lock.txid()));
     assert!(!ctx.managed_wallet.accounts.all_accounts().iter().any(is_held));
