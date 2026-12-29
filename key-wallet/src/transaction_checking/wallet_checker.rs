@@ -415,6 +415,20 @@ impl ManagedWalletInfo {
             return None;
         }
 
+        if context == TransactionContext::Mempool {
+            if let Some(winner) = self.instant_locked_conflict(tx) {
+                tracing::info!(
+                    %txid,
+                    locked_txid = %winner,
+                    "Not recording a transaction whose input an InstantSend-locked one spends"
+                );
+                return Some(TransactionCheckResult {
+                    conflicts_with: Some(winner),
+                    ..TransactionCheckResult::default()
+                });
+            }
+        }
+
         // Classify the transaction
         let tx_type = TransactionRouter::classify_transaction(tx);
 
@@ -454,6 +468,12 @@ impl ManagedWalletInfo {
             let sweep = self.sweep_conflicts(tx, &context);
             result.swept_transactions = sweep.txids;
             result.released_outpoints = sweep.released_outpoints;
+            // An irrelevant winner is not recorded below, but what it swept can still be
+            // delivered again.
+            let swept = !result.swept_transactions.is_empty();
+            if swept && context.is_instant_send() && !result.is_relevant {
+                self.note_instant_locked_spends(tx);
+            }
         }
 
         if !update_state {
@@ -504,6 +524,7 @@ impl ManagedWalletInfo {
                 }
                 // A stale full delivery must leave the lock-only UTXO notification available.
                 self.instant_send_locks.insert(txid);
+                self.note_instant_locked_spends(tx);
                 // Extend a backfilled account's windows and check again before recording it, as on
                 // first sight, so its record holds every output. An account already holding the
                 // record only changes context; its derivations travel with the block's new record.
@@ -604,6 +625,7 @@ impl ManagedWalletInfo {
             // Populate dedup sets when a tx arrives with an initial IS status
             if context.is_instant_send() {
                 self.instant_send_locks.insert(txid);
+                self.note_instant_locked_spends(tx);
             }
 
             let wallet_net = result.total_received as i64 - result.total_sent as i64;

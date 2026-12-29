@@ -232,6 +232,7 @@ impl ManagedWalletInfo {
             });
             self.give_back(taken, &result.released_outpoints);
         }
+        self.settle_instant_locked_spends(tx, context, &result.txids);
         result
     }
 

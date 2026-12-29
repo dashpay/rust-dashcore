@@ -99,6 +99,10 @@ pub struct TransactionCheckResult {
     /// a ProRegTx. Filled also for an otherwise irrelevant transaction. See
     /// [`ManagedWalletInfo::locked_outpoints`](crate::wallet::ManagedWalletInfo::locked_outpoints).
     pub locked_outpoints: Vec<OutPoint>,
+    /// The InstantSend-locked transaction that already spends an input of the checked one,
+    /// which arrived unlocked and unconfirmed. The checked transaction can never confirm, so
+    /// it is not recorded and every other field keeps its default.
+    pub conflicts_with: Option<Txid>,
 }
 
 /// Enum representing the type of Core account that matched with embedded data

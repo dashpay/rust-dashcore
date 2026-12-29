@@ -1179,6 +1179,10 @@ async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height() {
          consumer a finality horizon the winner does not have"
     );
     assert_eq!(swept.4, &vec![coin_b], "only the coin the winner did not take is released");
+
+    manager.process_mempool_transaction(&loser, None).await;
+    let events = drain_events(&mut rx);
+    assert!(events.is_empty(), "the loser is not recorded again, got {:?}", events);
 }
 
 #[tokio::test]

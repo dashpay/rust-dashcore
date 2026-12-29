@@ -22,6 +22,7 @@ use super::balance::WalletCoreBalance;
 use super::metadata::WalletMetadata;
 use crate::account::ManagedAccountCollection;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
+use crate::transaction_checking::TransactionContext;
 use crate::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::ChildIndex;
@@ -63,6 +64,10 @@ pub struct ManagedWalletInfo {
     /// Transactions that have received an InstantSend lock.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) instant_send_locks: HashSet<Txid>,
+    /// Outpoints spent by InstantSend-locked transactions that are not mined yet, each
+    /// with its spender. An unlocked transaction spending one of them can never confirm.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) instant_locked_spends: BTreeMap<OutPoint, Txid>,
     /// Outpoints observed spent by transactions seen in a processed block,
     /// mapped to the height of the block that spent them.
     ///
@@ -251,6 +256,10 @@ mod observed_spent_outpoints_serde {
 #[cfg(feature = "serde")]
 const MAX_OBSERVED_SPENT_OUTPOINTS: usize = 1_000_000;
 
+/// Upper bound on the number of [`ManagedWalletInfo::instant_locked_spends`] entries. An
+/// entry goes once its spender is mined, so only a flood of locked spends reaches it.
+pub(crate) const MAX_INSTANT_LOCKED_SPENDS: usize = 100_000;
+
 impl ManagedWalletInfo {
     /// Create new managed wallet info with network and wallet ID
     pub fn new(network: Network, wallet_id: [u8; 32]) -> Self {
@@ -263,6 +272,7 @@ impl ManagedWalletInfo {
             accounts: ManagedAccountCollection::new(),
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
+            instant_locked_spends: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -282,6 +292,7 @@ impl ManagedWalletInfo {
             accounts: ManagedAccountCollection::new(),
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
+            instant_locked_spends: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -311,6 +322,7 @@ impl ManagedWalletInfo {
             accounts: ManagedAccountCollection::from_account_collection(&wallet.accounts),
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
+            instant_locked_spends: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -555,6 +567,57 @@ impl ManagedWalletInfo {
         for input in &tx.input {
             self.observed_spent_outpoints.insert(input.previous_output, height);
         }
+    }
+
+    /// Remember the inputs of `tx`, an InstantSend-locked transaction that is not mined.
+    pub(crate) fn note_instant_locked_spends(&mut self, tx: &Transaction) {
+        let txid = tx.txid();
+        for input in &tx.input {
+            self.instant_locked_spends.insert(input.previous_output, txid);
+        }
+        let excess = self.instant_locked_spends.len().saturating_sub(MAX_INSTANT_LOCKED_SPENDS);
+        if excess > 0 {
+            tracing::warn!(excess, "Too many InstantSend-locked spends, forgetting some");
+            for _ in 0..excess {
+                self.instant_locked_spends.pop_first();
+            }
+        }
+    }
+
+    /// Forget the locked spends that the final transaction `tx` settled: its own once it is
+    /// mined, those of a transaction in `swept`, and those a ChainLocked `tx` overturned.
+    pub(crate) fn settle_instant_locked_spends(
+        &mut self,
+        tx: &Transaction,
+        context: &TransactionContext,
+        swept: &[Txid],
+    ) {
+        if self.instant_locked_spends.is_empty() {
+            return;
+        }
+        let mut settled: BTreeSet<Txid> = swept.iter().copied().collect();
+        if context.confirmed() {
+            let txid = tx.txid();
+            settled.extend(
+                tx.input
+                    .iter()
+                    .filter_map(|input| self.instant_locked_spends.get(&input.previous_output))
+                    .filter(|spender| **spender == txid || context.is_chain_locked()),
+            );
+        }
+        if !settled.is_empty() {
+            self.instant_locked_spends.retain(|_, spender| !settled.contains(spender));
+        }
+    }
+
+    /// Returns the InstantSend-locked transaction, other than `tx` itself, that spends an
+    /// input of `tx`.
+    pub(crate) fn instant_locked_conflict(&self, tx: &Transaction) -> Option<Txid> {
+        tx.input
+            .iter()
+            .filter_map(|input| self.instant_locked_spends.get(&input.previous_output))
+            .find(|spender| **spender != tx.txid())
+            .copied()
     }
 
     /// Evict [`Self::observed_spent_outpoints`] entries at or below the finality
