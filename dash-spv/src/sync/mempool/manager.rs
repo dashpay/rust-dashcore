@@ -46,7 +46,7 @@ const MAX_QUEUED_PER_PEER: usize = MAX_INV_SIZE;
 /// Maximum number of pending IS locks awaiting their corresponding transaction.
 const MAX_PENDING_IS_LOCKS: usize = 1000;
 
-/// Maximum number of swept txids whose copies from peers are ignored.
+/// Maximum number of swept txids remembered, so that no copy of them is sent or recorded again.
 const MAX_SWEPT_TXIDS: usize = 1000;
 
 /// How long a downloaded txid stays in the dedup map.

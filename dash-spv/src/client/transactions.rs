@@ -26,6 +26,9 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// [`broadcast_transaction_and_wait`](Self::broadcast_transaction_and_wait)
     /// to await that outcome directly.
     ///
+    /// A transaction the wallet recently swept is not sent. The event reports it
+    /// as [`BroadcastResult::Conflicted`] at once.
+    ///
     /// With mempool tracking disabled there is no acceptance tracking and the
     /// transaction is simply sent to all connected peers.
     pub async fn broadcast_transaction(&self, tx: &dashcore::Transaction) -> Result<()> {
