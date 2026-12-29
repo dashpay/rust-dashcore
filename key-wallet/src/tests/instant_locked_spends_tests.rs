@@ -181,7 +181,6 @@ async fn a_spend_is_taken_once_a_chain_lock_overturned_the_lock(
     let spend = spend(&[coin], &[&change], 700_000);
     if late_chain_lock {
         ctx.check_transaction(&block_winner, in_block(101)).await;
-        ctx.managed_wallet.update_synced_height(101);
         let result = ctx.check_transaction(&spend, TransactionContext::Mempool).await;
         assert_eq!(result.conflicts_with, Some(overturned.txid()), "a plain block is not final");
         ctx.managed_wallet.apply_chain_lock(ChainLock::dummy(101));
@@ -254,6 +253,49 @@ async fn a_spend_is_taken_once_a_block_swept_the_reorged_winner() {
     assert!(ctx.bip44_account().transactions().contains_key(&spend.txid()));
 }
 
+/// The descendants share no input with the locked transaction.
+#[tokio::test]
+async fn descendants_of_a_refused_spend_are_refused_until_the_lock_is_overturned() {
+    let (mut ctx, coin) = funded().await;
+    let change = change_address(&mut ctx);
+    let winner = spend(&[coin, foreign_coin(7)], &[&change], 950_000);
+    ctx.check_transaction(&winner, locked(&winner)).await;
+    let balance = ctx.managed_wallet.balance;
+
+    let change = change_address(&mut ctx);
+    let refused = spend(&[coin], &[&change], 900_000);
+    let child = spend(&[OutPoint::new(refused.txid(), 0)], &[&change], 800_000);
+    let grandchild = spend(&[OutPoint::new(child.txid(), 0)], &[&change], 700_000);
+    for tx in [&refused, &child, &grandchild] {
+        let result = ctx.check_transaction(tx, TransactionContext::Mempool).await;
+        assert_eq!(result.conflicts_with, Some(winner.txid()));
+        assert!(!ctx.bip44_account().transactions().contains_key(&tx.txid()));
+    }
+    assert_eq!(ctx.managed_wallet.balance, balance);
+
+    let block_winner = spend(&[foreign_coin(7)], &[&elsewhere()], 1_000);
+    ctx.check_transaction(&block_winner, chain_locked(101)).await;
+    for tx in [&refused, &child, &grandchild] {
+        let result = ctx.check_transaction(tx, TransactionContext::Mempool).await;
+        assert_eq!(result.conflicts_with, None);
+        assert!(ctx.bip44_account().transactions().contains_key(&tx.txid()));
+    }
+}
+
+#[tokio::test]
+async fn mining_the_winner_forgets_the_transactions_it_beat() {
+    let (mut ctx, coin) = funded().await;
+    let change = change_address(&mut ctx);
+    let winner = spend(&[coin], &[&change], 900_000);
+    ctx.check_transaction(&winner, locked(&winner)).await;
+    let refused = spend(&[coin], &[&change], 800_000);
+    ctx.check_transaction(&refused, TransactionContext::Mempool).await;
+    assert_eq!(ctx.managed_wallet.refused_transactions.len(), 1);
+
+    ctx.check_transaction(&winner, in_block(101)).await;
+    assert!(ctx.managed_wallet.refused_transactions.is_empty());
+}
+
 #[tokio::test]
 async fn the_locked_spends_the_wallet_remembers_are_bounded() {
     let mut ctx = TestWalletContext::new_random();
@@ -263,4 +305,12 @@ async fn the_locked_spends_the_wallet_remembers_are_bounded() {
     let tx = spend(&inputs, &[&ctx.receive_address], COIN);
     ctx.check_transaction(&tx, locked(&tx)).await;
     assert_eq!(ctx.managed_wallet.instant_locked_spends.len(), MAX_INSTANT_LOCKED_SPENDS);
+
+    let (input, _) = ctx.managed_wallet.instant_locked_spends.last_key_value().unwrap();
+    let mut refused = spend(&[*input], &[&ctx.receive_address], COIN);
+    for lock_time in 0..=MAX_INSTANT_LOCKED_SPENDS as u32 {
+        refused.lock_time = lock_time;
+        ctx.check_transaction(&refused, TransactionContext::Mempool).await;
+    }
+    assert_eq!(ctx.managed_wallet.refused_transactions.len(), MAX_INSTANT_LOCKED_SPENDS);
 }

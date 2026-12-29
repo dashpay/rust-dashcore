@@ -420,8 +420,9 @@ impl ManagedWalletInfo {
                 tracing::info!(
                     %txid,
                     locked_txid = %winner,
-                    "Not recording a transaction whose input an InstantSend-locked one spends"
+                    "Not recording a transaction that an InstantSend-locked one beat"
                 );
+                self.note_refused_transaction(txid, winner);
                 return Some(TransactionCheckResult {
                     conflicts_with: Some(winner),
                     ..TransactionCheckResult::default()

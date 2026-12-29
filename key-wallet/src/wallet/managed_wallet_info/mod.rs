@@ -65,9 +65,15 @@ pub struct ManagedWalletInfo {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) instant_send_locks: HashSet<Txid>,
     /// Outpoints spent by InstantSend-locked transactions that are not mined yet, each
-    /// with its spender. An unlocked transaction spending one of them can never confirm.
+    /// with its spender. An unlocked transaction spending one of them cannot confirm unless
+    /// a ChainLocked block overturns the lock.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) instant_locked_spends: BTreeMap<OutPoint, Txid>,
+    /// Transactions refused because of `instant_locked_spends`, each with the locked
+    /// transaction that beat it. A child shares no input with that one, so only the txid of
+    /// its refused parent identifies it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) refused_transactions: BTreeMap<Txid, Txid>,
     /// Outpoints observed spent by transactions seen in a processed block,
     /// mapped to the height of the block that spent them.
     ///
@@ -256,9 +262,21 @@ mod observed_spent_outpoints_serde {
 #[cfg(feature = "serde")]
 const MAX_OBSERVED_SPENT_OUTPOINTS: usize = 1_000_000;
 
-/// Upper bound on the number of [`ManagedWalletInfo::instant_locked_spends`] entries. An
-/// entry goes once its spender is mined, so only a flood of locked spends reaches it.
+/// Upper bound on the number of [`ManagedWalletInfo::instant_locked_spends`] entries, and of
+/// [`ManagedWalletInfo::refused_transactions`]. An entry goes once the locked transaction is
+/// mined, so only a flood reaches it. Which entries are dropped then does not matter.
 pub(crate) const MAX_INSTANT_LOCKED_SPENDS: usize = 100_000;
+
+/// Drop entries of `map` beyond [`MAX_INSTANT_LOCKED_SPENDS`], naming them `what` in the log.
+fn drop_excess<K: Ord>(map: &mut BTreeMap<K, Txid>, what: &str) {
+    let excess = map.len().saturating_sub(MAX_INSTANT_LOCKED_SPENDS);
+    if excess > 0 {
+        tracing::warn!(excess, "Too many {what}, forgetting some");
+        for _ in 0..excess {
+            map.pop_first();
+        }
+    }
+}
 
 impl ManagedWalletInfo {
     /// Create new managed wallet info with network and wallet ID
@@ -273,6 +291,7 @@ impl ManagedWalletInfo {
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
             instant_locked_spends: BTreeMap::new(),
+            refused_transactions: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -293,6 +312,7 @@ impl ManagedWalletInfo {
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
             instant_locked_spends: BTreeMap::new(),
+            refused_transactions: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -323,6 +343,7 @@ impl ManagedWalletInfo {
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
             instant_locked_spends: BTreeMap::new(),
+            refused_transactions: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -575,13 +596,13 @@ impl ManagedWalletInfo {
         for input in &tx.input {
             self.instant_locked_spends.insert(input.previous_output, txid);
         }
-        let excess = self.instant_locked_spends.len().saturating_sub(MAX_INSTANT_LOCKED_SPENDS);
-        if excess > 0 {
-            tracing::warn!(excess, "Too many InstantSend-locked spends, forgetting some");
-            for _ in 0..excess {
-                self.instant_locked_spends.pop_first();
-            }
-        }
+        drop_excess(&mut self.instant_locked_spends, "InstantSend-locked spends");
+    }
+
+    /// Remember that `txid` was refused because the InstantSend-locked `winner` beat it.
+    pub(crate) fn note_refused_transaction(&mut self, txid: Txid, winner: Txid) {
+        self.refused_transactions.insert(txid, winner);
+        drop_excess(&mut self.refused_transactions, "refused transactions");
     }
 
     /// Forget the locked spends that the final transaction `tx` settled: its own once it is
@@ -608,26 +629,33 @@ impl ManagedWalletInfo {
         self.forget_instant_locked_spends(&settled);
     }
 
-    /// Forget the locked spends of `spenders`.
+    /// Forget the locked spends of `spenders` and the transactions refused because of them.
     fn forget_instant_locked_spends(&mut self, spenders: &BTreeSet<Txid>) {
         if !spenders.is_empty() {
             self.instant_locked_spends.retain(|_, spender| !spenders.contains(spender));
+            self.refused_transactions.retain(|_, winner| !spenders.contains(winner));
         }
     }
 
     /// Returns the InstantSend-locked transaction, other than `tx` itself, that spends an
-    /// input of `tx`. The caller passes the `txid` of `tx`, because computing it hashes `tx`.
+    /// input of `tx` or beat a refused ancestor of it. The caller passes the `txid` of `tx`,
+    /// because computing it hashes `tx`.
     pub(crate) fn instant_locked_conflict(&self, tx: &Transaction, txid: Txid) -> Option<Txid> {
         tx.input
             .iter()
             .filter_map(|input| self.instant_locked_spends.get(&input.previous_output))
             .find(|spender| **spender != txid)
+            .or_else(|| {
+                tx.input
+                    .iter()
+                    .find_map(|input| self.refused_transactions.get(&input.previous_output.txid))
+            })
             .copied()
     }
 
     /// Evict [`Self::observed_spent_outpoints`] entries at or below the finality
     /// boundary: `synced_height`, capped by the highest chainlock applied or noted.
-    /// Forgets the InstantSend-locked spends those entries overturn.
+    /// Forgets the InstantSend-locked spends that a block up to that chainlock overturned.
     ///
     /// An entry `(outpoint, height)` with `height <= boundary` is safe to
     /// forget: the spend at that height is chain-locked (never reorged out) and
@@ -646,18 +674,20 @@ impl ManagedWalletInfo {
         let Some(final_height) = applied.max(self.noted_chain_lock_height) else {
             return;
         };
-        let boundary = final_height.min(self.metadata.synced_height);
         // A mined transaction's own locked spends are gone, so one left on an outpoint spent
         // at a final height lost to the block that spent it.
         let overturned = self
             .instant_locked_spends
             .iter()
             .filter(|(outpoint, _)| {
-                self.observed_spent_outpoints.get(outpoint).is_some_and(|spent| *spent <= boundary)
+                self.observed_spent_outpoints
+                    .get(outpoint)
+                    .is_some_and(|spent| *spent <= final_height)
             })
             .map(|(_, spender)| *spender)
             .collect();
         self.forget_instant_locked_spends(&overturned);
+        let boundary = final_height.min(self.metadata.synced_height);
         self.observed_spent_outpoints.retain(|_, height| *height > boundary);
     }
 
