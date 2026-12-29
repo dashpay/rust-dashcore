@@ -372,21 +372,18 @@ impl<I: Persistable> SegmentCache<I> {
             start_height,
         );
 
-        let below = self.start_height.is_some_and(|start| start_height < start);
+        // The items below the lowest stored one go in last and downwards, from that one.
+        let below = self.start_height.map_or(0, |start| start.saturating_sub(start_height));
+        let below = items.len().min(below as usize);
 
-        for index in 0..items.len() {
-            let index = if below {
-                items.len() - 1 - index
-            } else {
-                index
-            };
+        for index in (below..items.len()).chain((0..below).rev()) {
             let height = start_height + index as u32;
             let segment_id = Self::height_to_segment_id(height);
             let offset = Self::height_to_offset(height);
 
             // Filling downwards enters a new segment here. The one above is saved first, so that
             // no save leaves a gap on disk.
-            if below && offset == I::ITEMS_PER_SEGMENT - 1 {
+            if index < below && offset == I::ITEMS_PER_SEGMENT - 1 {
                 if let Some(above) = self.segments.get_mut(&(segment_id + 1)) {
                     above.persist(&self.segments_dir).await?;
                 }

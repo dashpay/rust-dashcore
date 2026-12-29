@@ -781,14 +781,16 @@ mod tests {
 
     /// Whichever save fails while headers are stored below the lowest ones, the disk holds no gap,
     /// and the same headers can be stored again.
-    #[test_case(15; "tip in the lowest segment")]
-    #[test_case(30; "tip in the next segment")]
+    #[test_case(15, 19_990; "tip in the lowest segment")]
+    #[test_case(30, 19_990; "tip in the next segment")]
+    #[test_case(15, 40_020; "batch reaches above the tip too")]
     #[tokio::test]
-    async fn test_failed_save_below_leaves_no_gap(count: usize) -> StorageResult<()> {
-        let headers = hashed_batch(19_990..40_010);
-        let (below, stored) = headers.split_at(19_990);
+    async fn test_failed_save_below_leaves_no_gap(count: usize, batch: usize) -> StorageResult<()> {
+        let headers = hashed_batch(19_990..60_010);
+        let stored = &headers[19_990..];
+        let below = &headers[..batch];
 
-        for failing in 1..=4 {
+        for failing in 1..=6 {
             let temp_dir = TempDir::new()?;
             let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
             let mut storage = DiskStorageManager::new(&config).await?;
@@ -818,7 +820,8 @@ mod tests {
             drop(storage);
             let storage = DiskStorageManager::new(&config).await?;
             assert_eq!(storage.get_start_height().await, Some(19_990));
-            assert_eq!(storage.get_tip_height().await, Some(39_979 + count as u32));
+            let tip = 19_990 + batch.max(19_990 + count) as u32 - 1;
+            assert_eq!(storage.get_tip_height().await, Some(tip));
         }
         Ok(())
     }
