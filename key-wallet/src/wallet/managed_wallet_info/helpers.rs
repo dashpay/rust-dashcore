@@ -191,17 +191,24 @@ impl ManagedWalletInfo {
                 }
             }
         }
+        let mut losers: BTreeSet<Txid> = self
+            .accounts
+            .all_accounts()
+            .into_iter()
+            .filter_map(|account| account.as_funds())
+            .flat_map(|funds| funds.transactions_beaten_by(tx, context))
+            .collect();
+        if losers.is_empty() {
+            return result;
+        }
+        let winner = tx.txid();
+        let spent = tx.input.iter().map(|input| input.previous_output).collect();
+        let records =
+            self.accounts.all_accounts().into_iter().flat_map(|a| a.transactions().values());
+        add_descendants(records, &mut losers, winner);
         let mut taken = Vec::new();
         for account in self.accounts.all_accounts_mut() {
             if let ManagedAccountRefMut::Funds(funds) = account {
-                let mut losers = funds.transactions_beaten_by(tx, context);
-                if losers.is_empty() {
-                    taken.push(Vec::new());
-                    continue;
-                }
-                let winner = tx.txid();
-                let spent = tx.input.iter().map(|input| input.previous_output).collect();
-                add_descendants(funds.transactions().values(), &mut losers, winner);
                 let swept = funds.drop_losers(&losers, winner, &spent);
                 result.txids.extend(swept.txids);
                 result.released_outpoints.extend(swept.released_outpoints);
@@ -215,8 +222,10 @@ impl ManagedWalletInfo {
             // loser's inputs in `retain_unclaimed` below.
             for account in self.accounts.all_accounts_mut() {
                 if let ManagedAccountRefMut::Keys(keys) = account {
-                    for txid in &result.txids {
-                        keys.transactions_mut().remove(txid);
+                    for txid in &losers {
+                        if keys.transactions_mut().remove(txid).is_some() {
+                            result.txids.push(*txid);
+                        }
                     }
                 }
             }

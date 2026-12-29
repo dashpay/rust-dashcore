@@ -2,11 +2,15 @@
 //! another recorded spend still takes, or whose funding is gone, stays out.
 
 use dashcore::blockdata::script::ScriptBuf;
+use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 #[cfg(not(feature = "keep-finalized-transactions"))]
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::{Address, BlockHash, OutPoint, Transaction, TxIn, TxOut};
+use test_case::test_case;
 
+use crate::managed_account::managed_account_ref::ManagedAccountRef;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::test_utils::TestWalletContext;
 use crate::transaction_checking::{BlockInfo, TransactionContext};
@@ -90,11 +94,13 @@ fn change_address(ctx: &mut TestWalletContext) -> Address {
         .expect("change address")
 }
 
-/// L0, in the standard account, and L2, in the CoinJoin account, lose to
-/// W. L2 spends F:0, which F, a spend of L0's change, paid the CoinJoin
-/// account: F dies with L0, so F:0 never existed and is not credited.
+/// L0, in the standard account, loses to W. L2, in the CoinJoin account,
+/// spends F:0, which F, a spend of L0's change, paid that account: F dies
+/// with L0, so F:0 never existed and is not credited.
+#[test_case(true; "l2 also spends an input of w")]
+#[test_case(false; "l2 only descends from l0")]
 #[tokio::test]
-async fn a_coin_whose_funding_the_same_sweep_removed_is_not_credited() {
+async fn a_coin_whose_funding_the_same_sweep_removed_is_not_credited(l2_loses_an_input: bool) {
     let (mut ctx, a, b) = funded().await;
     let coinjoin_xpub = ctx
         .wallet
@@ -138,18 +144,60 @@ async fn a_coin_whose_funding_the_same_sweep_removed_is_not_credited() {
         .unwrap()
         .utxos
         .contains_key(&passed));
-    let second = spend(&[passed, b], A + B - 200_000);
+    let inputs = [passed, b];
+    let second = spend(&inputs[..1 + usize::from(l2_loses_an_input)], A - 200_000);
     ctx.check_transaction(&second, TransactionContext::Mempool).await;
 
     let winner = spend(&[a, b], A + B - 1_000);
     let result = ctx.check_transaction(&winner, TransactionContext::InBlock(block_info(101))).await;
     for loser in [first.txid(), pass_on.txid(), second.txid()] {
         assert!(result.swept_transactions.contains(&loser));
+        for account in ctx.managed_wallet.accounts.all_accounts() {
+            assert!(!account.has_transaction(&loser));
+        }
     }
     assert!(!result.released_outpoints.contains(&passed), "F:0 never existed");
     let coinjoin = ctx.managed_wallet.first_coinjoin_managed_account().unwrap();
     assert!(!coinjoin.utxos.contains_key(&passed), "F:0 never existed");
     assert_eq!(ctx.managed_wallet.balance.total(), 0);
+}
+
+/// L loses to W. An asset lock spends an output of L that pays someone else and credits our
+/// identity key, so only the identity account records it. It goes with L.
+#[tokio::test]
+async fn an_asset_lock_only_the_identity_account_holds_is_swept_with_its_parent() {
+    let (mut ctx, a, _) = funded().await;
+    let xpub = ctx.wallet.accounts.identity_registration.as_ref().expect("account").account_xpub;
+    let identity_address = ctx
+        .managed_wallet
+        .identity_registration_managed_account_mut()
+        .expect("managed account")
+        .next_address(Some(&xpub))
+        .expect("identity address");
+
+    let loser = spend(&[a], A - 1_000);
+    ctx.check_transaction(&loser, TransactionContext::Mempool).await;
+    let mut asset_lock = spend(&[OutPoint::new(loser.txid(), 0)], A - 2_000);
+    asset_lock.version = 3;
+    asset_lock.special_transaction_payload =
+        Some(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
+            version: 1,
+            credit_outputs: vec![TxOut {
+                value: A - 2_000,
+                script_pubkey: identity_address.script_pubkey(),
+            }],
+        }));
+    ctx.check_transaction(&asset_lock, TransactionContext::Mempool).await;
+    let is_held = |account: &ManagedAccountRef| account.has_transaction(&asset_lock.txid());
+    let holders: Vec<_> =
+        ctx.managed_wallet.accounts.all_accounts().into_iter().filter(is_held).collect();
+    assert_eq!(holders.len(), 1);
+    assert!(holders[0].as_funds().is_none(), "only the identity account holds it");
+
+    let winner = spend(&[a], A - 3_000);
+    let result = ctx.check_transaction(&winner, TransactionContext::InBlock(block_info(101))).await;
+    assert!(result.swept_transactions.contains(&asset_lock.txid()));
+    assert!(!ctx.managed_wallet.accounts.all_accounts().iter().any(is_held));
 }
 
 /// F is in a block no ChainLock covers, and a pending L spends F:0 and
