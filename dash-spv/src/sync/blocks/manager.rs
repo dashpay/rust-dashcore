@@ -203,11 +203,13 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
     }
 }
 
-/// Returns every outpoint `block` spends, with the transaction that spends it.
+/// Returns every outpoint `block` spends, with the transaction that spends it. The input of a
+/// coinbase names no coin.
 fn spent_outpoints(block: &Block) -> Arc<[(OutPoint, Txid)]> {
     block
         .txdata
         .iter()
+        .filter(|tx| !tx.is_coin_base())
         .flat_map(|tx| {
             let txid = tx.txid();
             tx.input.iter().map(move |input| (input.previous_output, txid))
@@ -441,7 +443,8 @@ mod tests {
             (first.input[1].previous_output, first.txid()),
             (second.input[0].previous_output, second.txid()),
         ];
-        let block = HashedBlock::dummy(100, vec![first, second]);
+        let coinbase = Transaction::dummy_coinbase(&address, 1_000);
+        let block = HashedBlock::dummy(100, vec![coinbase, first, second]);
         manager.pipeline.add_from_storage(block, 100, BTreeSet::from([MOCK_WALLET_ID]));
 
         let events = manager.process_buffered_blocks().await.unwrap();
