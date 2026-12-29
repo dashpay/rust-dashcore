@@ -1,6 +1,6 @@
 use dash_spv::network::NetworkEvent;
 use dash_spv::test_utils::DashCoreNode;
-use dash_spv::{ProgressPercentage, SyncEvent, SyncProgress, SyncState};
+use dash_spv::{BroadcastResult, ProgressPercentage, SyncEvent, SyncProgress, SyncState};
 use dashcore::address::NetworkUnchecked;
 use dashcore::{Address, Txid};
 use key_wallet::account::ManagedAccountTrait;
@@ -99,6 +99,32 @@ pub(super) async fn wait_for_sync_complete(
     })
     .await
     .expect("Timeout waiting for SyncComplete");
+}
+
+/// Wait until the broadcast of `txid` ends as conflicted. Returns the transaction that won,
+/// or `None` after `max_wait`.
+pub(super) async fn wait_for_broadcast_conflict(
+    sync_event_receiver: &mut broadcast::Receiver<SyncEvent>,
+    txid: Txid,
+    max_wait: Duration,
+) -> Option<Txid> {
+    tokio::time::timeout(max_wait, async {
+        loop {
+            if let Ok(SyncEvent::TransactionBroadcastResult {
+                txid: ended,
+                result: BroadcastResult::Conflicted {
+                    by,
+                },
+            }) = sync_event_receiver.recv().await
+            {
+                if ended == txid {
+                    return by;
+                }
+            }
+        }
+    })
+    .await
+    .ok()
 }
 
 /// Count all unique transactions across wallet accounts.

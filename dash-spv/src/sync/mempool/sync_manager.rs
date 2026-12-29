@@ -140,6 +140,10 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
                 }
                 Ok(vec![])
             }
+            SyncEvent::TransactionsSwept {
+                txids,
+                superseded_by,
+            } => Ok(self.remove_swept(txids, *superseded_by)),
             SyncEvent::InstantLockReceived {
                 instant_lock,
                 ..

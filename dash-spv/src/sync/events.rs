@@ -114,6 +114,18 @@ pub enum SyncEvent {
         confirmed_txids: Vec<Txid>,
     },
 
+    /// The wallet removed recorded transactions because one of the processed block beat
+    /// them to an input. They can never confirm.
+    ///
+    /// Emitted by: `BlocksManager`
+    /// Consumed by: `MempoolManager` (to end their broadcasts)
+    TransactionsSwept {
+        /// The removed transactions
+        txids: Vec<Txid>,
+        /// The mined transaction that took the input
+        superseded_by: Txid,
+    },
+
     /// Masternode state updated to a new height.
     ///
     /// Emitted by: `MasternodesManager`
@@ -162,8 +174,10 @@ pub enum SyncEvent {
 
     /// The network-level outcome of a self-broadcast transaction was
     /// determined: accepted (echoed back by non-recipient peers, InstantSend
-    /// locked, or confirmed) or uncertain (no signal within the timeout).
-    /// An `Uncertain` outcome may later be followed by an `Accepted` one.
+    /// locked, or confirmed), uncertain (no signal within the timeout) or
+    /// conflicted (another transaction took an input of it).
+    /// An `Uncertain` outcome may later be followed by an `Accepted` one, and
+    /// both by a `Conflicted` one.
     ///
     /// Emitted by: `MempoolManager`
     /// Consumed by: External listeners, `broadcast_transaction_and_wait`
@@ -262,6 +276,15 @@ impl fmt::Display for SyncEvent {
                 let total: usize = new_scripts.values().map(|v| v.len()).sum();
                 write!(f, "BlockProcessed(height={}, new_scripts={})", height, total)
             }
+            SyncEvent::TransactionsSwept {
+                txids,
+                superseded_by,
+            } => write!(
+                f,
+                "TransactionsSwept(count={}, superseded_by={})",
+                txids.len(),
+                superseded_by
+            ),
             SyncEvent::MasternodeStateUpdated {
                 height,
                 qr_info_result,

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use dashcore::Transaction;
+use dashcore::{Transaction, Txid};
 
 /// How many peers to withhold a broadcast transaction from.
 ///
@@ -80,6 +80,13 @@ pub enum BroadcastResult {
     /// later; a late echo, InstantSend lock, or confirmation upgrades the
     /// outcome to `Accepted`.
     Uncertain,
+    /// The wallet removed the transaction because another one took an input of it first. It
+    /// is not sent again. As final as that removal: a mined winner can still be dropped by a
+    /// fork while no ChainLock covers its block.
+    Conflicted {
+        /// The mined or InstantSend-locked transaction that won.
+        by: Txid,
+    },
 }
 
 impl std::fmt::Display for BroadcastResult {
@@ -89,6 +96,9 @@ impl std::fmt::Display for BroadcastResult {
                 relayed_by,
             } => write!(f, "Accepted(relayed_by={})", relayed_by),
             BroadcastResult::Uncertain => write!(f, "Uncertain"),
+            BroadcastResult::Conflicted {
+                by,
+            } => write!(f, "Conflicted(by={})", by),
         }
     }
 }
@@ -97,7 +107,8 @@ impl std::fmt::Display for BroadcastResult {
 ///
 /// Valid transitions: `Pending -> Accepted | Uncertain` and
 /// `Uncertain -> Accepted`. Every transition emits exactly one
-/// `SyncEvent::TransactionBroadcastResult`.
+/// `SyncEvent::TransactionBroadcastResult`. A wallet sweep ends the tracking from
+/// any state and reports [`BroadcastResult::Conflicted`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BroadcastStatus {
     /// Broadcast sent, awaiting an acceptance signal.
