@@ -140,7 +140,6 @@
 │                                                                          │
 │  BlocksManager ──BlockProcessed──> FiltersManager (for gap limit rescan) │
 │                 ──BlockProcessed──> MempoolManager (confirmed tx removal)│
-│                 ──TransactionsSwept──> MempoolManager (broadcast end)    │
 │                                                                          │
 │  InstantSendManager ──InstantLockReceived──> MempoolManager              │
 │                                                                          │
@@ -1045,8 +1044,7 @@ The trait provides a default `run()` implementation with the standard event loop
 | `FilterHeadersStored` | FilterHeadersManager | FiltersManager |
 | `FiltersSyncComplete` | FiltersManager | BlocksManager |
 | `BlocksNeeded` | FiltersManager | BlocksManager |
-| `BlockProcessed` | BlocksManager | FiltersManager (gap limit rescan), MempoolManager (confirmed tx removal) |
-| `TransactionsSwept` | BlocksManager | MempoolManager (ends the broadcasts of swept transactions) |
+| `BlockProcessed` | BlocksManager | FiltersManager (gap limit rescan), MempoolManager (confirmed tx removal, end of conflicting broadcasts) |
 | `ChainLockReceived` | ChainLockManager | External listeners |
 | `InstantLockReceived` | InstantSendManager | MempoolManager (IS lock association) |
 | `SyncComplete` | Coordinator | MempoolManager (activation trigger), External listeners |
@@ -1146,7 +1144,7 @@ Peer INV(tx)
   │
   ▼
 handle_inv()
-  ├─ Skip if: in seen_txids (180s dedup window), pending, queued, in mempool state, or swept by the wallet
+  ├─ Skip if: in seen_txids (180s dedup window), pending, queued, or in mempool state
   ├─ Skip if: at capacity (max_transactions)
   └─ Enqueue to announcing peer's queue
        │
@@ -1165,7 +1163,7 @@ handle_tx()
   │    └─ Relevant → store in MempoolState
   │         ├─ Wallet emits BalanceUpdated event
   │         └─ New addresses discovered → flag filter rebuild
-  └─ Return MempoolTransactionResult { is_relevant, net_amount, is_outgoing, addresses, new_addresses, swept_txids }
+  └─ Return MempoolTransactionResult { is_relevant, net_amount, is_outgoing, addresses, new_addresses }
 ```
 
 The `seen_txids` map provides a 180-second deduplication window to handle the case where multiple peers respond to the initial `mempool` request with overlapping INVs.
@@ -1175,9 +1173,8 @@ The `seen_txids` map provides a 180-second deduplication window to handle the ca
 | Event | Action |
 |-------|--------|
 | `SyncComplete` | Activate mempool relay on all connected peers (transitions to `Synced`) |
-| `BlockProcessed` | Remove confirmed txids from mempool state; immediately rebuild bloom filter if new addresses |
-| `TransactionsSwept` | Remove the swept txids from mempool state; end their broadcasts, and any new dispatch of them, as `Conflicted`; ignore peers' copies of them |
-| `InstantLockReceived` | Mark transaction as IS-locked, or store in pending_is_locks if TX not yet received |
+| `BlockProcessed` | Remove confirmed txids from mempool state; end the broadcasts that conflict with the block as `Conflicted`; immediately rebuild bloom filter if new addresses |
+| `InstantLockReceived` | Mark transaction as IS-locked, or store in pending_is_locks if TX not yet received; end the broadcasts that conflict with it as `Conflicted` |
 | `PeerConnected` | Activate on new peer immediately if already synced |
 | `PeerDisconnected` | Remove peer; redistribute its queued txids to a random activated peer |
 | `PeersUpdated` with no addresses | All peers lost: call `stop_sync()`, transition to `WaitingForConnections` |

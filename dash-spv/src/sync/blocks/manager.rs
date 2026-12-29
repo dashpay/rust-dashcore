@@ -14,7 +14,7 @@ use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, BlockStorage};
 use crate::sync::{BlocksProgress, SyncEvent, SyncManager, SyncState};
 use crate::types::HashedBlock;
-use dashcore::Txid;
+use dashcore::{Block, OutPoint, Txid};
 use key_wallet_manager::{BlockProcessingResult, WalletId, WalletInterface};
 
 /// Blocks manager for downloading and processing matching blocks.
@@ -103,8 +103,8 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
                 wallets: interested,
                 new_scripts: result.new_scripts,
                 confirmed_txids,
+                spent_outpoints: spent_outpoints(block.block()),
             });
-            events.extend(swept_events(result.swept));
 
             events.extend(self.reapply_blocks(result.reapply_heights).await?);
         }
@@ -196,23 +196,23 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
                 wallets,
                 new_scripts: result.new_scripts,
                 confirmed_txids,
+                spent_outpoints: spent_outpoints(block.block()),
             });
-            events.extend(swept_events(result.swept));
         }
         Ok(events)
     }
 }
 
-/// Returns one `TransactionsSwept` per winner in `swept`, which maps losers to winners.
-fn swept_events(swept: BTreeMap<Txid, Txid>) -> impl Iterator<Item = SyncEvent> {
-    let mut by_winner: BTreeMap<Txid, Vec<Txid>> = BTreeMap::new();
-    for (loser, winner) in swept {
-        by_winner.entry(winner).or_default().push(loser);
-    }
-    by_winner.into_iter().map(|(superseded_by, txids)| SyncEvent::TransactionsSwept {
-        txids,
-        superseded_by,
-    })
+/// Returns every outpoint `block` spends, with the transaction that spends it.
+fn spent_outpoints(block: &Block) -> Arc<[(OutPoint, Txid)]> {
+    block
+        .txdata
+        .iter()
+        .flat_map(|tx| {
+            let txid = tx.txid();
+            tx.input.iter().map(move |input| (input.previous_output, txid))
+        })
+        .collect()
 }
 
 impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> std::fmt::Debug
@@ -241,7 +241,7 @@ mod tests {
 
     use dashcore::network::message::NetworkMessage;
     use dashcore::{Address, Block, BlockHash, Network, Transaction};
-    use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
+    use key_wallet_manager::test_utils::{MockWallet, NonMatchingMockWallet, MOCK_WALLET_ID};
     use key_wallet_manager::FilterMatchKey;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -415,8 +415,46 @@ mod tests {
         assert_eq!(processed[0].1, 100);
     }
 
+    fn spends(events: &[SyncEvent]) -> Vec<(OutPoint, Txid)> {
+        events
+            .iter()
+            .flat_map(|event| match event {
+                SyncEvent::BlockProcessed {
+                    spent_outpoints,
+                    ..
+                } => spent_outpoints.to_vec(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_processed_block_reports_the_spends_of_irrelevant_transactions() {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let wallet = Arc::new(RwLock::new(NonMatchingMockWallet::new()));
+        let mut manager =
+            BlocksManager::new(wallet, storage.block_headers(), storage.blocks()).await;
+        let address = Address::dummy(Network::Regtest, 7);
+        let [first, second] = [0..2, 2..3].map(|ids| Transaction::dummy(&address, ids, &[1_000]));
+        let expected = [
+            (first.input[0].previous_output, first.txid()),
+            (first.input[1].previous_output, first.txid()),
+            (second.input[0].previous_output, second.txid()),
+        ];
+        let block = HashedBlock::dummy(100, vec![first, second]);
+        manager.pipeline.add_from_storage(block, 100, BTreeSet::from([MOCK_WALLET_ID]));
+
+        let events = manager.process_buffered_blocks().await.unwrap();
+
+        assert!(matches!(
+            &events[..],
+            [SyncEvent::BlockProcessed { confirmed_txids, .. }] if confirmed_txids.is_empty()
+        ));
+        assert_eq!(spends(&events), expected);
+    }
+
     /// A re-application reports its own `BlockProcessed` with the scripts it
-    /// derived and the transactions it swept, but does not count as another processed block.
+    /// derived, but does not count as another processed block.
     #[tokio::test]
     async fn test_process_buffered_blocks_reapplies_requested_stored_block() {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
@@ -424,17 +462,7 @@ mod tests {
         wallet.set_reapply_heights(100, BTreeSet::from([200]));
         let derived = Address::dummy(Network::Regtest, 7);
         wallet.set_derived_addresses(200, vec![derived.clone()]);
-        let [first_winner, second_winner, reapplied_winner] =
-            [1, 2, 3].map(|id| Transaction::dummy(&derived, 0..id, &[1_000]));
-        let [first_loser, second_loser, third_loser, reapplied_loser] =
-            [4, 5, 6, 7].map(|id| Txid::from_byte_array([id; 32]));
-        wallet.set_swept_by(first_winner.txid(), vec![first_loser, second_loser]);
-        wallet.set_swept_by(second_winner.txid(), vec![third_loser]);
-        wallet.set_swept_by(reapplied_winner.txid(), vec![reapplied_loser]);
-        let mut expected_sweeps = BTreeMap::from([
-            (first_winner.txid(), vec![first_loser, second_loser]),
-            (second_winner.txid(), vec![third_loser]),
-        ]);
+        let reapplied = Transaction::dummy(&derived, 0..1, &[1_000]);
         let wallet = Arc::new(RwLock::new(wallet));
         let mut manager: TestBlocksManager =
             BlocksManager::new(wallet.clone(), storage.block_headers(), storage.blocks()).await;
@@ -444,16 +472,17 @@ mod tests {
             .block_storage
             .write()
             .await
-            .store_block(200, HashedBlock::dummy(200, vec![reapplied_winner.clone()]))
+            .store_block(200, HashedBlock::dummy(200, vec![reapplied.clone()]))
             .await
             .unwrap();
         manager.pipeline.add_from_storage(
-            HashedBlock::dummy(100, vec![first_winner, second_winner]),
+            HashedBlock::dummy(100, vec![]),
             100,
             BTreeSet::from([MOCK_WALLET_ID]),
         );
 
         let events = manager.process_buffered_blocks().await.unwrap();
+        assert_eq!(spends(&events), [(reapplied.input[0].previous_output, reapplied.txid())]);
         let reported: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -472,19 +501,6 @@ mod tests {
             reported,
             vec![(100, &wallets, &BTreeMap::new()), (200, &wallets, &derived_scripts)]
         );
-        expected_sweeps.insert(reapplied_winner.txid(), vec![reapplied_loser]);
-        let sweeps: Vec<_> = events
-            .iter()
-            .filter_map(|event| match event {
-                SyncEvent::TransactionsSwept {
-                    txids,
-                    superseded_by,
-                } => Some((*superseded_by, txids.clone())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sweeps.len(), 3, "one event per winner");
-        assert_eq!(sweeps.into_iter().collect::<BTreeMap<_, _>>(), expected_sweeps);
 
         let processed = wallet.read().await.processed_blocks();
         let heights: Vec<u32> = processed.lock().await.iter().map(|(_, h)| *h).collect();

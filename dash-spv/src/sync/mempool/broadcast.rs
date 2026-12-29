@@ -80,9 +80,8 @@ pub enum BroadcastResult {
     /// later; a late echo, InstantSend lock, or confirmation upgrades the
     /// outcome to `Accepted`.
     Uncertain,
-    /// The wallet removed the transaction because another one took an input of it or of an
-    /// unconfirmed ancestor. A new dispatch of it ends the same way while the client remembers
-    /// the removal. A fork can still drop a mined winner while no ChainLock covers its block.
+    /// Another transaction took an input of it or of an unconfirmed ancestor, so it is not sent
+    /// again. A fork can still drop a mined winner while no ChainLock covers its block.
     Conflicted {
         /// The mined or InstantSend-locked transaction that won.
         by: Txid,
@@ -107,8 +106,8 @@ impl std::fmt::Display for BroadcastResult {
 ///
 /// Valid transitions: `Pending -> Accepted | Uncertain` and
 /// `Uncertain -> Accepted`. Every transition emits exactly one
-/// `SyncEvent::TransactionBroadcastResult`. A wallet sweep ends the tracking from
-/// any state and reports [`BroadcastResult::Conflicted`].
+/// `SyncEvent::TransactionBroadcastResult`. A conflict ends the tracking from any
+/// state and reports [`BroadcastResult::Conflicted`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BroadcastStatus {
     /// Broadcast sent, awaiting an acceptance signal.

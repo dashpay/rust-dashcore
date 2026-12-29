@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::network::message::{NetworkMessage, MAX_INV_SIZE};
 use dashcore::network::message_blockdata::Inventory;
-use dashcore::{Amount, Transaction, Txid};
+use dashcore::{Amount, OutPoint, Transaction, Txid};
 use rand::seq::IteratorRandom;
 use tokio::sync::RwLock;
 
@@ -45,9 +45,6 @@ const MAX_QUEUED_PER_PEER: usize = MAX_INV_SIZE;
 
 /// Maximum number of pending IS locks awaiting their corresponding transaction.
 const MAX_PENDING_IS_LOCKS: usize = 1000;
-
-/// Maximum number of swept txids remembered, so that no copy of them is sent or recorded again.
-const MAX_SWEPT_TXIDS: usize = 1000;
 
 /// How long a downloaded txid stays in the dedup map.
 /// Covers the window where multiple peers respond to the initial `mempool` request.
@@ -92,9 +89,6 @@ pub(crate) struct MempoolManager<W: WalletInterface> {
     /// `seen_txids` is stale and skipped.
     seen_order: VecDeque<(Txid, Instant)>,
     max_seen_txids: usize,
-    /// Transactions the wallet swept, each with the winner and the sweep time. No copy of one
-    /// reaches the wallet, which would record it as pending again. Pruned with `transactions`.
-    swept_txids: HashMap<Txid, (Txid, Instant)>,
     /// Wallet monitor hash the activated peers' mempool was last judged against. Activating a
     /// single peer leaves it unchanged, so the refresh at filter sync completion covers every peer.
     pub(super) last_monitor_hash: u64,
@@ -130,7 +124,6 @@ impl<W: WalletInterface> MempoolManager<W> {
             seen_txids: HashMap::new(),
             seen_order: VecDeque::new(),
             max_seen_txids: MAX_SEEN_TXIDS,
-            swept_txids: HashMap::new(),
             last_monitor_hash: initial_monitor_hash,
             activate_during_sync: false,
             filters_synced: false,
@@ -313,7 +306,6 @@ impl<W: WalletInterface> MempoolManager<W> {
                 || self.pending_requests.contains_key(txid)
                 || self.queued.contains(&(peer, *txid))
                 || self.transactions.contains_key(txid)
-                || self.swept_txids.contains_key(txid)
             {
                 continue;
             }
@@ -434,7 +426,6 @@ impl<W: WalletInterface> MempoolManager<W> {
                 if self.seen_txids.get(&txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
                     || self.pending_requests.contains_key(&txid)
                     || self.transactions.contains_key(&txid)
-                    || self.swept_txids.contains_key(&txid)
                 {
                     continue;
                 }
@@ -469,9 +460,6 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// is treated as self-originated: it is sent to a subset of connected peers
     /// (withholding a holdout set) and tracked in `broadcasts` for network
     /// acceptance detection.
-    ///
-    /// A transaction the wallet swept is not taken again. A self-originated one ends as
-    /// `Conflicted` without being sent.
     pub(super) async fn handle_tx(
         &mut self,
         tx: Transaction,
@@ -482,21 +470,9 @@ impl<W: WalletInterface> MempoolManager<W> {
         self.pending_requests.remove(&txid);
         let is_local = peer.ip().is_unspecified();
 
-        let mut events = Vec::new();
-        if let Some((winner, _)) = self.swept_txids.get(&txid) {
-            if is_local {
-                events.push(SyncEvent::TransactionBroadcastResult {
-                    txid,
-                    result: BroadcastResult::Conflicted {
-                        by: *winner,
-                    },
-                });
-            }
-            return Ok(events);
-        }
-
-        // Send any other self-originated transaction to the network regardless of
+        // Send self-originated transactions to the network regardless of
         // wallet relevance — the caller explicitly asked to broadcast.
+        let mut events = Vec::new();
         if is_local {
             events.extend(self.start_broadcast(&tx, network).await);
         }
@@ -517,12 +493,15 @@ impl<W: WalletInterface> MempoolManager<W> {
         // Check for a pre-arrived IS lock before wallet processing consumes it
         let pending_lock = self.pending_is_locks.remove(&txid).map(|(lock, _)| lock);
         let is_locked = pending_lock.is_some();
+        if let Some(lock) = &pending_lock {
+            // A broadcast sent after the lock arrived has not been compared with it yet.
+            events.extend(self.end_conflicted_with_lock(lock));
+        }
 
         let result = {
             let mut wallet = self.wallet.write().await;
             wallet.process_mempool_transaction(&tx, pending_lock).await
         };
-        events.extend(self.remove_swept(&result.swept_txids, txid));
 
         if !result.is_relevant {
             return Ok(events);
@@ -604,7 +583,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             // records recent downloads, and at this point it can only hold a txid some
             // peer sent us — our own copy is inserted after `start_broadcast` runs, and a second
             // local dispatch never reaches here (`broadcasts` short-circuits it) unless
-            // `remove_swept` ended the first, which clears the txid.
+            // `end_conflicted` ended the first, which clears the txid.
             None => self
                 .seen_txids
                 .get(txid)
@@ -721,7 +700,6 @@ impl<W: WalletInterface> MempoolManager<W> {
         let mut events = Vec::new();
         let mut removed = Vec::new();
         for txid in txids {
-            self.swept_txids.remove(txid);
             if let Some(state) = self.broadcasts.remove(txid) {
                 tracing::warn!(
                     "Broadcast {} confirmed after {:.1?} with no verified InstantSend lock since dispatch",
@@ -749,47 +727,67 @@ impl<W: WalletInterface> MempoolManager<W> {
         events
     }
 
-    /// Remove transactions the wallet swept because `winner` took an input of them or of an
-    /// unconfirmed ancestor, and keep later copies of them from the wallet.
-    ///
-    /// A broadcast among them ends as `Conflicted` whatever its status, and is not sent again.
-    pub(super) fn remove_swept(&mut self, txids: &[Txid], winner: Txid) -> Vec<SyncEvent> {
-        // A transaction can be valid again once the one that beat it lost too.
-        self.swept_txids.retain(|_, (winner, _)| !txids.contains(winner));
-        let mut events = Vec::new();
-        let mut removed = 0;
-        for txid in txids {
-            // Left in place, either entry would pass for a peer relay and have a local dispatch
-            // of `txid` reported as accepted once `swept_txids` forgets it.
-            self.seen_txids.remove(txid);
-            if !self.swept_txids.contains_key(txid) && self.swept_txids.len() >= MAX_SWEPT_TXIDS {
-                let oldest = self.swept_txids.iter().min_by_key(|(_, (_, swept_at))| *swept_at);
-                if let Some(oldest) = oldest.map(|(txid, _)| *txid) {
-                    self.swept_txids.remove(&oldest);
+    /// End the broadcasts that a mined or InstantSend-locked transaction beat: each spends one
+    /// of the `spent` outpoints, or is built on an unconfirmed transaction that does. `spent`
+    /// names the winner next to the outpoint.
+    pub(super) fn end_conflicted(&mut self, spent: &[(OutPoint, Txid)]) -> Vec<SyncEvent> {
+        if self.broadcasts.is_empty() {
+            return Vec::new();
+        }
+        let unlocked = self.transactions.values().filter(|tx| !tx.is_instant_send);
+        let unconfirmed = unlocked
+            .map(|tx| &tx.transaction)
+            .chain(self.broadcasts.values().map(|state| &state.transaction));
+        let mut spenders: HashMap<OutPoint, Vec<&Transaction>> = HashMap::new();
+        for tx in unconfirmed {
+            for input in &tx.input {
+                spenders.entry(input.previous_output).or_default().push(tx);
+            }
+        }
+
+        let mut beaten: HashMap<Txid, Txid> = HashMap::new();
+        let mut queue = spent.to_vec();
+        while let Some((outpoint, winner)) = queue.pop() {
+            for tx in spenders.get(&outpoint).into_iter().flatten() {
+                let txid = tx.txid();
+                if txid != winner && beaten.insert(txid, winner).is_none() {
+                    let outputs = 0..tx.output.len() as u32;
+                    queue.extend(outputs.map(|vout| (OutPoint::new(txid, vout), winner)));
                 }
             }
-            self.swept_txids.insert(*txid, (winner, Instant::now()));
-            removed += u32::from(self.transactions.remove(txid).is_some());
-            if let Some(state) = self.broadcasts.remove(txid) {
-                tracing::warn!(
-                    "Broadcast {} conflicts with {}, dropped after {:.1?}",
-                    txid,
-                    winner,
-                    state.created_at.elapsed()
-                );
-                events.push(SyncEvent::TransactionBroadcastResult {
-                    txid: *txid,
-                    result: BroadcastResult::Conflicted {
-                        by: winner,
-                    },
-                });
+        }
+
+        let mut events = Vec::new();
+        for (txid, by) in beaten {
+            let Some(state) = self.broadcasts.remove(&txid) else {
+                continue;
+            };
+            tracing::warn!(
+                "Broadcast {} conflicts with {}, dropped after {:.1?}",
+                txid,
+                by,
+                state.created_at.elapsed()
+            );
+            // Left in place, either entry would pass for a peer relay and have a new local
+            // dispatch of `txid` reported as accepted.
+            self.seen_txids.remove(&txid);
+            if self.transactions.remove(&txid).is_some() {
+                self.progress.add_removed(1);
             }
+            events.push(SyncEvent::TransactionBroadcastResult {
+                txid,
+                result: BroadcastResult::Conflicted {
+                    by,
+                },
+            });
         }
-        if removed > 0 {
-            self.progress.add_removed(removed);
-            self.progress.set_tracked(self.transactions.len() as u32);
-        }
+        self.progress.set_tracked(self.transactions.len() as u32);
         events
+    }
+
+    fn end_conflicted_with_lock(&mut self, lock: &InstantLock) -> Vec<SyncEvent> {
+        let spent: Vec<_> = lock.inputs.iter().map(|input| (*input, lock.txid)).collect();
+        self.end_conflicted(&spent)
     }
 
     /// Mark a mempool transaction as InstantSend-locked and notify the wallet.
@@ -799,14 +797,13 @@ impl<W: WalletInterface> MempoolManager<W> {
     ///
     /// An InstantSend lock is definitive acceptance: any pending or uncertain
     /// broadcast for the txid is promoted to accepted and dropped from tracking.
+    /// Every broadcast that conflicts with the locked transaction ends.
     pub(super) async fn process_instant_send(
         &mut self,
         instant_lock: InstantLock,
     ) -> Vec<SyncEvent> {
         let txid = instant_lock.txid;
-        let mut events = Vec::new();
-        // Only a fork that dropped the winner lets a swept transaction get a lock.
-        self.swept_txids.remove(&txid);
+        let mut events = self.end_conflicted_with_lock(&instant_lock);
         if let Some(state) = self.broadcasts.remove(&txid) {
             tracing::info!(
                 "Broadcast {} InstantSend-locked after {:.1?}",
@@ -853,12 +850,10 @@ impl<W: WalletInterface> MempoolManager<W> {
             None
         };
         if let Some(lock) = instant_lock_opt {
-            let mut swept = Vec::new();
+            let mut wallet = self.wallet.write().await;
             if let Some(tx) = self.transactions.get(&txid) {
-                let mut wallet = self.wallet.write().await;
-                swept = wallet.process_mempool_instant_send_lock(&tx.transaction, lock).await;
+                wallet.process_mempool_instant_send_lock(&tx.transaction, lock).await;
             }
-            events.extend(self.remove_swept(&swept, txid));
         }
         events
     }
@@ -904,8 +899,6 @@ impl<W: WalletInterface> MempoolManager<W> {
                 self.pending_is_locks.remove(txid);
             }
         }
-
-        self.swept_txids.retain(|_, (_, swept_at)| swept_at.elapsed() < timeout);
 
         // Prune pending IS locks whose transaction never arrived
         let before = self.pending_is_locks.len();
@@ -1072,12 +1065,12 @@ impl<W: WalletInterface> fmt::Debug for MempoolManager<W> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
     use std::thread;
 
     use super::*;
     use dashcore::network::message::NetworkMessage;
-    use dashcore::{Address, BlockHash, Network, ScriptBuf, Transaction};
+    use dashcore::{Address, BlockHash, Network, ScriptBuf, Transaction, TxIn, TxOut};
     use key_wallet::transaction_checking::TransactionContext;
     use key_wallet_manager::test_utils::MockWallet;
     use test_case::test_case;
@@ -2645,6 +2638,254 @@ mod tests {
             .count()
     }
 
+    /// How a transaction that wins or confirms reaches the manager.
+    #[derive(Clone, Copy, Debug)]
+    enum Arrival {
+        Block,
+        LockOnly,
+        BodyThenLock,
+        LockThenBody,
+    }
+
+    fn spend(outpoint: OutPoint, value: u64) -> Transaction {
+        Transaction {
+            input: vec![TxIn {
+                previous_output: outpoint,
+                ..TxIn::default()
+            }],
+            output: vec![TxOut {
+                value,
+                script_pubkey: ScriptBuf::new(),
+            }],
+            ..test_transaction(2)
+        }
+    }
+
+    async fn deliver(
+        manager: &mut MempoolManager<MockWallet>,
+        network: &Arc<dyn NetworkManager>,
+        tx: &Transaction,
+        arrival: Arrival,
+        is_relevant: bool,
+    ) -> Vec<SyncEvent> {
+        let txid = tx.txid();
+        let inputs: Vec<OutPoint> = tx.input.iter().map(|input| input.previous_output).collect();
+        let block = SyncEvent::BlockProcessed {
+            block_hash: BlockHash::all_zeros(),
+            height: 100,
+            wallets: BTreeSet::new(),
+            new_scripts: BTreeMap::new(),
+            confirmed_txids: is_relevant.then_some(txid).into_iter().collect(),
+            spent_outpoints: inputs.iter().map(|input| (*input, txid)).collect(),
+        };
+        let lock = SyncEvent::InstantLockReceived {
+            instant_lock: InstantLock {
+                inputs,
+                ..dummy_instant_lock(txid)
+            },
+            validated: true,
+        };
+        manager.wallet.write().await.set_mempool_relevant(is_relevant);
+        let peer = test_socket_address(1);
+        let mut events = Vec::new();
+        if matches!(arrival, Arrival::BodyThenLock) {
+            events.extend(manager.handle_tx(tx.clone(), peer, network).await.unwrap());
+        }
+        let event = if matches!(arrival, Arrival::Block) {
+            block
+        } else {
+            lock
+        };
+        events.extend(manager.handle_sync_event(&event, network).await.unwrap());
+        if matches!(arrival, Arrival::LockThenBody) {
+            events.extend(manager.handle_tx(tx.clone(), peer, network).await.unwrap());
+        }
+        events
+    }
+
+    /// Dispatches `tx` locally and brings its broadcast to `status`.
+    async fn dispatch(
+        manager: &mut MempoolManager<MockWallet>,
+        network: &Arc<dyn NetworkManager>,
+        tx: &Transaction,
+        status: BroadcastStatus,
+    ) {
+        let txid = tx.txid();
+        manager.wallet.write().await.set_mempool_relevant(true);
+        manager.handle_tx(tx.clone(), LOCAL_SENTINEL, network).await.unwrap();
+        match status {
+            BroadcastStatus::Pending => {}
+            BroadcastStatus::Uncertain => {
+                let deadline = Instant::now() + BroadcastConfig::default().acceptance_timeout;
+                manager.expire_broadcasts_at(deadline);
+            }
+            BroadcastStatus::Accepted => {
+                let holdout = *manager.broadcasts[&txid].holdout.iter().next().unwrap();
+                let inv = [Inventory::Transaction(txid)];
+                manager.handle_inv(&inv, holdout, network).await.unwrap();
+            }
+        }
+        assert_eq!(manager.broadcasts[&txid].status, status);
+    }
+
+    fn create_manager_with_two_peers(
+    ) -> (MempoolManager<MockWallet>, Arc<dyn NetworkManager>, Arc<MockNetworkManager>) {
+        let (mut manager, requests, rx) = create_test_manager();
+        manager.handle_peer_connected(test_socket_address(1));
+        manager.handle_peer_connected(test_socket_address(2));
+        (manager, requests, rx)
+    }
+
+    /// Returns each broadcast that `events` end as conflicted, with the winner.
+    fn conflicts(events: &[SyncEvent]) -> BTreeMap<Txid, Txid> {
+        let ended: Vec<(Txid, Txid)> = events
+            .iter()
+            .filter_map(|event| match event {
+                SyncEvent::TransactionBroadcastResult {
+                    txid,
+                    result:
+                        BroadcastResult::Conflicted {
+                            by,
+                        },
+                } => Some((*txid, *by)),
+                _ => None,
+            })
+            .collect();
+        let by_txid: BTreeMap<Txid, Txid> = ended.iter().copied().collect();
+        assert_eq!(by_txid.len(), ended.len(), "one result per broadcast");
+        by_txid
+    }
+
+    /// A winner ends the broadcast that spends the same coin and the one built on it. When a peer
+    /// relayed the parent, as for a payment to us that its sender replaced, only the child is ours.
+    #[test_case(Arrival::Block)]
+    #[test_case(Arrival::LockOnly)]
+    #[test_case(Arrival::BodyThenLock)]
+    #[test_case(Arrival::LockThenBody)]
+    #[tokio::test]
+    async fn test_conflicting_transaction_ends_broadcasts(arrival: Arrival) {
+        let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
+        let parent = spend(coin, 900);
+        let child = spend(OutPoint::new(parent.txid(), 0), 800);
+        let winner = spend(coin, 700);
+        let unrelated = spend(OutPoint::new(Txid::from_byte_array([1; 32]), 1), 600);
+        let later = Instant::now() + REBROADCAST_INTERVAL + Duration::from_secs(1);
+
+        let statuses =
+            [BroadcastStatus::Pending, BroadcastStatus::Uncertain, BroadcastStatus::Accepted];
+        for status in statuses {
+            for (parent_is_ours, winner_is_relevant) in
+                [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let case = format!("{status:?}, {parent_is_ours}, {winner_is_relevant}");
+                let (mut manager, requests, rx) = create_manager_with_two_peers();
+                let mut expected = BTreeMap::from([(child.txid(), winner.txid())]);
+                if parent_is_ours {
+                    dispatch(&mut manager, &requests, &parent, status).await;
+                    expected.insert(parent.txid(), winner.txid());
+                } else {
+                    manager.wallet.write().await.set_mempool_relevant(true);
+                    let peer = test_socket_address(1);
+                    manager.handle_tx(parent.clone(), peer, &requests).await.unwrap();
+                }
+                dispatch(&mut manager, &requests, &child, status).await;
+
+                let events =
+                    deliver(&mut manager, &requests, &winner, arrival, winner_is_relevant).await;
+
+                assert_eq!(conflicts(&events), expected, "{case}");
+                assert_eq!(manager.progress.tracked() as usize, manager.transactions.len());
+                dispatch(&mut manager, &requests, &unrelated, BroadcastStatus::Pending).await;
+                rx.clear_sent().await;
+                manager.rebroadcast_if_due_at(&requests, later).await;
+                let sent: Vec<Txid> = rx
+                    .sent_to_messages()
+                    .await
+                    .into_iter()
+                    .map(|(_, message)| message)
+                    .chain(rx.broadcast_messages().await)
+                    .filter_map(|message| match message {
+                        NetworkMessage::Tx(tx) => Some(tx.txid()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(sent, [unrelated.txid()], "an ended broadcast is not resent: {case}");
+
+                let again = manager.handle_tx(child.clone(), LOCAL_SENTINEL, &requests).await;
+                assert_eq!(accepted_event_count(&again.unwrap()), 0, "{case}");
+            }
+        }
+    }
+
+    #[test_case(Arrival::Block)]
+    #[test_case(Arrival::LockOnly)]
+    #[test_case(Arrival::BodyThenLock)]
+    #[test_case(Arrival::LockThenBody)]
+    #[tokio::test]
+    async fn test_lock_or_block_of_a_broadcast_keeps_its_child(arrival: Arrival) {
+        let parent = spend(OutPoint::new(Txid::from_byte_array([1; 32]), 0), 900);
+        let child = spend(OutPoint::new(parent.txid(), 0), 800);
+        let (mut manager, requests, _rx) = create_manager_with_two_peers();
+        dispatch(&mut manager, &requests, &parent, BroadcastStatus::Pending).await;
+        dispatch(&mut manager, &requests, &child, BroadcastStatus::Pending).await;
+
+        let events = deliver(&mut manager, &requests, &parent, arrival, true).await;
+
+        assert_eq!(conflicts(&events), BTreeMap::new());
+        assert_eq!(accepted_event_count(&events), 1, "only the parent is settled");
+        assert_eq!(manager.broadcasts[&child.txid()].status, BroadcastStatus::Pending);
+        let both = [&parent, &child];
+        let block = SyncEvent::BlockProcessed {
+            block_hash: BlockHash::all_zeros(),
+            height: 101,
+            wallets: BTreeSet::new(),
+            new_scripts: BTreeMap::new(),
+            confirmed_txids: both.iter().map(|tx| tx.txid()).collect(),
+            spent_outpoints: both
+                .iter()
+                .map(|tx| (tx.input[0].previous_output, tx.txid()))
+                .collect(),
+        };
+        let events = manager.handle_sync_event(&block, &requests).await.unwrap();
+        assert_eq!(conflicts(&events), BTreeMap::new());
+        assert_eq!(accepted_event_count(&events), 1);
+    }
+
+    #[test_case(true; "relevant winner")]
+    #[test_case(false; "irrelevant winner")]
+    #[tokio::test]
+    async fn test_body_of_a_locked_winner_ends_a_broadcast_sent_before_it(is_relevant: bool) {
+        let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
+        let (loser, winner) = (spend(coin, 900), spend(coin, 700));
+        let (mut manager, requests, _rx) = create_manager_with_two_peers();
+        deliver(&mut manager, &requests, &winner, Arrival::LockOnly, is_relevant).await;
+        dispatch(&mut manager, &requests, &loser, BroadcastStatus::Pending).await;
+        manager.wallet.write().await.set_mempool_relevant(is_relevant);
+
+        let peer = test_socket_address(1);
+        let events = manager.handle_tx(winner.clone(), peer, &requests).await.unwrap();
+
+        assert_eq!(conflicts(&events), BTreeMap::from([(loser.txid(), winner.txid())]));
+    }
+
+    /// The wallet may refuse a transaction dispatched after the lock of the one it conflicts
+    /// with, and then removes nothing when the winner is mined.
+    #[test_case(true; "relevant winner")]
+    #[test_case(false; "irrelevant winner")]
+    #[tokio::test]
+    async fn test_block_ends_a_broadcast_sent_after_the_winner_was_locked(is_relevant: bool) {
+        let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
+        let (loser, winner) = (spend(coin, 900), spend(coin, 700));
+        let (mut manager, requests, _rx) = create_manager_with_two_peers();
+        deliver(&mut manager, &requests, &winner, Arrival::BodyThenLock, is_relevant).await;
+        manager.wallet.write().await.set_mempool_relevant(false);
+        manager.handle_tx(loser.clone(), LOCAL_SENTINEL, &requests).await.unwrap();
+
+        let events = deliver(&mut manager, &requests, &winner, Arrival::Block, is_relevant).await;
+
+        assert_eq!(conflicts(&events), BTreeMap::from([(loser.txid(), winner.txid())]));
+    }
+
     #[tokio::test]
     async fn test_local_tx_sends_to_half_of_peers() {
         let (mut manager, requests, rx) = create_test_manager();
@@ -2787,244 +3028,6 @@ mod tests {
         let events = manager.handle_inv(&inv, holdout, &requests).await.unwrap();
         assert_eq!(accepted_event_count(&events), 1);
         assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Accepted);
-    }
-
-    /// How a manager learns that the wallet swept a transaction.
-    #[derive(Clone, Copy)]
-    enum Sweep {
-        Block,
-        LockedArrival,
-        LateLock,
-    }
-
-    async fn sweep(
-        manager: &mut MempoolManager<MockWallet>,
-        network: &Arc<dyn NetworkManager>,
-        loser: Txid,
-        winner: &Transaction,
-        route: Sweep,
-    ) -> Vec<SyncEvent> {
-        let peer = test_socket_address(1);
-        let block = SyncEvent::TransactionsSwept {
-            txids: vec![loser],
-            superseded_by: winner.txid(),
-        };
-        let lock = SyncEvent::InstantLockReceived {
-            instant_lock: dummy_instant_lock(winner.txid()),
-            validated: true,
-        };
-        manager.wallet.write().await.set_swept_by(winner.txid(), vec![loser]);
-        match route {
-            Sweep::Block => manager.handle_sync_event(&block, network).await.unwrap(),
-            Sweep::LockedArrival => {
-                assert!(manager.handle_sync_event(&lock, network).await.unwrap().is_empty());
-                manager.handle_tx(winner.clone(), peer, network).await.unwrap()
-            }
-            Sweep::LateLock => {
-                assert!(manager.handle_tx(winner.clone(), peer, network).await.unwrap().is_empty());
-                manager.handle_sync_event(&lock, network).await.unwrap()
-            }
-        }
-    }
-
-    /// Returns the winner when `events` holds nothing but one `Conflicted` result for `txid`.
-    fn conflicting_winner(events: &[SyncEvent], txid: Txid) -> Option<Txid> {
-        match events {
-            [SyncEvent::TransactionBroadcastResult {
-                txid: ended,
-                result: BroadcastResult::Conflicted {
-                    by,
-                },
-            }] if *ended == txid => Some(*by),
-            _ => None,
-        }
-    }
-
-    #[test_case(Sweep::Block, BroadcastStatus::Pending, true)]
-    #[test_case(Sweep::Block, BroadcastStatus::Uncertain, true)]
-    #[test_case(Sweep::Block, BroadcastStatus::Accepted, true)]
-    #[test_case(Sweep::LockedArrival, BroadcastStatus::Pending, true)]
-    #[test_case(Sweep::LockedArrival, BroadcastStatus::Uncertain, false; "irrelevant winner")]
-    #[test_case(Sweep::LateLock, BroadcastStatus::Uncertain, true)]
-    #[tokio::test]
-    async fn test_swept_broadcast_ends_as_conflicted(
-        route: Sweep,
-        status: BroadcastStatus,
-        winner_is_relevant: bool,
-    ) {
-        let (mut manager, requests, rx) = create_test_manager();
-        manager.wallet.write().await.set_mempool_relevant(true);
-        manager.peers.insert(test_socket_address(1), None);
-        manager.peers.insert(test_socket_address(2), None);
-
-        let loser = test_transaction(50);
-        let winner = test_transaction(51);
-        let txid = loser.txid();
-        manager.handle_tx(loser.clone(), LOCAL_SENTINEL, &requests).await.unwrap();
-        match status {
-            BroadcastStatus::Pending => {}
-            BroadcastStatus::Uncertain => {
-                let deadline = Instant::now() + BroadcastConfig::default().acceptance_timeout;
-                assert_eq!(manager.expire_broadcasts_at(deadline).len(), 1);
-            }
-            BroadcastStatus::Accepted => {
-                let holdout = *manager.broadcasts[&txid].holdout.iter().next().unwrap();
-                let inv = [Inventory::Transaction(txid)];
-                let events = manager.handle_inv(&inv, holdout, &requests).await.unwrap();
-                assert_eq!(accepted_event_count(&events), 1);
-            }
-        }
-        assert_eq!(manager.broadcasts[&txid].status, status);
-        manager.wallet.write().await.set_mempool_relevant(winner_is_relevant);
-
-        let events = sweep(&mut manager, &requests, txid, &winner, route).await;
-
-        assert_eq!(conflicting_winner(&events, txid), Some(winner.txid()));
-        assert!(!manager.transactions.contains_key(&txid));
-        assert_eq!(manager.progress.tracked() as usize, manager.transactions.len());
-
-        rx.clear_sent().await;
-        let later = Instant::now() + REBROADCAST_INTERVAL + Duration::from_secs(1);
-        manager.rebroadcast_if_due_at(&requests, later).await;
-        assert!(drain_tx_sends(&rx).await.is_empty(), "a swept transaction is not sent again");
-        assert!(rx.broadcast_messages().await.is_empty());
-
-        let processed = manager.wallet.read().await.processed_transactions();
-        let wallet_saw = processed.lock().await.len();
-        let events = manager.handle_tx(loser.clone(), LOCAL_SENTINEL, &requests).await.unwrap();
-        assert_eq!(conflicting_winner(&events, txid), Some(winner.txid()));
-        assert!(!manager.broadcasts.contains_key(&txid));
-        assert!(drain_tx_sends(&rx).await.is_empty(), "a retry is not sent either");
-        assert_eq!(processed.lock().await.len(), wallet_saw, "a retry does not reach the wallet");
-    }
-
-    /// How a swept transaction becomes valid again.
-    #[derive(Clone, Copy)]
-    enum Revival {
-        Confirmed,
-        WinnerSwept,
-    }
-
-    #[test_case(Revival::Confirmed)]
-    #[test_case(Revival::WinnerSwept)]
-    #[tokio::test]
-    async fn test_revived_transaction_is_broadcast_again(revival: Revival) {
-        let (mut manager, requests, rx) = create_test_manager();
-        manager.wallet.write().await.set_mempool_relevant(true);
-        manager.peers.insert(test_socket_address(1), None);
-        let loser = test_transaction(59);
-        let winner = test_transaction(60);
-        let txid = loser.txid();
-        manager.handle_tx(loser.clone(), LOCAL_SENTINEL, &requests).await.unwrap();
-        let events = sweep(&mut manager, &requests, txid, &winner, Sweep::Block).await;
-        assert_eq!(conflicting_winner(&events, txid), Some(winner.txid()));
-        rx.clear_sent().await;
-
-        match revival {
-            Revival::Confirmed => {
-                manager.remove_confirmed(&[txid]);
-            }
-            Revival::WinnerSwept => {
-                let next = test_transaction(61);
-                sweep(&mut manager, &requests, winner.txid(), &next, Sweep::Block).await;
-            }
-        }
-
-        let events = manager.handle_tx(loser, LOCAL_SENTINEL, &requests).await.unwrap();
-        assert!(events.is_empty(), "our own first copy proves no acceptance, got {:?}", events);
-        assert_eq!(manager.broadcasts[&txid].status, BroadcastStatus::Pending);
-        assert_eq!(drain_tx_sends(&rx).await.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_swept_peer_transaction_is_ignored_until_it_is_locked() {
-        let (mut manager, requests, rx) = create_test_manager();
-        manager.wallet.write().await.set_mempool_relevant(true);
-        let peer = test_socket_address(1);
-        manager.peers.insert(peer, Some(VecDeque::new()));
-        let loser = test_transaction(52);
-        let txid = loser.txid();
-        manager.handle_tx(loser.clone(), peer, &requests).await.unwrap();
-        assert_eq!(manager.progress.tracked(), 1);
-
-        let winner = test_transaction(53);
-        let events = sweep(&mut manager, &requests, txid, &winner, Sweep::Block).await;
-
-        assert!(events.is_empty(), "we did not broadcast it, got {:?}", events);
-        assert_eq!(manager.progress.tracked(), 0);
-
-        // A peer that has not seen the winner yet still offers the loser.
-        manager.handle_inv(&[Inventory::Transaction(txid)], peer, &requests).await.unwrap();
-        assert!(rx.sent_to_messages().await.is_empty(), "the loser is not requested again");
-        manager.handle_tx(loser.clone(), peer, &requests).await.unwrap();
-        assert!(!manager.transactions.contains_key(&txid));
-        let processed = manager.wallet.read().await.processed_transactions();
-        assert_eq!(*processed.lock().await, vec![txid], "the wallet saw only the first copy");
-
-        // A fork dropped the winner and the loser got the lock.
-        let lock = SyncEvent::InstantLockReceived {
-            instant_lock: dummy_instant_lock(txid),
-            validated: true,
-        };
-        manager.handle_sync_event(&lock, &requests).await.unwrap();
-        manager.handle_tx(loser, peer, &requests).await.unwrap();
-        assert!(manager.transactions[&txid].is_instant_send);
-
-        sweep(&mut manager, &requests, txid, &winner, Sweep::Block).await;
-        manager.prune_expired(Duration::ZERO);
-        assert!(manager.swept_txids.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_queued_transaction_is_not_requested_once_swept() {
-        let (mut manager, requests, rx) = create_test_manager();
-        manager.wallet.write().await.set_mempool_relevant(true);
-        let peer = test_socket_address(1);
-        manager.peers.insert(peer, Some(VecDeque::new()));
-        let requested: Vec<_> = (0..MAX_IN_FLIGHT as u32)
-            .map(|lock_time| Transaction {
-                lock_time,
-                ..test_transaction(54)
-            })
-            .collect();
-        let loser = test_transaction(55);
-        let txid = loser.txid();
-        let inv: Vec<_> =
-            requested.iter().chain([&loser]).map(|tx| Inventory::Transaction(tx.txid())).collect();
-        manager.handle_inv(&inv, peer, &requests).await.unwrap();
-        assert!(manager.queued.contains(&(peer, txid)), "every request slot is taken");
-        rx.clear_sent().await;
-
-        manager.handle_tx(loser, test_socket_address(2), &requests).await.unwrap();
-        sweep(&mut manager, &requests, txid, &test_transaction(56), Sweep::Block).await;
-        manager.handle_tx(requested[0].clone(), peer, &requests).await.unwrap();
-        manager.send_queued(&requests).await.unwrap();
-
-        assert!(manager.queued.is_empty());
-        assert!(!manager.pending_requests.contains_key(&txid));
-        assert!(rx.sent_to_messages().await.is_empty(), "nothing is left to request");
-    }
-
-    #[tokio::test]
-    async fn test_swept_txids_are_bounded() {
-        let (mut manager, requests, _rx) = create_test_manager();
-        let txids: Vec<_> = (0..=MAX_SWEPT_TXIDS as u32)
-            .map(|lock_time| {
-                Transaction {
-                    lock_time,
-                    ..test_transaction(57)
-                }
-                .txid()
-            })
-            .collect();
-        for txid in &txids {
-            sweep(&mut manager, &requests, *txid, &test_transaction(58), Sweep::Block).await;
-        }
-        assert_eq!(manager.swept_txids.len(), MAX_SWEPT_TXIDS);
-        assert!(!manager.swept_txids.contains_key(&txids[0]), "the oldest one goes first");
-
-        sweep(&mut manager, &requests, txids[2], &test_transaction(58), Sweep::Block).await;
-        assert!(manager.swept_txids.contains_key(&txids[1]), "a known one takes no new place");
     }
 
     #[tokio::test]

@@ -1041,10 +1041,7 @@ async fn test_block_winner_emits_swept_event_naming_the_released_outpoints() {
         special_transaction_payload: None,
     };
     let mined_block = make_block(vec![unrelated, winner.clone()], 0x5b, 1100);
-    let result = manager
-        .process_block_for_wallets(&mined_block, mined_block.block_hash(), 101, &wallets)
-        .await;
-    assert_eq!(result.swept, BTreeMap::from([(loser.txid(), winner.txid())]));
+    manager.process_block_for_wallets(&mined_block, mined_block.block_hash(), 101, &wallets).await;
 
     let events = drain_events(&mut rx);
     let swept = events
@@ -1084,10 +1081,8 @@ async fn test_block_winner_emits_swept_event_naming_the_released_outpoints() {
 /// winner's height, while an IS-locked winner has no mining deadline, so
 /// conflating the two (a height where there is none, or vice versa) would
 /// let those records be retired while the conflict is still unmined.
-#[test_case(false; "lock with the winner")]
-#[test_case(true; "lock after the winner")]
 #[tokio::test]
-async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height(late_lock: bool) {
+async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height() {
     let (mut manager, wallet_id, addr) = setup_manager_with_wallet();
 
     // Same shape as the block test: one funding transaction pays us twice so
@@ -1157,15 +1152,7 @@ async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height(late_lock: bo
     // The winner arrives off-chain with an InstantSend lock — final enough
     // to sweep the loser, but not mined anywhere.
     let winner = spend(vec![coin_a], 400_000);
-    let lock = dummy_instant_lock(winner.txid());
-    let swept_txids = if late_lock {
-        let unlocked = manager.process_mempool_transaction(&winner, None).await;
-        assert!(unlocked.swept_txids.is_empty(), "an unlocked winner is not final");
-        manager.process_mempool_instant_send_lock(&winner, lock).await
-    } else {
-        manager.process_mempool_transaction(&winner, Some(lock)).await.swept_txids
-    };
-    assert_eq!(swept_txids, vec![loser.txid()]);
+    manager.process_mempool_transaction(&winner, Some(dummy_instant_lock(winner.txid()))).await;
 
     let events = drain_events(&mut rx);
     let swept = events

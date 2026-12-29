@@ -745,14 +745,12 @@ async fn test_broadcast_transaction_network_acceptance() {
     // accepted. The receiving node refuses it (mempool conflict), so it never
     // relays to the holdout peer and no echo arrives. Modern dashd sends no
     // BIP61 reject, so the outcome resolves Uncertain via the timeout.
-    // It pays the wallet, which records it even though its input is spent already.
-    let double_spend_address = ctx.receive_address().await;
     let double_spend = ctx.dashd.node.create_signed_transaction(
         wallet_name,
         utxo.txid,
         utxo.vout,
         utxo.amount,
-        &double_spend_address,
+        &external_address,
         Amount::from_sat(20_000),
     );
     let ds_txid = double_spend.txid();
@@ -769,7 +767,7 @@ async fn test_broadcast_transaction_network_acceptance() {
         ds_result
     );
 
-    // Mining the first spend makes the wallet remove the double spend, which ends its broadcast.
+    // Mining the first spend settles the coin, which ends the broadcast of the double spend.
     let mut sync_events = handle.sync_event_receiver.resubscribe();
     ctx.dashd.node.generate_blocks(1, &miner_address);
     let by = wait_for_broadcast_conflict(&mut sync_events, ds_txid, MEMPOOL_TIMEOUT).await;

@@ -511,6 +511,7 @@ async fn process_block(
         wallets,
         new_scripts: result.new_scripts,
         confirmed_txids,
+        spent_outpoints: Arc::new([]),
     }
 }
 

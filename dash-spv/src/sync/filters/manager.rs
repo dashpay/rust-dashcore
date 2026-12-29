@@ -2827,6 +2827,7 @@ mod tests {
             wallets: BTreeSet::from([wallet_id]),
             new_scripts: BTreeMap::from([(wallet_id, vec![derived.script_pubkey()])]),
             confirmed_txids: vec![],
+            spent_outpoints: Arc::new([]),
         };
 
         // Block 20 derived the script for wallet A while block 40 was queued
@@ -3320,6 +3321,7 @@ mod tests {
             wallets: BTreeSet::from([wallet_id]),
             new_scripts: BTreeMap::from([(wallet_id, vec![derived.script_pubkey()])]),
             confirmed_txids: vec![],
+            spent_outpoints: Arc::new([]),
         };
         let events = manager.handle_sync_event(&event, &network).await.unwrap();
         assert!(events.is_empty(), "the lowest batch has no block paying `derived`");
@@ -4626,6 +4628,7 @@ mod tests {
             wallets,
             new_scripts: result.new_scripts,
             confirmed_txids: vec![],
+            spent_outpoints: Arc::new([]),
         };
         manager.handle_sync_event(&processed, &network).await.unwrap();
 

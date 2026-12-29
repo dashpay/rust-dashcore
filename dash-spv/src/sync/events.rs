@@ -3,10 +3,11 @@ use crate::sync::mempool::BroadcastResult;
 use crate::sync::ManagerIdentifier;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::{BlockHash, ScriptBuf, Txid};
+use dashcore::{BlockHash, OutPoint, ScriptBuf, Txid};
 use key_wallet_manager::{FilterMatchKey, WalletId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 /// Events that managers can emit and subscribe to.
 ///
@@ -99,7 +100,7 @@ pub enum SyncEvent {
     ///
     /// Emitted by: `BlocksManager`
     /// Consumed by: `FiltersManager` (for gap limit rescanning),
-    ///              `MempoolManager` (to remove confirmed txs)
+    ///              `MempoolManager` (to remove confirmed txs and end conflicting broadcasts)
     BlockProcessed {
         /// Hash of the processed block
         block_hash: BlockHash,
@@ -112,19 +113,9 @@ pub enum SyncEvent {
         new_scripts: BTreeMap<WalletId, Vec<ScriptBuf>>,
         /// Transaction IDs confirmed in this block that are relevant to the wallet
         confirmed_txids: Vec<Txid>,
-    },
-
-    /// The wallet removed recorded transactions because one of the processed block took an
-    /// input of them or of an unconfirmed ancestor. As final as that block: a fork can still
-    /// drop it while no ChainLock covers it.
-    ///
-    /// Emitted by: `BlocksManager`
-    /// Consumed by: `MempoolManager` (to end their broadcasts)
-    TransactionsSwept {
-        /// The removed transactions
-        txids: Vec<Txid>,
-        /// The mined transaction that took the input
-        superseded_by: Txid,
+        /// Every outpoint the block spends, with the transaction that spends it. A transaction
+        /// that beat one of ours can be missing from `confirmed_txids`.
+        spent_outpoints: Arc<[(OutPoint, Txid)]>,
     },
 
     /// Masternode state updated to a new height.
@@ -277,15 +268,6 @@ impl fmt::Display for SyncEvent {
                 let total: usize = new_scripts.values().map(|v| v.len()).sum();
                 write!(f, "BlockProcessed(height={}, new_scripts={})", height, total)
             }
-            SyncEvent::TransactionsSwept {
-                txids,
-                superseded_by,
-            } => write!(
-                f,
-                "TransactionsSwept(count={}, superseded_by={})",
-                txids.len(),
-                superseded_by
-            ),
             SyncEvent::MasternodeStateUpdated {
                 height,
                 qr_info_result,

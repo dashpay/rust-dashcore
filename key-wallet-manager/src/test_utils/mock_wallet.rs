@@ -45,8 +45,6 @@ pub struct MockWallet {
     reapply_heights: BTreeMap<u32, BTreeSet<u32>>,
     /// Addresses the wallet derives the first time it processes each height.
     derived_addresses: BTreeMap<u32, Vec<Address>>,
-    /// Transactions each winner sweeps once it is processed in a block or with a lock.
-    swept_by: BTreeMap<Txid, Vec<Txid>>,
 }
 
 impl Default for MockWallet {
@@ -75,14 +73,7 @@ impl MockWallet {
             processed_instant_locks: Arc::new(Mutex::new(Vec::new())),
             reapply_heights: BTreeMap::new(),
             derived_addresses: BTreeMap::new(),
-            swept_by: BTreeMap::new(),
         }
-    }
-
-    /// Make the wallet sweep `losers` when it processes `winner` in a block or with an
-    /// InstantSend lock.
-    pub fn set_swept_by(&mut self, winner: Txid, losers: Vec<Txid>) {
-        self.swept_by.insert(winner, losers);
     }
 
     pub fn set_reapply_heights(&mut self, height: u32, heights: BTreeSet<u32>) {
@@ -169,11 +160,6 @@ impl WalletInterface for MockWallet {
                 .insert(self.wallet_id, derived.iter().map(Address::script_pubkey).collect());
             self.addresses.extend(derived);
         }
-        let mut swept = BTreeMap::new();
-        for winner in block.txdata.iter().map(|tx| tx.txid()) {
-            let losers = self.swept_by.remove(&winner).unwrap_or_default();
-            swept.extend(losers.into_iter().map(|loser| (loser, winner)));
-        }
         let mut processed = self.processed_blocks.lock().await;
         processed.push((block.block_hash(), height));
         if height > self.last_processed_height {
@@ -189,7 +175,6 @@ impl WalletInterface for MockWallet {
                 .get(&height)
                 .map(|heights| BTreeMap::from([(self.wallet_id, heights.clone())]))
                 .unwrap_or_default(),
-            swept,
         }
     }
 
@@ -201,19 +186,12 @@ impl WalletInterface for MockWallet {
         let mut processed = self.processed_transactions.lock().await;
         processed.push(tx.txid());
 
-        let swept_txids = match instant_lock {
-            Some(_) => self.swept_by.remove(&tx.txid()).unwrap_or_default(),
-            None => Vec::new(),
-        };
         let mut locks = self.processed_instant_locks.lock().await;
         locks.push((tx.txid(), instant_lock));
         drop(locks);
 
         if !self.mempool_relevant {
-            return MempoolTransactionResult {
-                swept_txids,
-                ..MempoolTransactionResult::default()
-            };
+            return MempoolTransactionResult::default();
         }
 
         MempoolTransactionResult {
@@ -222,7 +200,6 @@ impl WalletInterface for MockWallet {
             is_outgoing: self.mempool_net_amount < 0,
             addresses: self.mempool_addresses.clone(),
             new_addresses: self.mempool_new_addresses.clone(),
-            swept_txids,
         }
     }
 
@@ -307,15 +284,6 @@ impl WalletInterface for MockWallet {
         let mut changes =
             self.status_changes.try_lock().expect("status_changes lock contention in test helper");
         changes.push((txid, TransactionContext::InstantSend(instant_lock)));
-    }
-
-    async fn process_mempool_instant_send_lock(
-        &mut self,
-        tx: &Transaction,
-        instant_lock: InstantLock,
-    ) -> Vec<Txid> {
-        self.process_instant_send_lock(instant_lock);
-        self.swept_by.remove(&tx.txid()).unwrap_or_default()
     }
 
     fn apply_chain_lock(&mut self, _chain_lock: ChainLock) {
