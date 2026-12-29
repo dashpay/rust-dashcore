@@ -2,6 +2,7 @@
 //!
 //! This trait allows WalletManager to work with different wallet info implementations
 
+use crate::ChildIndex;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::managed_account_operations::ManagedAccountOperations;
@@ -131,7 +132,8 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     /// Get all UTXOs for the wallet
     fn utxos(&self) -> BTreeSet<&Utxo>;
 
-    /// Get spendable UTXOs (confirmed and not locked)
+    /// Get spendable UTXOs: mature and not locked (see
+    /// [`ManagedWalletInfo::locked_outpoints`]).
     fn get_spendable_utxos(&self) -> BTreeSet<&Utxo>;
 
     /// Get the wallet balance
@@ -160,7 +162,7 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     fn funds_account(
         &self,
         preference: AccountTypePreference,
-        index: u32,
+        index: ChildIndex,
     ) -> Option<&ManagedCoreFundsAccount> {
         let account_type = preference.account_type(index)?;
         self.accounts().funds_account(&account_type)
@@ -170,7 +172,7 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     fn account_balance(
         &self,
         preference: AccountTypePreference,
-        index: u32,
+        index: ChildIndex,
     ) -> Option<WalletCoreBalance> {
         self.funds_account(preference, index).map(|account| account.balance)
     }
@@ -208,11 +210,14 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     fn synced_height(&self) -> CoreBlockHeight;
 
     /// Return the current generation of the wallet's account set — a counter
-    /// bumped on every account addition. Filter-sync layers snapshot it at
-    /// scan time and refuse to certify coverage at commit time when it has
-    /// changed, since the scan did not include the added account's scripts
-    /// (dashpay/rust-dashcore#649). The default (constant `0`) opts an
-    /// implementation out of the check.
+    /// bumped on every core account addition and every rewind of `synced_height`.
+    /// A Platform payment account does not bump it, because its addresses are
+    /// not part of the core block scan.
+    /// Filter-sync layers snapshot it at scan time and refuse to certify
+    /// coverage at commit time when it has changed, since the scan did not
+    /// include the added account's scripts or skipped the heights the rewind
+    /// reopened. The default (constant `0`) opts an implementation out of the
+    /// check.
     fn account_generation(&self) -> u64 {
         0
     }
@@ -304,12 +309,6 @@ pub trait WalletInfoInterface: Sized + WalletTransactionChecker + ManagedAccount
     fn mark_instant_send_utxos(&mut self, txid: &Txid, lock: &InstantLock) -> bool;
 
     fn unrecorded_spend_heights(&self, tx: &Transaction) -> BTreeSet<CoreBlockHeight>;
-
-    /// Return the aggregated monitor revision across all accounts.
-    /// Increments whenever the monitored address set changes.
-    fn monitor_revision(&self) -> u64 {
-        0
-    }
 }
 
 /// Default implementation for ManagedWalletInfo
@@ -506,6 +505,10 @@ impl WalletInfoInterface for ManagedWalletInfo {
     }
 
     fn update_balance(&mut self) {
+        // The locked bucket is read from each coin's lock flag, which follows
+        // the wallet's lock set; bring every flag up to date first.
+        self.refresh_all_lock_flags();
+
         // Only funds-bearing accounts contribute to the wallet balance.
         let mut balance = WalletCoreBalance::default();
         let last_processed_height = self.last_processed_height();
@@ -562,6 +565,9 @@ impl WalletInfoInterface for ManagedWalletInfo {
     }
 
     fn update_synced_height(&mut self, current_height: u32) {
+        if current_height < self.metadata.synced_height {
+            self.account_generation += 1;
+        }
         self.metadata.synced_height = current_height;
         // A newly committed checkpoint can lift the finality boundary when the
         // chainlock was already ahead of the old synced_height.
@@ -619,7 +625,10 @@ impl WalletInfoInterface for ManagedWalletInfo {
             }
         }
 
-        self.metadata.synced_height = self.metadata.synced_height.min(height);
+        if height < self.metadata.synced_height {
+            self.account_generation += 1;
+            self.metadata.synced_height = height;
+        }
         self.metadata.last_processed_height = self.metadata.last_processed_height.min(height);
         self.update_balance();
 
@@ -691,10 +700,6 @@ impl WalletInfoInterface for ManagedWalletInfo {
             self.update_balance();
         }
         any_changed || swept
-    }
-
-    fn monitor_revision(&self) -> u64 {
-        self.accounts.all_accounts().iter().map(|a| a.monitor_revision()).sum()
     }
 
     fn unrecorded_spend_heights(&self, tx: &Transaction) -> BTreeSet<CoreBlockHeight> {
@@ -810,7 +815,7 @@ mod tests {
     #[tokio::test]
     async fn test_funding_only_wallet_omits_collateral_outpoints() {
         let (ctx, _tx) = TestWalletContext::new_random_with_options(
-            WalletAccountCreationOptions::BIP44AccountsOnly([0].into()),
+            WalletAccountCreationOptions::BIP44AccountsOnly([ChildIndex::ZERO].into()),
         )
         .with_mempool_funding(200_000)
         .await;

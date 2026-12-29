@@ -15,7 +15,6 @@ use crate::account::TransactionRecord;
 use crate::managed_account::address_pool::AddressInfo;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::managed_account::managed_account_type::ManagedAccountType;
-use crate::managed_account::managed_core_funds_account::Confirmation;
 use crate::managed_account::{ManagedCoreFundsAccount, ManagedCoreKeysAccount};
 use crate::transaction_checking::account_checker::AccountMatch;
 use crate::transaction_checking::transaction_router::TransactionType;
@@ -123,14 +122,6 @@ impl<'a> ManagedAccountRef<'a> {
         match self {
             ManagedAccountRef::Funds(a) => a.transaction_is_finalized(txid),
             ManagedAccountRef::Keys(a) => a.transaction_is_finalized(txid),
-        }
-    }
-
-    /// Return the current monitor revision.
-    pub fn monitor_revision(self) -> u64 {
-        match self {
-            ManagedAccountRef::Funds(a) => a.monitor_revision(),
-            ManagedAccountRef::Keys(a) => a.monitor_revision(),
         }
     }
 
@@ -282,23 +273,6 @@ impl<'a> ManagedAccountRefMut<'a> {
         }
     }
 
-    /// Bump the monitor revision counter — call this when the monitored
-    /// address set changes (e.g. new addresses generated).
-    pub fn bump_monitor_revision(&mut self) {
-        match self {
-            ManagedAccountRefMut::Funds(a) => a.bump_monitor_revision(),
-            ManagedAccountRefMut::Keys(a) => a.bump_monitor_revision(),
-        }
-    }
-
-    /// Return the current monitor revision.
-    pub fn monitor_revision(&self) -> u64 {
-        match self {
-            ManagedAccountRefMut::Funds(a) => a.monitor_revision(),
-            ManagedAccountRefMut::Keys(a) => a.monitor_revision(),
-        }
-    }
-
     /// Record a new transaction for this account.
     ///
     /// Funds variants update UTXO state and balance; keys variants update
@@ -371,8 +345,9 @@ impl<'a> ManagedAccountRefMut<'a> {
 
     /// Re-process an existing transaction with updated context.
     ///
-    /// Funds variants additionally refresh UTXO state. Returns the updated
-    /// record only when confirmation status actually changes.
+    /// Funds variants additionally refresh UTXO state. Returns the record when it is new or its
+    /// confirmation status changed, and, for funds variants, when it gained outputs derived since
+    /// it was recorded.
     ///
     /// This public entry point confirms with no observed-spend context — the
     /// pre-#649 behavior, appropriate for callers driving an account directly
@@ -398,7 +373,6 @@ impl<'a> ManagedAccountRefMut<'a> {
             &BTreeMap::new(),
             &BTreeSet::new(),
         )
-        .record
     }
 
     /// Re-process an existing transaction, reconciling refreshed UTXO state
@@ -420,7 +394,7 @@ impl<'a> ManagedAccountRefMut<'a> {
         observed_spent: &BTreeMap<OutPoint, CoreBlockHeight>,
         spent_claims: &BTreeMap<OutPoint, Option<Txid>>,
         external_final_parents: &BTreeSet<OutPoint>,
-    ) -> Confirmation {
+    ) -> Option<TransactionRecord> {
         match self {
             ManagedAccountRefMut::Funds(a) => a.confirm_transaction(
                 tx,
@@ -431,10 +405,9 @@ impl<'a> ManagedAccountRefMut<'a> {
                 spent_claims,
                 external_final_parents,
             ),
-            ManagedAccountRefMut::Keys(a) => Confirmation {
-                record: a.confirm_transaction(tx, account_match, context, transaction_type),
-                coins_changed: false,
-            },
+            ManagedAccountRefMut::Keys(a) => {
+                a.confirm_transaction(tx, account_match, context, transaction_type)
+            }
         }
     }
 

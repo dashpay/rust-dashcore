@@ -169,6 +169,7 @@ pub struct Transaction {
 
 /// A payload kept raw by an earlier version, for a layout it didn't know, goes back through
 /// [`TransactionType::consensus_decode`], which decodes it typed once this version knows it.
+/// A typed payload the consensus encoder rejects fails, so every decoded transaction has a txid.
 #[cfg(any(feature = "serde", feature = "bincode"))]
 fn decode_raw_payload(
     payload: Option<TransactionPayload>,
@@ -177,7 +178,11 @@ fn decode_raw_payload(
         Some(raw @ TransactionPayload::RawPayloadType(_, bytes)) => {
             raw.get_type().consensus_decode(&mut encode::serialize(bytes).as_slice())
         }
-        _ => Ok(payload),
+        Some(typed) => {
+            typed.consensus_encode(&mut sink())?;
+            Ok(payload)
+        }
+        None => Ok(None),
     }
 }
 

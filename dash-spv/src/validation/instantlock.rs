@@ -2,52 +2,87 @@ use std::collections::{BTreeMap, HashSet};
 
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::constants::MAX_BLOCK_SIZE;
+use dashcore::prelude::CoreBlockHeight;
+use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::sml::message_verification_error::MessageVerificationError;
 use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
-use dashcore::{InstantLock, QuorumSigningRequestId};
+use dashcore::{InstantLock, Network, QuorumSigningRequestId};
 
-use crate::error::{ValidationError, ValidationResult};
+use thiserror::Error;
+
 use crate::validation::Validator;
 
-/// The most inputs a valid InstantLock can carry, as Dash Core caps them.
-/// Its transaction fits in a block, and every input takes at least 41 bytes.
-const MAX_INSTANT_LOCK_INPUTS: usize = MAX_BLOCK_SIZE as usize / 41;
+/// Why [`InstantLockStructureValidator`] refuses an InstantLock.
+#[derive(Debug, Error)]
+pub enum InstantLockStructureValidationError {
+    #[error("Invalid InstantLock: {0}")]
+    InvalidInstantLock(String),
+}
+
+/// Why [`InstantLockCycleValidator`] refuses an InstantLock.
+#[derive(Debug, Error)]
+pub enum InstantLockCycleValidationError {
+    #[error("Invalid InstantLock: {0}")]
+    InvalidInstantLock(String),
+}
+
+/// Why [`InstantLockValidator`] refuses an InstantLock.
+#[derive(Debug, Error)]
+pub enum InstantLockValidationError {
+    #[error("Missing quorum data to decide the InstantLock")]
+    MissingQuorumData,
+
+    #[error("Invalid signature: {0}")]
+    InvalidSignature(String),
+}
 
 /// Rejects malformed InstantLocks. Needs no quorum data, so it runs before a
 /// lock is looked up, queued or cached.
 ///
-/// A malformed lock fails with [`ValidationError::InvalidInstantLock`].
+/// A malformed lock fails with [`InstantLockStructureValidationError::InvalidInstantLock`].
 pub struct InstantLockStructureValidator;
 
+impl InstantLockStructureValidator {
+    /// The most inputs a valid InstantLock can carry, as Dash Core caps them.
+    /// Its transaction fits in a block, and every input takes at least 41 bytes.
+    pub const MAX_INPUTS: usize = MAX_BLOCK_SIZE as usize / 41;
+}
+
 impl Validator<&InstantLock> for InstantLockStructureValidator {
-    fn validate(&self, instant_lock: &InstantLock) -> ValidationResult<()> {
+    type Error = InstantLockStructureValidationError;
+
+    fn validate(
+        &self,
+        instant_lock: &InstantLock,
+    ) -> Result<(), InstantLockStructureValidationError> {
         if instant_lock.txid == dashcore::Txid::all_zeros() {
-            return Err(ValidationError::InvalidInstantLock(
+            return Err(InstantLockStructureValidationError::InvalidInstantLock(
                 "InstantLock transaction ID cannot be zero".to_string(),
             ));
         }
 
         if instant_lock.signature.is_zeroed() {
-            return Err(ValidationError::InvalidInstantLock(
+            return Err(InstantLockStructureValidationError::InvalidInstantLock(
                 "InstantLock signature cannot be zero".to_string(),
             ));
         }
 
         if instant_lock.inputs.is_empty() {
-            return Err(ValidationError::InvalidInstantLock(
+            return Err(InstantLockStructureValidationError::InvalidInstantLock(
                 "InstantLock must have at least one input".to_string(),
             ));
         }
 
-        if instant_lock.inputs.len() > MAX_INSTANT_LOCK_INPUTS {
-            return Err(ValidationError::InvalidInstantLock(format!(
-                "InstantLock has more than {MAX_INSTANT_LOCK_INPUTS} inputs"
+        if instant_lock.inputs.len() > Self::MAX_INPUTS {
+            return Err(InstantLockStructureValidationError::InvalidInstantLock(format!(
+                "InstantLock has more than {} inputs",
+                Self::MAX_INPUTS
             )));
         }
 
         let mut seen = HashSet::with_capacity(instant_lock.inputs.len());
         if let Some(idx) = instant_lock.inputs.iter().position(|input| !seen.insert(input)) {
-            return Err(ValidationError::InvalidInstantLock(format!(
+            return Err(InstantLockStructureValidationError::InvalidInstantLock(format!(
                 "InstantLock input {idx} repeats an earlier input"
             )));
         }
@@ -55,8 +90,46 @@ impl Validator<&InstantLock> for InstantLockStructureValidator {
         if let Some(idx) =
             instant_lock.inputs.iter().position(|input| input.txid == dashcore::Txid::all_zeros())
         {
-            return Err(ValidationError::InvalidInstantLock(format!(
+            return Err(InstantLockStructureValidationError::InvalidInstantLock(format!(
                 "InstantLock input {idx} has null transaction ID"
+            )));
+        }
+
+        Ok(())
+    }
+}
+
+/// Rejects an InstantLock whose `cyclehash` is not a block of the header chain that starts
+/// a DKG cycle. Its signature could never be checked, and Dash Core drops such locks on receipt.
+pub struct InstantLockCycleValidator {
+    /// The height of the lock's cycle block, `None` when the header chain does not hold it.
+    cycle_height: Option<CoreBlockHeight>,
+    network: Network,
+}
+
+impl InstantLockCycleValidator {
+    pub fn new(cycle_height: Option<CoreBlockHeight>, network: Network) -> Self {
+        Self {
+            cycle_height,
+            network,
+        }
+    }
+}
+
+impl Validator<&InstantLock> for InstantLockCycleValidator {
+    type Error = InstantLockCycleValidationError;
+
+    fn validate(&self, instant_lock: &InstantLock) -> Result<(), InstantLockCycleValidationError> {
+        let Some(height) = self.cycle_height else {
+            return Err(InstantLockCycleValidationError::InvalidInstantLock(format!(
+                "InstantLock cycle {} is not a known block",
+                instant_lock.cyclehash
+            )));
+        };
+
+        if self.network.isd_llmq_type().get_cycle_base_height(height) != height {
+            return Err(InstantLockCycleValidationError::InvalidInstantLock(format!(
+                "InstantLock cycle at height {height} does not start a DKG cycle"
             )));
         }
 
@@ -76,14 +149,16 @@ pub struct InstantLockValidator<'a> {
 }
 
 impl Validator<&InstantLock> for InstantLockValidator<'_> {
-    fn validate(&self, instant_lock: &InstantLock) -> ValidationResult<()> {
+    type Error = InstantLockValidationError;
+
+    fn validate(&self, instant_lock: &InstantLock) -> Result<(), InstantLockValidationError> {
         match self.validate_signature(instant_lock) {
             Ok(()) => Ok(()),
             Err(
                 MessageVerificationError::CycleHashNotPresent(_)
                 | MessageVerificationError::QuorumIndexNotFound(..),
-            ) => Err(ValidationError::MissingQuorumData),
-            Err(error) => Err(ValidationError::InvalidSignature(format!(
+            ) => Err(InstantLockValidationError::MissingQuorumData),
+            Err(error) => Err(InstantLockValidationError::InvalidSignature(format!(
                 "InstantLock BLS signature verification failed: {error}"
             ))),
         }
@@ -171,8 +246,9 @@ mod tests {
         assert!(InstantLockStructureValidator.validate(&InstantLock::dummy(0..3)).is_ok());
         let mut largest = InstantLock::dummy(0..1);
         let txid = largest.inputs[0].txid;
-        largest.inputs =
-            (0..MAX_INSTANT_LOCK_INPUTS as u32).map(|vout| OutPoint::new(txid, vout)).collect();
+        largest.inputs = (0..InstantLockStructureValidator::MAX_INPUTS as u32)
+            .map(|vout| OutPoint::new(txid, vout))
+            .collect();
         assert!(InstantLockStructureValidator.validate(&largest).is_ok());
     }
 
@@ -180,15 +256,36 @@ mod tests {
     #[test_case(|lock| lock.signature = dashcore::bls_sig_utils::BLSSignature::from([0; 96]), "signature cannot be zero"; "zero signature")]
     #[test_case(|lock| lock.txid = dashcore::Txid::all_zeros(), "transaction ID cannot be zero"; "null txid")]
     #[test_case(|lock| lock.inputs[1].txid = dashcore::Txid::all_zeros(), "input 1 has null transaction ID"; "null input txid")]
-    #[test_case(|lock| lock.inputs = vec![lock.inputs[0]; MAX_INSTANT_LOCK_INPUTS + 1], "more than 48780 inputs"; "too many inputs")]
+    #[test_case(|lock| lock.inputs = vec![lock.inputs[0]; InstantLockStructureValidator::MAX_INPUTS + 1], "more than 48780 inputs"; "too many inputs")]
     #[test_case(|lock| lock.inputs[2] = lock.inputs[0], "input 2 repeats an earlier input"; "repeated input")]
     fn a_malformed_lock_fails_the_structure_check(malform: fn(&mut InstantLock), reason: &str) {
         let mut is_lock = InstantLock::dummy(0..3);
         malform(&mut is_lock);
 
         match InstantLockStructureValidator.validate(&is_lock) {
-            Err(ValidationError::InvalidInstantLock(message)) => assert!(message.contains(reason)),
+            Err(InstantLockStructureValidationError::InvalidInstantLock(message)) => {
+                assert!(message.contains(reason))
+            }
             other => panic!("expected InvalidInstantLock({reason}), got {other:?}"),
+        }
+    }
+
+    #[test_case(Some(288), Network::Mainnet, None; "cycle start")]
+    #[test_case(Some(289), Network::Mainnet, Some("does not start a DKG cycle"); "inside a cycle")]
+    #[test_case(Some(289), Network::Devnet, Some("does not start a DKG cycle"); "inside a devnet cycle")]
+    #[test_case(None, Network::Mainnet, Some("is not a known block"); "unknown block")]
+    fn the_cycle_check_accepts_only_known_cycle_starts(
+        height: Option<u32>,
+        network: Network,
+        reason: Option<&str>,
+    ) {
+        let validator = InstantLockCycleValidator::new(height, network);
+        match (validator.validate(&InstantLock::dummy(0..1)), reason) {
+            (Ok(()), None) => {}
+            (Err(InstantLockCycleValidationError::InvalidInstantLock(message)), Some(reason)) => {
+                assert!(message.contains(reason))
+            }
+            (result, reason) => panic!("expected {reason:?}, got {result:?}"),
         }
     }
 
@@ -212,7 +309,10 @@ mod tests {
             validator.signing_quorum(&lock),
             Err(MessageVerificationError::QuorumIndexNotFound(0, hash)) if hash == cycle_hash
         ));
-        assert!(matches!(validator.validate(&lock), Err(ValidationError::MissingQuorumData)));
+        assert!(matches!(
+            validator.validate(&lock),
+            Err(InstantLockValidationError::MissingQuorumData)
+        ));
     }
 
     #[test_case(false; "partial cycle")]
@@ -234,7 +334,10 @@ mod tests {
             validator.validate(&lock).unwrap();
         }
         lock.signature = BLSSignature::from([1; 96]);
-        assert!(matches!(validator.validate(&lock), Err(ValidationError::InvalidSignature(_))));
+        assert!(matches!(
+            validator.validate(&lock),
+            Err(InstantLockValidationError::InvalidSignature(_))
+        ));
     }
 
     #[test]

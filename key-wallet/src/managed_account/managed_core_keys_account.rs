@@ -6,11 +6,13 @@
 //! special-purpose flows (identity registration, asset locks, masternode provider
 //! keys) rather than to hold and spend Dash directly.
 
+use crate::account::AccountType;
 #[cfg(feature = "bls")]
 use crate::account::BLSAccount;
 #[cfg(feature = "eddsa")]
 use crate::account::EdDSAAccount;
 use crate::account::TransactionRecord;
+use crate::error::Result;
 use crate::managed_account::address_pool;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::managed_account::managed_account_type::ManagedAccountType;
@@ -56,7 +58,7 @@ pub struct ManagedCoreKeysAccount {
     /// `finalized_txids` and, on funds accounts, their summaries in
     /// `finalized_summaries` — except provider-payload records on
     /// provider-key accounts, which are always retained (see
-    /// [`Self::drop_finalized_transaction`]).
+    /// `Self::drop_finalized_transaction`).
     transactions: BTreeMap<Txid, TransactionRecord>,
     /// Txids of transactions that have been finalized in a chainlocked
     /// block and whose full records have been dropped from
@@ -80,10 +82,6 @@ pub struct ManagedCoreKeysAccount {
     #[cfg(not(feature = "keep-finalized-transactions"))]
     #[cfg_attr(feature = "serde", serde(default))]
     finalized_summaries: HashMap<Txid, FinalizedSummary>,
-    /// Revision counter incremented when the monitored address set changes
-    /// (e.g. new addresses generated). Used to detect bloom filter staleness.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    monitor_revision: u64,
 }
 
 impl ManagedCoreKeysAccount {
@@ -97,7 +95,6 @@ impl ManagedCoreKeysAccount {
             finalized_txids: HashSet::new(),
             #[cfg(not(feature = "keep-finalized-transactions"))]
             finalized_summaries: HashMap::new(),
-            monitor_revision: 0,
         }
     }
 
@@ -158,6 +155,20 @@ impl ManagedCoreKeysAccount {
         self.finalized_summaries.get_mut(txid)
     }
 
+    /// Whether `txid` is finalized with neither its record nor a summary of it.
+    #[cfg(not(feature = "keep-finalized-transactions"))]
+    pub(crate) fn finalized_without_summary(&self, txid: &Txid) -> bool {
+        self.finalized_txids.contains(txid)
+            && !self.transactions.contains_key(txid)
+            && !self.finalized_summaries.contains_key(txid)
+    }
+
+    /// Always false: finalized records are kept whole with the feature on.
+    #[cfg(feature = "keep-finalized-transactions")]
+    pub(crate) fn finalized_without_summary(&self, _txid: &Txid) -> bool {
+        false
+    }
+
     /// Whether the record for `txid` must survive finalization: true only
     /// on provider-key accounts for transactions carrying a DIP-3
     /// provider payload. See [`Self::drop_finalized_transaction`].
@@ -194,7 +205,7 @@ impl ManagedCoreKeysAccount {
     ///
     /// Under the default `keep-finalized-transactions=OFF` feature
     /// configuration the promoted records are immediately dropped via
-    /// [`Self::drop_finalized_transaction`], with their txids retained
+    /// `Self::drop_finalized_transaction`, with their txids retained
     /// only in `finalized_txids`. With the feature on the records stay
     /// in `transactions` with the updated context.
     ///
@@ -232,68 +243,54 @@ impl ManagedCoreKeysAccount {
     }
 
     /// Create a `ManagedCoreKeysAccount` from an [`Account`](super::super::Account).
-    pub fn from_account(account: &super::super::Account) -> Self {
-        let key_source = address_pool::KeySource::Public(account.account_xpub);
+    pub fn from_account(account: &super::super::Account) -> Result<Self> {
+        // An xpub cannot derive the hardened pool of `ProviderPlatformKeys`.
+        let key_source = if account.account_type == AccountType::ProviderPlatformKeys {
+            address_pool::KeySource::NoKeySource
+        } else {
+            address_pool::KeySource::Public(account.account_xpub)
+        };
         let managed_type = ManagedAccountType::from_account_type(
             account.account_type,
             account.network,
             &key_source,
-        )
-        .unwrap_or_else(|_| {
-            let no_key_source = address_pool::KeySource::NoKeySource;
-            ManagedAccountType::from_account_type(
-                account.account_type,
-                account.network,
-                &no_key_source,
-            )
-            .expect("Should succeed with NoKeySource")
-        });
+        )?;
 
-        Self::new(managed_type, account.network)
+        Ok(Self::new(managed_type, account.network))
     }
 
     /// Create a `ManagedCoreKeysAccount` from a [`BLSAccount`].
     #[cfg(feature = "bls")]
-    pub fn from_bls_account(account: &BLSAccount) -> Self {
+    pub fn from_bls_account(account: &BLSAccount) -> Result<Self> {
         let key_source = address_pool::KeySource::BLSPublic(account.bls_public_key.clone());
         let managed_type = ManagedAccountType::from_account_type(
             account.account_type,
             account.network,
             &key_source,
-        )
-        .unwrap_or_else(|_| {
-            let no_key_source = address_pool::KeySource::NoKeySource;
-            ManagedAccountType::from_account_type(
-                account.account_type,
-                account.network,
-                &no_key_source,
-            )
-            .expect("Should succeed with NoKeySource")
-        });
+        )?;
 
-        Self::new(managed_type, account.network)
+        Ok(Self::new(managed_type, account.network))
     }
 
     /// Create a `ManagedCoreKeysAccount` from an [`EdDSAAccount`].
     #[cfg(feature = "eddsa")]
-    pub fn from_eddsa_account(account: &EdDSAAccount) -> Self {
+    pub fn from_eddsa_account(account: &EdDSAAccount) -> Result<Self> {
         // EdDSA requires hardened derivation, so we cannot generate addresses without the private key.
         let key_source = address_pool::KeySource::NoKeySource;
         let managed_type = ManagedAccountType::from_account_type(
             account.account_type,
             account.network,
             &key_source,
-        )
-        .expect("Should succeed with NoKeySource");
+        )?;
 
-        Self::new(managed_type, account.network)
+        Ok(Self::new(managed_type, account.network))
     }
 
     /// Record a new transaction for this keys account.
     ///
     /// The keys-account record is intentionally a thin marker: it captures
-    /// "this tx involved this keys account" plus the `net_amount` flowing
-    /// to our addresses, and no more. The wallet-level details
+    /// "this tx involved this keys account" and no more. No keys-account
+    /// match carries an amount, so `net_amount` is 0. The wallet-level details
     /// (per-input UTXO origins, per-output roles) live on the **funding
     /// account's** record — keys-account flows (identity registration,
     /// asset lock, provider-key registration / update) are typically
@@ -465,18 +462,10 @@ impl ManagedAccountTrait for ManagedCoreKeysAccount {
     /// With the feature OFF, chainlocked records are dropped from
     /// `transactions` and their txids are retained in `finalized_txids`.
     /// The txid set is authoritative: even the provider-payload records
-    /// that [`Self::drop_finalized_transaction`] keeps alive in
+    /// that `Self::drop_finalized_transaction` keeps alive in
     /// `transactions` have their txid added to the set at finalization.
     #[cfg(not(feature = "keep-finalized-transactions"))]
     fn transaction_is_finalized(&self, txid: &Txid) -> bool {
         self.finalized_txids.contains(txid)
-    }
-
-    fn monitor_revision(&self) -> u64 {
-        self.monitor_revision
-    }
-
-    fn bump_monitor_revision(&mut self) {
-        self.monitor_revision += 1;
     }
 }

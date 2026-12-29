@@ -33,12 +33,12 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
     "ring",
     "tls12",
 ] }
-rustls = { version = "0.23", default-features = false, features = [
+rustls = { version = "0.23.49", default-features = false, features = [
     "ring",
     "std",
     "tls12",
 ] }
-x509-parser = "0.16"
+x509-parser = "0.18"
 
 [lints]
 workspace = true

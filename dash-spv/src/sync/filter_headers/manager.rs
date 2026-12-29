@@ -9,7 +9,7 @@ use dashcore::network::message_filter::CFHeaders;
 use tokio::sync::RwLock;
 
 use super::pipeline::FilterHeadersPipeline;
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage};
 use crate::sync::filter_headers::util::compute_filter_headers;
@@ -59,6 +59,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
     /// `Synced` or conditions are not met.
     pub(super) fn try_complete_sync(&mut self) -> Option<SyncEvent> {
         if self.block_headers_synced
+            && self.progress.missing_below() == 0
             && self.progress.current_height() >= self.progress.target_height()
         {
             if self.state() == SyncState::Synced {
@@ -106,34 +107,33 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
     /// Process a CFHeaders response - store headers and update state.
     ///
-    /// Returns `SyncError::Validation` without storing anything if the batch does
-    /// not cover exactly `start_height..=height(stop_hash)` or does not connect to
-    /// the filter header stored at `start_height - 1`.
+    /// Returns the number of stored filter headers, or `None` without storing anything if
+    /// the batch does not cover exactly `start_height..=height(stop_hash)` or does not
+    /// connect to the filter header stored at `start_height - 1`.
     pub(super) async fn process_cfheaders(
         &mut self,
         cfheaders: &CFHeaders,
         start_height: u32,
-    ) -> SyncResult<u32> {
+    ) -> SyncResult<Option<u32>> {
         let stop_height = self
             .header_storage
             .read()
             .await
             .get_header_height_by_hash(&cfheaders.stop_hash)
-            .await?
-            .ok_or_else(|| {
-                SyncError::Validation(format!(
-                    "CFHeaders stop hash {} is not in header storage",
-                    cfheaders.stop_hash
-                ))
-            })?;
+            .await?;
+        let Some(stop_height) = stop_height else {
+            tracing::warn!("CFHeaders stop hash {} is not in header storage", cfheaders.stop_hash);
+            return Ok(None);
+        };
         let expected = stop_height.checked_sub(start_height).map(|n| n as usize + 1);
         if expected != Some(cfheaders.filter_hashes.len()) {
-            return Err(SyncError::Validation(format!(
+            tracing::warn!(
                 "CFHeaders batch {}..={} has {} filter hashes",
                 start_height,
                 stop_height,
                 cfheaders.filter_hashes.len()
-            )));
+            );
+            return Ok(None);
         }
 
         let is_first_checkpoint_batch =
@@ -145,13 +145,14 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         if start_height > 0 && !is_first_checkpoint_batch {
             let stored_prev = storage.get_filter_header(start_height - 1).await?;
             if stored_prev != Some(cfheaders.previous_filter_header) {
-                return Err(SyncError::Validation(format!(
+                tracing::warn!(
                     "CFHeaders batch at {} has previous filter header {}, stored header at {} is {:?}",
                     start_height,
                     cfheaders.previous_filter_header,
                     start_height - 1,
                     stored_prev
-                )));
+                );
+                return Ok(None);
             }
         }
 
@@ -181,7 +182,114 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
         self.progress.add_processed(count);
 
-        Ok(count)
+        Ok(Some(count))
+    }
+
+    /// Queue the batches below the lowest stored filter header while block headers
+    /// reach below it, which the pipeline downloads in parallel.
+    pub(super) async fn extend_down(&mut self) -> SyncResult<()> {
+        let header_storage = self.header_storage.read().await;
+        let header_start = header_storage.get_start_height().await;
+        let filter_start = self.filter_header_storage.read().await.get_filter_start_height().await;
+        // A chain anchored at a checkpoint holds the filter header below it too.
+        let (Some(header_start), Some(end)) = (header_start, filter_start) else {
+            return Ok(());
+        };
+        self.progress.update_missing_below(end.saturating_sub(header_start.saturating_sub(1)));
+        if end <= header_start.saturating_sub(1) {
+            return Ok(());
+        }
+        self.pipeline.extend_below(&*header_storage, end, header_start).await?;
+        drop(header_storage);
+
+        if self.state() == SyncState::Synced {
+            self.set_state(SyncState::Syncing);
+        }
+        Ok(())
+    }
+
+    /// Store the received batches below, from the one ending at the lowest stored
+    /// filter header down. A batch that does not match the header it ends at is
+    /// requested again and its sender banned.
+    pub(super) async fn store_lower_batches(
+        &mut self,
+        network: &Arc<dyn NetworkManager>,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        let mut events = Vec::new();
+        loop {
+            let Some(end) = self.filter_header_storage.read().await.get_filter_start_height().await
+            else {
+                break;
+            };
+            let Some((start, cfheaders)) = self.pipeline.take_below(end) else {
+                break;
+            };
+            let sender = self.pipeline.take_sender(&cfheaders.stop_hash);
+            let Some(stored) = self.store_lower_batch(start, end, &cfheaders).await? else {
+                if let Some(sender) = sender {
+                    network.ban_peer(sender).await;
+                }
+                self.pipeline.want_below(cfheaders.stop_hash, start, end);
+                break;
+            };
+            events.push(stored);
+        }
+        if events.is_empty() {
+            return Ok(events);
+        }
+        let header_start = self.header_storage.read().await.get_start_height().await.unwrap_or(0);
+        let filter_start =
+            self.filter_header_storage.read().await.get_filter_start_height().await.unwrap_or(0);
+        self.progress
+            .update_missing_below(filter_start.saturating_sub(header_start.saturating_sub(1)));
+        events.extend(self.try_complete_sync());
+        Ok(events)
+    }
+
+    /// Store the batch `start..=end` below, if it ends at the stored filter header at `end`.
+    pub(super) async fn store_lower_batch(
+        &mut self,
+        start: u32,
+        end: u32,
+        cfheaders: &CFHeaders,
+    ) -> SyncResult<Option<SyncEvent>> {
+        let mut headers = compute_filter_headers(cfheaders);
+        let mut storage = self.filter_header_storage.write().await;
+        if start + headers.len() as u32 != end + 1
+            || headers.pop() != storage.get_filter_header(end).await?
+        {
+            tracing::warn!(
+                "CFHeaders batch at {} does not end at the stored filter headers",
+                start
+            );
+            return Ok(None);
+        }
+        if start > 0 {
+            headers.insert(0, cfheaders.previous_filter_header);
+        }
+        let first = start.saturating_sub(1);
+        storage.store_filter_headers_at_height(&headers, first).await?;
+        Ok(Some(SyncEvent::FilterHeadersStored {
+            start_height: first,
+            end_height: end - 1,
+            tip_height: self.progress.current_height(),
+        }))
+    }
+
+    /// Returns the stored filter header tip and the height the download resumes from.
+    async fn resume_height(&self) -> SyncResult<(Option<u32>, u32)> {
+        let filter_headers_tip =
+            self.filter_header_storage.read().await.get_filter_tip_height().await?;
+
+        let header_start_height =
+            self.header_storage.read().await.get_start_height().await.unwrap_or(0);
+
+        let start_height = match filter_headers_tip {
+            None => header_start_height,
+            Some(n) => (n + 1).max(header_start_height),
+        };
+
+        Ok((filter_headers_tip, start_height))
     }
 
     /// Start or resume filter header download.
@@ -189,21 +297,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         &mut self,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
-        // Get current filter tip
-        let filter_headers_tip =
-            self.filter_header_storage.read().await.get_filter_tip_height().await?.unwrap_or(0);
+        let (filter_headers_tip, start_height) = self.resume_height().await?;
 
-        // Get header start height (for checkpoint sync)
-        let header_start_height =
-            self.header_storage.read().await.get_start_height().await.unwrap_or(0);
-
-        // Calculate start height
-        let start_height = match filter_headers_tip {
-            0 => header_start_height,
-            n => (n + 1).max(header_start_height),
-        };
-
-        self.progress.update_current_height(filter_headers_tip);
+        self.progress.update_current_height(filter_headers_tip.unwrap_or(0));
 
         // Check if already at target (nothing to download)
         if start_height > self.progress.block_header_tip_height() {
@@ -222,7 +318,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         // Track checkpoint start height for storing prev header on first batch.
         // Only needed on fresh checkpoint sync (no existing filter headers).
         // On resume, start_height-1 is already stored so re-inserting would panic in debug builds.
-        if start_height > 0 && filter_headers_tip == 0 {
+        if start_height > 0 && filter_headers_tip.is_none() {
             self.checkpoint_start_height = Some(start_height);
         }
 
@@ -249,11 +345,12 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
         tip_height: u32,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
+        // Read from storage: progress counts an empty store as height 0.
+        let (_, next_height) = self.resume_height().await?;
         self.progress.update_block_header_tip_height(tip_height);
         self.update_target_height(tip_height);
 
-        // Nothing to do if caught up to available headers
-        if self.progress.current_height() >= self.progress.block_header_tip_height() {
+        if next_height > self.progress.block_header_tip_height() {
             let mut events = Vec::new();
             if let Some(event) = self.try_complete_sync() {
                 events.push(event);
@@ -270,7 +367,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
                     self.pipeline
                         .init(
                             &*header_storage,
-                            self.progress.current_height() + 1,
+                            next_height,
                             self.progress.block_header_tip_height(),
                         )
                         .await?;
@@ -303,18 +400,20 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> std::fmt::Debug
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::MessageType;
+    use crate::network::{MessageType, RequestKey};
     use crate::storage::{
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentFilterHeaderStorage,
         StorageManager,
     };
     use crate::sync::{ManagerIdentifier, SyncManagerProgress};
-    use crate::test_utils::MockNetworkManager;
+    use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::types::HashedBlockHeader;
     use dashcore::hash_types::{FilterHash, FilterHeader};
     use dashcore::network::message::NetworkMessage;
     use dashcore::{block::Version, BlockHash, CompactTarget, Header as BlockHeader};
     use dashcore_hashes::sha256d;
+    use std::net::SocketAddr;
+    use test_case::test_case;
 
     type TestFilterHeadersManager =
         FilterHeadersManager<PersistentBlockHeaderStorage, PersistentFilterHeaderStorage>;
@@ -388,14 +487,9 @@ mod tests {
         use crate::network::NetworkManager;
         use crate::test_utils::MockNetworkManager;
 
-        let mut manager = create_test_manager().await;
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let mut manager = caught_up_manager(&storage, 1000).await;
         let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-
-        // Filter headers caught up to block header tip and target
-        manager.progress.update_current_height(1000);
-        manager.progress.update_target_height(1000);
-        manager.progress.update_block_header_tip_height(1000);
-        manager.set_state(SyncState::WaitForEvents);
 
         // BlockHeadersStored does NOT set block_headers_synced, no completion emitted
         let event = SyncEvent::BlockHeadersStored {
@@ -420,14 +514,12 @@ mod tests {
         use crate::network::NetworkManager;
         use crate::test_utils::MockNetworkManager;
 
-        let mut manager = create_test_manager().await;
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let mut manager = caught_up_manager(&storage, 1000).await;
         let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
 
         // Filter headers caught up to block tip, but target is higher (more headers coming)
-        manager.progress.update_current_height(1000);
         manager.progress.update_target_height(2000);
-        manager.progress.update_block_header_tip_height(1000);
-        manager.set_state(SyncState::WaitForEvents);
 
         // BlockHeaderSyncComplete arrives but target not reached yet
         let event = SyncEvent::BlockHeaderSyncComplete {
@@ -572,6 +664,24 @@ mod tests {
         headers.iter().map(|h| *h.hash()).collect()
     }
 
+    /// A manager over block and filter headers both stored up to `tip`.
+    async fn caught_up_manager(storage: &DiskStorageManager, tip: u32) -> TestFilterHeadersManager {
+        let hashes = store_block_headers(storage, 0, tip + 1).await;
+        let headers = compute_filter_headers(&cfheaders(
+            FilterHeader::all_zeros(),
+            hashes[tip as usize],
+            tip + 1,
+        ));
+        storage
+            .filter_headers()
+            .write()
+            .await
+            .store_filter_headers_at_height(&headers, 0)
+            .await
+            .unwrap();
+        FilterHeadersManager::new(storage.block_headers(), storage.filter_headers()).await.unwrap()
+    }
+
     /// A CFHeaders response with `count` filter hashes chained from `previous_filter_header`.
     fn cfheaders(
         previous_filter_header: FilterHeader,
@@ -595,9 +705,17 @@ mod tests {
         mock: &Arc<MockNetworkManager>,
         msg: CFHeaders,
     ) -> (Vec<(u32, u32)>, Vec<(u32, BlockHash)>) {
+        deliver_from(manager, mock, test_socket_address(1), msg).await
+    }
+
+    async fn deliver_from(
+        manager: &mut TestFilterHeadersManager,
+        mock: &Arc<MockNetworkManager>,
+        peer: SocketAddr,
+        msg: CFHeaders,
+    ) -> (Vec<(u32, u32)>, Vec<(u32, BlockHash)>) {
         mock.clear_sent().await;
         let network: Arc<dyn NetworkManager> = mock.clone();
-        let peer = "127.0.0.1:19999".parse().unwrap();
         let manager: &mut TestSyncManager = manager;
         let events = manager
             .handle_message(peer, NetworkMessage::CFHeaders(msg).into(), &network)
@@ -649,6 +767,47 @@ mod tests {
         storage.filter_headers().read().await.get_filter_tip_height().await.unwrap()
     }
 
+    /// A batch below the stored filter headers that doesn't end at them stores nothing.
+    #[test_case(0, b"prev" ; "empty")]
+    #[test_case(1999, b"prev" ; "wrong end")]
+    #[test_case(2000, b"other" ; "last header mismatch")]
+    #[tokio::test]
+    async fn test_lower_batch_not_ending_at_stored_filter_headers_is_rejected(
+        count: u32,
+        previous: &[u8],
+    ) {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let hashes = store_block_headers(&storage, 0, 2001).await;
+        let stop_hash = hashes[2000];
+        let stored = compute_filter_headers(&cfheaders(
+            FilterHeader::from_raw_hash(sha256d::Hash::hash(b"prev")),
+            stop_hash,
+            2000,
+        ));
+        let filter_headers = storage.filter_headers();
+        filter_headers
+            .write()
+            .await
+            .store_filter_headers_at_height(&stored[1999..], 2000)
+            .await
+            .unwrap();
+        let mut manager =
+            FilterHeadersManager::new(storage.block_headers(), filter_headers.clone())
+                .await
+                .unwrap();
+        manager.extend_down().await.unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+
+        let batch =
+            cfheaders(FilterHeader::from_raw_hash(sha256d::Hash::hash(previous)), stop_hash, count);
+        let peer = test_socket_address(2);
+        let (stored, _) = deliver_from(&mut manager, &mock, peer, batch).await;
+
+        assert!(stored.is_empty());
+        assert_eq!(filter_headers.read().await.get_filter_start_height().await, Some(2000));
+        assert_eq!(mock.banned_peers().await, vec![peer]);
+    }
+
     #[tokio::test]
     async fn test_cfheaders_batch_not_connecting_to_stored_header_is_requeued() {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
@@ -671,11 +830,35 @@ mod tests {
         assert_eq!(requests, vec![(2000, hashes[3999])]);
         assert_eq!(filter_tip(&storage).await, Some(1999));
         assert_eq!(manager.pipeline.next_expected(), 2000);
+        assert_eq!(network.banned_peers().await, vec![test_socket_address(1)]);
 
         // A connecting response is stored.
         let right = cfheaders(stored_prev, hashes[3999], 2000);
         assert_eq!(deliver(&mut manager, &network, right).await.0, vec![(2000, 3999)]);
         assert_eq!(filter_tip(&storage).await, Some(3999));
+    }
+
+    /// The broker settles a request when its reply arrives, so a reply the pipeline does
+    /// not take must still release the key or a later declaration of the batch sends nothing.
+    #[test_case(0, false; "an empty reply")]
+    #[test_case(2000, true; "a reply reaching a pipeline dropped by a disconnect")]
+    #[tokio::test]
+    async fn test_cfheaders_reply_matching_nothing_releases_its_key(
+        count: u32,
+        disconnected: bool,
+    ) {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let hashes = store_block_headers(&storage, 0, 2000).await;
+        let (mut manager, network) = start_sync(&storage, 1999).await;
+        if disconnected {
+            manager.on_disconnect();
+        }
+
+        let reply = cfheaders(FilterHeader::all_zeros(), hashes[1999], count);
+        let (stored, _) = deliver(&mut manager, &network, reply).await;
+
+        assert!(stored.is_empty());
+        assert_eq!(network.released_keys().await, vec![RequestKey::CfHeaders(hashes[1999])]);
     }
 
     #[tokio::test]
@@ -690,15 +873,18 @@ mod tests {
             hashes[3999],
             2000,
         );
-        assert_eq!(deliver(&mut manager, &network, wrong).await, (vec![], vec![]));
+        let bad_peer = test_socket_address(2);
+        assert_eq!(deliver_from(&mut manager, &network, bad_peer, wrong).await, (vec![], vec![]));
 
-        // The first batch is stored; the buffered one is rejected and requested again.
+        // The first batch is stored; the buffered one is rejected, its sender banned
+        // and the batch requested again.
         let first = cfheaders(FilterHeader::all_zeros(), hashes[1999], 2000);
         let (stored, requests) = deliver(&mut manager, &network, first).await;
         assert_eq!(stored, vec![(0, 1999)]);
         assert_eq!(requests, vec![(2000, hashes[3999])]);
         assert_eq!(filter_tip(&storage).await, Some(1999));
         assert_eq!(manager.pipeline.next_expected(), 2000);
+        assert_eq!(network.banned_peers().await, vec![bad_peer]);
     }
 
     #[tokio::test]
@@ -711,6 +897,7 @@ mod tests {
         let (stored, requests) = deliver(&mut manager, &network, short).await;
         assert!(stored.is_empty());
         assert_eq!(requests, vec![(0, hashes[1999])]);
+        assert_eq!(network.banned_peers().await, vec![test_socket_address(1)]);
         assert_eq!(filter_tip(&storage).await, None);
         assert_eq!(manager.pipeline.next_expected(), 0);
 
@@ -735,12 +922,17 @@ mod tests {
         assert_eq!(filter_headers.get_filter_tip_height().await.unwrap(), Some(5099));
     }
 
+    #[test_case(1 ; "genesis only")]
+    #[test_case(2000 ; "first batch")]
     #[tokio::test]
-    async fn test_resumed_cfheaders_batch_chains_from_stored_header() {
+    async fn test_resumed_cfheaders_batch_chains_from_stored_header(stored: u32) {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         let hashes = store_block_headers(&storage, 0, 4000).await;
-        let first_headers =
-            compute_filter_headers(&cfheaders(FilterHeader::all_zeros(), hashes[1999], 2000));
+        let first_headers = compute_filter_headers(&cfheaders(
+            FilterHeader::all_zeros(),
+            hashes[stored as usize - 1],
+            stored,
+        ));
         storage
             .filter_headers()
             .write()
@@ -749,12 +941,12 @@ mod tests {
             .await
             .unwrap();
 
-        // A manager started over existing filter headers resumes at 2000.
         let (mut manager, network) = start_sync(&storage, 3999).await;
-        assert_eq!(manager.pipeline.next_expected(), 2000);
+        assert_eq!(manager.pipeline.next_expected(), stored);
         assert_eq!(manager.checkpoint_start_height, None);
 
-        let next = cfheaders(*first_headers.last().unwrap(), hashes[3999], 2000);
-        assert_eq!(deliver(&mut manager, &network, next).await.0, vec![(2000, 3999)]);
+        let end = stored + 1999;
+        let next = cfheaders(*first_headers.last().unwrap(), hashes[end as usize], 2000);
+        assert_eq!(deliver(&mut manager, &network, next).await.0, vec![(stored, end)]);
     }
 }

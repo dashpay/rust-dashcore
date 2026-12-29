@@ -8,6 +8,7 @@ use crate::sync::{
 };
 use crate::SyncError;
 use async_trait::async_trait;
+use dashcore::network::message::NetworkMessage;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -41,10 +42,20 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
 
     async fn handle_message(
         &mut self,
-        _peer: SocketAddr,
+        peer: SocketAddr,
         msg: InboundMessage,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
+        // Released whatever comes of the reply: a reply that matches nothing must not leave
+        // its key settled, and a batch still wanted is declared again.
+        if let NetworkMessage::CFHeaders(cfheaders) = &*msg {
+            network.release_request(RequestKey::CfHeaders(cfheaders.stop_hash)).await;
+            if self.pipeline.receive_below(cfheaders) {
+                self.pipeline.record_sender(cfheaders.stop_hash, peer);
+                return self.store_lower_batches(network).await;
+            }
+        }
+
         // Match response to get start height
         let Some((start_height, cfheaders)) = self.pipeline.match_response(&msg) else {
             if self.pipeline.is_complete() {
@@ -54,8 +65,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             }
             return Ok(vec![]);
         };
-
-        network.release_request(RequestKey::CfHeaders(cfheaders.stop_hash)).await;
+        self.pipeline.record_sender(cfheaders.stop_hash, peer);
 
         let mut events = Vec::new();
 
@@ -64,18 +74,18 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             // In order - process it, then any buffered batches that become ready
             let mut ready_batches = vec![(start_height, data)];
             while let Some((height, data)) = ready_batches.pop() {
-                let count = match self.process_cfheaders(&data, height).await {
-                    Ok(count) => count,
-                    Err(SyncError::Validation(reason)) => {
-                        tracing::warn!(
-                            "Rejected CFHeaders batch at {}, requesting it again: {}",
-                            height,
-                            reason
-                        );
-                        self.pipeline.requeue_rejected(height, data.stop_hash);
-                        break;
+                let sender = self.pipeline.take_sender(&data.stop_hash);
+                let Some(count) = self.process_cfheaders(&data, height).await? else {
+                    tracing::warn!(
+                        "Rejected CFHeaders batch at {} from {:?}, requesting it again",
+                        height,
+                        sender
+                    );
+                    if let Some(sender) = sender {
+                        network.ban_peer(sender).await;
                     }
-                    Err(e) => return Err(e),
+                    self.pipeline.requeue_rejected(height, data.stop_hash);
+                    break;
                 };
                 if count == 0 {
                     return Err(SyncError::Network(
@@ -141,6 +151,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
     }
 
     async fn tick(&mut self, network: &Arc<dyn NetworkManager>) -> SyncResult<Vec<SyncEvent>> {
+        self.extend_down().await?;
         self.pipeline.send_pending(network).await?;
 
         // Re-read the block-header tip and extend from here if it moved.

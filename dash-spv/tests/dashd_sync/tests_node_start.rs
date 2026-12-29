@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use dash_spv::test_utils::{DashCoreNode, TestChain};
 use tempfile::TempDir;
 
-/// How soon a failed start must panic: well inside `DashCoreNode::start`'s 30 s ready timeout.
+/// How soon a failed start must panic: well inside the 60 s `DashCoreNode::start` gives a silent
+/// dashd.
 const FAIL_FAST_BOUND: Duration = Duration::from_secs(15);
 
 /// A node on its own copy of the 200-block chain. The node is declared first, so dropping it

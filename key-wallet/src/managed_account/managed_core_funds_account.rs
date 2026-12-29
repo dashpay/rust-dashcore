@@ -1,7 +1,7 @@
 //! Managed core funds account: keys-account state plus balance, UTXOs, and spent outpoints.
 //!
 //! Composed of an inner [`ManagedCoreKeysAccount`] (which carries the address
-//! pools, transactions, network, and monitor revision) plus the funds-specific
+//! pools, transactions and network) plus the funds-specific
 //! bookkeeping needed for accounts that hold and spend Dash directly
 //! (Standard, CoinJoin, DashPay).
 //!
@@ -15,6 +15,7 @@ use crate::account::BLSAccount;
 #[cfg(feature = "eddsa")]
 use crate::account::EdDSAAccount;
 use crate::account::TransactionRecord;
+use crate::error::Error;
 use crate::managed_account::address_pool;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::managed_account::managed_account_type::ManagedAccountType;
@@ -52,8 +53,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct ManagedCoreFundsAccount {
-    /// Shared keys-account state (address pools, transactions, network,
-    /// monitor revision).
+    /// Shared keys-account state (address pools, transactions, network).
     keys: ManagedCoreKeysAccount,
     /// Account balance information
     pub balance: WalletCoreBalance,
@@ -95,16 +95,6 @@ pub(crate) struct AbandonRemoval {
     pub records: usize,
 }
 
-/// What [`ManagedCoreFundsAccount::confirm_transaction`] changed.
-#[derive(Debug, Default)]
-pub(crate) struct Confirmation {
-    /// The record to report: newly recorded, or changed by this delivery.
-    pub record: Option<TransactionRecord>,
-    /// Whether the re-delivery of a finalized transaction credited or spent
-    /// a coin. It can do so with no record to report.
-    pub coins_changed: bool,
-}
-
 /// What [`ManagedCoreFundsAccount::drop_conflicted_transactions`] removed
 /// from one account.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -118,6 +108,9 @@ pub(crate) struct ConflictSweep {
     /// learn which coins actually came free without redoing the
     /// freed-versus-still-spent comparison itself.
     pub released_outpoints: Vec<OutPoint>,
+    /// The coins the removed losers had taken out of `utxos`, as they were then. Those released
+    /// are unspent again.
+    pub taken: Vec<Utxo>,
 }
 
 impl ManagedCoreFundsAccount {
@@ -136,20 +129,20 @@ impl ManagedCoreFundsAccount {
     }
 
     /// Create a `ManagedCoreFundsAccount` from an [`Account`](super::super::Account).
-    pub fn from_account(account: &super::super::Account) -> Self {
-        Self::wrap(ManagedCoreKeysAccount::from_account(account))
+    pub fn from_account(account: &super::super::Account) -> Result<Self, Error> {
+        ManagedCoreKeysAccount::from_account(account).map(Self::wrap)
     }
 
     /// Create a `ManagedCoreFundsAccount` from a [`BLSAccount`].
     #[cfg(feature = "bls")]
-    pub fn from_bls_account(account: &BLSAccount) -> Self {
-        Self::wrap(ManagedCoreKeysAccount::from_bls_account(account))
+    pub fn from_bls_account(account: &BLSAccount) -> Result<Self, Error> {
+        ManagedCoreKeysAccount::from_bls_account(account).map(Self::wrap)
     }
 
     /// Create a `ManagedCoreFundsAccount` from an [`EdDSAAccount`].
     #[cfg(feature = "eddsa")]
-    pub fn from_eddsa_account(account: &EdDSAAccount) -> Self {
-        Self::wrap(ManagedCoreKeysAccount::from_eddsa_account(account))
+    pub fn from_eddsa_account(account: &EdDSAAccount) -> Result<Self, Error> {
+        ManagedCoreKeysAccount::from_eddsa_account(account).map(Self::wrap)
     }
 
     fn wrap(keys: ManagedCoreKeysAccount) -> Self {
@@ -218,6 +211,15 @@ impl ManagedCoreFundsAccount {
     /// Check if an outpoint was spent by a previously recorded transaction.
     pub(crate) fn is_outpoint_spent(&self, outpoint: &OutPoint) -> bool {
         self.spent_outpoints.contains(outpoint)
+    }
+
+    /// Whether the account holds `outpoint` as a UTXO or keeps it aside as
+    /// spent or claimed, to take it back if that spend or claim goes away.
+    pub(crate) fn holds_or_keeps_aside(&self, outpoint: &OutPoint) -> bool {
+        self.utxos.contains_key(outpoint)
+            || self.spent_before_funded.contains_key(outpoint)
+            || self.claim_guarded_outputs.contains_key(outpoint)
+            || self.unsettled_spends.values().flatten().any(|utxo| utxo.outpoint == *outpoint)
     }
 
     /// Fill `claim_guarded_outputs` for a claim restored after its funding:
@@ -359,9 +361,9 @@ impl ManagedCoreFundsAccount {
         // scratch, so carry forward flags that must not regress. An
         // InstantSend lock is permanent for a txid (DIP-0010) and
         // trust only ever settles, so both latch monotonically. A
-        // coin reservation is orthogonal to chain context and is kept
-        // as-is. `is_confirmed` stays freshly derived so a reorg can
-        // still downgrade it.
+        // coin lock follows the wallet's lock set, not chain context,
+        // and is kept as-is. `is_confirmed` stays freshly derived so a
+        // reorg can still downgrade it.
         copies.extend(self.utxos.get(&outpoint).cloned());
         if !copies.is_empty() {
             output.is_instantlocked |= copies.iter().any(|copy| copy.is_instantlocked);
@@ -447,7 +449,6 @@ impl ManagedCoreFundsAccount {
                 });
 
                 let txid = tx.txid();
-                let mut utxos_changed = false;
 
                 // A transaction whose input a *block* already spent can never
                 // confirm — unless this arrival is that block delivery itself.
@@ -499,7 +500,7 @@ impl ManagedCoreFundsAccount {
                                 context.block_info().map_or(0, |info| info.height),
                                 tx.is_coin_base(),
                             );
-                            utxos_changed |= self.take_in_output(
+                            self.take_in_output(
                                 received,
                                 Vec::new(),
                                 observed_spent,
@@ -538,15 +539,10 @@ impl ManagedCoreFundsAccount {
                             "Removed spent UTXO"
                         );
                         self.unsettled_spends.entry(txid).or_default().push(spent);
-                        utxos_changed = true;
                     }
                 }
                 if context.is_chain_locked() {
                     self.unsettled_spends.remove(&txid);
-                }
-
-                if utxos_changed {
-                    self.keys.bump_monitor_revision();
                 }
             }
             _ => {}
@@ -635,9 +631,6 @@ impl ManagedCoreFundsAccount {
             self.release_spent_marks(&freed);
         }
 
-        if utxos > 0 {
-            self.keys.bump_monitor_revision();
-        }
         AbandonRemoval {
             utxos,
             records,
@@ -718,9 +711,6 @@ impl ManagedCoreFundsAccount {
         for outpoint in spent_claims.keys() {
             self.keep_recorded_output_for_claim(outpoint);
         }
-        if !restored.is_empty() {
-            self.keys.bump_monitor_revision();
-        }
         Truncation {
             txids: dropped.into_iter().collect(),
             unconfirmed_txids: unconfirmed.into_iter().collect(),
@@ -754,22 +744,9 @@ impl ManagedCoreFundsAccount {
     /// inputs are correctly accounted for by `tx`, the transaction that
     /// actually spent them.
     ///
-    /// A loser may also spend inputs the winner does not. Those coins are
-    /// freed from `spent_outpoints` below, but they cannot be re-credited
-    /// here: `update_utxos` discarded their `Utxo` — and its flags — when the
-    /// loser was recorded, and `InputDetail` keeps only index/value/address.
-    /// The release is what makes them recoverable: a rescan re-delivering the
-    /// funding transaction inserts them again. Until that rescan they are
-    /// absent from the balance.
-    ///
-    /// That recovery has a boundary worth knowing. A funding transaction that
-    /// was chainlock-finalized keeps only its txid and summary, so
-    /// `has_transaction` stays true and re-delivery is not a new sighting —
-    /// `confirm_transaction` returns before `update_utxos` and credits only
-    /// outputs its record did not own, and the coin does not come back.
-    /// Recovering it needs a rescan deep enough to re-fetch the block, which
-    /// is above this layer. Since Dash chainlocks within a block or two, that
-    /// is the normal posture for older coins.
+    /// A loser may also spend inputs the winner does not. Those coins are freed from
+    /// `spent_outpoints` below and returned in `taken`, as the loser took them, for the wallet
+    /// to credit again.
     ///
     /// Scope: account-local. A loser recorded here has its outputs dropped
     /// here; a loser whose change landed in a *different* account is not
@@ -777,7 +754,7 @@ impl ManagedCoreFundsAccount {
     /// per-account. That covers the ordinary shape — a resend keeps the same
     /// funding account and so the same change account — but not every one.
     ///
-    /// Returns the txids it removed, together with the outpoints that
+    /// Returns the txids it removed and the coins they had taken, together with the outpoints that
     /// removal released from `spent_outpoints` (see
     /// [`Self::release_spent_marks`]). The latter is not derivable by a
     /// caller from the txids alone: the winner that triggers this sweep does
@@ -792,6 +769,12 @@ impl ManagedCoreFundsAccount {
         if !(context.confirmed() || matches!(context, TransactionContext::InstantSend(_))) {
             return ConflictSweep::default();
         }
+        let mut unconfirmed =
+            self.keys.transactions().iter().filter(|(_, record)| !record.is_confirmed()).peekable();
+        // Each account is asked, so the hash of a large transaction is worth avoiding.
+        if unconfirmed.peek().is_none() {
+            return ConflictSweep::default();
+        }
 
         let winner = tx.txid();
         let spent: BTreeSet<OutPoint> =
@@ -799,10 +782,7 @@ impl ManagedCoreFundsAccount {
 
         // A finalized transaction keeps only its txid, so a chainlocked record
         // can never be a loser here — and must not be, since it is settled.
-        let mut losers: BTreeSet<Txid> = self
-            .keys
-            .transactions()
-            .iter()
+        let mut losers: BTreeSet<Txid> = unconfirmed
             .filter(|(txid, record)| {
                 // Precedence, per DIP-10: a chainlock is final over
                 // everything, an InstantSend lock is final against a double
@@ -813,7 +793,6 @@ impl ManagedCoreFundsAccount {
                 // it arrived in can still reorg away.
                 let loser_is_locked = record.context.is_instant_send();
                 **txid != winner
-                    && !record.is_confirmed()
                     && (!loser_is_locked || context.is_chain_locked())
                     && record
                         .transaction
@@ -866,17 +845,16 @@ impl ManagedCoreFundsAccount {
         }
 
         let mut freed: HashSet<OutPoint> = HashSet::new();
-        let mut changed = false;
+        let mut taken = Vec::new();
         for loser in &losers {
             let removed: Vec<OutPoint> =
                 self.utxos.keys().filter(|outpoint| outpoint.txid == *loser).copied().collect();
             for outpoint in removed {
                 self.utxos.remove(&outpoint);
-                changed = true;
             }
             self.spent_before_funded.retain(|outpoint, _| outpoint.txid != *loser);
             self.claim_guarded_outputs.retain(|outpoint, _| outpoint.txid != *loser);
-            self.unsettled_spends.remove(loser);
+            taken.extend(self.unsettled_spends.remove(loser).unwrap_or_default());
             if let Some(record) = self.keys.transactions_mut().remove(loser) {
                 freed.extend(record.transaction.input.iter().map(|input| input.previous_output));
             }
@@ -896,9 +874,6 @@ impl ManagedCoreFundsAccount {
         // Only the loser's *extra* inputs are genuinely released.
         freed.retain(|outpoint| !spent.contains(outpoint));
         let released = self.release_spent_marks(&freed);
-        if changed {
-            self.keys.bump_monitor_revision();
-        }
 
         // Report only coins that outlive this sweep. The descendant closure
         // above removes transactions that spent a loser's *own* change, so
@@ -917,6 +892,7 @@ impl ManagedCoreFundsAccount {
         ConflictSweep {
             txids: losers.into_iter().collect(),
             released_outpoints,
+            taken,
         }
     }
 
@@ -947,7 +923,7 @@ impl ManagedCoreFundsAccount {
         observed_spent: &BTreeMap<OutPoint, CoreBlockHeight>,
         spent_claims: &BTreeMap<OutPoint, Option<Txid>>,
         external_final_parents: &BTreeSet<OutPoint>,
-    ) -> Confirmation {
+    ) -> Option<TransactionRecord> {
         let txid = tx.txid();
 
         // Already finalized via a chainlock: no context update and no
@@ -976,10 +952,7 @@ impl ManagedCoreFundsAccount {
                 spent_claims,
                 external_final_parents,
             );
-            return Confirmation {
-                record: Some(record),
-                coins_changed: false,
-            };
+            return Some(record);
         }
 
         let mut changed = false;
@@ -1037,10 +1010,7 @@ impl ManagedCoreFundsAccount {
         if drop_now {
             self.keys.drop_finalized_transaction(&txid);
         }
-        Confirmation {
-            record: record_after,
-            coins_changed: false,
-        }
+        record_after
     }
 
     /// Credit the outputs of the finalized `tx` that pay addresses derived
@@ -1065,13 +1035,12 @@ impl ManagedCoreFundsAccount {
         transaction_type: TransactionType,
         observed_spent: &BTreeMap<OutPoint, CoreBlockHeight>,
         spent_claims: &BTreeMap<OutPoint, Option<Txid>>,
-    ) -> Confirmation {
+    ) -> Option<TransactionRecord> {
         let txid = tx.txid();
         let network = self.keys.network();
-        let mut coins_changed = false;
         for input in &tx.input {
             self.spent_outpoints.insert(input.previous_output);
-            coins_changed |= self.utxos.remove(&input.previous_output).is_some();
+            self.utxos.remove(&input.previous_output);
         }
 
         let owned = TransactionRecord::owned_indices;
@@ -1145,24 +1114,18 @@ impl ManagedCoreFundsAccount {
                 .map(|d| d.index)
                 .collect()
         });
-        coins_changed |= self.take_in_mined_outputs(
+        self.take_in_mined_outputs(
             tx,
             context,
             owned_outputs.iter().filter(|d| new_outputs.contains(&d.index)),
             observed_spent,
             spent_claims,
         );
-        if coins_changed {
-            self.keys.bump_monitor_revision();
-        }
-        Confirmation {
-            record,
-            coins_changed,
-        }
+        record
     }
 
     /// Take in the coins of the mined `tx`'s `outputs`, owned outputs not
-    /// yet in `utxos`, and return whether one was credited. A coin a recorded
+    /// yet in `utxos`. A coin a recorded
     /// transaction already spends is held under that spend while it is
     /// unsettled, so a fork dropping the spend gives it back.
     pub(crate) fn take_in_mined_outputs<'a>(
@@ -1172,10 +1135,9 @@ impl ManagedCoreFundsAccount {
         outputs: impl IntoIterator<Item = &'a OutputDetail>,
         observed_spent: &BTreeMap<OutPoint, CoreBlockHeight>,
         spent_claims: &BTreeMap<OutPoint, Option<Txid>>,
-    ) -> bool {
+    ) {
         let txid = tx.txid();
         let height = context.block_info().map_or(0, |info| info.height);
-        let mut credited = false;
         for detail in outputs {
             let Some(address) = detail.address.clone() else {
                 continue;
@@ -1186,12 +1148,10 @@ impl ManagedCoreFundsAccount {
             }
             let output = tx.output[detail.index as usize].clone();
             let utxo = Utxo::new(outpoint, output, address, height, tx.is_coin_base());
-            credited |=
-                self.take_in_output(utxo, Vec::new(), observed_spent, Some(spent_claims), |utxo| {
-                    utxo.is_confirmed = true
-                });
+            self.take_in_output(utxo, Vec::new(), observed_spent, Some(spent_claims), |utxo| {
+                utxo.is_confirmed = true
+            });
         }
-        credited
     }
 
     /// Record a new transaction and update UTXOs for spendable account types.
@@ -1353,7 +1313,12 @@ impl ManagedCoreFundsAccount {
         promoted
     }
 
-    /// Update the account balance.
+    /// Recomputes `balance` with [`Self::computed_balance`].
+    pub fn update_balance(&mut self, last_processed_height: u32) {
+        self.balance = self.computed_balance(last_processed_height);
+    }
+
+    /// Returns the account balance at `last_processed_height` without storing it.
     ///
     /// Mature, non-locked UTXOs land in either the `confirmed` bucket
     /// (in a block, InstantSend-locked, or trusted mempool change) or
@@ -1362,7 +1327,7 @@ impl ManagedCoreFundsAccount {
     /// previously-tracked funds returning, see [`Utxo::is_trusted`].
     /// Both buckets are spendable per [`Utxo::is_spendable`]. The split
     /// is only for display.
-    pub fn update_balance(&mut self, last_processed_height: u32) {
+    pub fn computed_balance(&self, last_processed_height: u32) -> WalletCoreBalance {
         let mut confirmed = 0;
         let mut unconfirmed = 0;
         let mut immature = 0;
@@ -1379,7 +1344,7 @@ impl ManagedCoreFundsAccount {
                 unconfirmed += value;
             }
         }
-        self.balance = WalletCoreBalance::new(confirmed, unconfirmed, immature, locked);
+        WalletCoreBalance::new(confirmed, unconfirmed, immature, locked)
     }
 
     /// Generate the next receive address using the optionally provided extended public key
@@ -1388,7 +1353,6 @@ impl ManagedCoreFundsAccount {
     pub fn next_receive_address(
         &mut self,
         account_xpub: Option<&ExtendedPubKey>,
-        add_to_state: bool,
     ) -> Result<Address, &'static str> {
         if let ManagedAccountType::Standard {
             external_addresses,
@@ -1400,14 +1364,12 @@ impl ManagedCoreFundsAccount {
                 None => address_pool::KeySource::NoKeySource,
             };
 
-            let addr =
-                external_addresses.next_unused(&key_source, add_to_state).map_err(|e| match e {
-                    crate::error::Error::NoKeySource => {
-                        "No unused addresses available and no key source provided"
-                    }
-                    _ => "Failed to generate receive address",
-                })?;
-            self.keys.bump_monitor_revision();
+            let addr = external_addresses.next_unused(&key_source).map_err(|e| match e {
+                crate::error::Error::NoKeySource => {
+                    "No unused addresses available and no key source provided"
+                }
+                _ => "Failed to generate receive address",
+            })?;
             Ok(addr)
         } else {
             Err("Cannot generate receive address for non-standard account type")
@@ -1419,7 +1381,6 @@ impl ManagedCoreFundsAccount {
     pub fn next_change_address(
         &mut self,
         account_xpub: Option<&ExtendedPubKey>,
-        add_to_state: bool,
     ) -> Result<Address, &'static str> {
         if let ManagedAccountType::Standard {
             internal_addresses,
@@ -1431,14 +1392,12 @@ impl ManagedCoreFundsAccount {
                 None => address_pool::KeySource::NoKeySource,
             };
 
-            let addr =
-                internal_addresses.next_unused(&key_source, add_to_state).map_err(|e| match e {
-                    crate::error::Error::NoKeySource => {
-                        "No unused addresses available and no key source provided"
-                    }
-                    _ => "Failed to generate change address",
-                })?;
-            self.keys.bump_monitor_revision();
+            let addr = internal_addresses.next_unused(&key_source).map_err(|e| match e {
+                crate::error::Error::NoKeySource => {
+                    "No unused addresses available and no key source provided"
+                }
+                _ => "Failed to generate change address",
+            })?;
             Ok(addr)
         } else {
             Err("Cannot generate change address for non-standard account type")
@@ -1455,7 +1414,7 @@ impl ManagedCoreFundsAccount {
     /// reservation. Only valid for Standard accounts.
     ///
     /// Derivation of fresh addresses on this path is unbounded, so callers are
-    /// assumed trusted. See [`address_pool::AddressPool::next_unused_and_reserve`].
+    /// assumed trusted.
     pub fn next_receive_address_and_reserve(
         &mut self,
         account_xpub: Option<&ExtendedPubKey>,
@@ -1479,7 +1438,6 @@ impl ManagedCoreFundsAccount {
                     _ => "Failed to generate receive address",
                 },
             )?;
-            self.keys.bump_monitor_revision();
             Ok(addr)
         } else {
             Err("Cannot generate receive address for non-standard account type")
@@ -1489,8 +1447,7 @@ impl ManagedCoreFundsAccount {
     /// Release a previously reserved receive address back to the available pool.
     ///
     /// Idempotent: returns `false` if the address is unknown to the external
-    /// pool or is not currently reserved. Bumps the monitor revision only when
-    /// a reservation is actually cleared.
+    /// pool or is not currently reserved.
     pub fn release_receive_reservation(&mut self, address: &Address) -> bool {
         if let ManagedAccountType::Standard {
             external_addresses,
@@ -1498,10 +1455,7 @@ impl ManagedCoreFundsAccount {
         } = self.keys.managed_account_type_mut()
         {
             if let Some(index) = external_addresses.address_index(address) {
-                if external_addresses.release_reservation(index) {
-                    self.keys.bump_monitor_revision();
-                    return true;
-                }
+                return external_addresses.release_reservation(index);
             }
         }
         false
@@ -1513,98 +1467,16 @@ impl ManagedCoreFundsAccount {
     /// Backstop for reservations handed out but never funded and never
     /// explicitly released, which would otherwise pin gap-limit headroom
     /// forever. `now` and `ttl` are caller-supplied (seconds); the wallet keeps
-    /// no clock. Returns the number of reservations reclaimed and bumps the
-    /// monitor revision when that is non-zero. See
-    /// [`address_pool::AddressPool::sweep_expired_reservations`].
+    /// no clock. Returns the number of reservations reclaimed.
     pub fn sweep_expired_receive_reservations(&mut self, now: u64, ttl: u64) -> usize {
         if let ManagedAccountType::Standard {
             external_addresses,
             ..
         } = self.keys.managed_account_type_mut()
         {
-            let reclaimed = external_addresses.sweep_expired_reservations(now, ttl);
-            if reclaimed > 0 {
-                self.keys.bump_monitor_revision();
-            }
-            reclaimed
+            external_addresses.sweep_expired_reservations(now, ttl)
         } else {
             0
-        }
-    }
-
-    /// Generate multiple receive addresses at once using the optionally provided extended public key.
-    /// Only valid for Standard accounts.
-    pub fn next_receive_addresses(
-        &mut self,
-        account_xpub: Option<&ExtendedPubKey>,
-        count: usize,
-        add_to_state: bool,
-    ) -> Result<Vec<Address>, String> {
-        if let ManagedAccountType::Standard {
-            external_addresses,
-            ..
-        } = self.keys.managed_account_type_mut()
-        {
-            let key_source = match account_xpub {
-                Some(xpub) => address_pool::KeySource::Public(*xpub),
-                None => address_pool::KeySource::NoKeySource,
-            };
-
-            let addresses =
-                external_addresses.next_unused_multiple(count, &key_source, add_to_state);
-            if addresses.is_empty() && count > 0 {
-                Err("Failed to generate any receive addresses".to_string())
-            } else if addresses.len() < count
-                && matches!(key_source, address_pool::KeySource::NoKeySource)
-            {
-                Err(format!(
-                    "Could only generate {} out of {} requested addresses (no key source)",
-                    addresses.len(),
-                    count
-                ))
-            } else {
-                Ok(addresses)
-            }
-        } else {
-            Err("Cannot generate receive addresses for non-standard account type".to_string())
-        }
-    }
-
-    /// Generate multiple change addresses at once using the optionally provided extended public key.
-    /// Only valid for Standard accounts.
-    pub fn next_change_addresses(
-        &mut self,
-        account_xpub: Option<&ExtendedPubKey>,
-        count: usize,
-        add_to_state: bool,
-    ) -> Result<Vec<Address>, String> {
-        if let ManagedAccountType::Standard {
-            internal_addresses,
-            ..
-        } = self.keys.managed_account_type_mut()
-        {
-            let key_source = match account_xpub {
-                Some(xpub) => address_pool::KeySource::Public(*xpub),
-                None => address_pool::KeySource::NoKeySource,
-            };
-
-            let addresses =
-                internal_addresses.next_unused_multiple(count, &key_source, add_to_state);
-            if addresses.is_empty() && count > 0 {
-                Err("Failed to generate any change addresses".to_string())
-            } else if addresses.len() < count
-                && matches!(key_source, address_pool::KeySource::NoKeySource)
-            {
-                Err(format!(
-                    "Could only generate {} out of {} requested addresses (no key source)",
-                    addresses.len(),
-                    count
-                ))
-            } else {
-                Ok(addresses)
-            }
-        } else {
-            Err("Cannot generate change addresses for non-standard account type".to_string())
         }
     }
 
@@ -1614,7 +1486,7 @@ impl ManagedCoreFundsAccount {
             ManagedAccountType::Standard {
                 external_addresses,
                 ..
-            } => Some(external_addresses.gap_limit),
+            } => Some(external_addresses.gap_limit()),
             _ => None,
         }
     }
@@ -1625,7 +1497,7 @@ impl ManagedCoreFundsAccount {
             ManagedAccountType::Standard {
                 internal_addresses,
                 ..
-            } => Some(internal_addresses.gap_limit),
+            } => Some(internal_addresses.gap_limit()),
             _ => None,
         }
     }
@@ -1662,14 +1534,6 @@ impl ManagedAccountTrait for ManagedCoreFundsAccount {
 
     fn transaction_is_finalized(&self, txid: &Txid) -> bool {
         self.keys.transaction_is_finalized(txid)
-    }
-
-    fn monitor_revision(&self) -> u64 {
-        self.keys.monitor_revision()
-    }
-
-    fn bump_monitor_revision(&mut self) {
-        self.keys.bump_monitor_revision()
     }
 }
 
@@ -1783,10 +1647,11 @@ mod conflict_sweep_walk_tests {
     use crate::account::AccountType;
     use crate::account::StandardAccountType;
     use crate::managed_account::transaction_record::TransactionDirection;
-    use crate::transaction_checking::BlockInfo;
+    use crate::test_utils::in_block;
+    use crate::ChildIndex;
     use dashcore::ephemerealdata::instant_lock::InstantLock;
     use dashcore::ScriptBuf;
-    use dashcore::{BlockHash, TxIn, TxOut, Witness};
+    use dashcore::{TxIn, TxOut, Witness};
 
     fn outpoint(seed: u32, vout: u32) -> OutPoint {
         let mut raw = [0u8; 32];
@@ -1835,7 +1700,7 @@ mod conflict_sweep_walk_tests {
         let record = TransactionRecord::new(
             tx.clone(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -1846,14 +1711,6 @@ mod conflict_sweep_walk_tests {
             0,
         );
         account.keys.transactions_mut().insert(record.txid, record);
-    }
-
-    fn in_block(height: u32) -> TransactionContext {
-        TransactionContext::InBlock(BlockInfo::new(
-            height,
-            BlockHash::from_byte_array([height as u8; 32]),
-            1_700_000_000,
-        ))
     }
 
     /// The descendant closure sweeps a loser's whole unconfirmed chain —

@@ -10,10 +10,13 @@ pub struct BlockHeadersProgress {
     state: SyncState,
     /// The tip height of the block-header storage.
     tip_height: u32,
+    tip_time: u32,
     /// Equals to current_height (blockchain tip) when synced and to the best height of connected peers during initial sync.
     target_height: u32,
     /// Number of block-headers processed (stored) in the current sync session.
     processed: u32,
+    /// Number of heights below the stored ones still to sync.
+    missing_below: u32,
     /// Number of headers currently buffered in the pipeline (waiting to be stored).
     buffered: u32,
     /// The last time a block-header was stored to disk or the last manager state change.
@@ -25,8 +28,10 @@ impl Default for BlockHeadersProgress {
         Self {
             state: SyncState::default(),
             tip_height: 0,
+            tip_time: 0,
             target_height: 0,
             processed: 0,
+            missing_below: 0,
             buffered: 0,
             last_activity: Instant::now(),
         }
@@ -41,6 +46,10 @@ impl BlockHeadersProgress {
     /// Get the current height (last successfully processed height).
     pub fn tip_height(&self) -> u32 {
         self.tip_height
+    }
+    /// The block time of the tip header, in seconds since the Unix epoch.
+    pub(crate) fn tip_time(&self) -> u32 {
+        self.tip_time
     }
     /// Number of block-headers processed (stored) in the current sync session.
     pub fn processed(&self) -> u32 {
@@ -62,6 +71,10 @@ impl BlockHeadersProgress {
         self.update_target_height(height);
         self.bump_last_activity();
     }
+    /// Update the block time of the tip header.
+    pub(crate) fn update_tip_time(&mut self, time: u32) {
+        self.tip_time = time;
+    }
     /// Update the target height (the best height of the connected peers).
     /// Only updates if the new height is greater than the current target (monotonic increase).
     pub fn update_target_height(&mut self, height: u32) {
@@ -82,6 +95,10 @@ impl BlockHeadersProgress {
     /// Update the buffered counter.
     pub fn update_buffered(&mut self, count: u32) {
         self.buffered = count;
+    }
+    /// Update the number of heights below the stored ones still to sync.
+    pub fn update_missing_below(&mut self, count: u32) {
+        self.missing_below = count;
     }
     /// Bump the last activity time.
     pub fn bump_last_activity(&mut self) {
@@ -107,6 +124,9 @@ impl fmt::Display for BlockHeadersProgress {
 }
 
 impl ProgressPercentage for BlockHeadersProgress {
+    fn missing_below(&self) -> u32 {
+        self.missing_below
+    }
     fn target_height(&self) -> u32 {
         self.target_height
     }

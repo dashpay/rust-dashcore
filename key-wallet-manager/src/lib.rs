@@ -37,6 +37,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::AbandonOutcome;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+use key_wallet::ChildIndex;
 use key_wallet::{AccountType, Address, ExtendedPrivKey, Mnemonic, Network, Wallet};
 use key_wallet::{ExtendedPubKey, WalletCoreBalance};
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,21 +112,15 @@ pub struct CheckTransactionsResult {
     /// see [`crate::events::WalletEvent::TransactionsSwept`] for why a
     /// consumer needs this set named explicitly instead of re-deriving it.
     pub per_wallet_released_outpoints: BTreeMap<WalletId, Vec<OutPoint>>,
-}
-
-impl CheckTransactionsResult {
-    /// Iterate over every newly derived [`DerivedAddressInfo`] regardless of
-    /// wallet attribution.
-    pub(crate) fn all_new_address_infos(&self) -> impl Iterator<Item = &DerivedAddressInfo> {
-        self.new_addresses.values().flatten()
-    }
-
-    /// Iterate over every newly derived address regardless of wallet
-    /// attribution. The richer [`DerivedAddressInfo`] is available via
-    /// [`Self::all_new_address_infos`].
-    pub(crate) fn all_new_addresses(&self) -> impl Iterator<Item = &Address> {
-        self.all_new_address_infos().map(|d| &d.info.address)
-    }
+    /// Outpoints this check added to each wallet's lock set, grouped by
+    /// wallet: the collateral of a ProRegTx (see
+    /// [`ManagedWalletInfo::locked_outpoints`]). Gathered whether or not the
+    /// transaction is relevant to the wallet: a ProRegTx in a block locks a
+    /// coin the wallet holds even when nothing else ties it to the wallet.
+    /// Block and mempool processing forward them on
+    /// [`crate::events::WalletEvent::BlockProcessed`] and
+    /// [`crate::events::WalletEvent::TransactionDetected`].
+    pub per_wallet_locked_outpoints: BTreeMap<WalletId, Vec<OutPoint>>,
 }
 
 /// High-level wallet manager that manages multiple wallets
@@ -140,10 +135,6 @@ pub struct WalletManager<T: WalletInfoInterface + Send + Sync + 'static = Manage
     wallets: BTreeMap<WalletId, Wallet>,
     /// Mutable wallet info indexed by wallet ID
     wallet_infos: BTreeMap<WalletId, T>,
-    /// Structural revision counter incremented when wallets or accounts are
-    /// added/removed. Combined with per-wallet account-level revisions to
-    /// produce the total monitor revision.
-    structural_revision: u64,
     /// Event sender for wallet events.
     ///
     /// This is a *bounded, lossy* fan-out (capacity
@@ -212,7 +203,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
             network,
             wallets: BTreeMap::new(),
             wallet_infos: BTreeMap::new(),
-            structural_revision: 0,
             event_sender: broadcast::Sender::new(DEFAULT_WALLET_EVENT_CAPACITY),
             // Persistence delivery is opt-in; the channel is created lazily when
             // a consumer calls `take_persistence_receiver`. See that field's docs.
@@ -265,11 +255,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         let _ = self.event_sender.send(event);
     }
 
-    /// Increment the structural revision for wallet/account additions or removals.
-    fn bump_structural_revision(&mut self) {
-        self.structural_revision += 1;
-    }
-
     /// Create a new wallet from mnemonic and add it to the manager.
     /// The mnemonic may be in any supported BIP-39 language (detected
     /// automatically). Returns the computed wallet ID.
@@ -306,7 +291,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
         self.wallets.insert(wallet_id, wallet_mut);
         self.wallet_infos.insert(wallet_id, managed_info);
-        self.bump_structural_revision();
         Ok(wallet_id)
     }
 
@@ -389,7 +373,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
         self.wallets.insert(wallet_id, final_wallet);
         self.wallet_infos.insert(wallet_id, managed_info);
-        self.bump_structural_revision();
 
         Ok((serialized_bytes, wallet_id))
     }
@@ -422,7 +405,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
         self.wallets.insert(wallet_id, wallet);
         self.wallet_infos.insert(wallet_id, managed_info);
-        self.bump_structural_revision();
         Ok(wallet_id)
     }
 
@@ -463,7 +445,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
         self.wallets.insert(wallet_id, wallet);
         self.wallet_infos.insert(wallet_id, managed_info);
-        self.bump_structural_revision();
         Ok(wallet_id)
     }
 
@@ -511,7 +492,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
         self.wallets.insert(wallet_id, wallet);
         self.wallet_infos.insert(wallet_id, managed_info);
-        self.bump_structural_revision();
         Ok(wallet_id)
     }
 
@@ -559,7 +539,6 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
         self.wallets.insert(wallet_id, wallet);
         self.wallet_infos.insert(wallet_id, managed_info);
-        self.bump_structural_revision();
         Ok(wallet_id)
     }
 
@@ -664,6 +643,14 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
                         .extend(check_result.released_outpoints);
                 }
 
+                if !check_result.locked_outpoints.is_empty() {
+                    result
+                        .per_wallet_locked_outpoints
+                        .entry(*wallet_id)
+                        .or_default()
+                        .extend(check_result.locked_outpoints);
+                }
+
                 if !check_result.new_addresses.is_empty() {
                     result
                         .new_addresses
@@ -677,22 +664,27 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         result
     }
 
-    /// Create an account in a specific wallet
-    /// Note: The index parameter is kept for convenience, even though AccountType contains it
+    /// Adds an account to a wallet and registers it with the wallet's info.
+    /// Registering a core account rewinds the sync checkpoint, so its history gets scanned.
     pub fn create_account(
         &mut self,
         wallet_id: &WalletId,
         account_type: AccountType,
         account_xpub: Option<ExtendedPubKey>,
     ) -> Result<(), WalletError> {
-        let wallet =
-            self.wallets.get_mut(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
+        let (wallet, info) = self
+            .get_wallet_mut_and_info_mut(wallet_id)
+            .ok_or(WalletError::WalletNotFound(*wallet_id))?;
 
-        wallet
+        // `Wallet` cannot remove an account, so add it to a copy and keep the copy only
+        // once the info has registered it.
+        let mut updated = wallet.clone();
+        updated
             .add_account(account_type, account_xpub)
             .map_err(|e| WalletError::AccountCreation(e.to_string()))?;
-
-        self.bump_structural_revision();
+        info.add_managed_account(&updated, account_type)
+            .map_err(|e| WalletError::AccountCreation(e.to_string()))?;
+        *wallet = updated;
         Ok(())
     }
 }
@@ -747,7 +739,7 @@ impl WalletManager<ManagedWalletInfo> {
     pub fn next_receive_address(
         &mut self,
         wallet_id: &WalletId,
-        account_index: u32,
+        account_index: ChildIndex,
         account_type_pref: AccountTypePreference,
         mark_as_used: bool,
     ) -> Option<Address> {
@@ -761,7 +753,7 @@ impl WalletManager<ManagedWalletInfo> {
     pub fn next_change_address(
         &mut self,
         wallet_id: &WalletId,
-        account_index: u32,
+        account_index: ChildIndex,
         account_type_pref: AccountTypePreference,
         mark_as_used: bool,
     ) -> Option<Address> {
@@ -775,7 +767,7 @@ impl WalletManager<ManagedWalletInfo> {
         &mut self,
         wallet_id: &WalletId,
         sources: &[AccountTypePreference],
-        source_index: u32,
+        source_index: ChildIndex,
         outputs: Vec<(Address<NetworkUnchecked>, u64)>,
         fee_rate: FeeRate,
         strategy: SelectionStrategy,

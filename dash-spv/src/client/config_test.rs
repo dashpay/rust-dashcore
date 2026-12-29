@@ -7,6 +7,7 @@ mod tests {
     use crate::network::MAX_USER_AGENT_LEN;
     use crate::types::ValidationMode;
     use crate::VERSION;
+    use dashcore::network::constants::MAINNET_HD_ACTIVATION_HEIGHT;
     use dashcore::sml::llmq_type::{
         devnet_chain_locks_type_override, devnet_isd_type_override, devnet_platform_type_override,
         llmq_devnet_params, LLMQType, LlmqDevnetParams,
@@ -74,6 +75,14 @@ mod tests {
         assert_eq!(config.max_mempool_transactions, 500);
         assert_eq!(config.start_from_height, Some(100000));
         assert!(config.devnet.is_none());
+    }
+
+    #[test]
+    fn sync_floor_is_the_start_height_or_else_the_hd_wallet_floor() {
+        assert_eq!(ClientConfig::mainnet().sync_floor(), MAINNET_HD_ACTIVATION_HEIGHT);
+        assert_eq!(ClientConfig::testnet().sync_floor(), 0);
+        assert_eq!(ClientConfig::mainnet().with_start_height(60_000).sync_floor(), 60_000);
+        assert_eq!(ClientConfig::testnet().with_start_height(1_500_000).sync_floor(), 1_500_000);
     }
 
     #[test]
@@ -181,6 +190,13 @@ mod tests {
 
         assert!(!config.enable_filters);
         assert!(!config.enable_masternodes);
+    }
+
+    #[test]
+    fn test_mempool_during_sync_is_opt_in() {
+        assert!(!ClientConfig::default().mempool_during_sync);
+        let config = ClientConfig::default().with_mempool_during_sync(true);
+        assert!(config.mempool_during_sync);
     }
 
     #[test]

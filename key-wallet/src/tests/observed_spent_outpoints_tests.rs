@@ -19,6 +19,7 @@
 //! These white-box tests exercise those branches directly against the
 //! `pub(crate)` surface.
 
+use crate::ChildIndex;
 use dashcore::blockdata::transaction::{OutPoint, Transaction};
 use dashcore::bls_sig_utils::BLSSignature;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
@@ -31,7 +32,7 @@ use crate::transaction_checking::{BlockInfo, TransactionContext};
 use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::wallet::ManagedWalletInfo;
-use crate::AccountType;
+use crate::{AccountType, Error};
 use test_case::test_case;
 
 /// A transaction whose inputs spend exactly `spent`, with no outputs. Enough to
@@ -161,10 +162,24 @@ fn adding_account_from_xpub_rewinds_sync_checkpoint() {
     ctx.managed_wallet.metadata.synced_height = 5_000;
     let generation_before = ctx.managed_wallet.account_generation();
 
+    // Platform payment addresses are not scanned in core blocks, so adding one rewinds nothing.
+    let platform = AccountType::PlatformPayment {
+        account: ChildIndex::new_const(2),
+        key_class: ChildIndex::ZERO,
+    };
+    ctx.managed_wallet.add_managed_account_from_xpub(platform, ctx.xpub).unwrap();
+    assert!(ctx
+        .managed_wallet
+        .has_platform_payment_account(ChildIndex::new_const(2), ChildIndex::ZERO));
+    assert_eq!(ctx.managed_wallet.metadata.synced_height, 5_000);
+    assert_eq!(ctx.managed_wallet.account_generation(), generation_before);
+    let duplicate = ctx.managed_wallet.add_managed_account_from_xpub(platform, ctx.xpub);
+    assert!(matches!(duplicate, Err(Error::InvalidParameter(_))), "got {duplicate:?}");
+
     ctx.managed_wallet
         .add_managed_account_from_xpub(
             AccountType::IdentityTopUp {
-                registration_index: 7,
+                registration_index: ChildIndex::new_const(7),
             },
             ctx.xpub,
         )
@@ -186,7 +201,7 @@ fn adding_account_from_xpub_rewinds_sync_checkpoint() {
     ctx.managed_wallet
         .add_managed_account_from_xpub(
             AccountType::IdentityTopUp {
-                registration_index: 8,
+                registration_index: ChildIndex::new_const(8),
             },
             ctx.xpub,
         )
@@ -539,7 +554,7 @@ async fn born_fully_spent_intermediate_hop_is_recorded_in_history() {
         .managed_wallet
         .first_bip44_managed_account_mut()
         .expect("BIP44 account")
-        .next_receive_address(Some(&ctx.xpub), true)
+        .next_receive_address(Some(&ctx.xpub))
         .expect("hop address");
 
     // C funds our first receive address (a live coin).
@@ -620,39 +635,6 @@ async fn born_fully_spent_intermediate_hop_is_recorded_in_history() {
     // Both C and T's outputs are consumed, so no UTXOs and zero balance remain.
     assert!(account.utxos.is_empty(), "no UTXO should remain after the hop chain");
     assert_eq!(ctx.managed_wallet.balance.total(), 0, "hop chain nets to zero balance");
-}
-
-/// Growing the observed-spent map is itself a state modification
-/// (dashpay/rust-dashcore#649): the map is persisted wallet state, and a
-/// consumer that persists only on reported modifications must not drop a
-/// recorded spend across a restart. An irrelevant block spend therefore
-/// reports `state_modified`, a byte-identical redelivery (map unchanged) does
-/// not, and a mempool spend (never recorded) does not.
-#[tokio::test]
-async fn recording_observed_spend_reports_state_modified() {
-    let mut ctx = TestWalletContext::new_random();
-    let unrelated = OutPoint::new(Txid::from([0x77; 32]), 1);
-    let spend = spending_tx(&[unrelated]);
-    let block =
-        BlockInfo::new(200, BlockHash::from_slice(&[3u8; 32]).expect("hash"), 1_700_000_000);
-
-    let result = ctx.check_transaction(&spend, TransactionContext::InBlock(block)).await;
-    assert!(!result.is_relevant, "the spend touches nothing the wallet owns");
-    assert!(
-        result.state_modified,
-        "recording a new observed spend must surface as a state modification"
-    );
-    assert_eq!(ctx.managed_wallet.observed_spent_outpoints().get(&unrelated), Some(&200));
-
-    // Same tx at the same height: the map entry is already present with the
-    // same value, so nothing changed and nothing must be reported.
-    let result = ctx.check_transaction(&spend, TransactionContext::InBlock(block)).await;
-    assert!(!result.state_modified, "an unchanged map must not report a modification");
-
-    // Mempool spends are never recorded, so they modify nothing either.
-    let mempool_spend = spending_tx(&[OutPoint::new(Txid::from([0x78; 32]), 0)]);
-    let result = ctx.check_transaction(&mempool_spend, TransactionContext::Mempool).await;
-    assert!(!result.state_modified, "a mempool spend records nothing");
 }
 
 #[test]

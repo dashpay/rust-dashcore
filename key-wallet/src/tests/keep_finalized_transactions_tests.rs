@@ -15,6 +15,7 @@
 //! [`crate::transaction_checking::TransactionContext::is_chain_locked`].
 //! IS-lock alone is **not** finality.
 
+use crate::ChildIndex;
 use crate::{
     account::{AccountType, StandardAccountType},
     managed_account::managed_account_trait::ManagedAccountTrait,
@@ -38,7 +39,7 @@ use dashcore::{BlockHash, Transaction};
 
 fn bip44_account_type() -> AccountType {
     AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     }
 }
@@ -282,7 +283,6 @@ fn proreg_tx_and_owner_match() -> (Transaction, AccountMatch) {
         },
         received: 0,
         sent: 0,
-        received_for_credit_conversion: 0,
     };
     (tx, account_match)
 }
@@ -373,7 +373,6 @@ fn test_provider_payload_record_dropped_on_non_provider_account() {
         },
         received: 0,
         sent: 0,
-        received_for_credit_conversion: 0,
     };
     let txid = tx.txid();
 

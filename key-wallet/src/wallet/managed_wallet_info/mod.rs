@@ -8,6 +8,8 @@ pub mod coin_selection;
 pub mod fee;
 pub mod helpers;
 pub use helpers::AbandonOutcome;
+pub(crate) mod locked_outpoints;
+pub use locked_outpoints::masternode_collateral;
 pub mod managed_account_operations;
 pub mod managed_accounts;
 pub mod transaction_builder;
@@ -22,6 +24,7 @@ use crate::account::ManagedAccountCollection;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use crate::ChildIndex;
 use crate::{Network, Wallet};
 use dashcore::blockdata::transaction::OutPoint;
 use dashcore::prelude::CoreBlockHeight;
@@ -128,9 +131,13 @@ pub struct ManagedWalletInfo {
     /// each load.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) spent_claims: BTreeMap<OutPoint, Option<Txid>>,
-    /// Generation counter for the wallet's account set, bumped every time an
-    /// account is added to a live wallet (see
-    /// [`Self::rewind_sync_checkpoint_for_new_account`]).
+    /// Generation counter for the wallet's account set, bumped every time a
+    /// core account is added to a live wallet (see
+    /// [`Self::rewind_sync_checkpoint_for_new_account`]) and every time
+    /// `synced_height` moves down. A scan before a rewind skipped the heights
+    /// the rewind reopened, so it must not certify them either. A Platform
+    /// payment account does not bump it, because its addresses are not part of
+    /// the core block scan.
     ///
     /// Filter-sync layers snapshot this when they scan a range for the wallet
     /// and compare at commit time: a batch scanned under an older generation
@@ -148,6 +155,11 @@ pub struct ManagedWalletInfo {
     pub(crate) account_generation: u64,
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) noted_chain_lock_height: Option<CoreBlockHeight>,
+    /// Outpoints the wallet will not spend; see [`Self::locked_outpoints`].
+    /// `serde(default)` loads a snapshot written before the field existed
+    /// with no locks, in self-describing formats only.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub(crate) locked_outpoints: BTreeSet<OutPoint>,
 }
 
 /// Serde adapter for [`ManagedWalletInfo::observed_spent_outpoints`] that
@@ -255,6 +267,7 @@ impl ManagedWalletInfo {
             spent_claims: BTreeMap::new(),
             account_generation: 0,
             noted_chain_lock_height: None,
+            locked_outpoints: BTreeSet::new(),
         }
     }
 
@@ -273,6 +286,7 @@ impl ManagedWalletInfo {
             spent_claims: BTreeMap::new(),
             account_generation: 0,
             noted_chain_lock_height: None,
+            locked_outpoints: BTreeSet::new(),
         }
     }
 
@@ -301,6 +315,7 @@ impl ManagedWalletInfo {
             spent_claims: BTreeMap::new(),
             account_generation: 0,
             noted_chain_lock_height: None,
+            locked_outpoints: BTreeSet::new(),
         }
     }
 
@@ -450,7 +465,9 @@ impl ManagedWalletInfo {
     /// way as when it processes the funding transaction, except that claims
     /// are not consulted. The restored UTXO
     /// keeps the InstantSend lock and trust of any copy it replaces or takes
-    /// out, and their coin lock replaces its own. A matched outpoint the
+    /// out. Its coin lock follows the wallet's lock set
+    /// ([`locked_outpoints`](Self::locked_outpoints)), whatever flag it or
+    /// those copies carry. A matched outpoint the
     /// wallet already saw spent is neither credited nor returned: one the
     /// owning account recorded spending is held under that spend, so a fork
     /// dropping the spend gives it back, and one spent in a processed block
@@ -458,10 +475,6 @@ impl ManagedWalletInfo {
     /// as spent before it was funded) is held as spent before funded. A
     /// spent-output claim does not hold a restored UTXO back; a credited
     /// UTXO is no longer kept aside for one.
-    ///
-    /// Each account whose pools grow, or that is credited a UTXO or loses one,
-    /// gets its monitor revision bumped, so a running client rebuilds its
-    /// filters.
     ///
     /// Every pool is extended before any UTXO is inserted, so an `Err` from
     /// address derivation leaves the UTXO sets as they were; the addresses
@@ -503,28 +516,26 @@ impl ManagedWalletInfo {
             }
         };
         let mut unmatched = Vec::new();
+        let mut matched = Vec::new();
         for (utxo, owner) in utxos.into_iter().zip(owners) {
             let Some(owner) = owner else {
                 unmatched.push(utxo);
                 continue;
             };
             let outpoint = utxo.outpoint;
+            matched.push(outpoint);
             let mut copies = Vec::new();
             for (index, account) in accounts.iter_mut().enumerate() {
                 if index != owner {
                     if let Some(copy) = account.utxos.remove(&outpoint) {
                         copies.push(copy);
-                        account.bump_monitor_revision();
                     }
                 }
             }
             let account = &mut accounts[owner];
-            let credited =
-                account.take_in_output(utxo, copies, &self.observed_spent_outpoints, None, |_| {});
-            if credited {
-                account.bump_monitor_revision();
-            }
+            account.take_in_output(utxo, copies, &self.observed_spent_outpoints, None, |_| {});
         }
+        self.refresh_lock_flags(matched);
         Ok(unmatched)
     }
 
@@ -537,26 +548,13 @@ impl ManagedWalletInfo {
     /// it is skipped. Call this only for block-context transactions
     /// (`InBlock` / `InChainLockedBlock`); mempool spends must never be recorded
     /// (see the field doc — an unconfirmed spend may never be mined).
-    ///
-    /// Returns whether the map actually changed (a new outpoint, or an existing
-    /// one re-observed at a different height). The map is persisted wallet
-    /// state, so callers must surface a `true` as a state modification —
-    /// otherwise a consumer that persists only on reported modifications could
-    /// drop the recorded spend across a restart and reopen #649 for it.
-    pub(crate) fn record_observed_spends(
-        &mut self,
-        tx: &Transaction,
-        height: CoreBlockHeight,
-    ) -> bool {
+    pub(crate) fn record_observed_spends(&mut self, tx: &Transaction, height: CoreBlockHeight) {
         if tx.is_coin_base() {
-            return false;
+            return;
         }
-        let mut changed = false;
         for input in &tx.input {
-            changed |=
-                self.observed_spent_outpoints.insert(input.previous_output, height) != Some(height);
+            self.observed_spent_outpoints.insert(input.previous_output, height);
         }
-        changed
     }
 
     /// Evict [`Self::observed_spent_outpoints`] entries at or below the finality
@@ -611,7 +609,8 @@ impl ManagedWalletInfo {
     }
 
     /// Current generation of the wallet's account set; see the
-    /// [`Self::account_generation`] field doc. Bumped on every account add.
+    /// [`Self::account_generation`] field doc. Bumped on every core account add
+    /// and every rewind of `synced_height`.
     pub fn account_generation(&self) -> u64 {
         self.account_generation
     }
@@ -619,7 +618,7 @@ impl ManagedWalletInfo {
     pub fn next_change_address(
         &mut self,
         wallet: &Wallet,
-        account_index: u32,
+        account_index: ChildIndex,
         account_type_pref: AccountTypePreference,
         mark_as_used: bool,
     ) -> Option<Address> {
@@ -630,9 +629,8 @@ impl ManagedWalletInfo {
                 let managed_account = collection.standard_bip44_accounts.get_mut(&account_index)?;
                 let wallet_account = wallet.get_bip44_account(account_index)?;
 
-                let address = managed_account
-                    .next_change_address(Some(&wallet_account.account_xpub), true)
-                    .ok();
+                let address =
+                    managed_account.next_change_address(Some(&wallet_account.account_xpub)).ok();
 
                 if let (Some(address), true) = (&address, mark_as_used) {
                     managed_account.mark_address_used(address);
@@ -644,9 +642,8 @@ impl ManagedWalletInfo {
                 let managed_account = collection.standard_bip32_accounts.get_mut(&account_index)?;
                 let wallet_account = wallet.get_bip32_account(account_index)?;
 
-                let address = managed_account
-                    .next_change_address(Some(&wallet_account.account_xpub), true)
-                    .ok();
+                let address =
+                    managed_account.next_change_address(Some(&wallet_account.account_xpub)).ok();
 
                 if let (Some(address), true) = (&address, mark_as_used) {
                     managed_account.mark_address_used(address);
@@ -675,7 +672,7 @@ impl ManagedWalletInfo {
     pub fn next_receive_address(
         &mut self,
         wallet: &Wallet,
-        account_index: u32,
+        account_index: ChildIndex,
         account_type_pref: AccountTypePreference,
         mark_as_used: bool,
     ) -> Option<Address> {
@@ -686,9 +683,8 @@ impl ManagedWalletInfo {
                 let managed_account = collection.standard_bip44_accounts.get_mut(&account_index)?;
                 let wallet_account = wallet.get_bip44_account(account_index)?;
 
-                let address = managed_account
-                    .next_receive_address(Some(&wallet_account.account_xpub), true)
-                    .ok();
+                let address =
+                    managed_account.next_receive_address(Some(&wallet_account.account_xpub)).ok();
 
                 if let (Some(address), true) = (&address, mark_as_used) {
                     managed_account.mark_address_used(address);
@@ -700,9 +696,8 @@ impl ManagedWalletInfo {
                 let managed_account = collection.standard_bip32_accounts.get_mut(&account_index)?;
                 let wallet_account = wallet.get_bip32_account(account_index)?;
 
-                let address = managed_account
-                    .next_receive_address(Some(&wallet_account.account_xpub), true)
-                    .ok();
+                let address =
+                    managed_account.next_receive_address(Some(&wallet_account.account_xpub)).ok();
 
                 if let (Some(address), true) = (&address, mark_as_used) {
                     managed_account.mark_address_used(address);
@@ -746,8 +741,6 @@ impl ManagedWalletInfo {
             for pool in account.managed_account_type_mut().address_pools_mut() {
                 pool.generate_up_to(last_index, &key_source)?;
             }
-
-            account.bump_monitor_revision();
         }
 
         Ok(())
@@ -755,8 +748,7 @@ impl ManagedWalletInfo {
 }
 
 /// Extend every pool of `accounts` that has a public key source to its gap
-/// limit, bumping the monitor revision of each account that grew. Returns
-/// whether any pool grew.
+/// limit. Returns whether any pool grew.
 fn extend_pools(
     wallet: &Wallet,
     accounts: &mut [&mut crate::managed_account::ManagedCoreFundsAccount],
@@ -768,13 +760,8 @@ fn extend_pools(
         if matches!(key_source, crate::KeySource::NoKeySource) {
             continue;
         }
-        let mut grew = false;
         for pool in account.managed_account_type_mut().address_pools_mut() {
-            grew |= !pool.maintain_gap_limit(&key_source)?.is_empty();
-        }
-        if grew {
-            account.bump_monitor_revision();
-            any_grew = true;
+            any_grew |= !pool.maintain_gap_limit(&key_source)?.is_empty();
         }
     }
     Ok(any_grew)

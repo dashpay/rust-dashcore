@@ -98,6 +98,31 @@ pub enum QuorumValidationError {
         quorum_hash: QuorumHash,
         block_hash: BlockHash,
     },
+
+    /// A QRInfo's active-set commitment of another type than the network's InstantSend
+    /// DIP24 type. An honest peer serves one only to a devnet client set to the wrong type.
+    #[error(
+        "QRInfo quorum {quorum_hash} is of type {served}, but this network's InstantSend DIP24 type is {expected}. On a devnet, configure the type the devnet runs"
+    )]
+    UnexpectedRotationQuorumType {
+        quorum_hash: QuorumHash,
+        expected: LLMQType,
+        served: LLMQType,
+    },
+
+    /// A commitment whose `signers` bits do not each resolve to a distinct quorum member.
+    #[error("Commitment sets {set} signers bits, but they resolve to {resolved} distinct members")]
+    UnresolvedSigners {
+        set: u64,
+        resolved: u64,
+    },
+
+    /// A commitment that sets `valid_members` bits beyond the last quorum member.
+    #[error("Commitment sets {set} valid members bits, but only {resolved} resolve to a member")]
+    UnresolvedValidMembers {
+        set: u64,
+        resolved: u64,
+    },
 }
 
 impl From<SmlError> for QuorumValidationError {

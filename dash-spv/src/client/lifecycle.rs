@@ -142,8 +142,9 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                     storage.block_headers(),
                     storage.filter_headers(),
                     storage.filters(),
+                    config.sync_floor(),
                 )
-                .await,
+                .await?,
             );
             managers.blocks = Some(
                 BlocksManager::new(wallet.clone(), storage.block_headers(), storage.blocks()).await,
@@ -169,21 +170,24 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                     storage.metadata(),
                     masternode_list_engine.clone(),
                 )
-                .await,
+                .await?,
             );
             managers.instantsend = Some(InstantSendManager::new(masternode_list_engine.clone()));
         }
 
         // Build mempool manager if tracking is enabled
         if config.enable_mempool_tracking {
-            let initial_revision = wallet.read().await.monitor_revision();
-            managers.mempool = Some(MempoolManager::new(
-                wallet.clone(),
-                config.mempool_strategy,
-                config.max_mempool_transactions,
-                initial_revision,
-                config.broadcast_config(),
-            ));
+            let initial_hash = wallet.read().await.monitor_hash();
+            managers.mempool = Some(
+                MempoolManager::new(
+                    wallet.clone(),
+                    config.mempool_strategy,
+                    config.max_mempool_transactions,
+                    initial_hash,
+                    config.broadcast_config(),
+                )
+                .with_activation_during_sync(config.mempool_during_sync, config.enable_filters),
+            );
         }
 
         Ok(managers)
@@ -228,6 +232,18 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         }
         drop(sync_loop);
 
+        self.join_detached_tasks().await;
+    }
+
+    /// Clears the storage and progress of a stopped client. The caller holds the lock on `sync_loop`.
+    pub(super) async fn wipe_locked(&self) -> Result<()> {
+        self.storage.lock().await.clear().await?;
+        self.sync_coordinator.lock().await.reset_progress();
+        Ok(())
+    }
+
+    /// Waits for detached tasks. They lock `sync_loop`, so the caller must release it first.
+    pub(super) async fn join_detached_tasks(&self) {
         // Joined under the lock, so a concurrent `stop` waits for them too. A
         // task only stops the loop that spawned it, which has already spawned
         // all it does, so none waits on a loop that waits on this lock.
@@ -271,6 +287,31 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             if let Err(e) = self.truncate_chain_above(fork_height).await {
                 tracing::warn!("Fork at height {} not followed: {}", fork_height, e);
             }
+
+            self.run_locked(&mut sync_loop).await
+        })
+    }
+
+    /// Recover from a storage corruption the sync loop `loop_id` read back:
+    /// stop the client, wipe the storage and run again, so the client syncs
+    /// it again. A loop that was stopped or replaced in the meantime is left
+    /// alone. A failed wipe leaves the client stopped and returns the error.
+    ///
+    /// Boxed because the client it runs again can recover from a corruption too.
+    pub(super) fn handle_corruption(
+        &self,
+        error: String,
+        loop_id: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async move {
+            let mut sync_loop = self.sync_loop.lock().await;
+            let Some(corrupted) = sync_loop.take_if(|running| running.id == loop_id) else {
+                return Ok(());
+            };
+            self.stop_locked(corrupted).await;
+
+            tracing::warn!("Storage corrupted, wiping it and syncing again: {}", error);
+            self.wipe_locked().await?;
 
             self.run_locked(&mut sync_loop).await
         })

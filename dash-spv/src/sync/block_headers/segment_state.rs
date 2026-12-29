@@ -2,6 +2,7 @@ use crate::error::{SyncError, SyncResult};
 use crate::network::{HeadersRequest, NetworkManager, SendRequest};
 use crate::types::HashedBlockHeader;
 use dashcore::BlockHash;
+use std::iter;
 use std::sync::Arc;
 
 /// State for a single download segment between two checkpoints.
@@ -17,6 +18,10 @@ pub(super) struct SegmentState {
     target_hash: Option<BlockHash>,
     /// Current tip hash for GetHeaders locator.
     pub(super) current_tip_hash: BlockHash,
+    /// Stored hashes below the start, sent after `current_tip_hash` in the locator.
+    pub(super) ancestors: Vec<BlockHash>,
+    /// Locator of the last declared GetHeaders that is still unanswered.
+    declared: Option<BlockHash>,
     /// Current height reached in this segment.
     pub(super) current_height: u32,
     /// Buffered headers waiting to be stored.
@@ -40,6 +45,8 @@ impl SegmentState {
             target_height,
             target_hash,
             current_tip_hash: start_hash,
+            ancestors: Vec::new(),
+            declared: None,
             current_height: start_height,
             buffered_headers: Vec::new(),
             complete: false,
@@ -51,20 +58,32 @@ impl SegmentState {
         !self.complete
     }
 
-    /// No-op if `RequestKey::Headers(current_tip_hash)` is already in play.
-    pub(super) async fn send_request(&mut self, network: &Arc<dyn NetworkManager>) {
+    /// No-op if `RequestKey::Headers(current_tip_hash)` is already in play. Returns
+    /// whether the request is new, meaning its locator was not declared since the last reply.
+    pub(super) async fn send_request(&mut self, network: &Arc<dyn NetworkManager>) -> bool {
         network
             .send(HeadersRequest {
                 height: self.current_height,
-                locator: self.current_tip_hash,
+                locator: iter::once(self.current_tip_hash)
+                    .chain(self.ancestors.iter().copied())
+                    .collect(),
             })
             .await;
+        if self.declared == Some(self.current_tip_hash) {
+            return false;
+        }
+        self.declared = Some(self.current_tip_hash);
         tracing::debug!(
             "Segment {}: declared GetHeaders from height {} hash {}",
             self.segment_id,
             self.current_height,
             self.current_tip_hash
         );
+        true
+    }
+
+    pub(super) fn forget_declared(&mut self) {
+        self.declared = None;
     }
 
     /// Try to match incoming headers to this segment.
@@ -77,6 +96,9 @@ impl SegmentState {
     /// Process received headers for this segment.
     /// Returns the number of headers processed, or an error if checkpoint validation fails.
     pub(super) fn receive_headers(&mut self, headers: &[HashedBlockHeader]) -> SyncResult<usize> {
+        // Any reply answers the declared request. An empty one leaves the locator
+        // unchanged, so the next request from it is new.
+        self.declared = None;
         if headers.is_empty() {
             // Empty response means we've reached the peer's tip for this segment
             self.complete = true;
@@ -98,7 +120,8 @@ impl SegmentState {
             )));
         }
 
-        // Process headers
+        // Buffer nothing until the whole reply passes its checkpoint
+        let mut accepted = Vec::new();
         let mut processed = 0;
         for hashed in headers {
             let hash = *hashed.hash();
@@ -114,7 +137,7 @@ impl SegmentState {
                             self.segment_id,
                             target_height
                         );
-                        self.buffered_headers.push(hashed.clone());
+                        accepted.push(hashed.clone());
                         processed += 1;
                         self.complete = true;
                         break;
@@ -126,7 +149,7 @@ impl SegmentState {
                             target_hash,
                             hash
                         );
-                        return Err(SyncError::Validation(format!(
+                        return Err(SyncError::Network(format!(
                             "Block at height {} does not match checkpoint: expected {}, got {}",
                             target_height, target_hash, hash
                         )));
@@ -134,9 +157,10 @@ impl SegmentState {
                 }
             }
 
-            self.buffered_headers.push(hashed.clone());
+            accepted.push(hashed.clone());
             processed += 1;
         }
+        self.buffered_headers.extend(accepted);
 
         // Update current tip for next request
         if processed > 0 {
@@ -174,7 +198,6 @@ mod tests {
         let segment = SegmentState::new(0, 0, hash, Some(500_000), None);
 
         assert_eq!(segment.segment_id, 0);
-        assert_eq!(segment.start_height, 0);
         assert_eq!(segment.current_height, 0);
         assert!(!segment.complete);
         assert!(segment.buffered_headers.is_empty());
@@ -253,11 +276,11 @@ mod tests {
 
         let err = result.unwrap_err();
         match err {
-            SyncError::Validation(msg) => {
+            SyncError::Network(msg) => {
                 assert!(msg.contains("does not match checkpoint"));
                 assert!(msg.contains("height 1"));
             }
-            _ => panic!("Expected SyncError::Validation, got {:?}", err),
+            _ => panic!("Expected SyncError::Network, got {:?}", err),
         }
 
         // Segment should not be complete and no headers should be buffered

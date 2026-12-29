@@ -170,6 +170,10 @@ async fn probe_platform_inner(addr: SocketAddr) -> PlatformStatus {
     // "valid" / "expired" / "self-signed" / "untrusted" classifications
     // without having to pin to a hostname (which is pointless when connecting
     // by IP).
+    #[expect(
+        deprecated,
+        reason = "the process-default ring provider is enough to classify certificates"
+    )]
     let config = ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAllVerifier))

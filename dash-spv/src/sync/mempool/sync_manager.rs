@@ -1,4 +1,5 @@
 use super::manager::MEMPOOL_TX_EXPIRY;
+use crate::client::config::MempoolStrategy;
 use crate::error::SyncResult;
 use crate::network::{InboundMessage, MessageType, NetworkEvent, NetworkManager};
 use crate::sync::{
@@ -54,13 +55,14 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
         match event {
             NetworkEvent::PeerConnected(addr) => {
                 self.handle_peer_connected(*addr);
-                // If synced, activate the new peer immediately; otherwise
-                // `FiltersSyncComplete` (or `start_sync`) will.
-                if self.state() == SyncState::Synced
+                // If synced, or activating during sync, activate the new peer immediately;
+                // otherwise `FiltersSyncComplete` (or `start_sync`) will.
+                if (self.state() == SyncState::Synced || self.activate_during_sync)
                     && self.peers.get(addr).is_some_and(|v| v.is_none())
                 {
                     tracing::info!("Activating mempool on newly connected peer {}", addr);
                     self.activate_peer(*addr, network).await?;
+                    self.set_state(SyncState::Synced);
                 }
                 Ok(vec![])
             }
@@ -103,6 +105,15 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
             SyncEvent::FiltersSyncComplete {
                 ..
             } => {
+                let first = !self.filters_synced;
+                self.filters_synced = true;
+                if first && self.activate_during_sync {
+                    if self.state() == SyncState::Synced {
+                        self.refresh_after_filter_sync(network).await?;
+                        return Ok(vec![]);
+                    }
+                    self.forget_irrelevant_txids();
+                }
                 if self.state() != SyncState::Synced {
                     self.activate_all_peers(network).await?;
                     let has_activated = self.peers.values().any(|v| v.is_some());
@@ -123,7 +134,7 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
                 ..
             } => {
                 // Remove confirmed transactions from mempool.
-                // Bloom filter rebuild is handled by the tick's revision check.
+                // Bloom filter rebuild is handled by the tick's monitor hash check.
                 if !confirmed_txids.is_empty() {
                     return Ok(self.remove_confirmed(confirmed_txids));
                 }
@@ -158,19 +169,18 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
 
         // Rebuild bloom filter if the wallet's monitored set has changed.
         //
-        // We poll the revision counter rather than using push-based wallet events
-        // for simplicity: the revision lives on `ManagedCoreFundsAccount` and auto-bumps
-        // on address generation and UTXO mutations, giving us a single source of
-        // truth without needing event emission after every wallet operation.
-        // Adding a push-based approach would require a new `select!` branch in the
-        // shared `SyncManager::run` loop or a `WalletEvent` bridge — complexity
-        // that isn't justified given the 100ms tick latency is negligible for bloom
-        // filter rebuilds and the read lock is non-contending.
-        let current_revision = self.wallet.read().await.monitor_revision();
-        if current_revision != self.last_monitor_revision {
-            tracing::info!("Wallet monitor revision changed, rebuilding bloom filter");
-            self.rebuild_filter(network).await?;
-            self.last_monitor_revision = current_revision;
+        // The hash covers exactly what the filter is built from, so polling it
+        // catches every change without the wallet having to signal one. Activated
+        // during sync, the filter is reloaded once filter sync completes instead.
+        if self.strategy == MempoolStrategy::BloomFilter
+            && (self.filters_synced || !self.activate_during_sync)
+        {
+            let current_hash = self.wallet.read().await.monitor_hash();
+            if current_hash != self.last_monitor_hash {
+                tracing::info!("Wallet monitored set changed, rebuilding bloom filter");
+                self.rebuild_filter(network).await?;
+                self.last_monitor_hash = current_hash;
+            }
         }
 
         Ok(events)
@@ -184,9 +194,11 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::config::MempoolStrategy;
     use crate::sync::BroadcastConfig;
     use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use dashcore::network::message_blockdata::Inventory;
+    use dashcore::{Address, Network, Transaction, Txid};
+    use key_wallet::ChildIndex;
     use key_wallet_manager::test_utils::MockWallet;
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
@@ -448,16 +460,16 @@ mod tests {
 
         let mut ctx = TestWalletContext::new_random();
         let account_type = AccountType::Standard {
-            index: 1,
+            index: ChildIndex::new_const(1),
             standard_account_type: StandardAccountType::BIP44Account,
         };
         ctx.wallet.add_account(account_type, None).unwrap();
         let mut preview =
             ManagedWalletInfo::from_wallet_with_name(&ctx.wallet, "preview".into(), 0);
         let address = preview
-            .bip44_managed_account_at_index_mut(1)
+            .bip44_managed_account_at_index_mut(ChildIndex::new_const(1))
             .unwrap()
-            .next_receive_address(None, true)
+            .next_receive_address(None)
             .unwrap();
         let mut funding = Transaction::dummy(&ctx.receive_address, 0..1, &[100_000]);
         funding.output.push(TxOut {
@@ -542,7 +554,7 @@ mod tests {
             let account = wallet
                 .get_wallet_info(&wallet_id)
                 .unwrap()
-                .bip44_managed_account_at_index(1)
+                .bip44_managed_account_at_index(ChildIndex::new_const(1))
                 .unwrap();
             assert_eq!(account.transactions()[&spender.txid()].net_amount, -10_000);
             assert!(!account.utxos.contains_key(&outpoint));
@@ -598,7 +610,7 @@ mod tests {
                     let account = wallet
                         .get_wallet_info(&wallet_id)
                         .unwrap()
-                        .bip44_managed_account_at_index(index)
+                        .bip44_managed_account_at_index(ChildIndex::new_const(index))
                         .unwrap();
                     let record = &account.transactions()[&tx.txid()];
                     if confirmed {
@@ -762,7 +774,7 @@ mod tests {
         network_mock.clear_sent().await;
 
         // BlockProcessed does not eagerly rebuild — the tick handles it via
-        // the revision check. Verify no FilterLoad is sent from the event handler.
+        // the monitor hash check. Verify no FilterLoad is sent from the event handler.
         let event = SyncEvent::BlockProcessed {
             block_hash: dashcore::BlockHash::all_zeros(),
             height: 1001,
@@ -803,7 +815,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_tick_rebuilds_filter_when_monitor_revision_changes() {
+    async fn test_tick_rebuilds_filter_when_monitor_hash_changes() {
         let addr = {
             let script = dashcore::ScriptBuf::from_bytes(vec![
                 0x76, 0xa9, 0x14, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
@@ -814,7 +826,7 @@ mod tests {
 
         let mut mock = MockWallet::new();
         mock.set_addresses(vec![addr.clone()]);
-        let initial_revision = mock.monitor_revision();
+        let initial_hash = mock.monitor_hash();
         let wallet = Arc::new(RwLock::new(mock));
         let network_mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = network_mock.clone();
@@ -823,14 +835,27 @@ mod tests {
             wallet.clone(),
             MempoolStrategy::BloomFilter,
             1000,
-            initial_revision,
+            initial_hash,
             BroadcastConfig::default(),
         );
 
         let peer = test_socket_address(1);
         manager.handle_peer_connected(peer);
 
-        // Activate — this snapshots the monitor revision
+        // Sync discovers addresses before the filters complete
+        {
+            let sync_addr = dashcore::Address::from_script(
+                &dashcore::ScriptBuf::from_bytes(vec![
+                    0x76, 0xa9, 0x14, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef,
+                    0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0xef, 0x88, 0xac,
+                ]),
+                dashcore::Network::Testnet,
+            )
+            .unwrap();
+            wallet.write().await.set_addresses(vec![addr.clone(), sync_addr]);
+        }
+
+        // Activate — this snapshots the monitor hash
         let sync = SyncEvent::FiltersSyncComplete {
             tip_height: 1000,
         };
@@ -840,14 +865,14 @@ mod tests {
         // Drain activation messages
         network_mock.clear_sent().await;
 
-        // tick with unchanged revision should not rebuild
+        // tick with unchanged hash should not rebuild
         manager.tick(&network).await.unwrap();
         assert!(
             network_mock.sent_to_messages().await.is_empty(),
-            "no messages expected when revision unchanged"
+            "no messages expected when hash unchanged"
         );
 
-        // Simulate wallet adding new addresses (bumps revision)
+        // Simulate wallet adding new addresses (changes the monitor hash)
         {
             let mut w = wallet.write().await;
             let addr2 = dashcore::Address::from_script(
@@ -870,14 +895,14 @@ mod tests {
                 found_filter_load = true;
             }
         }
-        assert!(found_filter_load, "expected FilterLoad after monitor revision change");
+        assert!(found_filter_load, "expected FilterLoad after monitor hash change");
 
-        // Subsequent tick should not rebuild again (revision was snapshotted)
+        // Subsequent tick should not rebuild again (hash was snapshotted)
         network_mock.clear_sent().await;
         manager.tick(&network).await.unwrap();
         assert!(
             network_mock.sent_to_messages().await.is_empty(),
-            "no messages expected after revision re-snapshot"
+            "no messages expected after hash re-snapshot"
         );
     }
 
@@ -904,7 +929,7 @@ mod tests {
         manager.handle_sync_event(&sync, &network).await.unwrap();
         network_mock.clear_sent().await;
 
-        // Bump revision
+        // Change the monitored set
         {
             let mut w = wallet.write().await;
             w.set_addresses(vec![dashcore::Address::dummy(dashcore::Network::Testnet, 0)]);
@@ -918,7 +943,7 @@ mod tests {
                 found_filter = true;
             }
         }
-        assert!(!found_filter, "FetchAll should not send filter messages on revision change");
+        assert!(!found_filter, "FetchAll should not send filter messages on monitor hash change");
     }
 
     #[tokio::test]
@@ -933,7 +958,7 @@ mod tests {
 
         let mut mock = MockWallet::new();
         mock.set_addresses(vec![addr]);
-        let initial_revision = mock.monitor_revision();
+        let initial_hash = mock.monitor_hash();
         let wallet = Arc::new(RwLock::new(mock));
         let network_mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = network_mock.clone();
@@ -942,7 +967,7 @@ mod tests {
             wallet.clone(),
             MempoolStrategy::BloomFilter,
             1000,
-            initial_revision,
+            initial_hash,
             BroadcastConfig::default(),
         );
 
@@ -964,7 +989,7 @@ mod tests {
             }]);
         }
 
-        // tick should detect the revision change and rebuild
+        // tick should detect the monitor hash change and rebuild
         manager.tick(&network).await.unwrap();
 
         let found_filter_load = network_mock
@@ -985,7 +1010,7 @@ mod tests {
         ]);
         let addr = dashcore::Address::from_script(&script, dashcore::Network::Testnet).unwrap();
         mock.set_addresses(vec![addr]);
-        let initial_revision = mock.monitor_revision();
+        let initial_hash = mock.monitor_hash();
         let wallet = Arc::new(RwLock::new(mock));
         let network_mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = network_mock.clone();
@@ -994,7 +1019,7 @@ mod tests {
             wallet.clone(),
             MempoolStrategy::BloomFilter,
             1000,
-            initial_revision,
+            initial_hash,
             BroadcastConfig::default(),
         );
 
@@ -1024,8 +1049,7 @@ mod tests {
             .any(|(_, msg)| matches!(msg, NetworkMessage::FilterLoad(_)));
         assert!(!has_filter_load, "handle_tx should not eagerly rebuild filter");
 
-        // But the next tick should catch it if the wallet revision changed
-        // (MockWallet bumps revision when set_mempool_relevant triggers processing)
+        // But the next tick should catch it if the monitored set changed
         {
             let mut w = wallet.write().await;
             w.set_addresses(vec![dashcore::Address::dummy(dashcore::Network::Testnet, 0)]);
@@ -1037,6 +1061,256 @@ mod tests {
             .await
             .into_iter()
             .any(|(_, msg)| matches!(msg, NetworkMessage::FilterLoad(_)));
-        assert!(found_filter_load, "tick should rebuild after revision change");
+        assert!(found_filter_load, "tick should rebuild after the monitored set changed");
+    }
+
+    fn during_sync_manager(
+        strategy: MempoolStrategy,
+        wallet: MockWallet,
+    ) -> (MempoolManager<MockWallet>, Arc<dyn NetworkManager>, Arc<MockNetworkManager>) {
+        let network_mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = network_mock.clone();
+        let hash = wallet.monitor_hash();
+        let manager = MempoolManager::new(
+            Arc::new(RwLock::new(wallet)),
+            strategy,
+            1000,
+            hash,
+            BroadcastConfig::default(),
+        )
+        .with_activation_during_sync(true, true);
+        (manager, network, network_mock)
+    }
+
+    async fn sent_mempool(network_mock: &MockNetworkManager, peer: SocketAddr) -> bool {
+        network_mock
+            .sent_to_messages()
+            .await
+            .iter()
+            .any(|(p, msg)| *p == peer && matches!(msg, NetworkMessage::MemPool))
+    }
+
+    async fn requested_tx(network_mock: &MockNetworkManager, peer: SocketAddr, txid: Txid) -> bool {
+        network_mock.sent_to_messages().await.iter().any(|(p, msg)| {
+            *p == peer
+                && matches!(msg, NetworkMessage::GetData(inv) if inv.contains(&Inventory::Transaction(txid)))
+        })
+    }
+
+    #[tokio::test]
+    async fn test_peer_connect_before_filter_sync_waits_by_default() {
+        let network_mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = network_mock.clone();
+        let (mut manager, _) = create_test_manager();
+        let peer = test_socket_address(1);
+        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+
+        assert_eq!(manager.state(), SyncState::WaitForEvents);
+        assert!(matches!(manager.peers.get(&peer), Some(None)));
+        let txid = Txid::from_byte_array([7; 32]);
+        manager.handle_inv(&[Inventory::Transaction(txid)], peer, &network).await.unwrap();
+        assert!(network_mock.sent_to_messages().await.is_empty(), "no relay before filter sync");
+    }
+
+    #[tokio::test]
+    async fn test_peer_connect_during_sync_activates_and_asks_again_after_filter_sync() {
+        let (mut manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
+        let peer = test_socket_address(1);
+        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+
+        assert_eq!(manager.state(), SyncState::Synced);
+        assert!(matches!(manager.peers.get(&peer), Some(Some(_))));
+        assert!(sent_mempool(&network_mock, peer).await);
+        let txid = Txid::from_byte_array([7; 32]);
+        manager.handle_inv(&[Inventory::Transaction(txid)], peer, &network).await.unwrap();
+        assert!(requested_tx(&network_mock, peer, txid).await);
+
+        network_mock.clear_sent().await;
+        manager.wallet.write().await.set_addresses(vec![Address::dummy(Network::Testnet, 1)]);
+        let complete = SyncEvent::FiltersSyncComplete {
+            tip_height: 1000,
+        };
+        manager.handle_sync_event(&complete, &network).await.unwrap();
+        assert!(sent_mempool(&network_mock, peer).await, "the mempool is requested again");
+
+        network_mock.clear_sent().await;
+        let again = SyncEvent::FiltersSyncComplete {
+            tip_height: 1001,
+        };
+        manager.handle_sync_event(&again, &network).await.unwrap();
+        assert!(network_mock.sent_to_messages().await.is_empty(), "only the first completion");
+    }
+
+    #[tokio::test]
+    async fn test_reconnect_during_sync_activates_again() {
+        let (mut manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
+        let peer = test_socket_address(1);
+        let connect = NetworkEvent::PeerConnected(peer);
+        manager.handle_network_event(&connect, &network).await.unwrap();
+        manager
+            .handle_network_event(&NetworkEvent::PeerDisconnected(peer), &network)
+            .await
+            .unwrap();
+        let none = NetworkEvent::PeersUpdated {
+            addresses: vec![],
+            best_height: 0,
+        };
+        manager.handle_network_event(&none, &network).await.unwrap();
+        assert_eq!(manager.state(), SyncState::WaitingForConnections);
+        network_mock.clear_sent().await;
+
+        manager.handle_network_event(&connect, &network).await.unwrap();
+        assert_eq!(manager.state(), SyncState::Synced);
+        assert!(sent_mempool(&network_mock, peer).await);
+    }
+
+    /// A transaction the wallet could not yet recognize while it synced is downloaded
+    /// again after filter sync completes.
+    #[tokio::test]
+    async fn test_tx_irrelevant_during_sync_is_fetched_again_after_filter_sync() {
+        let (mut manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
+        let peer = test_socket_address(1);
+        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        let tx = Transaction {
+            version: 1,
+            lock_time: 0,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: None,
+        };
+        let txid = tx.txid();
+        let inv = [Inventory::Transaction(txid)];
+        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        manager.handle_tx(tx, peer, &network).await.unwrap();
+        assert!(!manager.transactions.contains_key(&txid), "irrelevant to the mock wallet");
+        network_mock.clear_sent().await;
+        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        assert!(!requested_tx(&network_mock, peer, txid).await, "deduplicated while syncing");
+
+        manager.wallet.write().await.set_addresses(vec![Address::dummy(Network::Testnet, 1)]);
+        let complete = SyncEvent::FiltersSyncComplete {
+            tip_height: 1000,
+        };
+        manager.handle_sync_event(&complete, &network).await.unwrap();
+        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        assert!(requested_tx(&network_mock, peer, txid).await, "fetched again after the scan");
+    }
+
+    /// Filter sync completing with no peer connected still forgets the txids found
+    /// irrelevant, so they are fetched again from the next peer.
+    #[tokio::test]
+    async fn test_filter_sync_without_peers_forgets_irrelevant_txids() {
+        let (mut manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
+        let peer = test_socket_address(1);
+        let connect = NetworkEvent::PeerConnected(peer);
+        manager.handle_network_event(&connect, &network).await.unwrap();
+        let tx = Transaction {
+            version: 1,
+            lock_time: 0,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: None,
+        };
+        let txid = tx.txid();
+        let inv = [Inventory::Transaction(txid)];
+        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        manager.handle_tx(tx, peer, &network).await.unwrap();
+        manager
+            .handle_network_event(&NetworkEvent::PeerDisconnected(peer), &network)
+            .await
+            .unwrap();
+        let none = NetworkEvent::PeersUpdated {
+            addresses: vec![],
+            best_height: 0,
+        };
+        manager.handle_network_event(&none, &network).await.unwrap();
+
+        let complete = SyncEvent::FiltersSyncComplete {
+            tip_height: 1000,
+        };
+        manager.handle_sync_event(&complete, &network).await.unwrap();
+        manager.handle_network_event(&connect, &network).await.unwrap();
+        network_mock.clear_sent().await;
+        manager.handle_inv(&inv, peer, &network).await.unwrap();
+        assert!(requested_tx(&network_mock, peer, txid).await);
+    }
+
+    /// A wallet whose monitored set did not change while it synced learned nothing that
+    /// would make a transaction relevant, so the mempool is not requested again.
+    #[tokio::test]
+    async fn test_unchanged_wallet_is_not_refreshed_after_filter_sync() {
+        let (mut manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::FetchAll, MockWallet::new());
+        let peer = test_socket_address(1);
+        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        network_mock.clear_sent().await;
+
+        let complete = SyncEvent::FiltersSyncComplete {
+            tip_height: 1000,
+        };
+        manager.handle_sync_event(&complete, &network).await.unwrap();
+        assert!(network_mock.sent_to_messages().await.is_empty());
+    }
+
+    /// Activated during sync with a bloom filter, the scan's changes to the monitored set
+    /// do not reload the filter on every tick. Filter sync completing reloads it once.
+    #[tokio::test]
+    async fn test_bloom_reload_waits_for_filter_sync_when_activated_during_sync() {
+        let mut wallet = MockWallet::new();
+        wallet.set_addresses(vec![Address::dummy(Network::Testnet, 1)]);
+        let (mut manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::BloomFilter, wallet);
+        let peer = test_socket_address(1);
+        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        network_mock.clear_sent().await;
+
+        manager.wallet.write().await.set_addresses(vec![
+            Address::dummy(Network::Testnet, 1),
+            Address::dummy(Network::Testnet, 2),
+        ]);
+        manager.tick(&network).await.unwrap();
+        assert!(network_mock.sent_to_messages().await.is_empty(), "no reload while filters sync");
+
+        let complete = SyncEvent::FiltersSyncComplete {
+            tip_height: 1000,
+        };
+        manager.handle_sync_event(&complete, &network).await.unwrap();
+        let sent = network_mock.sent_to_messages().await;
+        assert!(sent
+            .iter()
+            .any(|(p, msg)| *p == peer && matches!(msg, NetworkMessage::FilterLoad(_))));
+        assert!(sent_mempool(&network_mock, peer).await);
+
+        network_mock.clear_sent().await;
+        manager.tick(&network).await.unwrap();
+        assert!(network_mock.sent_to_messages().await.is_empty(), "the reload took the new hash");
+    }
+
+    /// With filters off no filter sync ever completes, so the bloom filter is reloaded as
+    /// the monitored set changes.
+    #[tokio::test]
+    async fn test_bloom_reload_does_not_wait_when_filters_are_off() {
+        let mut wallet = MockWallet::new();
+        wallet.set_addresses(vec![Address::dummy(Network::Testnet, 1)]);
+        let (manager, network, network_mock) =
+            during_sync_manager(MempoolStrategy::BloomFilter, wallet);
+        let mut manager = manager.with_activation_during_sync(true, false);
+        let peer = test_socket_address(1);
+        manager.handle_network_event(&NetworkEvent::PeerConnected(peer), &network).await.unwrap();
+        network_mock.clear_sent().await;
+
+        manager.wallet.write().await.set_addresses(vec![
+            Address::dummy(Network::Testnet, 1),
+            Address::dummy(Network::Testnet, 2),
+        ]);
+        manager.tick(&network).await.unwrap();
+        let sent = network_mock.sent_to_messages().await;
+        assert!(sent
+            .iter()
+            .any(|(p, msg)| *p == peer && matches!(msg, NetworkMessage::FilterLoad(_))));
     }
 }

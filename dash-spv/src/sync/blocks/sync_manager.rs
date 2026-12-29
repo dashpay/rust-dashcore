@@ -1,4 +1,4 @@
-use crate::error::SyncResult;
+use crate::error::{StorageError, SyncResult};
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, BlockStorage};
 use crate::sync::sync_manager::ensure_not_started;
@@ -73,11 +73,14 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
         };
 
         let hashed_block = HashedBlock::from(block);
+        // Released before validation, so `send_pending` requests an invalid block again.
+        network.release_request(RequestKey::Block(*hashed_block.hash())).await;
 
         if let Err(e) = BlockValidator::new().validate(&hashed_block) {
+            tracing::warn!("Invalid block {} from {}: {}", hashed_block.hash(), peer, e);
             network.ban_peer(peer).await;
             self.pipeline.send_pending(network).await?;
-            return Err(e.into());
+            return Ok(vec![]);
         }
 
         // Check if this is a block we requested (pipeline handles buffering with height)
@@ -85,8 +88,6 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
             tracing::debug!("Received unrequested block {}", hashed_block.hash());
             return Ok(vec![]);
         }
-
-        network.release_request(RequestKey::Block(*hashed_block.hash())).await;
 
         // Look up height for storage
         let height = self
@@ -135,7 +136,7 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
             let block_storage = self.block_storage.read().await;
             for (key, wallets) in blocks {
                 // Check if block is already stored (from previous sync)
-                if let Ok(Some(hashed_block)) = block_storage.load_block(key.height()).await {
+                if let Some(hashed_block) = block_storage.load_block(key.height()).await? {
                     if hashed_block.hash() != key.hash() {
                         tracing::warn!(
                             "Stored block hash mismatch at height {}. expected: {}, got: {} ",
@@ -143,11 +144,11 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface + 'static> SyncM
                             key.hash(),
                             hashed_block.hash(),
                         );
-                        return Err(SyncError::Validation(format!(
+                        return Err(SyncError::Storage(StorageError::Corruption(format!(
                             "Stored block hash mismatch. expected: {:?}, got {}",
                             key,
                             hashed_block.hash()
-                        )));
+                        ))));
                     }
                     // Block loaded from storage, add to pipeline for processing
                     self.pipeline.add_from_storage(hashed_block, key.height(), wallets.clone());

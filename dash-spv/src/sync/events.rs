@@ -94,7 +94,8 @@ pub enum SyncEvent {
         blocks: BTreeMap<FilterMatchKey, BTreeSet<WalletId>>,
     },
 
-    /// Block downloaded and processed through wallet.
+    /// Block downloaded and processed through wallet. Also emitted for each
+    /// re-application of a stored block, with the one wallet it was re-applied for.
     ///
     /// Emitted by: `BlocksManager`
     /// Consumed by: `FiltersManager` (for gap limit rescanning),
@@ -180,6 +181,27 @@ pub enum SyncEvent {
     ForkDetected {
         /// Height of the last block both chains share
         fork_height: u32,
+    },
+
+    /// Storage read back data that fails its checksum or does not decode.
+    /// Reading a single header or filter header from a segment not in memory skips the
+    /// checksum, so corruption there is not detected.
+    ///
+    /// Emitted by: Any manager whose storage read fails with `StorageError::Corruption`
+    /// Consumed by: The client, which wipes the storage and syncs again
+    StorageCorrupted {
+        /// The corruption the storage reported
+        error: String,
+    },
+
+    /// A wallet needs blocks below the lowest stored header.
+    ///
+    /// Emitted by: `FiltersManager`
+    /// Consumed by: `BlockHeadersManager`, which fills them in from the
+    /// checkpoint at or below `height`
+    HeadersBackfillNeeded {
+        /// Lowest height a wallet needs
+        height: u32,
     },
 
     /// Sync has reached the chain tip (all managers idle).
@@ -282,6 +304,12 @@ impl fmt::Display for SyncEvent {
             SyncEvent::ForkDetected {
                 fork_height,
             } => write!(f, "ForkDetected(height={})", fork_height),
+            SyncEvent::StorageCorrupted {
+                error,
+            } => write!(f, "StorageCorrupted({})", error),
+            SyncEvent::HeadersBackfillNeeded {
+                height,
+            } => write!(f, "HeadersBackfillNeeded(height={})", height),
             SyncEvent::SyncComplete {
                 header_tip,
                 cycle,

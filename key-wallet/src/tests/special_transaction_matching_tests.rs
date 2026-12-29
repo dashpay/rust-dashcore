@@ -16,6 +16,7 @@
 //! - `ProviderUpdateRevocationPayloadType` — the payload has no key-hash or
 //!   pubkey field for the wallet to match against.
 
+use crate::managed_account::address_pool::DEFAULT_SPECIAL_GAP_LIMIT;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::transaction_checking::transaction_router::AccountTypeToCheck;
 use crate::transaction_checking::wallet_checker::WalletTransactionChecker;
@@ -25,6 +26,8 @@ use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccou
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::wallet::managed_wallet_info::ManagedWalletInfo;
 use crate::wallet::Wallet;
+use crate::AccountType;
+use crate::ChildIndex;
 use crate::Network;
 
 use dashcore::blockdata::script::ScriptBuf;
@@ -126,7 +129,7 @@ async fn asset_lock_credit_output_to_identity_registration_address_matches() {
     let address = info
         .identity_registration_managed_account_mut()
         .expect("identity registration managed")
-        .next_address(Some(&xpub), true)
+        .next_address(Some(&xpub))
         .expect("derive address");
 
     let tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
@@ -134,61 +137,59 @@ async fn asset_lock_credit_output_to_identity_registration_address_matches() {
         info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
 
     assert_matched_account_type(&result, AccountTypeToCheck::IdentityRegistration);
-    assert_eq!(
-        result.total_received_for_credit_conversion, ASSET_LOCK_VALUE,
-        "asset-lock credit-output value flows into credit conversion, not spendable balance",
-    );
 }
 
+/// Each top-up pays the next address of its identity's account. The pool must keep growing past
+/// its first window, and a wallet that scans the same transactions later must find every address.
 #[tokio::test]
-async fn asset_lock_regular_output_to_identity_topup_address_matches() {
-    // Note: unlike the other identity / asset-lock variants, the IdentityTopUp
-    // dispatch in `account_checker::check_account_type` calls
-    // `check_transaction_for_match` (regular tx outputs) rather than
-    // `check_asset_lock_transaction_for_match` (credit outputs). That's a
-    // pre-existing dispatch quirk independent of this PR. To exercise the
-    // path the dispatch actually takes, we put the topup address on a
-    // **regular output** of an AssetLock-classified transaction.
+async fn asset_lock_credit_outputs_to_identity_topup_addresses_extend_the_pool() {
     let (mut wallet, mut info) = make_wallet();
-    let registration_index = 0u32;
-    // IdentityTopUp accounts are per-registration-index — not auto-created
-    // by the `Default` options.
-    wallet
-        .add_account(
-            crate::AccountType::IdentityTopUp {
-                registration_index,
-            },
-            None,
-        )
-        .expect("add IdentityTopUp account");
-    info.add_managed_account(
-        &wallet,
-        crate::AccountType::IdentityTopUp {
-            registration_index,
-        },
-    )
-    .expect("attach managed IdentityTopUp");
-    let xpub = wallet
-        .accounts
-        .identity_topup
-        .get(&registration_index)
-        .expect("identity_topup[0]")
-        .account_xpub;
-    let address = info
-        .topup_managed_account_at_registration_index_mut(registration_index)
-        .expect("identity_topup[0] managed")
-        .next_address(Some(&xpub), true)
-        .expect("derive address");
+    let topup = |index| AccountType::IdentityTopUp {
+        registration_index: ChildIndex::new_const(index),
+    };
+    for index in [0, 1] {
+        wallet.add_account(topup(index), None).expect("add IdentityTopUp account");
+        info.add_managed_account(&wallet, topup(index)).expect("attach managed IdentityTopUp");
+    }
+    let mut restored = ManagedWalletInfo::from_wallet(&wallet, 0);
+    let account_index = ChildIndex::new_const(1);
 
-    let mut tx = asset_lock_to(ScriptBuf::new(), ASSET_LOCK_VALUE);
-    tx.output.push(TxOut {
-        value: ASSET_LOCK_VALUE,
-        script_pubkey: address.script_pubkey(),
-    });
-    let result =
-        info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+    let mut paid = Vec::new();
+    for vout in 0..2 * DEFAULT_SPECIAL_GAP_LIMIT + 1 {
+        let address = info
+            .topup_managed_account_at_registration_index_mut(account_index)
+            .expect("managed IdentityTopUp")
+            .next_address(None)
+            .expect("the previous top-up extended the pool");
+        let mut tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
+        tx.input[0].previous_output.vout = vout;
+        tx.output.push(TxOut {
+            value: ASSET_LOCK_VALUE,
+            script_pubkey: ScriptBuf::new_op_return(&[]),
+        });
+        let result =
+            info.check_core_transaction(&tx, test_block_context(), &mut wallet, true, true).await;
+        assert_eq!(result.affected_accounts.len(), 1);
+        assert_matched_account_type(&result, AccountTypeToCheck::IdentityTopUp);
+        assert_eq!(
+            result.affected_accounts[0].account_type_match.account_index(),
+            Some(account_index)
+        );
+        assert!(!paid.iter().any(|(earlier, _)| *earlier == address), "{address} is reused");
+        paid.push((address, tx));
+    }
 
-    assert_matched_account_type(&result, AccountTypeToCheck::IdentityTopUp);
+    for (_, tx) in &paid {
+        restored.check_core_transaction(tx, test_block_context(), &mut wallet, true, true).await;
+    }
+    let account = restored
+        .topup_managed_account_at_registration_index_mut(account_index)
+        .expect("managed IdentityTopUp");
+    for (address, _) in &paid {
+        assert!(account.get_address_info(address).expect("derived").is_used(), "{address}");
+    }
+    let next = account.next_address(None).expect("the scan extended the pool");
+    assert!(!paid.iter().any(|(earlier, _)| *earlier == next));
 }
 
 #[tokio::test]
@@ -199,7 +200,7 @@ async fn asset_lock_credit_output_to_identity_topup_not_bound_address_matches() 
     let address = info
         .identity_topup_not_bound_managed_account_mut()
         .expect("identity_topup_not_bound managed")
-        .next_address(Some(&xpub), true)
+        .next_address(Some(&xpub))
         .expect("derive address");
 
     let tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
@@ -216,7 +217,7 @@ async fn asset_lock_credit_output_to_identity_invitation_address_matches() {
     let address = info
         .identity_invitation_managed_account_mut()
         .expect("identity_invitation managed")
-        .next_address(Some(&xpub), true)
+        .next_address(Some(&xpub))
         .expect("derive address");
 
     let tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
@@ -236,7 +237,7 @@ async fn asset_lock_credit_output_to_asset_lock_address_topup_address_matches() 
         .asset_lock_address_topup
         .as_mut()
         .expect("asset_lock_address_topup managed")
-        .next_address(Some(&xpub), true)
+        .next_address(Some(&xpub))
         .expect("derive address");
 
     let tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
@@ -260,7 +261,7 @@ async fn asset_lock_credit_output_to_asset_lock_shielded_address_topup_address_m
         .asset_lock_shielded_address_topup
         .as_mut()
         .expect("asset_lock_shielded_address_topup managed")
-        .next_address(Some(&xpub), true)
+        .next_address(Some(&xpub))
         .expect("derive address");
 
     let tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
@@ -344,17 +345,17 @@ async fn provider_registration_with_owner_key_hash_matches_provider_owner_keys()
     let owner_addr = info
         .provider_owner_keys_managed_account_mut()
         .expect("provider_owner_keys managed")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive owner");
     let voting_addr = other_info
         .provider_voting_keys_managed_account_mut()
         .expect("other voting")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive voting");
     let operator_pk = other_info
         .provider_operator_keys_managed_account_mut()
         .expect("other operator")
-        .next_bls_operator_key(None, true)
+        .next_bls_operator_key(None)
         .expect("derive operator");
 
     let tx = prov_reg_tx(
@@ -379,17 +380,17 @@ async fn provider_registration_with_voting_key_hash_matches_provider_voting_keys
     let owner_addr = other_info
         .provider_owner_keys_managed_account_mut()
         .expect("other owner")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive owner");
     let voting_addr = info
         .provider_voting_keys_managed_account_mut()
         .expect("provider_voting_keys managed")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive voting");
     let operator_pk = other_info
         .provider_operator_keys_managed_account_mut()
         .expect("other operator")
-        .next_bls_operator_key(None, true)
+        .next_bls_operator_key(None)
         .expect("derive operator");
 
     let tx = prov_reg_tx(
@@ -415,17 +416,17 @@ async fn provider_registration_with_operator_public_key_matches_provider_operato
     let owner_addr = other_info
         .provider_owner_keys_managed_account_mut()
         .expect("other owner")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive owner");
     let voting_addr = other_info
         .provider_voting_keys_managed_account_mut()
         .expect("other voting")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive voting");
     let operator_pk = info
         .provider_operator_keys_managed_account_mut()
         .expect("provider_operator_keys managed")
-        .next_bls_operator_key(None, true)
+        .next_bls_operator_key(None)
         .expect("derive operator");
 
     let tx = prov_reg_tx(
@@ -460,19 +461,19 @@ async fn provider_registration_extends_operator_key_gap_limit() {
     let owner_addr = other_info
         .provider_owner_keys_managed_account_mut()
         .expect("other owner")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive owner");
     let voting_addr = other_info
         .provider_voting_keys_managed_account_mut()
         .expect("other voting")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive voting");
     // Takes operator key 0 and marks it used, so the pool's unused window
     // shrinks below the gap limit.
     let operator_pk = info
         .provider_operator_keys_managed_account_mut()
         .expect("provider_operator_keys managed")
-        .next_bls_operator_key(None, true)
+        .next_bls_operator_key(None)
         .expect("derive operator");
 
     let operator_pool_state = |info: &ManagedWalletInfo| {
@@ -481,7 +482,7 @@ async fn provider_registration_extends_operator_key_gap_limit() {
         match account.managed_account_type() {
             ManagedAccountType::ProviderOperatorKeys {
                 addresses,
-            } => (addresses.highest_generated, addresses.highest_used, addresses.gap_limit),
+            } => (addresses.highest_generated(), addresses.highest_used(), addresses.gap_limit()),
             _ => unreachable!("operator account holds an operator pool"),
         }
     };
@@ -525,7 +526,7 @@ async fn provider_registration_extends_operator_key_gap_limit() {
     assert!(!new_operator_keys.is_empty(), "gap maintenance must derive new operator keys");
     for derived in new_operator_keys {
         let expected = bls_account
-            .operator_public_key_at(derived.info.index)
+            .operator_public_key_at(ChildIndex::new_const(derived.info.index))
             .expect("gate-free public derivation")
             .to_bytes()
             .to_vec();
@@ -542,17 +543,17 @@ async fn provider_registration_with_platform_node_id_matches_provider_platform_k
     let owner_addr = other_info
         .provider_owner_keys_managed_account_mut()
         .expect("other owner")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive owner");
     let voting_addr = other_info
         .provider_voting_keys_managed_account_mut()
         .expect("other voting")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive voting");
     let operator_pk = other_info
         .provider_operator_keys_managed_account_mut()
         .expect("other operator")
-        .next_bls_operator_key(None, true)
+        .next_bls_operator_key(None)
         .expect("derive operator");
 
     let root = wallet.root_extended_priv_key().expect("root extended priv key");
@@ -560,7 +561,7 @@ async fn provider_registration_with_platform_node_id_matches_provider_platform_k
     let (_platform_pk, platform_info) = info
         .provider_platform_keys_managed_account_mut()
         .expect("provider_platform_keys managed")
-        .next_eddsa_platform_key(eddsa, true)
+        .next_eddsa_platform_key(eddsa)
         .expect("derive platform");
     let platform_node_id = dashcore::PlatformNodeId::from_byte_array(
         derive_pubkey_hash(&platform_info.address).to_byte_array(),
@@ -591,7 +592,7 @@ async fn provider_update_registrar_with_voting_key_change_matches_provider_votin
     let voting_addr = info
         .provider_voting_keys_managed_account_mut()
         .expect("provider_voting_keys managed")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive voting");
     // Operator key sourced from a fresh wallet so it doesn't accidentally
     // match this wallet's operator account.
@@ -599,7 +600,7 @@ async fn provider_update_registrar_with_voting_key_change_matches_provider_votin
     let operator_pk = other_info
         .provider_operator_keys_managed_account_mut()
         .expect("other operator")
-        .next_bls_operator_key(None, true)
+        .next_bls_operator_key(None)
         .expect("derive operator");
 
     let tx = Transaction {
@@ -648,12 +649,12 @@ async fn provider_update_registrar_with_operator_key_change_matches_provider_ope
     let voting_addr = other_info
         .provider_voting_keys_managed_account_mut()
         .expect("other voting")
-        .next_address(None, true)
+        .next_address(None)
         .expect("derive voting");
     let operator_pk = info
         .provider_operator_keys_managed_account_mut()
         .expect("provider_operator_keys managed")
-        .next_bls_operator_key(None, true)
+        .next_bls_operator_key(None)
         .expect("derive operator");
 
     let tx = Transaction {
@@ -709,7 +710,7 @@ async fn keys_account_record_is_thin_marker_internal_with_no_details() {
     let address = info
         .identity_registration_managed_account_mut()
         .expect("identity_registration managed")
-        .next_address(Some(&xpub), true)
+        .next_address(Some(&xpub))
         .expect("derive address");
 
     let tx = asset_lock_to(address.script_pubkey(), ASSET_LOCK_VALUE);
@@ -746,10 +747,15 @@ async fn keys_account_record_is_thin_marker_internal_with_no_details() {
 // ---------------------------------------------------------------------------
 
 fn next_bip44_receive_script(wallet: &Wallet, info: &mut ManagedWalletInfo) -> ScriptBuf {
-    let xpub = wallet.accounts.standard_bip44_accounts.get(&0).expect("bip44 account").account_xpub;
+    let xpub = wallet
+        .accounts
+        .standard_bip44_accounts
+        .get(&ChildIndex::ZERO)
+        .expect("bip44 account")
+        .account_xpub;
     info.first_bip44_managed_account_mut()
         .expect("bip44 managed")
-        .next_receive_address(Some(&xpub), true)
+        .next_receive_address(Some(&xpub))
         .expect("derive receive address")
         .script_pubkey()
 }
@@ -894,11 +900,16 @@ async fn provider_update_share_reward_to_bip44_address_matches() {
 #[tokio::test]
 async fn provider_update_service_payout_to_bip44_change_address_matches() {
     let (mut wallet, mut info) = make_wallet();
-    let xpub = wallet.accounts.standard_bip44_accounts.get(&0).expect("bip44 account").account_xpub;
+    let xpub = wallet
+        .accounts
+        .standard_bip44_accounts
+        .get(&ChildIndex::ZERO)
+        .expect("bip44 account")
+        .account_xpub;
     let script = info
         .first_bip44_managed_account_mut()
         .expect("bip44 managed")
-        .next_change_address(Some(&xpub), true)
+        .next_change_address(Some(&xpub))
         .expect("derive change address")
         .script_pubkey();
 

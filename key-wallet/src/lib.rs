@@ -25,11 +25,12 @@ pub mod bip32;
 pub mod derivation;
 #[cfg(feature = "bls")]
 pub mod derivation_bls_bip32;
+pub mod derivation_hardened;
+pub mod derivation_p384;
 #[cfg(feature = "eddsa")]
 pub mod derivation_slip10;
 pub mod dip9;
 pub mod error;
-pub mod gap_limit;
 pub mod managed_account;
 pub mod mnemonic;
 pub mod seed;
@@ -41,14 +42,15 @@ pub mod wallet;
 pub use dashcore;
 
 pub use account::{Account, AccountCollection, AccountType};
-pub use bip32::{ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+pub use bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
 pub use dashcore::Network;
 pub use dashcore::{Address, AddressType};
-pub use derivation::{DerivationPathBuilder, DerivationStrategy, KeyDerivation};
-pub use dip9::{DerivationPathReference, DerivationPathType};
+pub use derivation::{DerivationStrategy, KeyDerivation};
+pub use dip9::{
+    DerivationPathReference, DerivationPathType, HardenedKeyPath, HardenedKeyType, P384KeyPath,
+};
 pub use error::{Error, Result};
-pub use gap_limit::{GapLimit, GapLimitManager, GapLimitStage};
-pub use managed_account::address_pool::{AddressInfo, AddressPool, KeySource, PoolStats};
+pub use managed_account::address_pool::{AddressInfo, AddressPool, KeySource};
 pub use managed_account::managed_account_type::ManagedAccountType;
 pub use managed_account::managed_platform_account::ManagedPlatformAccount;
 pub use managed_account::platform_address::PlatformP2PKHAddress;

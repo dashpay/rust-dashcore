@@ -1,4 +1,4 @@
-//! Tests for update_balance() UTXO categorization.
+//! Tests for `update_balance` and `computed_balance` UTXO categorization.
 
 use crate::managed_account::ManagedCoreFundsAccount;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -19,11 +19,13 @@ fn test_balance_with_mixed_utxo_types() {
     // Immature coinbase (<100 confirmations at height 1100)
     let utxo3 = Utxo::dummy(3, 20_000_000, 1050, true, true);
     account.utxos.insert(utxo3.outpoint, utxo3);
+    let expected = WalletCoreBalance::new(10_100_000, 0, 20_000_000, 0);
+    assert_eq!(account.computed_balance(1100), expected);
+    assert_eq!(account.balance, WalletCoreBalance::default());
     wallet_info.accounts.insert(account).unwrap();
 
     assert_eq!(wallet_info.balance, WalletCoreBalance::default());
     wallet_info.update_last_processed_height(1100);
-    let expected = WalletCoreBalance::new(10_100_000, 0, 20_000_000, 0);
     assert_eq!(wallet_info.balance, expected);
 }
 
@@ -54,13 +56,18 @@ fn test_locked_utxos_in_locked_balance() {
     let mut wallet_info = ManagedWalletInfo::dummy(3);
     let mut account = ManagedCoreFundsAccount::dummy_bip44();
 
-    let mut utxo = Utxo::dummy(1, 100_000, 1000, false, true);
-    utxo.is_locked = true;
+    let utxo = Utxo::dummy(1, 100_000, 1000, false, true);
+    let outpoint = utxo.outpoint;
     account.utxos.insert(utxo.outpoint, utxo);
     wallet_info.accounts.insert(account).unwrap();
 
     assert_eq!(wallet_info.balance, WalletCoreBalance::default());
     wallet_info.update_last_processed_height(1100);
+    assert_eq!(wallet_info.balance, WalletCoreBalance::new(100_000, 0, 0, 0));
+
+    // A held coin is locked through the wallet's lock set, which moves its
+    // value to the locked bucket.
+    assert!(wallet_info.lock_outpoint(outpoint));
     let expected = WalletCoreBalance::new(0, 0, 0, 100_000);
     assert_eq!(wallet_info.balance, expected);
 }

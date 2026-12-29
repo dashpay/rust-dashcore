@@ -9,6 +9,7 @@
 //!
 //! The derivation path follows DIP-17: `m/9'/coin_type'/17'/account'/key_class'/index`
 
+use crate::ChildIndex;
 use std::collections::BTreeMap;
 
 use super::address_pool::{AddressInfo, AddressPool, KeySource};
@@ -35,10 +36,10 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ManagedPlatformAccount {
     /// Account index (hardened) - DIP-17 `account'` level
-    pub account: u32,
+    pub account: ChildIndex,
     /// Key class (hardened) - DIP-17 `key_class'` level
     /// 0' is default, 1' is reserved for change-like segregation
-    pub key_class: u32,
+    pub key_class: ChildIndex,
     /// Network this account belongs to
     pub network: Network,
     /// Total balance in credits (1000 credits = 1 duff)
@@ -55,8 +56,13 @@ impl ManagedPlatformAccount {
     /// Create a new managed platform account
     ///
     /// The network is derived from the AddressPool to ensure consistency.
-    pub fn new(account: u32, key_class: u32, addresses: AddressPool, is_watch_only: bool) -> Self {
-        let network = addresses.network;
+    pub fn new(
+        account: ChildIndex,
+        key_class: ChildIndex,
+        addresses: AddressPool,
+        is_watch_only: bool,
+    ) -> Self {
+        let network = addresses.network();
         Self {
             account,
             key_class,
@@ -115,56 +121,6 @@ impl ManagedPlatformAccount {
                 self.mark_and_maintain_gap_limit(&address, ks);
             }
         }
-    }
-
-    /// Add credits to a specific address balance
-    ///
-    /// Returns the new credit balance for the address.
-    /// If the address was previously unfunded (balance 0) and becomes funded,
-    /// and a `KeySource` is provided, the address will be marked as used
-    /// and the gap limit will be maintained.
-    pub fn add_address_credit_balance(
-        &mut self,
-        address: PlatformP2PKHAddress,
-        amount: u64,
-        key_source: Option<&KeySource>,
-    ) -> u64 {
-        let current = self.address_balances.get(&address).copied().unwrap_or(0);
-        let was_unfunded = current == 0;
-        let new_balance = current.saturating_add(amount);
-        let is_now_funded = new_balance > 0;
-
-        self.address_balances.insert(address, new_balance);
-        // Add the amount to the total (saturating to handle overflow)
-        self.credit_balance = self.credit_balance.saturating_add(amount);
-
-        // If address became funded and we have a key source, update address pool
-        if was_unfunded && is_now_funded {
-            if let Some(ks) = key_source {
-                self.mark_and_maintain_gap_limit(&address, ks);
-            }
-        }
-
-        new_balance
-    }
-
-    /// Remove credits from a specific address balance
-    ///
-    /// Uses saturating subtraction - balance will not go below zero.
-    /// Returns the new credit balance for the address.
-    pub fn remove_address_credit_balance(
-        &mut self,
-        address: PlatformP2PKHAddress,
-        amount: u64,
-    ) -> u64 {
-        let current = self.address_balances.get(&address).copied().unwrap_or(0);
-        // Only subtract what was actually removed (may be less due to saturating)
-        let actual_removed = current.min(amount);
-        let new_balance = current.saturating_sub(amount);
-        self.address_balances.insert(address, new_balance);
-        // Subtract only what was actually removed from the total
-        self.credit_balance = self.credit_balance.saturating_sub(actual_removed);
-        new_balance
     }
 
     /// Recalculate total credit balance from address balances
@@ -227,10 +183,9 @@ impl ManagedPlatformAccount {
     pub fn next_unused_address(
         &mut self,
         key_source: &super::address_pool::KeySource,
-        add_to_state: bool,
     ) -> Result<Address> {
         self.addresses
-            .next_unused(key_source, add_to_state)
+            .next_unused(key_source)
             .map_err(|e| Error::InvalidParameter(format!("Failed to get next address: {}", e)))
     }
 
@@ -238,9 +193,8 @@ impl ManagedPlatformAccount {
     pub fn next_unused_platform_address(
         &mut self,
         key_source: &super::address_pool::KeySource,
-        add_to_state: bool,
     ) -> Result<PlatformP2PKHAddress> {
-        let addr = self.next_unused_address(key_source, add_to_state)?;
+        let addr = self.next_unused_address(key_source)?;
         PlatformP2PKHAddress::from_address(&addr)
     }
 
@@ -288,24 +242,9 @@ impl ManagedPlatformAccount {
         self.addresses.address_info(address).cloned()
     }
 
-    /// Get pool statistics
-    pub fn address_pool_stats(&self) -> super::address_pool::PoolStats {
-        self.addresses.stats()
-    }
-
-    /// Get total address count in the pool
-    pub fn total_address_count(&self) -> usize {
-        self.addresses.stats().total_generated as usize
-    }
-
-    /// Get used address count in the pool
-    pub fn used_address_count(&self) -> usize {
-        self.addresses.stats().used_count as usize
-    }
-
     /// Get the gap limit for the address pool
     pub fn gap_limit(&self) -> u32 {
-        self.addresses.gap_limit
+        self.addresses.gap_limit()
     }
 }
 
@@ -381,11 +320,11 @@ mod tests {
 
     fn create_test_pool() -> AddressPool {
         let base_path = DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).unwrap(),
-            ChildNumber::from_hardened_idx(1).unwrap(),
-            ChildNumber::from_hardened_idx(17).unwrap(),
-            ChildNumber::from_hardened_idx(0).unwrap(),
-            ChildNumber::from_hardened_idx(0).unwrap(),
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(17)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Hardened(ChildIndex::ZERO),
         ]);
         AddressPool::new_without_generation(
             base_path,
@@ -398,10 +337,10 @@ mod tests {
     #[test]
     fn test_new_account() {
         let pool = create_test_pool();
-        let account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let account = ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
 
-        assert_eq!(account.account, 0);
-        assert_eq!(account.key_class, 0);
+        assert_eq!(account.account, ChildIndex::ZERO);
+        assert_eq!(account.key_class, ChildIndex::ZERO);
         assert_eq!(account.network, Network::Testnet);
         assert_eq!(account.credit_balance, 0);
         assert!(account.address_balances.is_empty());
@@ -411,7 +350,8 @@ mod tests {
     #[test]
     fn test_balance_operations() {
         let pool = create_test_pool();
-        let mut account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let mut account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
 
         // Set address credit balance (this also updates total)
         let addr = PlatformP2PKHAddress::new([0x11; 20]);
@@ -419,22 +359,6 @@ mod tests {
         assert_eq!(account.address_credit_balance(&addr), 500);
         assert_eq!(account.total_credit_balance(), 500);
         assert_eq!(account.duff_balance(), 0); // 500 credits = 0 duffs (integer division)
-
-        // Add to address credit balance
-        let new_balance = account.add_address_credit_balance(addr, 500, None);
-        assert_eq!(new_balance, 1000);
-        assert_eq!(account.total_credit_balance(), 1000);
-        assert_eq!(account.duff_balance(), 1); // 1000 credits = 1 duff
-
-        // Add more
-        let new_balance = account.add_address_credit_balance(addr, 200, None);
-        assert_eq!(new_balance, 1200);
-        assert_eq!(account.total_credit_balance(), 1200);
-
-        // Remove from address credit balance
-        let new_balance = account.remove_address_credit_balance(addr, 100);
-        assert_eq!(new_balance, 1100);
-        assert_eq!(account.total_credit_balance(), 1100);
 
         // Update address balance directly (replacing existing)
         account.set_address_credit_balance(addr, 600, None);
@@ -445,7 +369,8 @@ mod tests {
     #[test]
     fn test_set_credit_balance_directly() {
         let pool = create_test_pool();
-        let mut account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let mut account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
 
         // set_credit_balance is for direct manipulation (e.g., deserialization)
         // When used alone (no address balances), it just sets the total
@@ -461,7 +386,8 @@ mod tests {
     #[test]
     fn test_duff_balance_conversion() {
         let pool = create_test_pool();
-        let mut account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let mut account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
 
         // Test various credit to duff conversions
         account.set_credit_balance(0);
@@ -486,7 +412,8 @@ mod tests {
     #[test]
     fn test_multiple_address_balances() {
         let pool = create_test_pool();
-        let mut account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let mut account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
 
         let addr1 = PlatformP2PKHAddress::new([0x11; 20]);
         let addr2 = PlatformP2PKHAddress::new([0x22; 20]);
@@ -508,7 +435,8 @@ mod tests {
     #[test]
     fn test_clear_balances() {
         let pool = create_test_pool();
-        let mut account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let mut account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
 
         let addr = PlatformP2PKHAddress::new([0x11; 20]);
         account.set_address_credit_balance(addr, 1000, None);
@@ -521,7 +449,8 @@ mod tests {
     #[test]
     fn test_funded_addresses() {
         let pool = create_test_pool();
-        let mut account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let mut account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
 
         let addr1 = PlatformP2PKHAddress::new([0x11; 20]);
         let addr2 = PlatformP2PKHAddress::new([0x22; 20]);
@@ -541,7 +470,8 @@ mod tests {
     #[test]
     fn test_contains_platform_address() {
         let pool = create_test_pool();
-        let mut account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let mut account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
 
         let addr = PlatformP2PKHAddress::new([0x11; 20]);
 

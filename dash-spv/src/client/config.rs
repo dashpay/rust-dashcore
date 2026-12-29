@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use dashcore::network::constants::NetworkExt;
 use dashcore::Network;
 // Serialization removed due to complex Address types
 
@@ -70,6 +71,11 @@ pub struct ClientConfig {
     /// Whether to fetch transactions from INV messages immediately.
     pub fetch_mempool_transactions: bool,
 
+    /// Whether to turn on mempool relay as each peer connects instead of once filter sync
+    /// completes, so a payment reaches the wallet while it syncs. When filter sync first
+    /// completes, the mempool is requested again if the wallet's monitored set changed.
+    pub mempool_during_sync: bool,
+
     /// How many peers to withhold broadcast transactions from.
     ///
     /// Peers never re-announce a transaction to whoever sent it to them, so
@@ -122,6 +128,7 @@ impl Default for ClientConfig {
             mempool_strategy: MempoolStrategy::FetchAll,
             max_mempool_transactions: 1000,
             fetch_mempool_transactions: true,
+            mempool_during_sync: false,
             broadcast_holdout: BroadcastHoldout::Half,
             broadcast_acceptance_threshold: 1,
             broadcast_acceptance_timeout: Duration::from_secs(60),
@@ -208,6 +215,12 @@ impl ClientConfig {
         self
     }
 
+    /// Turn on mempool relay before filter sync completes; see [`Self::mempool_during_sync`].
+    pub fn with_mempool_during_sync(mut self, enabled: bool) -> Self {
+        self.mempool_during_sync = enabled;
+        self
+    }
+
     /// Set maximum number of mempool transactions to track.
     pub fn with_max_mempool_transactions(mut self, max: usize) -> Self {
         self.max_mempool_transactions = max;
@@ -245,6 +258,12 @@ impl ClientConfig {
     pub fn with_start_height(mut self, height: u32) -> Self {
         self.start_from_height = Some(height);
         self
+    }
+
+    /// Returns the height no wallet scan goes below, whatever a wallet's birth height:
+    /// `start_from_height`, or else the network's HD wallet sync floor.
+    pub fn sync_floor(&self) -> u32 {
+        self.start_from_height.unwrap_or_else(|| self.network.hd_wallet_sync_floor())
     }
 
     /// Disable the periodic receive-address reservation sweep.

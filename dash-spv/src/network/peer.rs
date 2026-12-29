@@ -17,17 +17,18 @@ use dashcore::{
 use futures::lock::Mutex;
 use rand::Rng;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(test)]
-use tokio::net::TcpListener;
+use tokio::{io, net::TcpListener};
 use tokio::{
     io::{AsyncRead, AsyncWriteExt, ReadBuf},
     net::{
         tcp::{OwnedReadHalf, OwnedWriteHalf},
         TcpStream,
     },
+    task,
 };
 use tokio_stream::StreamExt;
 use tokio_util::bytes::BytesMut;
@@ -35,8 +36,10 @@ use tokio_util::codec::{Decoder, FramedRead};
 use tokio_util::either::Either;
 use tokio_util::sync::CancellationToken;
 
+use crate::chain::{Checkpoint, CheckpointManager};
 use crate::network::bans::Ban;
-use crate::network::costs::Ledger;
+use crate::network::broker::RequestKey;
+use crate::network::costs::{as_sent, Ledger, HEADERS2_RESP_BYTES};
 use crate::network::manager::{InboundMessage, NetworkState};
 use crate::network::transport::{encrypt_message, TransportPreference, V2Decoder};
 use crate::{error::NetworkResult, NetworkError};
@@ -86,10 +89,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the whole BIP324 handshake, from sending our key to the peer's version packet.
 const V2_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(120);
 /// A new peer's in-flight byte cap until the controller has measured it.
-pub const INITIAL_CAP_BYTES: u64 = 256 * 1024;
+pub const INITIAL_CAP_BYTES: u64 = 2 * HEADERS2_RESP_BYTES;
 
 /// Counts bytes read, globally and per peer, to size the in-flight budgets from
 /// measured throughput.
@@ -137,6 +140,23 @@ impl Decoder for SizedCodec {
     }
 }
 
+/// Frames messages and records whether the bytes of an unfinished one are buffered.
+struct TrackedCodec {
+    codec: SizedCodec,
+    partial: Arc<AtomicBool>,
+}
+
+impl Decoder for TrackedCodec {
+    type Item = (RawNetworkMessage, u64);
+    type Error = encode::Error;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        let frame = self.codec.decode(src);
+        self.partial.store(!src.is_empty(), Ordering::Relaxed);
+        frame
+    }
+}
+
 /// The socket's write half, framing each message for the connection's transport.
 struct PeerWriter {
     half: OwnedWriteHalf,
@@ -172,7 +192,30 @@ impl PeerWriter {
 /// the peer's version packet.
 type LinkReader = Either<ProtocolSessionReader<OwnedReadHalf>, OwnedReadHalf>;
 
-type PeerReader = FramedRead<CountingReader<LinkReader>, SizedCodec>;
+type PeerReader = FramedRead<CountingReader<LinkReader>, TrackedCodec>;
+
+/// Returns a connection's reader with the counters the peer reads: the bytes read from
+/// the socket, and whether the bytes of an unfinished message are buffered.
+fn peer_reader(
+    reader: LinkReader,
+    codec: SizedCodec,
+    state: Arc<NetworkState>,
+) -> (PeerReader, Arc<AtomicU64>, Arc<AtomicBool>) {
+    let peer_bytes = Arc::new(AtomicU64::new(0));
+    let partial = Arc::new(AtomicBool::new(false));
+    let reader = FramedRead::new(
+        CountingReader {
+            inner: reader,
+            state,
+            peer_bytes: peer_bytes.clone(),
+        },
+        TrackedCodec {
+            codec,
+            partial: partial.clone(),
+        },
+    );
+    (reader, peer_bytes, partial)
+}
 
 /// A TCP connection with its transport negotiated, ready for the version handshake.
 struct Link {
@@ -228,6 +271,8 @@ fn should_fall_back_to_v1(error: &ProtocolError) -> bool {
 #[allow(clippy::large_enum_variant)]
 pub enum PeerEvent {
     Message(PeerId, InboundMessage),
+    /// Requests the peer skipped, sent just before the message that proves it.
+    Skipped(PeerId, Vec<RequestKey>),
     Disconnected(PeerId),
 }
 
@@ -237,12 +282,14 @@ pub struct PeerHandle {
     id: PeerId,
     writer: Arc<Mutex<PeerWriter>>,
     ledger: Arc<Ledger>,
-    /// Response bytes this peer can have in flight before they queue (its
-    /// bandwidth-delay product), sized by the controller from its byte rate and
-    /// service time.
+    /// Response bytes this peer can have in flight, sized by the controller from the rate
+    /// it serves at.
     cap: Arc<AtomicU64>,
-    /// Bytes/s this peer serves while it has work, 0 until measured.
+    /// Bytes/s this peer serves while serving all it can, 0 until measured.
     serving_rate: Arc<AtomicU64>,
+    /// Bytes/s this peer served over its last two seconds of serving all it could, 0 before.
+    /// A rough stand-in for `serving_rate` while that is still being measured.
+    served: Arc<AtomicU64>,
     headers2: bool,
     /// Child of the global shutdown; cancelling it stops the reader and closes the socket.
     token: CancellationToken,
@@ -257,30 +304,51 @@ impl PeerHandle {
         self.id
     }
 
+    pub(super) fn serving_rate(&self) -> u64 {
+        self.serving_rate.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn served(&self) -> u64 {
+        self.served.load(Ordering::Relaxed)
+    }
+
     pub fn in_flight_bytes(&self) -> u64 {
         self.ledger.in_flight_bytes()
+    }
+
+    pub(super) fn expected_cost(&self, msg: &NetworkMessage) -> u64 {
+        self.ledger.expected_cost(msg)
+    }
+
+    pub(super) async fn silent_for(&self) -> Duration {
+        self.ledger.silent_for().await
     }
 
     pub fn cap(&self) -> u64 {
         self.cap.load(Ordering::Relaxed)
     }
 
-    pub async fn send(&self, msg: &NetworkMessage) -> NetworkResult<()> {
-        // The sync layer always declares plain `getheaders` since it doesn't know
-        // the peer; upgrade here. The reader decompresses `Headers2` back to `Headers`.
-        let upgraded = match msg {
-            NetworkMessage::GetHeaders(m) if self.headers2 => {
-                Some(NetworkMessage::GetHeaders2(m.clone()))
-            }
-            _ => None,
-        };
-        let msg = upgraded.as_ref().unwrap_or(msg);
+    pub(crate) fn is_closed(&self) -> bool {
+        self.token.is_cancelled()
+    }
 
-        self.ledger.charge(msg).await;
+    /// Holds back every write to the peer until the returned guard drops.
+    #[cfg(test)]
+    pub(super) async fn hold_writes(&self) -> impl Sized + '_ {
+        self.writer.lock().await
+    }
+
+    pub async fn send(&self, msg: &NetworkMessage) -> NetworkResult<()> {
+        // The sync layer sends a plain `getheaders`, since it does not know the peer.
+        // The reader decompresses `Headers2` back to `Headers`.
+        let msg = as_sent(msg, self.headers2);
 
         let write = async {
             let mut writer = self.writer.lock().await;
-            writer.write_message(msg).await
+            // Charged under the writer lock, since filter replies settle in the order their
+            // requests are written.
+            self.ledger.charge(&msg).await;
+            writer.write_message(&msg).await
         };
         let outcome = match tokio::time::timeout(WRITE_TIMEOUT, write).await {
             Ok(Ok(())) => Ok(()),
@@ -302,6 +370,7 @@ pub struct ConnectedPeer {
     version: VersionMessage,
     lag_ms: AtomicU32,
     bytes: Arc<AtomicU64>,
+    partial: Arc<AtomicBool>,
 }
 
 pub struct DisconnectedPeer {
@@ -344,6 +413,11 @@ impl ConnectedPeer {
         self.bytes.load(Ordering::Relaxed)
     }
 
+    /// Whether part of a message has arrived and the rest has not.
+    pub fn partial_message(&self) -> bool {
+        self.partial.load(Ordering::Relaxed)
+    }
+
     pub fn in_flight_bytes(&self) -> u64 {
         self.handle.in_flight_bytes()
     }
@@ -357,35 +431,89 @@ impl ConnectedPeer {
     }
 
     pub fn serving_rate(&self) -> u64 {
-        self.handle.serving_rate.load(Ordering::Relaxed)
+        self.handle.serving_rate()
     }
 
     pub fn set_serving_rate(&self, bytes_per_sec: u64) {
         self.handle.serving_rate.store(bytes_per_sec, Ordering::Relaxed);
     }
 
+    pub(super) fn set_served(&self, bytes_per_sec: u64) {
+        self.handle.served.store(bytes_per_sec, Ordering::Relaxed);
+    }
+
     /// A handshaken connection `id` over a loopback socket, with no reader running.
+    /// The far end discards what it reads, so sends succeed.
     #[cfg(test)]
     pub(crate) async fn for_test(id: PeerId) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
-        let addr = listener.local_addr().expect("bound address");
-        let stream = TcpStream::connect(addr).await.expect("connect loopback");
-        let link = Link::v1(stream, Network::Regtest.magic());
+        let (link, mut far) = test_link().await;
+        tokio::spawn(async move { io::copy(&mut far, &mut io::sink()).await });
+        let ledger = Arc::new(Ledger::new(Arc::new(ResponseCosts::new())));
+        Self::from_test_parts(
+            id,
+            Arc::new(Mutex::new(link.writer)),
+            ledger,
+            (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false))),
+            CancellationToken::new(),
+        )
+    }
+
+    /// A handshaken connection `id` over a loopback socket, its reader started as
+    /// `connect` starts it. Returns the far end's write half, which feeds the reader.
+    #[cfg(test)]
+    pub(crate) async fn for_test_reading(
+        id: PeerId,
+        state: Arc<NetworkState>,
+    ) -> (Self, OwnedWriteHalf) {
+        let (link, far) = test_link().await;
+        // A test writes in small pieces, which Nagle would hold back for a delayed ACK.
+        far.set_nodelay(true).expect("loopback nodelay");
+        let (mut far_read, far_write) = far.into_split();
+        tokio::spawn(async move { io::copy(&mut far_read, &mut io::sink()).await });
+        let (reader, bytes, partial) = peer_reader(link.reader, link.codec, state.clone());
+        let writer = Arc::new(Mutex::new(link.writer));
+        let ledger = Arc::new(Ledger::new(state.costs.clone()));
+        let token = CancellationToken::new();
+        let magic = Network::Regtest.magic();
+        spawn_reader(id, magic, reader, writer.clone(), state, token.clone(), ledger.clone());
+        (Self::from_test_parts(id, writer, ledger, (bytes, partial), token), far_write)
+    }
+
+    #[cfg(test)]
+    fn from_test_parts(
+        id: PeerId,
+        writer: Arc<Mutex<PeerWriter>>,
+        ledger: Arc<Ledger>,
+        (bytes, partial): (Arc<AtomicU64>, Arc<AtomicBool>),
+        token: CancellationToken,
+    ) -> Self {
         ConnectedPeer {
             handle: PeerHandle {
                 id,
-                writer: Arc::new(Mutex::new(link.writer)),
-                ledger: Arc::new(Ledger::new(Arc::new(ResponseCosts::new()))),
+                writer,
+                ledger,
                 cap: Arc::new(AtomicU64::new(INITIAL_CAP_BYTES)),
                 serving_rate: Arc::new(AtomicU64::new(0)),
+                served: Arc::new(AtomicU64::new(0)),
                 headers2: false,
-                token: CancellationToken::new(),
+                token,
             },
             version: build_version(id.addr(), "test"),
             lag_ms: AtomicU32::new(1),
-            bytes: Arc::new(AtomicU64::new(0)),
+            bytes,
+            partial,
         }
     }
+}
+
+/// A V1 link over a loopback socket, and the socket's far end.
+#[cfg(test)]
+async fn test_link() -> (Link, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let addr = listener.local_addr().expect("bound address");
+    let stream = TcpStream::connect(addr).await.expect("connect loopback");
+    let (far, _) = listener.accept().await.expect("accept loopback");
+    (Link::v1(stream, Network::Regtest.magic()), far)
 }
 
 impl DisconnectedPeer {
@@ -479,15 +607,7 @@ impl DisconnectedPeer {
         } else {
             1
         };
-        let peer_bytes = Arc::new(AtomicU64::new(0));
-        let mut reader = FramedRead::new(
-            CountingReader {
-                inner: reader,
-                state: state.clone(),
-                peer_bytes: peer_bytes.clone(),
-            },
-            codec,
-        );
+        let (mut reader, peer_bytes, partial) = peer_reader(reader, codec, state.clone());
 
         handshake_send(
             &mut writer,
@@ -532,12 +652,34 @@ impl DisconnectedPeer {
         if !version.services.has(required_services) {
             tracing::warn!(
                 target: "dash_spv::network",
-                "dropping {}: lacks required services {:?} (advertises {:?})",
+                "dropping {}: lacks required services {} (advertises {})",
                 self.addr, required_services, version.services
             );
+            state.bans.ban(self.addr, Ban::MissingServices).await;
             return Err(NetworkError::ConnectionFailed(format!(
-                "peer {} lacks required services {:?}",
+                "peer {} lacks required services {}",
                 self.addr, required_services
+            )));
+        }
+
+        // A peer below the last checkpoint cannot serve the checkpoint segments, and its empty
+        // answer would mark the tip segment above them complete with no headers.
+        let last_checkpoint = CheckpointManager::for_network(self.network)
+            .last_checkpoint_before_height(u32::MAX)
+            .map_or(0, Checkpoint::height);
+
+        if (version.start_height.max(0) as u32) < last_checkpoint {
+            tracing::warn!(
+                target: "dash_spv::network",
+                "dropping {}: at height {}, below the last checkpoint {}",
+                self.addr, version.start_height, last_checkpoint
+            );
+
+            state.bans.ban(self.addr, Ban::Kicked).await;
+
+            return Err(NetworkError::ConnectionFailed(format!(
+                "peer {} is below the last checkpoint {}",
+                self.addr, last_checkpoint
             )));
         }
 
@@ -603,12 +745,14 @@ impl DisconnectedPeer {
                 ledger,
                 cap,
                 serving_rate: Arc::new(AtomicU64::new(0)),
+                served: Arc::new(AtomicU64::new(0)),
                 headers2,
                 token,
             },
             version,
             lag_ms: AtomicU32::new(lag_ms),
             bytes: peer_bytes,
+            partial,
         })
     }
 }
@@ -658,7 +802,21 @@ fn spawn_reader(
                     if raw.magic != magic {
                         continue;
                     }
-                    ledger.settle(&raw.payload, size).await;
+                    if !ledger.is_asked_for(&raw.payload).await {
+                        tracing::warn!(
+                            target: "dash_spv::network",
+                            "dropping a {} from {} that it was not asked for",
+                            raw.payload.cmd(),
+                            addr
+                        );
+                        continue;
+                    }
+                    let skipped = ledger.settle(&raw.payload, size).await;
+                    if !skipped.is_empty()
+                        && inbound.send(PeerEvent::Skipped(addr, skipped)).is_err()
+                    {
+                        break;
+                    }
                     match raw.payload {
                         NetworkMessage::Ping(nonce) => {
                             if !reader_write(&writer, &NetworkMessage::Pong(nonce)).await {
@@ -666,16 +824,21 @@ fn spawn_reader(
                             }
                         }
                         NetworkMessage::Headers2(compressed) => {
-                            match CompressionState::default()
-                                .process_headers_with_hashes(&compressed.headers)
-                            {
-                                Ok(headers) => {
+                            // X11 is CPU-bound, so it must not hold an async worker.
+                            let decompressed = task::spawn_blocking(move || {
+                                CompressionState::default()
+                                    .process_headers_with_hashes(&compressed.headers)
+                            })
+                            .await;
+
+                            match decompressed {
+                                Ok(Ok(headers)) => {
                                     let msg = InboundMessage::new_headers(headers);
                                     if inbound.send(PeerEvent::Message(addr, msg)).is_err() {
                                         break;
                                     }
                                 }
-                                Err(e) => {
+                                Ok(Err(e)) => {
                                     tracing::warn!(
                                         target: "dash_spv::network",
                                         "headers2 from {} failed to decompress: {}",
@@ -683,6 +846,15 @@ fn spawn_reader(
                                         e
                                     );
                                     state.bans.ban(addr.addr(), Ban::Misbehaved).await;
+                                    break;
+                                }
+                                Err(e) => {
+                                    tracing::error!(
+                                        target: "dash_spv::network",
+                                        "headers2 task for {} failed: {}",
+                                        addr,
+                                        e
+                                    );
                                     break;
                                 }
                             }
@@ -697,12 +869,11 @@ fn spawn_reader(
             }
         }
 
-        tracing::info!("NETWORK: peer {} disconnected", addr);
         let _ = inbound.send(PeerEvent::Disconnected(addr));
     });
 }
 
-fn build_version(peer: SocketAddr, user_agent: &str) -> VersionMessage {
+pub(super) fn build_version(peer: SocketAddr, user_agent: &str) -> VersionMessage {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let unspecified: SocketAddr = ([0u8, 0, 0, 0], 0).into();
     VersionMessage::new(
@@ -751,6 +922,12 @@ async fn handshake_send(writer: &mut PeerWriter, payload: NetworkMessage) -> Net
 #[cfg(test)]
 mod tests {
     use std::io::{Error as IoError, ErrorKind};
+    use std::pin::pin;
+
+    use dashcore::network::message_filter::{CFilter, GetCFilters};
+    use dashcore::BlockHash;
+    use futures::FutureExt;
+    use test_case::test_case;
 
     use super::*;
 
@@ -788,5 +965,58 @@ mod tests {
         let straddling =
             wire_agent(&format!("{}é{}", "a".repeat(MAX_USER_AGENT_LEN - 3), "b".repeat(10)));
         assert_eq!(straddling, format!("/{}/", "a".repeat(MAX_USER_AGENT_LEN - 3)));
+    }
+
+    /// Whether the codec reports an unfinished message after the first `n` bytes of two
+    /// 32-byte pings arrive.
+    #[test_case(1 => true; "part of a header")]
+    #[test_case(24 => true; "a header without its payload")]
+    #[test_case(32 => false; "a whole ping")]
+    #[test_case(40 => true; "a whole ping and part of the next")]
+    fn the_codec_tracks_an_unfinished_message(n: usize) -> bool {
+        let magic = Network::Regtest.magic();
+        let ping = encode::serialize(&RawNetworkMessage {
+            magic,
+            payload: NetworkMessage::Ping(1),
+        });
+        let mut codec = TrackedCodec {
+            codec: SizedCodec::V1,
+            partial: Arc::new(AtomicBool::new(false)),
+        };
+        let mut src = BytesMut::from(&[ping.clone(), ping].concat()[..n]);
+        while codec.decode(&mut src).unwrap().is_some() {}
+        codec.partial.load(Ordering::Relaxed)
+    }
+
+    #[tokio::test]
+    async fn concurrent_filter_requests_are_charged_in_the_order_they_are_written() {
+        let id = PeerId::for_test(([127, 0, 0, 1], 9999).into(), 0);
+        let peer = ConnectedPeer::for_test(id).await.handle();
+        let request = |n: u32| {
+            NetworkMessage::GetCFilters(GetCFilters {
+                filter_type: 0,
+                start_height: n,
+                stop_hash: BlockHash::dummy(n),
+            })
+        };
+        let (delayed, overtaking) = (request(1), request(2));
+
+        let writes = peer.hold_writes().await;
+        let mut delayed = pin!(peer.send(&delayed));
+        assert!(delayed.as_mut().now_or_never().is_none(), "another write is in progress");
+        drop(writes);
+        peer.send(&overtaking).await.expect("loopback send");
+        delayed.await.expect("loopback send");
+        assert!(peer.in_flight_bytes() > 0);
+
+        for n in [2, 1] {
+            let reply = NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: BlockHash::dummy(n),
+                filter: Vec::new(),
+            });
+            peer.ledger.settle(&reply, 100).await;
+        }
+        assert_eq!(peer.in_flight_bytes(), 0);
     }
 }

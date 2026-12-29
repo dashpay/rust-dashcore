@@ -7,14 +7,19 @@ pub(crate) use super::account_checker::TransactionCheckResult;
 use super::account_checker::{AccountMatch, DerivedAddressInfo};
 use super::transaction_context::TransactionContext;
 use super::transaction_router::{AccountTypeToCheck, TransactionRouter};
+use crate::account::AccountType;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::managed_account::transaction_record::{InputDetail, TransactionRecord};
+use crate::managed_account::ManagedAccountRef;
+use crate::wallet::managed_wallet_info::locked_outpoints::masternode_collateral;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::wallet::managed_wallet_info::ManagedWalletInfo;
 use crate::{KeySource, Wallet};
 use async_trait::async_trait;
 use dashcore::blockdata::transaction::Transaction;
+use dashcore::constants::MAX_MONEY;
 use dashcore::{Address, Amount, OutPoint, SignedAmount, Txid};
+use std::collections::HashMap;
 
 /// Extension trait for ManagedWalletInfo to add transaction checking capabilities
 #[async_trait]
@@ -41,6 +46,9 @@ pub trait WalletTransactionChecker {
     ///
     /// The context parameter indicates where the transaction comes from (mempool, block, etc.)
     ///
+    /// With `update_state`, a ProRegTx also locks its collateral when that
+    /// coin is this wallet's, and [`TransactionCheckResult::locked_outpoints`]
+    /// lists the new locks. See [`ManagedWalletInfo::locked_outpoints`].
     async fn check_core_transaction(
         &mut self,
         tx: &Transaction,
@@ -100,6 +108,10 @@ impl ManagedWalletInfo {
                     let Some(record) = funds.transactions_mut().get_mut(&spender_txid) else {
                         continue;
                     };
+                    let spent = record.input_details.iter().map(|d| d.value);
+                    if !within_money_range(spender_txid, spent.chain([output.value])) {
+                        continue;
+                    }
                     record.input_details.push(InputDetail {
                         index,
                         value: output.value,
@@ -119,21 +131,18 @@ impl ManagedWalletInfo {
                         let adopted_indices =
                             &TransactionRecord::owned_indices(&record.output_details) - &before;
                         let adopted = outputs.iter().filter(|d| adopted_indices.contains(&d.index));
-                        if funds.take_in_mined_outputs(
+                        funds.take_in_mined_outputs(
                             &record.transaction,
                             &record.context,
                             adopted,
                             &self.observed_spent_outpoints,
                             &self.spent_claims,
-                        ) {
-                            funds.bump_monitor_revision();
-                        }
+                        );
                     }
                     result
                         .updated_records
                         .retain(|r| r.txid != record.txid || r.account_type != record.account_type);
                     result.updated_records.push(record);
-                    result.state_modified = true;
                 }
             }
         }
@@ -152,28 +161,66 @@ impl ManagedWalletInfo {
             .collect()
     }
 
-    /// Marks the addresses involved by the matches in `result` whose account holds no record of
-    /// `tx` as used, and checks `tx` again until nothing new is derived, so a record made
-    /// afterwards holds every output.
+    /// Whether the funds account of `account_match` holds `txid` finalized without a record or a
+    /// summary. Such an account tells a new output by its address being unused, so it must not
+    /// settle before it confirms.
+    fn finalized_without_summary(&self, account_match: &AccountMatch, txid: &Txid) -> bool {
+        matches!(
+            self.accounts.get_by_account_type_match(&account_match.account_type_match),
+            Some(ManagedAccountRef::Funds(account)) if account.keys().finalized_without_summary(txid)
+        )
+    }
+
+    /// Marks the addresses the matches in `result` involve as used and checks `tx` again until
+    /// nothing new is derived. Without `include_recorded`, only accounts holding no record of `tx`
+    /// take part. With it, funds accounts holding `tx` finalized without a summary are left out.
+    /// Then reports each derived address as its pool now holds it.
     fn use_addresses_until_settled(
         &mut self,
         wallet: &Wallet,
         tx: &Transaction,
         relevant_types: &[AccountTypeToCheck],
         result: &mut TransactionCheckResult,
+        include_recorded: bool,
     ) {
         let txid = tx.txid();
         loop {
-            let matches = self.matches_without_record(&result.affected_accounts, &txid);
+            let matches = if include_recorded {
+                let settles = |m: &&AccountMatch| !self.finalized_without_summary(m, &txid);
+                result.affected_accounts.iter().filter(settles).cloned().collect()
+            } else {
+                self.matches_without_record(&result.affected_accounts, &txid)
+            };
             if !self.use_involved_addresses(wallet, &matches, &mut result.new_addresses) {
-                return;
+                break;
             }
             let rechecked = self.accounts.check_transaction(tx, relevant_types);
             result.affected_accounts = rechecked.affected_accounts;
             result.total_received = rechecked.total_received;
             result.total_sent = rechecked.total_sent;
-            result.total_received_for_credit_conversion =
-                rechecked.total_received_for_credit_conversion;
+        }
+        self.refresh_reported_addresses(&mut result.new_addresses);
+    }
+
+    /// Replaces each entry of `new_addresses` with its account's current info, which a later
+    /// settle round may have marked used.
+    fn refresh_reported_addresses(&self, new_addresses: &mut [DerivedAddressInfo]) {
+        if new_addresses.is_empty() {
+            return;
+        }
+        let accounts: HashMap<AccountType, ManagedAccountRef<'_>> = self
+            .accounts
+            .all_accounts()
+            .into_iter()
+            .map(|account| (account.managed_account_type().to_account_type(), account))
+            .collect();
+        for reported in new_addresses {
+            let current = accounts.get(&reported.account_type).and_then(|account| {
+                account.managed_account_type().get_address_info(&reported.info.address)
+            });
+            if let Some(current) = current {
+                reported.info = current;
+            }
         }
     }
 
@@ -202,9 +249,8 @@ impl ManagedWalletInfo {
             if matches!(key_source, KeySource::NoKeySource) {
                 continue;
             }
-            let rev_before = new_addresses.len();
             for pool in account.managed_account_type_mut().address_pools_mut() {
-                let pool_type = pool.pool_type;
+                let pool_type = pool.pool_type();
                 match pool.maintain_gap_limit(&key_source) {
                     Ok(infos) => {
                         new_addresses.extend(infos.into_iter().map(|info| DerivedAddressInfo {
@@ -222,9 +268,6 @@ impl ManagedWalletInfo {
                         );
                     }
                 }
-            }
-            if new_addresses.len() > rev_before {
-                account.bump_monitor_revision();
             }
         }
         new_addresses.len() > derived_before
@@ -292,7 +335,6 @@ impl ManagedWalletInfo {
         if !result.updated_records.is_empty() {
             result.is_relevant = true;
             result.is_new_transaction = false;
-            result.state_modified = true;
         }
     }
 }
@@ -307,6 +349,72 @@ impl WalletTransactionChecker for ManagedWalletInfo {
         update_state: bool,
         update_balance: bool,
     ) -> TransactionCheckResult {
+        if !update_state {
+            return self
+                .check_core_transaction_inner(tx, context, wallet, update_state, update_balance)
+                .await
+                .unwrap_or_default();
+        }
+
+        let collateral = masternode_collateral(tx);
+        let held_before = collateral.is_some_and(|collateral| self.holds_coin(&collateral));
+        let confirmed = context.confirmed();
+
+        let Some(mut result) = self
+            .check_core_transaction_inner(tx, context, wallet, update_state, update_balance)
+            .await
+        else {
+            return TransactionCheckResult::default();
+        };
+
+        // After the accounts recorded `tx`: whether its collateral is this
+        // wallet's depends on what the check found.
+        let locked = collateral.filter(|collateral| {
+            self.lock_masternode_collateral(
+                tx,
+                *collateral,
+                confirmed,
+                held_before,
+                result.is_relevant,
+            )
+        });
+
+        // The balance refresh inside the check ran before the lock, and block
+        // processing passes `update_balance = false`: set the lock flags of
+        // the coins `tx` pays this wallet and of the collateral here.
+        let txid = tx.txid();
+        let outputs = (0..tx.output.len() as u32).map(|vout| OutPoint::new(txid, vout));
+        let flags_changed = self.refresh_lock_flags(outputs.chain(locked));
+
+        if let Some(collateral) = locked {
+            result.locked_outpoints.push(collateral);
+        }
+        if flags_changed && update_balance {
+            self.update_balance();
+        }
+
+        result
+    }
+}
+
+impl ManagedWalletInfo {
+    /// Everything [`WalletTransactionChecker::check_core_transaction`] does
+    /// except keeping coin locks: the caller locks a ProRegTx's collateral and
+    /// refreshes the lock flags around it. Returns `None` for a transaction whose
+    /// outputs, or whose coins spent from one account, add up past `MAX_MONEY`.
+    async fn check_core_transaction_inner(
+        &mut self,
+        tx: &Transaction,
+        context: TransactionContext,
+        wallet: &mut Wallet,
+        update_state: bool,
+        update_balance: bool,
+    ) -> Option<TransactionCheckResult> {
+        let txid = tx.txid();
+        if !within_money_range(txid, tx.output.iter().map(|output| output.value)) {
+            return None;
+        }
+
         // Classify the transaction
         let tx_type = TransactionRouter::classify_transaction(tx);
 
@@ -315,6 +423,9 @@ impl WalletTransactionChecker for ManagedWalletInfo {
 
         // Check only relevant account types
         let mut result = self.accounts.check_transaction(tx, &relevant_types);
+        if !result.affected_accounts.iter().all(|m| within_money_range(txid, [m.sent])) {
+            return None;
+        }
 
         // #649: remember every spend seen in a block, independent of the
         // spending tx's classification or whether the wallet can attribute it.
@@ -328,13 +439,7 @@ impl WalletTransactionChecker for ManagedWalletInfo {
             None
         };
         if let Some(height) = block_height {
-            // The observed-spent map is persisted wallet state: growing it is a
-            // state modification in its own right, even when the tx is
-            // otherwise irrelevant — losing an entry across a restart would
-            // reopen #649 for that coin.
-            if self.record_observed_spends(tx, height) {
-                result.state_modified = true;
-            }
+            self.record_observed_spends(tx, height);
         }
 
         // A final arrival settles its inputs whether or not this transaction
@@ -347,15 +452,12 @@ impl WalletTransactionChecker for ManagedWalletInfo {
         // unconditional.
         if update_state && (context.confirmed() || context.is_instant_send()) {
             let sweep = self.sweep_conflicts(tx, &context);
-            if !sweep.is_empty() {
-                result.state_modified = true;
-            }
             result.swept_transactions = sweep.txids;
             result.released_outpoints = sweep.released_outpoints;
         }
 
         if !update_state {
-            return result;
+            return Some(result);
         }
         if !result.is_relevant {
             if context.confirmed() {
@@ -366,7 +468,7 @@ impl WalletTransactionChecker for ManagedWalletInfo {
                     &mut result,
                 );
             }
-            return result;
+            return Some(result);
         }
 
         // Wallet-wide view of this transaction's input parents, taken while
@@ -378,7 +480,6 @@ impl WalletTransactionChecker for ManagedWalletInfo {
         // `unconfirmed` bucket.
         let external_final_parents = self.accounts.final_parents_of(tx);
 
-        let txid = tx.txid();
         let is_new = !self.accounts.all_accounts().into_iter().any(|a| a.has_transaction(&txid));
         result.is_new_transaction = is_new;
 
@@ -386,7 +487,7 @@ impl WalletTransactionChecker for ManagedWalletInfo {
             // IS lock on a transaction that is already confirmed is stale — ignore
             if context.is_instant_send() {
                 if self.instant_send_locks.contains(&txid) {
-                    return result;
+                    return Some(result);
                 }
                 // Only accept IS transitions for unconfirmed transactions.
                 // A chainlocked tx may have had its full record dropped
@@ -399,14 +500,14 @@ impl WalletTransactionChecker for ManagedWalletInfo {
                         || account.transactions().get(&txid).is_some_and(|r| r.is_confirmed())
                 });
                 if already_confirmed {
-                    return result;
+                    return Some(result);
                 }
                 // A stale full delivery must leave the lock-only UTXO notification available.
                 self.instant_send_locks.insert(txid);
                 // Extend a backfilled account's windows and check again before recording it, as on
                 // first sight, so its record holds every output. An account already holding the
                 // record only changes context; its derivations travel with the block's new record.
-                self.use_addresses_until_settled(wallet, tx, &relevant_types, &mut result);
+                self.use_addresses_until_settled(wallet, tx, &relevant_types, &mut result, false);
                 // Mark UTXOs as IS-locked and update the transaction context.
                 // An account can match (its address pool detects the tx) without
                 // already holding a record — backfill via `record_transaction`
@@ -443,24 +544,18 @@ impl WalletTransactionChecker for ManagedWalletInfo {
                 if update_balance {
                     self.update_balance();
                 }
-                result.state_modified = true;
-                return result;
+                return Some(result);
             }
             // Only proceed if the new context is a block confirmation
             if !context.confirmed() {
-                return result;
+                return Some(result);
             }
         }
 
-        if is_new {
-            // Marking the addresses a transaction pays as used can extend the
-            // window over its own further outputs. Extend before recording and
-            // check again until nothing new is derived, so it is recorded
-            // whole. After the first round, a round derives only when it
-            // marked a further address of this transaction used, and the
-            // transaction has finitely many.
-            self.use_addresses_until_settled(wallet, tx, &relevant_types, &mut result);
-        }
+        // Using a paid address can extend the window over further outputs of `tx`, so settle
+        // before recording or confirming. The loop ends: each further round marks another
+        // output's address of `tx` used.
+        self.use_addresses_until_settled(wallet, tx, &relevant_types, &mut result, true);
 
         // Process each affected account
         for account_match in result.affected_accounts.clone() {
@@ -481,10 +576,9 @@ impl WalletTransactionChecker for ManagedWalletInfo {
                     &external_final_parents,
                 );
                 result.new_records.push(record);
-                result.state_modified = true;
             } else {
                 let existed_before = account.has_transaction(&tx.txid());
-                let confirmation = account.confirm_transaction_with_observed_spends(
+                let confirmed = account.confirm_transaction_with_observed_spends(
                     tx,
                     &account_match,
                     context.clone(),
@@ -493,9 +587,7 @@ impl WalletTransactionChecker for ManagedWalletInfo {
                     &self.spent_claims,
                     &external_final_parents,
                 );
-                result.state_modified |= confirmation.coins_changed;
-                if let Some(record) = confirmation.record {
-                    result.state_modified = true;
+                if let Some(record) = confirmed {
                     if existed_before {
                         result.updated_records.push(record);
                     } else {
@@ -529,30 +621,49 @@ impl WalletTransactionChecker for ManagedWalletInfo {
             self.update_balance();
         }
 
-        result
+        Some(result)
     }
+}
+
+/// Whether `amounts` add up to at most `MAX_MONEY`, warning for `txid` when not.
+/// Core's `CheckTransaction` and `CheckTxInputs` apply the same bound, so the
+/// amounts of a valid transaction fit an `i64`.
+fn within_money_range(txid: Txid, amounts: impl IntoIterator<Item = u64>) -> bool {
+    let sum = amounts.into_iter().try_fold(0, u64::checked_add);
+    let within = sum.is_some_and(|sum| sum <= MAX_MONEY);
+    if !within {
+        tracing::warn!(%txid, "Ignoring transaction amounts beyond MAX_MONEY");
+    }
+    within
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::account::account_type::StandardAccountType;
+    use crate::account::derivation::AccountDerivation;
     use crate::account::{ECDSAAddressDerivation, TransactionRecord};
-    use crate::gap_limit::{
-        DEFAULT_COINJOIN_GAP_LIMIT, DEFAULT_EXTERNAL_GAP_LIMIT, DEFAULT_INTERNAL_GAP_LIMIT,
+    use crate::managed_account::address_pool::{
+        AddressPoolType, DEFAULT_COINJOIN_GAP_LIMIT, DEFAULT_EXTERNAL_GAP_LIMIT,
+        DEFAULT_INTERNAL_GAP_LIMIT, DEFAULT_SPECIAL_GAP_LIMIT,
     };
     use crate::managed_account::managed_account_trait::ManagedAccountTrait;
     use crate::managed_account::managed_core_funds_account::ManagedCoreFundsAccount;
     use crate::managed_account::transaction_record::{OutputRole, TransactionDirection};
+    use crate::managed_account::ManagedCoreKeysAccount;
     use crate::test_utils::TestWalletContext;
     use crate::transaction_checking::BlockInfo;
     use crate::transaction_checking::TransactionType;
     use crate::utxo::Utxo;
     use crate::wallet::initialization::WalletAccountCreationOptions;
+    use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
     use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use crate::wallet::{ManagedWalletInfo, Wallet};
+    use crate::ChildIndex;
     use crate::{AccountType, Network};
     use dashcore::blockdata::script::ScriptBuf;
+    use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+    use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
     use dashcore::blockdata::transaction::Transaction;
     use dashcore::ephemerealdata::chain_lock::ChainLock;
     use dashcore::ephemerealdata::instant_lock::InstantLock;
@@ -560,6 +671,7 @@ mod tests {
     use dashcore::TxOut;
     use dashcore::{Address, BlockHash, TxIn, Txid};
     use std::collections::{BTreeMap, BTreeSet};
+    use std::mem;
 
     /// Test wallet checker with unrelated transaction
     #[tokio::test]
@@ -610,7 +722,7 @@ mod tests {
         wallet
             .add_account(
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP32Account,
                 },
                 None,
@@ -621,7 +733,7 @@ mod tests {
         wallet
             .add_account(
                 AccountType::CoinJoin {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                 },
                 None,
             )
@@ -637,11 +749,13 @@ mod tests {
 
         // Get BIP32 account address - scope the immutable borrow
         let (bip32_xpub, bip32_address) = {
-            if let Some(bip32_account) = wallet.accounts.standard_bip32_accounts.get(&0) {
+            if let Some(bip32_account) =
+                wallet.accounts.standard_bip32_accounts.get(&ChildIndex::ZERO)
+            {
                 let xpub = bip32_account.account_xpub;
                 if let Some(managed_account) = managed_wallet.first_bip32_managed_account_mut() {
                     let address = managed_account
-                        .next_receive_address(Some(&xpub), true)
+                        .next_receive_address(Some(&xpub))
                         .expect("Should get BIP32 address");
                     (Some(xpub), Some(address))
                 } else {
@@ -672,11 +786,12 @@ mod tests {
 
         // Get CoinJoin account address - scope the immutable borrow
         let (coinjoin_xpub, coinjoin_address) = {
-            if let Some(coinjoin_account) = wallet.accounts.coinjoin_accounts.get(&0) {
+            if let Some(coinjoin_account) = wallet.accounts.coinjoin_accounts.get(&ChildIndex::ZERO)
+            {
                 let xpub = coinjoin_account.account_xpub;
                 if let Some(managed_account) = managed_wallet.first_coinjoin_managed_account_mut() {
                     let address = managed_account
-                        .next_address(Some(&xpub), true)
+                        .next_address(Some(&xpub))
                         .expect("Should get CoinJoin address");
                     (Some(xpub), Some(address))
                 } else {
@@ -856,7 +971,7 @@ mod tests {
         let account = managed_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("Should have managed BIP44 account");
 
         assert!(account.utxos.is_empty(), "Spent UTXO should be removed");
@@ -895,7 +1010,7 @@ mod tests {
         wallet
             .add_account(
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 None,
@@ -904,7 +1019,7 @@ mod tests {
         wallet
             .add_account(
                 AccountType::CoinJoin {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                 },
                 None,
             )
@@ -914,8 +1029,12 @@ mod tests {
             ManagedWalletInfo::from_wallet_with_name(&wallet, "Test".to_string(), 0);
 
         // Derive a CoinJoin external address and a BIP44 change address.
-        let coinjoin_xpub =
-            wallet.accounts.coinjoin_accounts.get(&0).expect("coinjoin account").account_xpub;
+        let coinjoin_xpub = wallet
+            .accounts
+            .coinjoin_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("coinjoin account")
+            .account_xpub;
         let coinjoin_address = {
             let managed_account =
                 managed_wallet.first_coinjoin_managed_account_mut().expect("managed coinjoin");
@@ -925,18 +1044,22 @@ mod tests {
             } = managed_account.managed_account_type_mut()
             {
                 external_addresses
-                    .next_unused(&KeySource::Public(coinjoin_xpub), true)
+                    .next_unused(&KeySource::Public(coinjoin_xpub))
                     .expect("coinjoin address")
             } else {
                 panic!("Expected CoinJoin account type");
             }
         };
-        let bip44_xpub =
-            wallet.accounts.standard_bip44_accounts.get(&0).expect("bip44 account").account_xpub;
+        let bip44_xpub = wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("bip44 account")
+            .account_xpub;
         let change_address = managed_wallet
             .first_bip44_managed_account_mut()
             .expect("managed bip44")
-            .next_change_address(Some(&bip44_xpub), true)
+            .next_change_address(Some(&bip44_xpub))
             .expect("bip44 change address");
 
         // Fund the CoinJoin address, creating a CoinJoin UTXO.
@@ -1267,7 +1390,7 @@ mod tests {
         let change_address = managed_wallet
             .first_bip44_managed_account_mut()
             .expect("Should have managed account")
-            .next_change_address(Some(&xpub), true)
+            .next_change_address(Some(&xpub))
             .expect("Should get change address");
 
         // Create the funding transaction
@@ -1500,7 +1623,7 @@ mod tests {
         wallet
             .add_account(
                 AccountType::Standard {
-                    index: 1,
+                    index: ChildIndex::new_const(1),
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 None,
@@ -1510,19 +1633,27 @@ mod tests {
         let mut managed_wallet =
             ManagedWalletInfo::from_wallet_with_name(&wallet, "Test".to_string(), 0);
 
-        let xpub0 =
-            wallet.accounts.standard_bip44_accounts.get(&0).expect("account 0").account_xpub;
+        let xpub0 = wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("account 0")
+            .account_xpub;
         let address0 = managed_wallet
-            .bip44_managed_account_at_index_mut(0)
+            .bip44_managed_account_at_index_mut(ChildIndex::ZERO)
             .expect("managed account 0")
-            .next_receive_address(Some(&xpub0), true)
+            .next_receive_address(Some(&xpub0))
             .expect("address for account 0");
-        let xpub1 =
-            wallet.accounts.standard_bip44_accounts.get(&1).expect("account 1").account_xpub;
+        let xpub1 = wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::new_const(1))
+            .expect("account 1")
+            .account_xpub;
         let address1 = managed_wallet
-            .bip44_managed_account_at_index_mut(1)
+            .bip44_managed_account_at_index_mut(ChildIndex::new_const(1))
             .expect("managed account 1")
-            .next_receive_address(Some(&xpub1), true)
+            .next_receive_address(Some(&xpub1))
             .expect("address for account 1");
 
         let mut wallet_mut = wallet;
@@ -1564,14 +1695,14 @@ mod tests {
         assert_eq!(first.affected_accounts.len(), 2, "account 0 by input, account 1 by output");
 
         managed_wallet
-            .bip44_managed_account_at_index_mut(1)
+            .bip44_managed_account_at_index_mut(ChildIndex::new_const(1))
             .expect("managed account 1")
             .transactions_mut()
             .remove(&txid);
 
         assert!(
             managed_wallet
-                .bip44_managed_account_at_index(0)
+                .bip44_managed_account_at_index(ChildIndex::ZERO)
                 .expect("managed account 0")
                 .utxos
                 .is_empty(),
@@ -1579,14 +1710,14 @@ mod tests {
         );
         assert!(
             managed_wallet
-                .bip44_managed_account_at_index(0)
+                .bip44_managed_account_at_index(ChildIndex::ZERO)
                 .expect("managed account 0")
                 .has_transaction(&txid),
             "account 0 still holds the record"
         );
         assert!(
             !managed_wallet
-                .bip44_managed_account_at_index(1)
+                .bip44_managed_account_at_index(ChildIndex::new_const(1))
                 .expect("managed account 1")
                 .has_transaction(&txid),
             "account 1 does not"
@@ -1616,7 +1747,7 @@ mod tests {
         wallet
             .add_account(
                 AccountType::Standard {
-                    index: 1,
+                    index: ChildIndex::new_const(1),
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 None,
@@ -1629,25 +1760,25 @@ mod tests {
         let xpub0 = wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("Should have BIP44 account 0")
             .account_xpub;
         let address0 = managed_wallet
-            .bip44_managed_account_at_index_mut(0)
+            .bip44_managed_account_at_index_mut(ChildIndex::ZERO)
             .expect("Should have managed account 0")
-            .next_receive_address(Some(&xpub0), true)
+            .next_receive_address(Some(&xpub0))
             .expect("Should generate address for account 0");
 
         let xpub1 = wallet
             .accounts
             .standard_bip44_accounts
-            .get(&1)
+            .get(&ChildIndex::new_const(1))
             .expect("Should have BIP44 account 1")
             .account_xpub;
         let address1 = managed_wallet
-            .bip44_managed_account_at_index_mut(1)
+            .bip44_managed_account_at_index_mut(ChildIndex::new_const(1))
             .expect("Should have managed account 1")
-            .next_receive_address(Some(&xpub1), true)
+            .next_receive_address(Some(&xpub1))
             .expect("Should generate address for account 1");
 
         // Build a tx with outputs to both accounts.
@@ -1671,7 +1802,7 @@ mod tests {
         // there. Account 0 keeps the record so wallet-level `is_new` will be
         // `false` when the IS lock arrives, exercising the backfill branch.
         let account1 = managed_wallet
-            .bip44_managed_account_at_index_mut(1)
+            .bip44_managed_account_at_index_mut(ChildIndex::new_const(1))
             .expect("Should have managed account 1");
         account1.transactions_mut().remove(&txid);
         account1.utxos.clear();
@@ -1689,7 +1820,6 @@ mod tests {
             .await;
         assert!(is_result.is_relevant);
         assert!(!is_result.is_new_transaction, "Account 0 still holds the record");
-        assert!(is_result.state_modified);
 
         // Account 0 was already known: classified as updated.
         assert_eq!(is_result.updated_records.len(), 1);
@@ -1701,7 +1831,7 @@ mod tests {
         // Both accounts should now hold the record with IS context and IS-locked UTXOs.
         for account_index in 0..=1 {
             let account = managed_wallet
-                .bip44_managed_account_at_index(account_index)
+                .bip44_managed_account_at_index(ChildIndex::new_const(account_index))
                 .expect("Should have account");
             let record = account
                 .transactions()
@@ -1799,10 +1929,7 @@ mod tests {
             &BTreeMap::new(),
             &BTreeSet::new(),
         );
-        assert!(
-            backfilled.record.is_some(),
-            "Should return Some when backfilling a missing record"
-        );
+        assert!(backfilled.is_some(), "Should return Some when backfilling a missing record");
 
         // Verify the transaction was recorded with block context
         let record = account.transactions().get(&txid).expect("Should have backfilled record");
@@ -1861,7 +1988,7 @@ mod tests {
             &BTreeMap::new(),
             &BTreeSet::new(),
         );
-        assert!(confirmed.record.is_some(), "Should return Some when confirming unconfirmed tx");
+        assert!(confirmed.is_some(), "Should return Some when confirming unconfirmed tx");
 
         let record = account.transactions().get(&txid).expect("Should have record");
         assert!(record.is_confirmed());
@@ -1917,7 +2044,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_receive_address(Some(&ctx.xpub), true)
+            .next_receive_address(Some(&ctx.xpub))
             .expect("second receive address");
 
         let multi_tx = Transaction {
@@ -1964,7 +2091,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
 
         let send_amount = 600_000u64;
@@ -2020,13 +2147,13 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_receive_address(Some(&ctx.xpub), true)
+            .next_receive_address(Some(&ctx.xpub))
             .expect("self address");
         let change_address = ctx
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
 
         let self_amount = 800_000u64;
@@ -2113,7 +2240,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
 
         let send_amount = 400_000u64;
@@ -2245,7 +2372,7 @@ mod tests {
         wallet
             .add_account(
                 AccountType::CoinJoin {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                 },
                 None,
             )
@@ -2254,8 +2381,12 @@ mod tests {
         let mut managed_wallet =
             ManagedWalletInfo::from_wallet_with_name(&wallet, "Test".to_string(), 0);
 
-        let xpub =
-            wallet.accounts.coinjoin_accounts.get(&0).expect("coinjoin account").account_xpub;
+        let xpub = wallet
+            .accounts
+            .coinjoin_accounts
+            .get(&ChildIndex::ZERO)
+            .expect("coinjoin account")
+            .account_xpub;
 
         let managed_account =
             managed_wallet.first_coinjoin_managed_account_mut().expect("managed coinjoin");
@@ -2266,9 +2397,7 @@ mod tests {
             ..
         } = managed_account.managed_account_type_mut()
         {
-            external_addresses
-                .next_unused(&KeySource::Public(xpub), true)
-                .expect("coinjoin address")
+            external_addresses.next_unused(&KeySource::Public(xpub)).expect("coinjoin address")
         } else {
             panic!("Expected CoinJoin account type");
         };
@@ -2363,7 +2492,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
 
         // Spend the funding UTXO: send some out, send the rest back to ourselves
@@ -2455,7 +2584,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let spend = Transaction {
             version: 2,
@@ -2537,7 +2666,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let loser = Transaction {
             version: 2,
@@ -2618,14 +2747,14 @@ mod tests {
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("BIP32 account")
             .account_xpub;
         let bip32_address = ctx
             .managed_wallet
             .first_bip32_managed_account_mut()
             .expect("BIP32 managed account")
-            .next_receive_address(Some(&bip32_xpub), true)
+            .next_receive_address(Some(&bip32_xpub))
             .expect("BIP32 receive address");
         let funding_tx = Transaction::dummy(&bip32_address, 0..1, &[1_000_000]);
         ctx.check_transaction(
@@ -2670,7 +2799,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let loser = spend(&loser_change, 399_000, 600_000);
         ctx.check_transaction(&loser, TransactionContext::Mempool).await;
@@ -2679,7 +2808,7 @@ mod tests {
             .managed_wallet
             .first_bip32_managed_account_mut()
             .expect("BIP32 managed account")
-            .next_change_address(Some(&bip32_xpub), true)
+            .next_change_address(Some(&bip32_xpub))
             .expect("BIP32 change address");
         let winner = spend(&winner_change, 299_000, 700_000);
         ctx.check_transaction(
@@ -2757,7 +2886,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let winner = spend(&winner_change, 299_000, 700_000);
         ctx.check_transaction(
@@ -2777,7 +2906,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let loser = spend(&loser_change, 399_000, 600_000);
         ctx.check_transaction(&loser, TransactionContext::Mempool).await;
@@ -2839,7 +2968,7 @@ mod tests {
             ctx.managed_wallet
                 .first_bip44_managed_account_mut()
                 .expect("account")
-                .next_change_address(Some(&ctx.xpub), true)
+                .next_change_address(Some(&ctx.xpub))
                 .expect("change address")
         };
 
@@ -2966,7 +3095,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let loser = Transaction {
             version: 2,
@@ -3021,14 +3150,13 @@ mod tests {
     }
 
     /// A loser can spend inputs the winner does not. Sweeping it frees those
-    /// coins from the spent set, but their `Utxo` values were discarded when
-    /// the loser was recorded — so the sweep alone cannot put them back, and
-    /// the coins must be recoverable by the rescan the release enables.
+    /// coins and credits them again, as they were when the loser took them;
+    /// a rescan re-delivering their funding does not count them twice.
     ///
     /// The loser is an asset lock, so the identity account it pays records it
     /// too: a record left there would keep claiming B and withhold its release.
     #[tokio::test]
-    async fn test_a_swept_losers_extra_input_is_recoverable_by_rescan() {
+    async fn test_a_swept_losers_extra_input_is_credited_again() {
         use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
         use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 
@@ -3087,7 +3215,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let identity_xpub = ctx
             .wallet
@@ -3100,7 +3228,7 @@ mod tests {
             .managed_wallet
             .identity_registration_managed_account_mut()
             .expect("managed identity account")
-            .next_address(Some(&identity_xpub), true)
+            .next_address(Some(&identity_xpub))
             .expect("identity address");
         let mut loser = spend(vec![coin_a, coin_b], &loser_change, 99_000, 800_000);
         loser.version = 3;
@@ -3125,7 +3253,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let winner = spend(vec![coin_a], &winner_change, 99_000, 400_000);
         let result = ctx
@@ -3139,9 +3267,8 @@ mod tests {
             )
             .await;
 
-        // The loser is gone from every account that recorded it, and B is not
-        // credited — its `Utxo` was discarded when the loser was recorded and
-        // cannot be invented.
+        // The loser is gone from every account that recorded it, and B, which
+        // only the loser spent, is credited again as it was.
         assert!(
             !ctx.managed_wallet
                 .accounts
@@ -3150,7 +3277,10 @@ mod tests {
                 .any(|account| account.has_transaction(&loser.txid())),
             "a swept loser must not stay recorded in any account"
         );
-        assert!(!ctx.bip44_account().utxos.contains_key(&coin_b));
+        let restored = ctx.bip44_account().utxos.get(&coin_b).expect("B is unspent");
+        assert!(restored.is_confirmed);
+        assert_eq!(restored.txout.value, 400_000);
+        assert_eq!(ctx.managed_wallet.balance.confirmed(), 499_000, "B plus the winner's change");
 
         // The event carries exactly what was released: B, and not A — A is
         // the winner's own input, still spent on chain by `winner` itself.
@@ -3160,14 +3290,9 @@ mod tests {
             "the sweep must name B as released and must not name A"
         );
 
-        // But B was freed from the spent set, so re-delivering the funding
-        // block restores it. That is what makes the loss recoverable rather
-        // than permanent.
+        // Re-delivering the funding block keeps B once.
         ctx.check_transaction(&funding_tx, funding_context).await;
-        assert!(
-            ctx.bip44_account().utxos.contains_key(&coin_b),
-            "a rescan must be able to rediscover the loser's extra input"
-        );
+        assert!(ctx.bip44_account().utxos.contains_key(&coin_b));
         assert_eq!(ctx.managed_wallet.balance.confirmed(), 499_000, "B plus the winner's change");
     }
 
@@ -3242,7 +3367,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let parent = spend(vec![coin_x], &parent_change, 99_000, 400_000);
         ctx.check_transaction(&parent, TransactionContext::Mempool).await;
@@ -3257,7 +3382,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let child = spend(vec![parent_change_outpoint, coin_c], &child_change, 89_000, 400_000);
         ctx.check_transaction(&child, TransactionContext::Mempool).await;
@@ -3268,7 +3393,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let winner = spend(vec![coin_x], &winner_change, 99_000, 400_000);
         let result = ctx
@@ -3324,14 +3449,14 @@ mod tests {
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("default options create BIP32 account 0")
             .account_xpub;
         let bip32_change = ctx
             .managed_wallet
             .first_bip32_managed_account_mut()
             .expect("BIP32 account")
-            .next_receive_address(Some(&bip32_xpub), true)
+            .next_receive_address(Some(&bip32_xpub))
             .expect("BIP32 address");
 
         let funding_tx = Transaction::dummy(&ctx.receive_address, 0..2, &[500_000, 400_000]);
@@ -3389,7 +3514,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let rival = spend(vec![coin_b], &rival_change, 50_000, 340_000);
         ctx.check_transaction(&rival, TransactionContext::Mempool).await;
@@ -3400,7 +3525,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let winner = spend(vec![coin_a], &winner_change, 99_000, 400_000);
         let result = ctx
@@ -3484,7 +3609,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let loser = spend_of(&loser_change, 399_000, 600_000);
         ctx.check_transaction(&loser, TransactionContext::Mempool).await;
@@ -3493,7 +3618,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let winner = spend_of(&winner_change, 299_000, 700_000);
         ctx.check_transaction(&winner, TransactionContext::Mempool).await;
@@ -3568,7 +3693,7 @@ mod tests {
                 .managed_wallet
                 .first_bip44_managed_account_mut()
                 .expect("account")
-                .next_change_address(Some(&ctx.xpub), true)
+                .next_change_address(Some(&ctx.xpub))
                 .expect("change address");
             // The tip pays us twice, and nothing spends it onward, so both
             // outputs are still live when the cascade runs — exercising the
@@ -3596,7 +3721,7 @@ mod tests {
                     .managed_wallet
                     .first_bip44_managed_account_mut()
                     .expect("account")
-                    .next_change_address(Some(&ctx.xpub), true)
+                    .next_change_address(Some(&ctx.xpub))
                     .expect("change address");
                 outputs.push(TxOut {
                     value: change_b,
@@ -3743,7 +3868,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let loser = spend_of(&first_change, 399_000, 600_000);
         ctx.check_transaction(&loser, TransactionContext::Mempool).await;
@@ -3763,7 +3888,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
         let winner = spend_of(&second_change, 299_000, 700_000);
         ctx.check_transaction(
@@ -3817,14 +3942,14 @@ mod tests {
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("BIP32 account")
             .account_xpub;
         let bip32_address = ctx
             .managed_wallet
             .first_bip32_managed_account_mut()
             .expect("BIP32 managed account")
-            .next_receive_address(Some(&bip32_xpub), true)
+            .next_receive_address(Some(&bip32_xpub))
             .expect("BIP32 receive address");
 
         let funding_value = 1_000_000u64;
@@ -3842,7 +3967,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
 
         let send_amount = 600_000u64;
@@ -3921,7 +4046,7 @@ mod tests {
             .managed_wallet
             .first_bip44_managed_account_mut()
             .expect("account")
-            .next_change_address(Some(&ctx.xpub), true)
+            .next_change_address(Some(&ctx.xpub))
             .expect("change address");
 
         // Spend the still-unconfirmed funding UTXO: some out, the rest back
@@ -4002,14 +4127,15 @@ mod tests {
         use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
         let mut ctx = TestWalletContext::new_random();
         let account_type = AccountType::Standard {
-            index: 1,
+            index: ChildIndex::new_const(1),
             standard_account_type: StandardAccountType::BIP44Account,
         };
         ctx.wallet.add_account(account_type, None).unwrap();
-        let xpub = ctx.wallet.accounts.standard_bip44_accounts[&1].account_xpub;
+        let xpub =
+            ctx.wallet.accounts.standard_bip44_accounts[&ChildIndex::new_const(1)].account_xpub;
         let mut preview =
             ManagedWalletInfo::from_wallet_with_name(&ctx.wallet, "preview".into(), 0);
-        let account = preview.bip44_managed_account_at_index_mut(1).unwrap();
+        let account = preview.bip44_managed_account_at_index_mut(ChildIndex::new_const(1)).unwrap();
         let crate::ManagedAccountType::Standard {
             external_addresses,
             ..
@@ -4020,8 +4146,9 @@ mod tests {
         let addresses: Vec<_> = (0..=30)
             .map(|index| {
                 external_addresses
-                    .generate_address_at_index(index, &KeySource::Public(xpub), true)
+                    .generate_address_at_index(index, &KeySource::Public(xpub))
                     .unwrap()
+                    .address
             })
             .collect();
         let address = &addresses[0];
@@ -4043,11 +4170,14 @@ mod tests {
         });
         assert!(!ctx
             .managed_wallet
-            .bip44_managed_account_at_index(1)
+            .bip44_managed_account_at_index(ChildIndex::new_const(1))
             .unwrap()
             .contains_address(&addresses[30]));
         ctx.check_transaction(&spender, TransactionContext::Mempool).await;
-        let account = ctx.managed_wallet.bip44_managed_account_at_index_mut(1).unwrap();
+        let account = ctx
+            .managed_wallet
+            .bip44_managed_account_at_index_mut(ChildIndex::new_const(1))
+            .unwrap();
         assert!(account.contains_address(&addresses[30]));
         let original = account.transactions_mut().get_mut(&spender.txid()).unwrap();
         assert_eq!(original.net_amount, 45_000);
@@ -4064,7 +4194,6 @@ mod tests {
             )
             .await;
         assert!(!result.is_new_transaction);
-        assert!(result.state_modified);
         assert_eq!(result.new_records.len(), 1);
         assert_eq!(result.new_records[0].account_type, account_type);
         let corrected = result.updated_records.iter().find(|r| r.txid == spender.txid()).unwrap();
@@ -4080,8 +4209,11 @@ mod tests {
         assert_eq!(corrected.output_details[1].role, OutputRole::Received);
         assert_eq!(corrected.fee, Some(5_000));
         assert_eq!(corrected.label, "retained child");
-        let stored = &ctx.managed_wallet.bip44_managed_account_at_index(1).unwrap().transactions()
-            [&spender.txid()];
+        let stored = &ctx
+            .managed_wallet
+            .bip44_managed_account_at_index(ChildIndex::new_const(1))
+            .unwrap()
+            .transactions()[&spender.txid()];
         assert_eq!(stored.net_amount, corrected.net_amount);
         assert_eq!(stored.direction, corrected.direction);
         assert_eq!(stored.context, corrected.context);
@@ -4090,7 +4222,7 @@ mod tests {
         assert_eq!(corrected.context, TransactionContext::Mempool);
         assert!(!ctx
             .managed_wallet
-            .bip44_managed_account_at_index(1)
+            .bip44_managed_account_at_index(ChildIndex::new_const(1))
             .unwrap()
             .utxos
             .contains_key(&outpoint));
@@ -4100,7 +4232,7 @@ mod tests {
     /// derived from its xpub, past the window the wallet itself watches.
     fn bip44_receive_addresses(ctx: &TestWalletContext, count: u32) -> Vec<Address> {
         ctx.wallet
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("Should have BIP44 account")
             .derive_receive_addresses(0, count)
             .expect("Should derive")
@@ -4153,57 +4285,67 @@ mod tests {
     async fn test_redelivered_transaction_owning_a_newly_derived_output_is_updated() {
         let mut ctx = TestWalletContext::new_random();
         let gap = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
-        let addresses = bip44_receive_addresses(&ctx, 2 * gap as u32 + 1);
+        let addresses = bip44_receive_addresses(&ctx, 3 * gap as u32 + 2);
 
-        // Pays index 1 and index 2*gap: the second is past the window even
+        // Pays index 1, 2*gap and 3*gap: the second is past the window even
         // after the first extends it to 1+gap.
-        let early = paying(1, &[&addresses[1], &addresses[2 * gap]], 40_000);
+        let early = paying(1, &[&addresses[1], &addresses[2 * gap], &addresses[3 * gap]], 40_000);
         let first = ctx.check_transaction(&early, in_block(100, 1)).await;
         assert_eq!(first.total_received, 40_000, "only index 1 is visible yet");
 
         // Uses index gap, which extends the window over index 2*gap.
         let later = paying(2, &[&addresses[gap]], 7_000);
         ctx.check_transaction(&later, in_block(101, 2)).await;
+        assert!(!ctx.bip44_account().contains_address(&addresses[3 * gap]));
 
+        // Using index 2*gap extends the window over 3*gap on the same delivery.
         let again = ctx.check_transaction(&early, in_block(100, 1)).await;
         assert!(!again.is_new_transaction);
-        assert_eq!(again.total_received, 80_000);
+        assert_eq!(again.total_received, 120_000);
         assert_eq!(again.updated_records.len(), 1, "the corrected record is re-emitted");
         let updated = &again.updated_records[0];
-        assert_eq!(owned_output_count(updated), 2);
-        assert_eq!(updated.net_amount, 80_000);
+        assert_eq!(owned_output_count(updated), 3);
+        assert_eq!(updated.net_amount, 120_000);
         assert_eq!(updated.direction, TransactionDirection::Incoming);
-        assert_eq!(ctx.transaction(&early.txid()).net_amount, 80_000, "stored record");
+        assert_eq!(ctx.transaction(&early.txid()).net_amount, 120_000, "stored record");
         let credited = ctx.bip44_account().utxos.keys().filter(|o| o.txid == early.txid()).count();
-        assert_eq!(credited, 2);
+        assert_eq!(credited, 3);
 
         // Nothing new to learn the third time: no event.
         let settled = ctx.check_transaction(&early, in_block(100, 1)).await;
         assert!(settled.updated_records.is_empty());
     }
 
-    /// A transaction's own window extension can reveal its further outputs:
-    /// it pays index 1, 1+gap and 1+2*gap, and each owned output extends the
-    /// window over the next. It is recorded whole on first sight, and the
-    /// rescan that re-delivers its block finds nothing to correct.
+    /// A transaction paying index 1, 1+gap, 1+2*gap and so on is recorded whole on first sight,
+    /// each paid address is reported once and used, and a rescan finds nothing to correct.
     #[tokio::test]
     async fn test_transaction_owning_outputs_its_own_extension_derives_is_recorded_whole() {
-        let mut ctx = TestWalletContext::new_random();
         let gap = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
-        let addresses = bip44_receive_addresses(&ctx, 2 * gap as u32 + 2);
-        let tx = paying(1, &[&addresses[1], &addresses[1 + gap], &addresses[1 + 2 * gap]], 40_000);
+        for outputs in [3, 40] {
+            let mut ctx = TestWalletContext::new_random();
+            let addresses = bip44_receive_addresses(&ctx, ((outputs - 1) * gap + 2) as u32);
+            let paid: Vec<&Address> = (0..outputs).map(|k| &addresses[1 + k * gap]).collect();
+            let tx = paying(1, &paid, 40_000);
+            let total = 40_000 * outputs as i64;
 
-        let first = ctx.check_transaction(&tx, in_block(100, 1)).await;
-        assert_eq!(first.total_received, 120_000);
-        assert_eq!(first.new_records.len(), 1);
-        assert_eq!(first.new_records[0].net_amount, 120_000);
-        assert_eq!(owned_output_count(&first.new_records[0]), 3);
-        assert_eq!(ctx.transaction(&tx.txid()).net_amount, 120_000, "stored record");
-        let credited = ctx.bip44_account().utxos.keys().filter(|o| o.txid == tx.txid()).count();
-        assert_eq!(credited, 3);
+            let first = ctx.check_transaction(&tx, in_block(100, 1)).await;
+            assert_eq!(first.total_received, total as u64);
+            assert_eq!(first.new_records.len(), 1);
+            assert_eq!(first.new_records[0].net_amount, total);
+            assert_eq!(owned_output_count(&first.new_records[0]), outputs);
+            assert_eq!(ctx.transaction(&tx.txid()).net_amount, total, "stored record");
+            let credited = ctx.bip44_account().utxos.keys().filter(|o| o.txid == tx.txid()).count();
+            assert_eq!(credited, outputs);
+            for address in &paid[1..] {
+                let reported: Vec<_> =
+                    first.new_addresses.iter().filter(|d| &d.info.address == *address).collect();
+                assert_eq!(reported.len(), 1, "derived once");
+                assert!(reported[0].info.is_used(), "reported as the pool holds it");
+            }
 
-        let again = ctx.check_transaction(&tx, in_block(100, 1)).await;
-        assert!(again.updated_records.is_empty());
+            let again = ctx.check_transaction(&tx, in_block(100, 1)).await;
+            assert!(again.updated_records.is_empty());
+        }
     }
 
     /// The same on the change chain: the far output is recorded as `Change`.
@@ -4213,7 +4355,7 @@ mod tests {
         let gap = DEFAULT_INTERNAL_GAP_LIMIT as usize;
         let change = ctx
             .wallet
-            .get_bip44_account(0)
+            .get_bip44_account(ChildIndex::ZERO)
             .expect("Should have BIP44 account")
             .derive_change_addresses(0, gap as u32 + 2)
             .expect("Should derive");
@@ -4230,52 +4372,64 @@ mod tests {
     }
 
     /// An account that matches a known transaction only at its InstantSend
-    /// lock backfills a record there, as on first sight: whole, with every
+    /// lock or its block records it as on first sight: whole, with every
     /// address the transaction pays marked used and the window extended.
     #[tokio::test]
-    async fn test_instant_send_backfill_marks_paid_addresses_used() {
-        let mut ctx = TestWalletContext::new_random();
+    async fn test_backfill_at_a_lock_or_block_marks_paid_addresses_used() {
         let gap = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
-        let addresses = bip44_receive_addresses(&ctx, 3 * gap as u32 + 2);
-        let bip32_xpub = ctx.wallet.accounts.standard_bip32_accounts[&0].account_xpub;
-        let bip32_address = ctx
-            .managed_wallet
-            .first_bip32_managed_account_mut()
-            .expect("BIP32 account")
-            .next_receive_address(Some(&bip32_xpub), true)
-            .expect("BIP32 address");
+        for block in [None, Some(in_block(100, 4)), Some(in_chain_locked_block(100, 4))] {
+            let mut ctx = TestWalletContext::new_random();
+            let addresses = bip44_receive_addresses(&ctx, 3 * gap as u32 + 2);
+            let bip32_xpub =
+                ctx.wallet.accounts.standard_bip32_accounts[&ChildIndex::ZERO].account_xpub;
+            let bip32_address = ctx
+                .managed_wallet
+                .first_bip32_managed_account_mut()
+                .expect("BIP32 account")
+                .next_receive_address(Some(&bip32_xpub))
+                .expect("BIP32 address");
 
-        let tx = paying(1, &[&bip32_address, &addresses[2 * gap], &addresses[3 * gap]], 40_000);
-        let mempool = ctx.check_transaction(&tx, TransactionContext::Mempool).await;
-        assert_eq!(mempool.affected_accounts.len(), 1, "only BIP32 sees it in the mempool");
+            let tx = paying(1, &[&bip32_address, &addresses[2 * gap], &addresses[3 * gap]], 40_000);
+            let mempool = ctx.check_transaction(&tx, TransactionContext::Mempool).await;
+            assert_eq!(mempool.affected_accounts.len(), 1, "only BIP32 sees it in the mempool");
 
-        ctx.check_transaction(&paying(2, &[&addresses[1]], 7_000), TransactionContext::Mempool)
+            ctx.check_transaction(&paying(2, &[&addresses[1]], 7_000), TransactionContext::Mempool)
+                .await;
+            ctx.check_transaction(
+                &paying(3, &[&addresses[gap]], 7_000),
+                TransactionContext::Mempool,
+            )
             .await;
-        ctx.check_transaction(&paying(3, &[&addresses[gap]], 7_000), TransactionContext::Mempool)
-            .await;
-        let far = ctx.bip44_account().get_address_info(&addresses[2 * gap]).expect("far address");
-        assert!(!far.is_used());
-        assert!(!ctx.bip44_account().contains_address(&addresses[3 * gap]));
+            let far =
+                ctx.bip44_account().get_address_info(&addresses[2 * gap]).expect("far address");
+            assert!(!far.is_used());
+            assert!(!ctx.bip44_account().contains_address(&addresses[3 * gap]));
 
-        let lock = TransactionContext::InstantSend(InstantLock {
-            txid: tx.txid(),
-            ..InstantLock::default()
-        });
-        let result = ctx.check_transaction(&tx, lock).await;
-        assert!(!result.is_new_transaction);
-        assert_eq!(result.new_records.len(), 1, "BIP44 backfills a record");
-        assert_eq!(owned_output_count(&result.new_records[0]), 2, "the record holds both outputs");
+            let context = block.unwrap_or_else(|| {
+                TransactionContext::InstantSend(InstantLock {
+                    txid: tx.txid(),
+                    ..InstantLock::default()
+                })
+            });
+            let result = ctx.check_transaction(&tx, context.clone()).await;
+            assert!(!result.is_new_transaction);
+            assert_eq!(result.new_records.len(), 1, "BIP44 backfills a record at {context}");
+            let record = &result.new_records[0];
+            assert_eq!(owned_output_count(record), 2, "the record holds both outputs at {context}");
+            let credited = ctx.bip44_account().utxos.keys().filter(|o| o.txid == tx.txid()).count();
+            assert_eq!(credited, 2, "{context}");
 
-        let account = ctx.bip44_account();
-        for index in [2 * gap, 3 * gap] {
-            let info = account.get_address_info(&addresses[index]).expect("paid address derived");
-            assert!(info.is_used(), "the backfilled transaction pays index {index}");
+            let account = ctx.bip44_account();
+            for index in [2 * gap, 3 * gap] {
+                let info = account.get_address_info(&addresses[index]).expect("paid address");
+                assert!(info.is_used(), "the backfilled transaction pays index {index}");
+            }
+            assert!(account.contains_address(&addresses[3 * gap + 1]), "the window extends");
+            assert!(
+                result.new_addresses.iter().any(|d| d.info.address == addresses[3 * gap + 1]),
+                "the extension is reported with the backfilled record"
+            );
         }
-        assert!(account.contains_address(&addresses[3 * gap + 1]), "the window extends past it");
-        assert!(
-            result.new_addresses.iter().any(|d| d.info.address == addresses[3 * gap + 1]),
-            "the extension is reported with the backfilled record"
-        );
     }
 
     /// A late lock on a mined transaction that only a spend-only record holds is stale: an
@@ -4285,12 +4439,13 @@ mod tests {
         let mut ctx = TestWalletContext::new_random();
         let gap = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
         let addresses = bip44_receive_addresses(&ctx, 2 * gap as u32 + 1);
-        let bip32_xpub = ctx.wallet.accounts.standard_bip32_accounts[&0].account_xpub;
+        let bip32_xpub =
+            ctx.wallet.accounts.standard_bip32_accounts[&ChildIndex::ZERO].account_xpub;
         let bip32_address = ctx
             .managed_wallet
             .first_bip32_managed_account_mut()
             .expect("BIP32 account")
-            .next_receive_address(Some(&bip32_xpub), true)
+            .next_receive_address(Some(&bip32_xpub))
             .expect("BIP32 address");
 
         let funding = paying(1, &[&bip32_address], 50_000);
@@ -4368,32 +4523,78 @@ mod tests {
     async fn test_redelivered_finalized_transaction_owning_a_newly_derived_output_is_credited() {
         let mut ctx = TestWalletContext::new_random();
         let gap = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
-        let addresses = bip44_receive_addresses(&ctx, 2 * gap as u32 + 1);
+        let addresses = bip44_receive_addresses(&ctx, 3 * gap as u32 + 2);
 
-        let early = paying(1, &[&addresses[1], &addresses[2 * gap]], 40_000);
+        let early = paying(1, &[&addresses[1], &addresses[2 * gap], &addresses[3 * gap]], 40_000);
         let first = ctx.check_transaction(&early, in_chain_locked_block(100, 1)).await;
         assert_eq!(first.total_received, 40_000, "only index 1 is visible yet");
         let later = paying(2, &[&addresses[gap]], 7_000);
         ctx.check_transaction(&later, in_chain_locked_block(101, 2)).await;
+        assert!(!ctx.bip44_account().contains_address(&addresses[3 * gap]));
 
         let again = ctx.check_transaction(&early, in_chain_locked_block(100, 1)).await;
         let credited = ctx.bip44_account().utxos.keys().filter(|o| o.txid == early.txid()).count();
-        assert_eq!(credited, 2);
-        assert_eq!(ctx.managed_wallet.balance.total(), 87_000);
-        assert!(again.state_modified, "the credit is a state change in both configs");
+        assert_eq!(credited, 3);
+        assert_eq!(ctx.managed_wallet.balance.total(), 127_000);
         assert_eq!(again.updated_records.len(), 1, "the corrected record is re-emitted");
         let updated = &again.updated_records[0];
-        assert_eq!(owned_output_count(updated), 2);
-        assert_eq!(updated.net_amount, 80_000);
+        assert_eq!(owned_output_count(updated), 3);
+        assert_eq!(updated.net_amount, 120_000);
         assert_eq!(updated.direction, TransactionDirection::Incoming);
         assert!(updated.context.is_chain_locked());
         #[cfg(feature = "keep-finalized-transactions")]
-        assert_eq!(ctx.transaction(&early.txid()).net_amount, 80_000, "stored record");
+        assert_eq!(ctx.transaction(&early.txid()).net_amount, 120_000, "stored record");
 
         let settled = ctx.check_transaction(&early, in_chain_locked_block(100, 1)).await;
         assert!(settled.updated_records.is_empty());
-        assert!(!settled.state_modified);
-        assert_eq!(ctx.managed_wallet.balance.total(), 87_000);
+        assert_eq!(ctx.managed_wallet.balance.total(), 127_000);
+    }
+
+    /// A foreign-funded asset lock whose credit outputs pay `value` to each of `addresses`.
+    fn asset_lock_paying(seed: u8, addresses: &[&Address], value: u64) -> Transaction {
+        let mut tx = paying(seed, addresses, value);
+        tx.version = 3;
+        let credit_outputs = mem::take(&mut tx.output);
+        tx.special_transaction_payload =
+            Some(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
+                version: 1,
+                credit_outputs,
+            }));
+        tx
+    }
+
+    /// The same cascade on a keys-only account: its window advances over every key the
+    /// finalized transaction pays on one re-delivery.
+    #[tokio::test]
+    async fn test_redelivered_finalized_transaction_advances_a_keys_account_over_every_key() {
+        fn identity(ctx: &TestWalletContext) -> &ManagedCoreKeysAccount {
+            ctx.managed_wallet.identity_registration_managed_account().expect("identity account")
+        }
+        let mut ctx = TestWalletContext::new_random();
+        let gap = DEFAULT_SPECIAL_GAP_LIMIT;
+        let account = ctx.wallet.accounts.identity_registration.as_ref().expect("identity account");
+        let keys: Vec<Address> = (0..3 * gap + 2)
+            .map(|index| account.derive_address_at(AddressPoolType::Absent, index, None).unwrap())
+            .collect();
+        let gap = gap as usize;
+
+        let early = asset_lock_paying(1, &[&keys[1], &keys[2 * gap], &keys[3 * gap]], 40_000);
+        ctx.check_transaction(&early, in_chain_locked_block(100, 1)).await;
+        #[cfg(not(feature = "keep-finalized-transactions"))]
+        {
+            assert!(identity(&ctx).transaction_is_finalized(&early.txid()));
+            assert!(!identity(&ctx).transactions().contains_key(&early.txid()));
+        }
+        let later = asset_lock_paying(2, &[&keys[gap]], 7_000);
+        ctx.check_transaction(&later, in_chain_locked_block(101, 2)).await;
+        let second = identity(&ctx).get_address_info(&keys[2 * gap]).expect("watched");
+        assert!(!second.is_used());
+        assert!(!identity(&ctx).contains_address(&keys[3 * gap]));
+
+        ctx.check_transaction(&early, in_chain_locked_block(100, 1)).await;
+        let third = identity(&ctx).get_address_info(&keys[3 * gap]).expect("derived");
+        assert!(third.is_used(), "the re-delivered transaction pays index {}", 3 * gap);
+        assert!(identity(&ctx).contains_address(&keys[3 * gap + 1]));
     }
 
     /// A host that keeps only the emitted records, and on load restores the
@@ -4504,8 +4705,25 @@ mod tests {
                 assert_eq!(again.updated_records[0].net_amount, 80_000, "{format}");
             } else {
                 assert!(again.updated_records.is_empty(), "{format}");
-                assert!(again.state_modified, "{format}");
             }
+        }
+
+        // A legacy account confirms before marking its addresses used: one cascade step per
+        // re-delivery, and each coin is credited once.
+        let mut ctx = TestWalletContext::new_random();
+        let gap = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
+        let addresses = bip44_receive_addresses(&ctx, 3 * gap as u32 + 1);
+        let early = paying(1, &[&addresses[1], &addresses[2 * gap], &addresses[3 * gap]], 40_000);
+        ctx.check_transaction(&early, in_chain_locked_block(100, 1)).await;
+        let account = ctx.managed_wallet.first_bip44_managed_account_mut().unwrap();
+        *account = without_summaries(account);
+        let later = paying(2, &[&addresses[gap]], 7_000);
+        ctx.check_transaction(&later, in_chain_locked_block(101, 2)).await;
+        for (coins, total) in [(2, 87_000), (3, 127_000), (3, 127_000)] {
+            ctx.check_transaction(&early, in_chain_locked_block(100, 1)).await;
+            let credited =
+                ctx.bip44_account().utxos.keys().filter(|o| o.txid == early.txid()).count();
+            assert_eq!((credited, ctx.managed_wallet.balance.total()), (coins, total));
         }
     }
 
@@ -4671,7 +4889,7 @@ mod tests {
     async fn test_coinjoin_internal_output_keeps_its_role_across_a_late_input_and_a_rescan() {
         let mut ctx = TestWalletContext::new_random();
         let gap = DEFAULT_COINJOIN_GAP_LIMIT;
-        let account = &ctx.wallet.accounts.coinjoin_accounts[&0];
+        let account = &ctx.wallet.accounts.coinjoin_accounts[&ChildIndex::ZERO];
         let external = account.derive_receive_addresses(0, 2).unwrap();
         let internal = account.derive_change_addresses(0, 2 * gap).unwrap();
         let (near, far) = (&internal[gap as usize - 1], &internal[2 * gap as usize - 1]);
@@ -4698,5 +4916,105 @@ mod tests {
         let roles =
             |r: &TransactionRecord| r.output_details.iter().map(|d| d.role).collect::<Vec<_>>();
         assert_eq!(roles(&coinjoin(&ctx).transactions()[&spend.txid()]), roles(&corrected));
+    }
+
+    /// Outputs adding up past `MAX_MONEY` make a transaction invalid, so the
+    /// wallet records nothing for it.
+    #[tokio::test]
+    async fn test_outputs_beyond_max_money_are_refused() {
+        for (values, accepted) in [
+            (&[MAX_MONEY][..], true),
+            (&[MAX_MONEY + 1][..], false),
+            (&[MAX_MONEY, MAX_MONEY][..], false),
+            (&[u64::MAX, 1][..], false),
+        ] {
+            for context in [TransactionContext::Mempool, in_block(100, 1)] {
+                let mut ctx = TestWalletContext::new_random();
+                let mut tx = paying(1, &[&ctx.receive_address], 0);
+                tx.output = values
+                    .iter()
+                    .map(|&value| TxOut {
+                        value,
+                        script_pubkey: ctx.receive_address.script_pubkey(),
+                    })
+                    .collect();
+                let result = ctx.check_transaction(&tx, context).await;
+                assert_eq!(result.is_relevant, accepted, "{values:?}");
+                assert_eq!(ctx.bip44_account().transactions().contains_key(&tx.txid()), accepted);
+                assert_eq!(ctx.bip44_account().utxos.is_empty(), !accepted);
+            }
+        }
+    }
+
+    /// Spending coins worth more than `MAX_MONEY` makes a transaction
+    /// invalid, so the wallet keeps the coins and records nothing for it.
+    #[tokio::test]
+    async fn test_spending_coins_beyond_max_money_is_refused() {
+        let mut ctx = TestWalletContext::new_random();
+        let addresses = bip44_receive_addresses(&ctx, 2);
+        let first = paying(1, &[&addresses[0]], MAX_MONEY);
+        let second = paying(2, &[&addresses[1]], MAX_MONEY);
+        ctx.check_transaction(&first, in_block(100, 1)).await;
+        ctx.check_transaction(&second, in_block(100, 1)).await;
+
+        let foreign = TestWalletContext::new_random().receive_address;
+        let mut spend = paying(3, &[&foreign], 1_000);
+        spend.input[0].previous_output = OutPoint::new(first.txid(), 0);
+        let mut input = spend.input[0].clone();
+        input.previous_output = OutPoint::new(second.txid(), 0);
+        spend.input.push(input);
+        let result = ctx.check_transaction(&spend, in_block(101, 2)).await;
+
+        assert!(!result.is_relevant);
+        assert!(!ctx.bip44_account().transactions().contains_key(&spend.txid()));
+        assert_eq!(ctx.bip44_account().utxos.len(), 2);
+        assert_eq!(ctx.managed_wallet.balance.total(), 2 * MAX_MONEY);
+    }
+
+    /// A coin that two accounts track counts once per account toward
+    /// `MAX_MONEY`, so spending it is accepted.
+    #[tokio::test]
+    async fn test_spending_a_coin_two_accounts_track_is_accepted() {
+        let mut ctx = TestWalletContext::new_random();
+        let second = AccountType::Standard {
+            index: ChildIndex::new_const(1),
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        ctx.managed_wallet.add_managed_account_from_xpub(second, ctx.xpub).unwrap();
+        let funding = paying(1, &[&ctx.receive_address], MAX_MONEY / 2 + 1);
+        let funded = ctx.check_transaction(&funding, in_block(100, 1)).await;
+        assert_eq!(funded.affected_accounts.len(), 2);
+
+        let foreign = TestWalletContext::new_random().receive_address;
+        let mut spend = paying(2, &[&foreign], 1_000);
+        spend.input[0].previous_output = OutPoint::new(funding.txid(), 0);
+        let result = ctx.check_transaction(&spend, in_block(101, 2)).await;
+
+        assert_eq!(result.affected_accounts.len(), 2);
+        assert!(ctx.bip44_account().utxos.is_empty());
+    }
+
+    /// A funding transaction arriving after its spender adds no input that
+    /// would take the spender's inputs past `MAX_MONEY`.
+    #[tokio::test]
+    async fn test_late_input_beyond_max_money_is_not_attributed() {
+        let mut ctx = TestWalletContext::new_random();
+        let addresses = bip44_receive_addresses(&ctx, 2);
+        let early = paying(1, &[&addresses[0]], MAX_MONEY);
+        let late = paying(2, &[&addresses[1]], MAX_MONEY);
+        ctx.check_transaction(&early, in_block(100, 1)).await;
+
+        let foreign = TestWalletContext::new_random().receive_address;
+        let mut spend = paying(3, &[&foreign], 1_000);
+        spend.input[0].previous_output = OutPoint::new(early.txid(), 0);
+        let mut input = spend.input[0].clone();
+        input.previous_output = OutPoint::new(late.txid(), 0);
+        spend.input.push(input);
+        ctx.check_transaction(&spend, in_block(101, 2)).await;
+        ctx.check_transaction(&late, in_block(102, 3)).await;
+
+        let record = ctx.transaction(&spend.txid());
+        assert_eq!(record.input_details.len(), 1);
+        assert_eq!(record.net_amount, -(MAX_MONEY as i64));
     }
 }

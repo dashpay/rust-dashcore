@@ -1,86 +1,105 @@
 //! Segment management and persistence for items implementing the Persistable trait.
 
 use std::{
+    any,
     collections::{HashMap, HashSet},
-    fs::{self, File},
-    io::{BufReader, Seek, SeekFrom},
+    fs,
     ops::Range,
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::Instant,
 };
 
 use dashcore::{
     block::{Header as BlockHeader, Version},
-    consensus::{encode, Decodable, Encodable},
+    consensus::{Decodable, Encodable},
     hash_types::FilterHeader,
     Block, BlockHash, CompactTarget,
 };
 
 use crate::{
     error::StorageResult,
-    storage::io::atomic_write_items,
+    storage::io::ChecksummedFile,
     types::{HashedBlock, HashedBlockHeader},
     StorageError,
 };
 
-pub(super) trait Persistable: Sized + Encodable + Decodable + PartialEq + Clone {
+pub(super) trait Persistable:
+    Sized + Encodable + Decodable + PartialEq + Clone + 'static
+{
     const SEGMENT_PREFIX: &'static str = "segment";
     const DATA_FILE_EXTENSION: &'static str = "dat";
     const ITEMS_PER_SEGMENT: u32;
     /// The encoded size of every item, when it is fixed.
     const ENCODED_SIZE: Option<u64> = None;
+    /// Whether every height between the first and the last item must hold one.
+    const CONTIGUOUS: bool = false;
 
     fn segment_file_name(segment_id: u32) -> String {
         format!("{}_{:06}.{}", Self::SEGMENT_PREFIX, segment_id, Self::DATA_FILE_EXTENSION)
     }
 
-    fn sentinel() -> Self;
+    /// Returns the value that marks an empty slot.
+    fn sentinel() -> &'static Self;
 }
 
 impl Persistable for Vec<u8> {
     const ITEMS_PER_SEGMENT: u32 = 2_000;
+    const CONTIGUOUS: bool = true;
 
-    fn sentinel() -> Self {
-        vec![]
+    fn sentinel() -> &'static Self {
+        static SENTINEL: Vec<u8> = Vec::new();
+        &SENTINEL
     }
 }
 
 impl Persistable for HashedBlockHeader {
     const ITEMS_PER_SEGMENT: u32 = 10_000;
     const ENCODED_SIZE: Option<u64> = Some(112);
+    const CONTIGUOUS: bool = true;
 
-    fn sentinel() -> Self {
-        let header = BlockHeader {
-            version: Version::from_consensus(i32::MAX), // Invalid version
-            prev_blockhash: BlockHash::from_byte_array([0xFF; 32]), // All 0xFF pattern
-            merkle_root: dashcore::hashes::sha256d::Hash::from_byte_array([0xFF; 32]).into(),
-            time: u32::MAX,                                  // Far future timestamp
-            bits: CompactTarget::from_consensus(0xFFFFFFFF), // Invalid difficulty
-            nonce: u32::MAX,
-        };
+    fn sentinel() -> &'static Self {
+        // A lazy static, since building it X11-hashes the header.
+        static SENTINEL: LazyLock<HashedBlockHeader> = LazyLock::new(|| {
+            let header = BlockHeader {
+                version: Version::from_consensus(i32::MAX), // Invalid version
+                prev_blockhash: BlockHash::from_byte_array([0xFF; 32]), // All 0xFF pattern
+                merkle_root: dashcore::hashes::sha256d::Hash::from_byte_array([0xFF; 32]).into(),
+                time: u32::MAX, // Far future timestamp
+                bits: CompactTarget::from_consensus(0xFFFFFFFF), // Invalid difficulty
+                nonce: u32::MAX,
+            };
+            HashedBlockHeader::from(header)
+        });
 
-        Self::from(header)
+        &SENTINEL
     }
 }
 
 impl Persistable for FilterHeader {
     const ITEMS_PER_SEGMENT: u32 = 50_000;
     const ENCODED_SIZE: Option<u64> = Some(32);
+    const CONTIGUOUS: bool = true;
 
-    fn sentinel() -> Self {
-        FilterHeader::from_byte_array([0u8; 32])
+    fn sentinel() -> &'static Self {
+        static SENTINEL: FilterHeader = FilterHeader::from_byte_array([0; 32]);
+        &SENTINEL
     }
 }
 
 impl Persistable for HashedBlock {
     const ITEMS_PER_SEGMENT: u32 = 1_000;
 
-    fn sentinel() -> Self {
-        let block = Block {
-            header: *HashedBlockHeader::sentinel().header(),
-            txdata: Vec::new(),
-        };
-        Self::from(block)
+    fn sentinel() -> &'static Self {
+        // A lazy static, since building it X11-hashes the header.
+        static SENTINEL: LazyLock<HashedBlock> = LazyLock::new(|| {
+            HashedBlock::from(Block {
+                header: *HashedBlockHeader::sentinel().header(),
+                txdata: Vec::new(),
+            })
+        });
+
+        &SENTINEL
     }
 }
 
@@ -148,7 +167,7 @@ impl<I: Persistable> SegmentCache<I> {
     /// `.{extension}` fixtures must parse as a `u32`, so trailing junk
     /// (`segment_000000junk.dat`) is rejected and ids longer than the
     /// zero-padding width (`segment_1000000.dat`) are accepted, not truncated.
-    fn parse_segment_id(file_name: &str) -> Option<u32> {
+    pub(super) fn parse_segment_id(file_name: &str) -> Option<u32> {
         let separator = format!("{}_", I::SEGMENT_PREFIX);
         let suffix = format!(".{}", I::DATA_FILE_EXTENSION);
 
@@ -183,7 +202,7 @@ impl<I: Persistable> SegmentCache<I> {
         if self.segments.contains_key(segment_id) {
             tracing::trace!(
                 "SegmentCache<{}>: segment {segment_id} cache hit",
-                std::any::type_name::<I>()
+                any::type_name::<I>()
             );
             let segment =
                 self.segments.get_mut(segment_id).expect("We already checked that it exists");
@@ -195,8 +214,8 @@ impl<I: Persistable> SegmentCache<I> {
                 self.segments.iter().min_by_key(|(_, s)| s.last_accessed).map(|(k, _)| *k);
 
             if let Some(key) = key_to_evict {
-                if let Some(segment) = self.segments.get_mut(&key) {
-                    segment.persist(&self.segments_dir).await?;
+                if self.segments.get(&key).is_some_and(|s| s.state == SegmentState::Dirty) {
+                    Self::persist_in_order(&mut self.segments, &self.segments_dir, key).await?;
                 }
                 self.segments.remove(&key);
             }
@@ -206,7 +225,7 @@ impl<I: Persistable> SegmentCache<I> {
         if segment.state == SegmentState::Clean {
             tracing::trace!(
                 "SegmentCache<{}>: segment {segment_id} cache miss",
-                std::any::type_name::<I>()
+                any::type_name::<I>()
             );
         }
 
@@ -216,7 +235,7 @@ impl<I: Persistable> SegmentCache<I> {
 
     /// Load a contiguous range of items by height.
     ///
-    /// Returns `StorageError::InvalidArgument` when the requested range extends
+    /// Returns `StorageError::ReadFailed` when the requested range extends
     /// above the tip. Callers reading across a truncation boundary must clamp
     /// their range to `tip_height` first, or fall back to per-item reads via
     /// `get_item`, which returns `Ok(None)` for those slots.
@@ -229,7 +248,7 @@ impl<I: Persistable> SegmentCache<I> {
         // Reject ranges that extend past the current tip, including the
         // sentinel tail a `truncate_above` leaves in the boundary segment.
         if end > self.next_height() {
-            return Err(StorageError::InvalidArgument(format!(
+            return Err(StorageError::ReadFailed(format!(
                 "get_items range {height_range:?} extends above tip {:?}",
                 self.tip_height
             )));
@@ -240,7 +259,7 @@ impl<I: Persistable> SegmentCache<I> {
         // read would trip the `first_valid_offset` debug assertion below in
         // debug builds, and silently hand back sentinel data in release builds.
         if self.start_height.is_none_or(|lowest| start < lowest) {
-            return Err(StorageError::InvalidArgument(format!(
+            return Err(StorageError::ReadFailed(format!(
                 "get_items range {height_range:?} begins below the lowest stored height {:?}",
                 self.start_height
             )));
@@ -309,7 +328,7 @@ impl<I: Persistable> SegmentCache<I> {
     /// Unlike `get_items()`, this does not assert dense storage, safe for sparse data.
     ///
     /// For heights above the tip this returns `Ok(None)` rather than the
-    /// `StorageError::InvalidArgument` that `get_items` returns. Callers must
+    /// `StorageError::ReadFailed` that `get_items` returns. Callers must
     /// not interpret `Ok(None)` here as a fallback for an error from `get_items`.
     /// The two APIs report truncated slots differently by design.
     pub async fn get_item(&mut self, height: u32) -> StorageResult<Option<I>> {
@@ -327,18 +346,14 @@ impl<I: Persistable> SegmentCache<I> {
         // own, without loading the segment.
         let item = match I::ENCODED_SIZE {
             Some(size) if !self.segments.contains_key(&segment_id) => {
-                let mut file =
-                    File::open(self.segments_dir.join(I::segment_file_name(segment_id)))?;
+                let path = self.segments_dir.join(I::segment_file_name(segment_id));
 
-                file.seek(SeekFrom::Start(offset as u64 * size))?;
-
-                I::consensus_decode(&mut BufReader::new(file))
-                    .map_err(|e| StorageError::ReadFailed(format!("Failed to decode item: {e}")))?
+                ChecksummedFile::new(path).read_unverified_at(offset as u64 * size)?
             }
             _ => self.get_segment_mut(&segment_id).await?.get_single(offset).clone(),
         };
 
-        Ok(Some(item).filter(|item| *item != I::sentinel()))
+        Ok(Some(item).filter(|item| item != I::sentinel()))
     }
 
     pub async fn store_items_at_height(
@@ -480,11 +495,27 @@ impl<I: Persistable> SegmentCache<I> {
     pub async fn persist(&mut self, segments_dir: impl Into<PathBuf>) {
         let segments_dir = segments_dir.into();
 
-        for (id, segments) in self.segments.iter_mut() {
-            if let Err(e) = segments.persist(&segments_dir).await {
-                tracing::error!("Failed to persist segment with id {id}: {e}");
-            }
+        if let Err(e) = Self::persist_in_order(&mut self.segments, &segments_dir, u32::MAX).await {
+            tracing::error!("Failed to persist segments in {segments_dir:?}: {e}");
         }
+    }
+
+    /// Persists the segments up to `max_id` by ascending id and stops at the first failure.
+    ///
+    /// A crash or failed write then never leaves a segment on disk above an unwritten one.
+    async fn persist_in_order(
+        segments: &mut HashMap<u32, Segment<I>>,
+        segments_dir: &Path,
+        max_id: u32,
+    ) -> StorageResult<()> {
+        let mut segments: Vec<_> = segments.iter_mut().filter(|(id, _)| **id <= max_id).collect();
+        segments.sort_unstable_by_key(|(id, _)| **id);
+
+        for (_, segment) in segments {
+            segment.persist(segments_dir).await?;
+        }
+
+        Ok(())
     }
 
     async fn remove_segment(&mut self, id: u32) -> StorageResult<()> {
@@ -540,7 +571,7 @@ impl<I: Persistable> Segment<I> {
 
     fn new(segment_id: u32, mut items: Vec<I>, state: SegmentState) -> Self {
         debug_assert!(items.len() <= Self::ITEMS_PER_SEGMENT as usize);
-        items.resize(Self::ITEMS_PER_SEGMENT as usize, I::sentinel());
+        items.resize(Self::ITEMS_PER_SEGMENT as usize, I::sentinel().clone());
 
         Self {
             segment_id,
@@ -554,7 +585,7 @@ impl<I: Persistable> Segment<I> {
         let sentinel = I::sentinel();
 
         for (index, item) in self.items.iter().enumerate() {
-            if item != &sentinel {
+            if item != sentinel {
                 return Some(index as u32);
             }
         }
@@ -566,7 +597,7 @@ impl<I: Persistable> Segment<I> {
         let sentinel = I::sentinel();
 
         for (index, item) in self.items.iter().enumerate().rev() {
-            if item != &sentinel {
+            if item != sentinel {
                 return Some(index as u32);
             }
         }
@@ -579,31 +610,10 @@ impl<I: Persistable> Segment<I> {
         let segment_path = base_path.join(I::segment_file_name(segment_id));
 
         let (items, state) = if segment_path.exists() {
-            let file = File::open(&segment_path)?;
-            let mut reader = BufReader::new(file);
-            let mut items = Vec::with_capacity(Segment::<I>::ITEMS_PER_SEGMENT as usize);
-
-            loop {
-                match I::consensus_decode(&mut reader) {
-                    Ok(item) => items.push(item),
-                    Err(encode::Error::Io(ref e))
-                        if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-                    {
-                        break
-                    }
-                    Err(e) => {
-                        return Err(StorageError::ReadFailed(format!(
-                            "Failed to decode item: {}",
-                            e
-                        )))
-                    }
-                }
-            }
-
-            (items, SegmentState::Clean)
+            (ChecksummedFile::new(segment_path).read().await?, SegmentState::Clean)
         } else {
             let mut vec = Vec::new();
-            vec.resize(Self::ITEMS_PER_SEGMENT as usize, I::sentinel());
+            vec.resize(Self::ITEMS_PER_SEGMENT as usize, I::sentinel().clone());
             (vec, SegmentState::Dirty)
         };
 
@@ -622,7 +632,7 @@ impl<I: Persistable> Segment<I> {
             return Err(StorageError::WriteFailed(format!("Failed to persist segment: {}", e)));
         }
 
-        atomic_write_items(&path, &self.items).await?;
+        ChecksummedFile::new(path).write(&self.items).await?;
 
         self.state = SegmentState::Clean;
         Ok(())
@@ -639,7 +649,7 @@ impl<I: Persistable> Segment<I> {
         let mut changed = false;
 
         for slot in &mut self.items[start..] {
-            if *slot != sentinel {
+            if slot != sentinel {
                 *slot = sentinel.clone();
                 changed = true;
             }
@@ -660,7 +670,7 @@ impl<I: Persistable> Segment<I> {
         // sentinel items, feel free to remove this debug assert.
         // This a bug prevention mechanism based on the assumption that
         // we are not storing an already valid and stored item.
-        debug_assert!(self.items[offset] == I::sentinel());
+        debug_assert!(self.items[offset] == *I::sentinel());
 
         self.items[offset] = item;
 
@@ -688,7 +698,7 @@ impl<I: Persistable> Segment<I> {
             let sentinel = I::sentinel();
             for item in res {
                 debug_assert!(
-                    *item != sentinel,
+                    item != sentinel,
                     "Found a gap in segment {} in interval [{},{})",
                     self.segment_id,
                     range.start,
@@ -702,10 +712,29 @@ impl<I: Persistable> Segment<I> {
 }
 
 #[cfg(test)]
+impl<I: Persistable> SegmentCache<I> {
+    /// Stores `items` in `dir` and puts back the first segment as it was after the first 100,
+    /// as a kill after segment 1 reached disk but before segment 0 was rewritten leaves it.
+    pub(super) async fn store_with_stale_first_segment(dir: &Path, items: &[I]) {
+        let first_segment = dir.join(I::segment_file_name(0));
+        let mut cache = Self::load_or_new(dir).await.unwrap();
+        cache.store_items_at_height(&items[..100], 0).await.unwrap();
+        cache.persist(dir).await;
+        let stale_first_segment = fs::read(&first_segment).unwrap();
+        cache.store_items_at_height(&items[100..], 100).await.unwrap();
+        cache.persist(dir).await;
+        fs::write(&first_segment, stale_first_segment).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use std::fs;
+
     use tempfile::TempDir;
 
     use super::*;
+    use crate::test_utils::corrupt_file;
 
     #[tokio::test]
     async fn test_segment_cache_eviction() {
@@ -830,6 +859,11 @@ mod tests {
             loaded_segment.get(MAX_ITEMS / 2 - 1..MAX_ITEMS / 2),
             [FilterHeader::dummy(MAX_ITEMS / 2 - 1)]
         );
+
+        corrupt_file(&tmp_dir.path().join(FilterHeader::segment_file_name(segment_id)));
+
+        let result = Segment::<FilterHeader>::load(tmp_dir.path(), segment_id).await;
+        assert!(matches!(result, Err(StorageError::Corruption(_))));
     }
 
     #[tokio::test]
@@ -1004,7 +1038,7 @@ mod tests {
         // than bring it back as sentinels.
         assert!(matches!(
             cache.get_items(ITEMS_PER_SEGMENT..ITEMS_PER_SEGMENT + 5).await,
-            Err(StorageError::InvalidArgument(_))
+            Err(StorageError::ReadFailed(_))
         ));
 
         cache.persist(tmp_dir.path()).await;
@@ -1024,8 +1058,8 @@ mod tests {
         // Reading past the truncated tip would land in the boundary segment's
         // sentinel tail. Fail fast instead of panicking on the
         // `last_valid_offset` debug_assert.
-        assert!(matches!(cache.get_items(0..15).await, Err(StorageError::InvalidArgument(_))));
-        assert!(matches!(cache.get_items(8..11).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(0..15).await, Err(StorageError::ReadFailed(_))));
+        assert!(matches!(cache.get_items(8..11).await, Err(StorageError::ReadFailed(_))));
 
         let kept = cache.get_items(0..10).await.unwrap();
         assert_eq!(kept, items[0..10]);
@@ -1140,9 +1174,9 @@ mod tests {
 
         // Entirely below the stored range (the #892 shape: a scan start far
         // below tip-region storage, within the same segment).
-        assert!(matches!(cache.get_items(100..200).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(100..200).await, Err(StorageError::ReadFailed(_))));
         // Straddling the lowest stored height.
-        assert!(matches!(cache.get_items(895..905).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(895..905).await, Err(StorageError::ReadFailed(_))));
         // The stored range itself is readable.
         assert_eq!(cache.get_items(900..910).await.unwrap(), items);
 
@@ -1151,12 +1185,12 @@ mod tests {
         const ITEMS_PER_SEGMENT: u32 = Segment::<FilterHeader>::ITEMS_PER_SEGMENT;
         let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
         cache.store_items_at_height(&items, ITEMS_PER_SEGMENT + 5).await.unwrap();
-        assert!(matches!(cache.get_items(100..200).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(100..200).await, Err(StorageError::ReadFailed(_))));
 
         // An empty cache rejects every range.
         let mut cache =
             SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path().join("empty")).await.unwrap();
-        assert!(matches!(cache.get_items(0..1).await, Err(StorageError::InvalidArgument(_))));
+        assert!(matches!(cache.get_items(0..1).await, Err(StorageError::ReadFailed(_))));
     }
 
     #[tokio::test]
@@ -1234,6 +1268,53 @@ mod tests {
         assert_eq!(reloaded.start_height(), None);
     }
 
+    #[tokio::test]
+    async fn test_persist_stops_at_first_failed_segment() {
+        let tmp_dir = TempDir::new().unwrap();
+        let items = FilterHeader::dummy_batch(0..FilterHeader::ITEMS_PER_SEGMENT + 10);
+
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        cache.store_items_at_height(&items, 0).await.unwrap();
+
+        // A directory at the segment 0 path makes its write fail.
+        fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(0))).unwrap();
+        cache.persist(tmp_dir.path()).await;
+
+        assert!(!tmp_dir.path().join(FilterHeader::segment_file_name(1)).exists());
+    }
+
+    #[tokio::test]
+    async fn test_eviction_persists_lower_dirty_segments_first() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        for (id, offset) in [(0, 0), (1, 0), (0, 1)] {
+            cache.get_segment_mut(&id).await.unwrap().insert(FilterHeader::dummy(id), offset);
+        }
+
+        // Segment 1 is the least recently used, so loading segment 2 evicts it.
+        cache.get_segment_mut(&2).await.unwrap();
+
+        assert!(tmp_dir.path().join(FilterHeader::segment_file_name(1)).exists());
+        assert!(tmp_dir.path().join(FilterHeader::segment_file_name(0)).exists());
+    }
+
+    #[tokio::test]
+    async fn test_eviction_of_clean_segment_writes_nothing() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache = SegmentCache::<FilterHeader>::load_or_new(tmp_dir.path()).await.unwrap();
+        cache.get_segment_mut(&1).await.unwrap().insert(FilterHeader::dummy(1), 0);
+        cache.persist(tmp_dir.path()).await;
+        cache.get_segment_mut(&0).await.unwrap().insert(FilterHeader::dummy(0), 0);
+
+        // A directory at the segment 0 path makes its write fail.
+        fs::create_dir(tmp_dir.path().join(FilterHeader::segment_file_name(0))).unwrap();
+
+        // Segment 1 is clean and the least recently used, so loading segment 2 evicts it.
+        cache.get_segment_mut(&2).await.unwrap();
+        assert!(cache.segments.contains_key(&0));
+        assert!(!cache.segments.contains_key(&1));
+    }
+
     #[test]
     fn test_parse_segment_id() {
         type Cache = SegmentCache<FilterHeader>;
@@ -1271,6 +1352,17 @@ mod tests {
             SegmentCache::<Vec<u8>>::parse_segment_id(&<Vec<u8>>::segment_file_name(7)),
             Some(7)
         );
+    }
+
+    #[test]
+    fn test_cached_sentinels_carry_their_header_hash() {
+        // Equality ignores the cached hash, so a wrong one would only show in persisted segments.
+        let header = HashedBlockHeader::sentinel();
+        assert_eq!(*header.hash(), header.header().block_hash());
+
+        let block = HashedBlock::sentinel();
+        assert_eq!(*block.hash(), block.block().block_hash());
+        assert_eq!(block.block().header, *header.header());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::account::{AccountType, StandardAccountType};
 use crate::bip32::{ChildNumber, DerivationPath};
 use crate::mnemonic::Mnemonic;
 use crate::wallet::Wallet;
+use crate::ChildIndex;
 use crate::Network;
 
 #[test]
@@ -14,16 +15,13 @@ fn test_account_index_overflow() {
     const MAX_HARDENED_INDEX: u32 = 0x7FFFFFFF;
 
     let account_type = AccountType::Standard {
-        index: MAX_HARDENED_INDEX,
+        index: ChildIndex::new_const(MAX_HARDENED_INDEX),
         standard_account_type: StandardAccountType::BIP44Account,
     };
 
-    // This should succeed
-    let result = account_type.derivation_path(Network::Testnet);
-    assert!(result.is_ok());
-
-    // Test overflow scenario (would need custom type to test properly)
-    // In practice, the index is limited by the AccountType enum definition
+    let path = account_type.derivation_path(Network::Testnet);
+    assert_eq!(path.to_string(), "m/44'/1'/2147483647'");
+    assert!(ChildIndex::new(MAX_HARDENED_INDEX + 1).is_err());
 }
 
 #[test]
@@ -137,7 +135,7 @@ fn test_duplicate_account_handling() {
 
     // Add an account
     let account_type = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
 
@@ -155,7 +153,7 @@ fn test_duplicate_account_handling() {
 #[test]
 fn test_extreme_gap_limit() {
     use crate::bip32::DerivationPath;
-    use crate::managed_account::address_pool::{AddressPool, AddressPoolType};
+    use crate::managed_account::address_pool::{AddressPool, AddressPoolType, MAX_GAP_LIMIT};
 
     // Test with extremely large gap limit
     let base_path = DerivationPath::from(vec![ChildNumber::from(0)]);
@@ -166,8 +164,7 @@ fn test_extreme_gap_limit() {
         Network::Testnet,
     );
 
-    // Should handle large gap limits without issues
-    assert_eq!(pool.gap_limit, 10000);
+    assert_eq!(pool.gap_limit(), MAX_GAP_LIMIT);
 
     // Test with zero gap limit
     let zero_gap_pool = AddressPool::new_without_generation(
@@ -176,7 +173,7 @@ fn test_extreme_gap_limit() {
         0,
         Network::Testnet,
     );
-    assert_eq!(zero_gap_pool.gap_limit, 0);
+    assert_eq!(zero_gap_pool.gap_limit(), 1);
 }
 
 #[test]
@@ -299,7 +296,7 @@ fn test_wallet_recovery_with_missing_accounts() {
     wallet
         .add_account(
             AccountType::Standard {
-                index: 2,
+                index: ChildIndex::new_const(2),
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             None,
@@ -309,7 +306,7 @@ fn test_wallet_recovery_with_missing_accounts() {
     wallet
         .add_account(
             AccountType::Standard {
-                index: 5,
+                index: ChildIndex::new_const(5),
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             None,

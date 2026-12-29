@@ -1,5 +1,6 @@
 use dashcore::{Address, Network, Transaction, Txid};
 
+use crate::ChildIndex;
 use crate::{
     account::{ManagedCoreFundsAccount, TransactionRecord},
     managed_account::managed_account_trait::ManagedAccountTrait,
@@ -43,14 +44,14 @@ impl TestWalletContext {
         let xpub = wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("Should have BIP44 account")
             .account_xpub;
 
         let receive_address = managed_wallet
             .first_bip44_managed_account_mut()
             .expect("Should have managed account")
-            .next_receive_address(Some(&xpub), true)
+            .next_receive_address(Some(&xpub))
             .expect("Should get address");
 
         Self {

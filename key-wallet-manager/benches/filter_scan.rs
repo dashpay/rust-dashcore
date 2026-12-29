@@ -15,6 +15,7 @@
 //! Run with:
 //! `cargo bench -p key-wallet-manager --bench filter_scan`
 
+use key_wallet::ChildIndex;
 use std::collections::HashMap;
 use std::hint::black_box;
 
@@ -44,17 +45,20 @@ const USED_ADDRESSES: [u32; 3] = [500, 2_000, 6_000];
 
 type Manager = WalletManager<ManagedWalletInfo>;
 
+/// The BIP-39 test vector mnemonic: fixed key material for a reproducible query set.
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
 /// Build a wallet whose CoinJoin account carries `used` spent single-use
 /// addresses, [`LIVE_UTXOS`] still-funded ones, and the default gap-limit
 /// lookahead of unused addresses above them.
 ///
-/// The wallet is created from a fresh random mnemonic each run: the
-/// workload is defined entirely by the pool/UTXO counts, so the timings
-/// are stable across runs without pinning key material.
+/// The wallet comes from a fixed mnemonic, so every run derives the same
+/// scripts and the filter matching does the same work.
 fn wallet_with_mixing_history(used: u32) -> (Manager, [u8; 32]) {
     let mut manager = Manager::new(Network::Regtest);
     let wallet_id = manager
-        .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::Default)
+        .create_wallet_from_mnemonic(MNEMONIC, 0, WalletAccountCreationOptions::Default)
         .expect("create wallet");
 
     let key_source = KeySource::Public(
@@ -63,13 +67,17 @@ fn wallet_with_mixing_history(used: u32) -> (Manager, [u8; 32]) {
             .expect("wallet")
             .accounts
             .coinjoin_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("CoinJoin account 0")
             .account_xpub,
     );
 
     let info = manager.get_wallet_info_mut(&wallet_id).expect("wallet info");
-    let coinjoin = info.accounts.coinjoin_accounts.get_mut(&0).expect("managed CoinJoin account");
+    let coinjoin = info
+        .accounts
+        .coinjoin_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .expect("managed CoinJoin account");
 
     // Extend the external (mixed-coin) branch so the pool holds `used`
     // historical addresses plus the pre-generated gap window above them.
@@ -82,7 +90,7 @@ fn wallet_with_mixing_history(used: u32) -> (Manager, [u8; 32]) {
             panic!("expected CoinJoin managed account type");
         };
         external_addresses
-            .generate_addresses(used, &key_source, true)
+            .generate_addresses(used, &key_source)
             .expect("derive CoinJoin addresses");
         external_addresses.all_addresses()
     };

@@ -1,11 +1,14 @@
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
+use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::sync_manager::ensure_not_started;
 use crate::sync::{
     FiltersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
+use crate::validation::{FilterValidationInput, FilterValidator, Validator};
 use async_trait::async_trait;
+use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::WalletInterface;
 use std::net::SocketAddr;
@@ -118,31 +121,60 @@ impl<
             return Ok(vec![]);
         };
 
+        // Ends the reply to a batch requested before the last rescan.
+        if self.filter_pipeline.finish_draining(&cfilter.block_hash) {
+            network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+        }
+
         // Find height for this filter
         let height =
-            self.header_storage.read().await.get_header_height_by_hash(&cfilter.block_hash).await?;
+            self.filter_pipeline.resolve_height(&cfilter.block_hash, &self.header_storage).await;
+        if !matches!(height, Ok(Some(_))) {
+            // This may be the last filter of its batch, which the pipeline will never see.
+            network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+            self.filter_pipeline.forget_stop(&cfilter.block_hash);
+        }
 
-        let Some(h) = height else {
+        let Some(h) = height? else {
             tracing::warn!(
                 block_hash = %cfilter.block_hash,
                 peer = %peer,
-                "Received CFilter for unknown block hash, rejecting as invalid"
+                "Received CFilter for unknown block hash, dropping it"
             );
-            // TODO: should we penalize the peer a bit?
-            return Err(SyncError::Validation(format!(
-                "CFilter references unknown block hash {}",
-                cfilter.block_hash
-            )));
+            return Ok(vec![]);
         };
 
+        // A filter that does not hash to its stored header can only come from its sender.
+        let filter_header_storage = self.filter_header_storage.read().await;
+        let Some(expected_header) = filter_header_storage.get_filter_header(h).await? else {
+            // No batch wants a filter above the stored filter headers.
+            return Ok(vec![]);
+        };
+        let prev_filter_header = get_prev_filter_header(&*filter_header_storage, h).await?;
+        drop(filter_header_storage);
+        let input = FilterValidationInput {
+            height: h,
+            filter: &BlockFilter::new(&cfilter.filter),
+            prev_filter_header,
+            expected_header,
+        };
+        if let Err(e) = FilterValidator::new().validate(input) {
+            tracing::warn!("Invalid filter from {}: {}", peer, e);
+            network.ban_peer(peer).await;
+            // This may be the last filter of its batch, which then is requested again.
+            network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+            self.filter_pipeline.forget_stop(&cfilter.block_hash);
+            return Ok(vec![]);
+        }
+
         // Buffer filter in pipeline
-        let batch_completed =
+        let request_over =
             self.filter_pipeline.receive_with_data(h, cfilter.block_hash, &cfilter.filter);
 
         // One `getcfilters` is answered only once its whole batch has arrived, so
         // individual `cfilter`s are never answered on their own.
-        if let Some(batch_start) = batch_completed {
-            network.release_request(RequestKey::CFilters(batch_start)).await;
+        if let Some(stop_hash) = request_over {
+            network.release_request(RequestKey::CFilters(stop_hash)).await;
         }
 
         // No `send_pending` here: re-declaring per `cfilter` would re-scan every
@@ -181,21 +213,8 @@ impl<
                 // Record per-wallet processing so a future scan can give a
                 // late-added wallet its own pass at this block via the
                 // `tracker.track` residual.
-                self.tracker.record_processed(*height, *block_hash, wallets);
-
-                // Rescanned on the next tick, together with whatever the blocks
-                // processed meanwhile find: once per block, every active batch is
-                // re-matched for each block.
-                for (wallet_id, scripts) in new_scripts {
-                    self.pending_new_scripts
-                        .entry(*wallet_id)
-                        .or_default()
-                        .extend(scripts.iter().cloned());
-                }
-                let mut events = Vec::new();
-
-                // Check if this block is part of our tracked blocks
-                if let Some((_, batch_start)) = self.tracker.finish_in_flight(block_hash) {
+                let (pass, tracked) = self.tracker.report_pass(*height, *block_hash, wallets);
+                if let Some((_, batch_start)) = tracked {
                     if let Some(batch) = self.active_batches.get_mut(&batch_start) {
                         batch.decrement_pending_blocks();
                         tracing::debug!(
@@ -206,6 +225,9 @@ impl<
                             batch.pending_blocks()
                         );
                     }
+                }
+                let mut events = self.defer_new_scripts(new_scripts, pass).await?;
+                if tracked.is_some() {
                     events.extend(self.try_process_batch().await?);
                 }
                 return Ok(events);
@@ -271,8 +293,7 @@ impl<
         self.filter_pipeline.send_pending(network, &*header_storage).await?;
         drop(header_storage);
 
-        let new_scripts = std::mem::take(&mut self.pending_new_scripts);
-        let mut events = self.rescan_active_batches(&new_scripts).await?;
+        let mut events = self.rescan_next_deferred().await?;
 
         // Store completed batches and do speculative matching
         events.extend(self.store_and_match_batches().await?);

@@ -8,7 +8,9 @@ use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::prelude::CoreBlockHeight;
 use dashcore::{Address, Block, BlockHash, OutPoint, ScriptBuf, Transaction, Txid};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use tokio::sync::broadcast;
 
 /// Result of processing a block through the wallet
@@ -73,6 +75,13 @@ pub trait WalletInterface: Send + Sync + 'static {
         height: CoreBlockHeight,
         wallets: &BTreeSet<WalletId>,
     ) -> BlockProcessingResult;
+
+    /// Whether [`Self::process_block_for_wallets`] checks every transaction of
+    /// the block against the addresses that call derives. The filter rescan then
+    /// skips the block for them instead of applying it again.
+    fn checks_derived_addresses(&self) -> bool {
+        false
+    }
 
     /// Called when a transaction is seen in the mempool.
     /// Returns whether the transaction was relevant and any new addresses generated.
@@ -152,12 +161,13 @@ pub trait WalletInterface: Send + Sync + 'static {
     fn wallet_synced_height(&self, wallet_id: &WalletId) -> CoreBlockHeight;
 
     /// Return the generation of one wallet's account set — a counter bumped
-    /// whenever an account is added to that wallet (`0` if unknown). Filter
-    /// sync snapshots this per wallet when scanning a range and refuses to
-    /// advance `wallet_synced_height` at commit time if it changed in between:
-    /// the scan did not test the added account's scripts, so it cannot certify
-    /// coverage for the current account set (dashpay/rust-dashcore#649). The
-    /// default (constant `0`) opts an implementation out of the check.
+    /// whenever a core account is added to that wallet or its synced height moves
+    /// down (`0` if unknown). Filter sync snapshots this per wallet when
+    /// scanning a range and refuses to advance `wallet_synced_height` at commit
+    /// time if it changed in between: the scan did not test the added
+    /// account's scripts, or skipped the heights the rewind reopened, so it
+    /// cannot certify coverage. The default (constant `0`) opts an
+    /// implementation out of the check.
     fn wallet_account_generation(&self, _wallet_id: &WalletId) -> u64 {
         0
     }
@@ -184,11 +194,14 @@ pub trait WalletInterface: Send + Sync + 'static {
         height: CoreBlockHeight,
     );
 
-    /// Return a revision counter that increments whenever the set of monitored
-    /// addresses or watched outpoints changes. The mempool manager uses this to
-    /// detect when its bloom filter is stale without requiring an external signal.
-    fn monitor_revision(&self) -> u64 {
-        0
+    /// Hash of the monitored addresses and watched outpoints. It changes when
+    /// either set changes, so the mempool manager can tell when its bloom
+    /// filter is stale.
+    fn monitor_hash(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.monitored_addresses().hash(&mut hasher);
+        self.watched_outpoints().hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Reclaim expired receive-address reservations across every managed
