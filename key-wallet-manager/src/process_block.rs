@@ -140,6 +140,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
                     if txids.is_empty() {
                         continue;
                     }
+                    result.swept.extend(txids.iter().map(|swept| (*swept, txid)));
                     let Some(info) = self.wallet_infos.get(&wallet_id) else {
                         continue;
                     };
@@ -248,6 +249,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             }
         }
 
+        // Wallets can hold the same transaction, so their lists overlap.
+        let swept_txids: BTreeSet<Txid> = per_wallet_swept.values().flatten().copied().collect();
         let new_addresses: Vec<Address> =
             per_wallet_derived.values().flatten().map(|d| d.info.address.clone()).collect();
         let mut lock_announced = BTreeSet::new();
@@ -388,6 +391,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             is_outgoing: net_amount < 0,
             addresses: involved_addresses,
             new_addresses,
+            swept_txids: swept_txids.into_iter().collect(),
         }
     }
 
@@ -562,10 +566,11 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
         &mut self,
         tx: &Transaction,
         instant_lock: InstantLock,
-    ) {
-        self.process_mempool_transaction(tx, Some(instant_lock.clone())).await;
+    ) -> Vec<Txid> {
+        let result = self.process_mempool_transaction(tx, Some(instant_lock.clone())).await;
         // Preserve lock-only handling for spend-only or already-confirmed records.
         self.process_instant_send_lock(instant_lock);
+        result.swept_txids
     }
 
     fn process_instant_send_lock(&mut self, instant_lock: InstantLock) {
