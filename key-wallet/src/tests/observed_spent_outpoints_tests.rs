@@ -527,11 +527,10 @@ async fn losing_a_conflict_drops_the_held_output() {
         1_650_000_300,
     ));
 
-    let account = ctx.managed_wallet.first_bip44_managed_account_mut().expect("BIP44 account");
-    let sweep = account.drop_conflicted_transactions(&winner, &winner_ctx);
+    let sweep = ctx.managed_wallet.sweep_conflicts(&winner, &winner_ctx);
     assert!(sweep.txids.contains(&funding.txid()), "the funding transaction is the loser here");
     assert!(
-        account.spent_before_funded.is_empty(),
+        ctx.bip44_account().spent_before_funded.is_empty(),
         "a funding transaction dropped as a conflict loser must not leave its output behind"
     );
 }
