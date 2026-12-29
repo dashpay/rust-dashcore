@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use dashcore::bip158::{BlockFilter, FilterQuery};
 use dashcore::ScriptBuf;
@@ -24,11 +23,6 @@ use hex_conservative::DisplayHex;
 use key_wallet_manager::WalletInterface;
 use key_wallet_manager::{check_compact_filters_shard, FilterMatchKey, WalletId};
 use tokio::sync::RwLock;
-use tokio::time::Instant;
-
-/// How long a scan that waits to start over hears of no block before it asks for them again. Many
-/// stored blocks are reported only once all are applied, which can take minutes on a slow device.
-pub(super) const ASK_AGAIN_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// Fewest filters worth a task of their own.
 const MATCH_CHUNK: usize = 256;
@@ -200,10 +194,9 @@ pub struct FiltersManager<
     /// Lowest height to sync down to, whatever a wallet's birth height: the
     /// explicit start height, or else the network's HD sync floor.
     sync_floor: u32,
-    /// Set while a new scan waits until the requested blocks are applied, to when the wait began or
-    /// a block was last reported or asked for again. The running scan commits and scans no batch
-    /// meanwhile, as it could go on finding blocks up to the tip.
-    pub(super) restart_waits_since: Option<Instant>,
+    /// Whether a new scan waits until the requested blocks are applied. The running one commits and
+    /// scans no batch meanwhile, as it could go on finding blocks up to the tip.
+    pub(super) is_restarting: bool,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -245,7 +238,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
-            restart_waits_since: None,
+            is_restarting: false,
         })
     }
 
@@ -619,7 +612,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// Returns events for blocks that need to be downloaded.
     pub(super) async fn try_process_batch(&mut self) -> SyncResult<Vec<SyncEvent>> {
         let mut events = Vec::new();
-        if self.restart_waits_since.is_some() {
+        if self.is_restarting {
             return Ok(events);
         }
 
@@ -781,7 +774,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// Create lookahead batches up to MAX_LOOKAHEAD_BATCHES.
     async fn try_create_lookahead_batches(&mut self) -> SyncResult<Vec<SyncEvent>> {
         let mut events = Vec::new();
-        if self.restart_waits_since.is_some() {
+        if self.is_restarting {
             return Ok(events);
         }
 

@@ -251,14 +251,6 @@ impl BlockMatchTracker {
         !self.blocks_remaining.is_empty()
     }
 
-    /// The requested blocks that have not been reported yet, with the wallets that wait for them.
-    pub(super) fn in_flight(&self) -> BTreeMap<FilterMatchKey, BTreeSet<WalletId>> {
-        self.blocks_remaining
-            .iter()
-            .map(|(hash, block)| (FilterMatchKey::new(block.height, *hash), block.awaiting.clone()))
-            .collect()
-    }
-
     /// Drop all in-flight and processed-record state.
     pub(super) fn clear(&mut self) {
         self.blocks_remaining.clear();
