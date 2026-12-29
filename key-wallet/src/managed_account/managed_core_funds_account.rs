@@ -1730,7 +1730,7 @@ mod conflict_sweep_walk_tests {
     }
 
     fn wallet_with(account: ManagedCoreFundsAccount) -> ManagedWalletInfo {
-        let mut wallet = ManagedWalletInfo::new(Network::Testnet, [0; 32]);
+        let mut wallet = ManagedWalletInfo::new(account.network(), [0; 32]);
         wallet.accounts.insert_funds_bearing_account(account).unwrap();
         wallet
     }
