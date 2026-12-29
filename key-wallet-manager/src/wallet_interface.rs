@@ -24,8 +24,8 @@ pub struct BlockProcessingResult {
     /// gap-limit maintenance.
     pub new_scripts: BTreeMap<WalletId, Vec<ScriptBuf>>,
     pub reapply_heights: BTreeMap<WalletId, BTreeSet<CoreBlockHeight>>,
-    /// Recorded transactions the wallets removed because a transaction of this block beat
-    /// them to an input, each mapped to that transaction.
+    /// Recorded transactions the wallets removed because a transaction of this block took an
+    /// input of them or of an unconfirmed ancestor, each mapped to that transaction.
     pub swept: BTreeMap<Txid, Txid>,
 }
 
@@ -43,7 +43,8 @@ pub struct MempoolTransactionResult {
     /// New addresses generated during gap limit maintenance.
     pub new_addresses: Vec<Address>,
     /// Recorded transactions the wallets removed because the processed one, InstantSend-locked,
-    /// beat them to an input. Filled also when the processed transaction is not relevant.
+    /// took an input of them or of an unconfirmed ancestor. Filled also when the processed
+    /// transaction is not relevant.
     pub swept_txids: Vec<Txid>,
 }
 
@@ -229,7 +230,7 @@ pub trait WalletInterface: Send + Sync + 'static {
     fn process_instant_send_lock(&mut self, _instant_lock: InstantLock) {}
 
     /// Process a lock for a transaction tracked by the mempool manager, and return the
-    /// recorded transactions the wallets removed because the locked one beat them to an input.
+    /// recorded transactions the wallets removed, as in [`MempoolTransactionResult::swept_txids`].
     /// Implementations can use the full transaction to backfill account history.
     /// The default delegates once to the existing lock-only hook, preserving
     /// notification behavior for custom wallet implementations.

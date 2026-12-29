@@ -80,9 +80,9 @@ pub enum BroadcastResult {
     /// later; a late echo, InstantSend lock, or confirmation upgrades the
     /// outcome to `Accepted`.
     Uncertain,
-    /// The wallet removed the transaction because another one took an input of it first. It
-    /// is not sent again. As final as that removal: a mined winner can still be dropped by a
-    /// fork while no ChainLock covers its block.
+    /// The wallet removed the transaction because another one took an input of it or of an
+    /// unconfirmed ancestor. It is not sent again. As final as that removal: a fork can still
+    /// drop a mined winner while no ChainLock covers its block.
     Conflicted {
         /// The mined or InstantSend-locked transaction that won.
         by: Txid,

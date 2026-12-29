@@ -1146,7 +1146,7 @@ Peer INV(tx)
   │
   ▼
 handle_inv()
-  ├─ Skip if: in seen_txids (180s dedup window), pending, queued, or in mempool state
+  ├─ Skip if: in seen_txids (180s dedup window), pending, queued, in mempool state, or swept by the wallet
   ├─ Skip if: at capacity (max_transactions)
   └─ Enqueue to announcing peer's queue
        │
@@ -1176,7 +1176,7 @@ The `seen_txids` map provides a 180-second deduplication window to handle the ca
 |-------|--------|
 | `SyncComplete` | Activate mempool relay on all connected peers (transitions to `Synced`) |
 | `BlockProcessed` | Remove confirmed txids from mempool state; immediately rebuild bloom filter if new addresses |
-| `TransactionsSwept` | Remove the swept txids from mempool state; end their broadcasts as `Conflicted` |
+| `TransactionsSwept` | Remove the swept txids from mempool state; end their broadcasts as `Conflicted`; ignore peers' copies of them |
 | `InstantLockReceived` | Mark transaction as IS-locked, or store in pending_is_locks if TX not yet received |
 | `PeerConnected` | Activate on new peer immediately if already synced |
 | `PeerDisconnected` | Remove peer; redistribute its queued txids to a random activated peer |

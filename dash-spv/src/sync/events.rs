@@ -114,8 +114,9 @@ pub enum SyncEvent {
         confirmed_txids: Vec<Txid>,
     },
 
-    /// The wallet removed recorded transactions because one of the processed block beat
-    /// them to an input. They can never confirm.
+    /// The wallet removed recorded transactions because one of the processed block took an
+    /// input of them or of an unconfirmed ancestor. As final as that block: a fork can still
+    /// drop it while no ChainLock covers it.
     ///
     /// Emitted by: `BlocksManager`
     /// Consumed by: `MempoolManager` (to end their broadcasts)
@@ -175,7 +176,7 @@ pub enum SyncEvent {
     /// The network-level outcome of a self-broadcast transaction was
     /// determined: accepted (echoed back by non-recipient peers, InstantSend
     /// locked, or confirmed), uncertain (no signal within the timeout) or
-    /// conflicted (another transaction took an input of it).
+    /// conflicted (another transaction took an input of it or of an ancestor).
     /// An `Uncertain` outcome may later be followed by an `Accepted` one, and
     /// both by a `Conflicted` one.
     ///
