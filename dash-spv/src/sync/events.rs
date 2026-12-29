@@ -127,7 +127,7 @@ pub enum SyncEvent {
         qr_info_result: Option<QRInfoFeedResult>,
     },
 
-    /// A manager encountered an error. A failed write also stops the client.
+    /// A manager encountered an error. A failed write or an I/O error also stops the client.
     ///
     /// Emitted by: Any manager
     /// Consumed by: Coordinator (for logging/monitoring)

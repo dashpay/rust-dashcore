@@ -562,12 +562,13 @@ mod tests {
             assert_eq!(tip, expected);
         }
 
-        // Reading the two older segments moves the newest one out of the memory. The parent of the
-        // next header is in it.
-        for older in [0, 10_000] {
-            client.storage.lock().await.load_headers(older..older + 1).await.unwrap();
-        }
-        fs::remove_file(folder.join("segment_000002.dat")).unwrap();
+        // The newest header comes again and is checked against the ones before it. The older of them
+        // are in the second segment, which leaves the memory. A folder in place of its file makes
+        // the read fail.
+        assert!(client.header_at(0).await.unwrap().is_some());
+        let segment = folder.join("segment_000001.dat");
+        fs::remove_file(&segment).unwrap();
+        fs::create_dir(&segment).unwrap();
         let headers = NetworkMessage::Headers(chain[20_004..].to_vec());
         client.network.inject(test_socket_address(1), headers).await;
         let stopped = async {
