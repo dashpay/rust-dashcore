@@ -50,7 +50,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     ///
     /// Resolves with [`BroadcastResult::Accepted`] once enough non-recipient
     /// peers announce the txid back (or it is InstantSend-locked/confirmed),
-    /// [`BroadcastResult::Conflicted`] once the wallet removes it because
+    /// [`BroadcastResult::Conflicted`] once the wallet has removed it because
     /// another transaction took an input of it or of an unconfirmed ancestor,
     /// and [`BroadcastResult::Uncertain`] when no acceptance signal arrives
     /// within the timeout (defaults to the configured acceptance timeout plus

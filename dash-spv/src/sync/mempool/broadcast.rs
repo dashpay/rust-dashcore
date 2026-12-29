@@ -81,8 +81,8 @@ pub enum BroadcastResult {
     /// outcome to `Accepted`.
     Uncertain,
     /// The wallet removed the transaction because another one took an input of it or of an
-    /// unconfirmed ancestor. It is not sent again. As final as that removal: a fork can still
-    /// drop a mined winner while no ChainLock covers its block.
+    /// unconfirmed ancestor. A new dispatch of it ends the same way while the client remembers
+    /// the removal. A fork can still drop a mined winner while no ChainLock covers its block.
     Conflicted {
         /// The mined or InstantSend-locked transaction that won.
         by: Txid,
