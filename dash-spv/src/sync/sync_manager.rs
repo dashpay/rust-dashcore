@@ -57,7 +57,8 @@ impl SyncManagerTaskContext {
     }
 
     /// Emits [`SyncEvent::StorageCorrupted`] when `error` is a storage corruption, and returns a
-    /// failed write. It ends the manager's task, which stops the client and reports the error.
+    /// failed write or an I/O error. It ends the manager's task, which stops the client and reports
+    /// the error. `ReadFailed` is not returned: a range that isn't stored could stop every run.
     fn handle_storage_error(&self, error: SyncError) -> SyncResult<()> {
         match error {
             SyncError::Storage(StorageError::Corruption(error)) => {
@@ -66,7 +67,7 @@ impl SyncManagerTaskContext {
                 });
                 Ok(())
             }
-            SyncError::Storage(StorageError::WriteFailed(_)) => Err(error),
+            SyncError::Storage(StorageError::WriteFailed(_) | StorageError::Io(_)) => Err(error),
             _ => Ok(()),
         }
     }

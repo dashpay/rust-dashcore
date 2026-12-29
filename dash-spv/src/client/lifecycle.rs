@@ -487,30 +487,31 @@ mod tests {
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet_manager::WalletManager;
     use std::fs;
-    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
     use tempfile::TempDir;
     use tokio::time::{sleep, timeout};
 
-    struct CountErrors(AtomicUsize);
+    #[derive(Default)]
+    struct Errors(Mutex<Vec<String>>);
 
-    impl EventHandler for CountErrors {
-        fn on_error(&self, _error: &str) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+    impl EventHandler for Errors {
+        fn on_error(&self, error: &str) {
+            self.0.try_lock().unwrap().push(error.to_string());
         }
     }
 
     /// A manager that can't store stops the client, which reports it once and keeps the storage.
-    /// Run again when the storage can be written, it stores the rest of the batch.
+    /// Run again when the storage can be written, it stores the rest of the batch. One that can't
+    /// read stops the client as well.
     #[tokio::test]
-    async fn a_failed_write_stops_the_client() {
+    async fn a_failed_write_or_read_stops_the_client() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::regtest()
             .without_filters()
             .without_masternodes()
             .with_storage_path(temp_dir.path());
         let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
-        let errors = Arc::new(CountErrors(AtomicUsize::new(0)));
+        let errors = Arc::new(Errors::default());
         let client =
             DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![errors.clone()])
                 .await
@@ -560,8 +561,27 @@ mod tests {
             let tip = client.tip_header().await.expect("the storage is kept").height();
             assert_eq!(tip, expected);
         }
+
+        // Reading the two older segments moves the newest one out of the memory. The parent of the
+        // next header is in it.
+        for older in [0, 10_000] {
+            client.storage.lock().await.load_headers(older..older + 1).await.unwrap();
+        }
+        fs::remove_file(folder.join("segment_000002.dat")).unwrap();
+        let headers = NetworkMessage::Headers(chain[20_004..].to_vec());
+        client.network.inject(test_socket_address(1), headers).await;
+        let stopped = async {
+            while client.is_running() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), stopped).await.expect("stopped");
         client.stop().await;
-        assert_eq!(errors.0.load(Ordering::SeqCst), 1);
+        let errors = errors.0.lock().await;
+        let [write, read] = &errors[..] else {
+            panic!("two errors: {errors:?}");
+        };
+        assert!(write.contains("Write failed") && read.contains("IO error"), "{errors:?}");
     }
 
     /// Following a fork drops the masternode lists built above it, so they stop
