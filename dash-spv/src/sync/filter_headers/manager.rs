@@ -820,15 +820,17 @@ mod tests {
         assert_eq!(mock.banned_peers().await, vec![peer]);
     }
 
-    /// A batch below whose save fails is stored later, without another request.
+    /// A batch below whose save fails is stored later, without another request. The next one
+    /// below waits for it and does not start another try.
     #[tokio::test(start_paused = true)]
     async fn test_lower_batch_that_failed_to_store_is_tried_again() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
         let storage = DiskStorageManager::new(&config).await.unwrap();
-        let stop_hash = store_block_headers(&storage, 48_001, 2000).await[1999];
+        let hashes = store_block_headers(&storage, 46_001, 4000).await;
         let previous = FilterHeader::from_raw_hash(sha256d::Hash::hash(b"prev"));
-        let batch = cfheaders(previous, stop_hash, 2000);
+        let next = cfheaders(previous, hashes[1999], 2000);
+        let batch = cfheaders(compute_filter_headers(&next)[1999], hashes[3999], 2000);
         let filter_headers = storage.filter_headers();
         filter_headers
             .write()
@@ -850,6 +852,8 @@ mod tests {
         let message = NetworkMessage::CFHeaders(batch).into();
         let peer = test_socket_address(1);
         assert!(manager.handle_message(peer, message, &network).await.is_err());
+        let (stored, _) = deliver(&mut manager, &mock, next).await;
+        assert!(stored.is_empty());
         assert!(manager.tick(&network).await.unwrap().is_empty(), "not at once");
         tokio::time::advance(RETRY_BELOW_AFTER).await;
         assert!(manager.tick(&network).await.is_err());
@@ -857,7 +861,7 @@ mod tests {
         fs::remove_dir(&path).unwrap();
         tokio::time::advance(RETRY_BELOW_AFTER).await;
         let events = manager.tick(&network).await.unwrap();
-        assert_eq!(stored_ranges(&events), [(48_000, 49_999)]);
+        assert_eq!(stored_ranges(&events), [(48_000, 49_999), (46_000, 47_999)]);
         assert!(mock.sent_messages().await.is_empty());
     }
 

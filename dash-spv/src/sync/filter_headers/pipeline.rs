@@ -102,8 +102,12 @@ impl FilterHeadersPipeline {
         true
     }
 
-    /// Start height and data of the received batch below that ends at `end`.
+    /// Start height and data of the received batch below that ends at `end`. None while one
+    /// that could not be stored waits, as the others go below it.
     pub(super) fn take_below(&mut self, end: u32) -> Option<(u32, CFHeaders)> {
+        if self.retry_below_at.is_some_and(|at| at > Instant::now()) {
+            return None;
+        }
         self.below_buffered.remove(&end)
     }
 
@@ -111,11 +115,6 @@ impl FilterHeadersPipeline {
     pub(super) fn retry_below(&mut self, start: u32, end: u32, data: CFHeaders) {
         self.below_buffered.insert(end, (start, data));
         self.retry_below_at = Some(Instant::now() + RETRY_BELOW_AFTER);
-    }
-
-    /// Whether it is time for the other try, once per [`Self::retry_below`].
-    pub(super) fn retry_below_due(&mut self) -> bool {
-        self.retry_below_at.take_if(|at| *at <= Instant::now()).is_some()
     }
 
     /// Want the batch `start..=end` below the stored filter headers, whose block at `end` is `stop_hash`.
