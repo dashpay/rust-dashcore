@@ -127,7 +127,7 @@ pub enum SyncEvent {
         qr_info_result: Option<QRInfoFeedResult>,
     },
 
-    /// A manager encountered a recoverable error.
+    /// A manager encountered an error. A failed write also stops the client.
     ///
     /// Emitted by: Any manager
     /// Consumed by: Coordinator (for logging/monitoring)
@@ -141,7 +141,7 @@ pub enum SyncEvent {
     /// ChainLock received and processed.
     ///
     /// Emitted by: `ChainLockManager`
-    /// Consumed by: `BlockHeadersManager`, external listeners, wallet state updates
+    /// Consumed by: External listeners, wallet state updates
     ChainLockReceived {
         /// The complete ChainLock data
         chain_lock: ChainLock,

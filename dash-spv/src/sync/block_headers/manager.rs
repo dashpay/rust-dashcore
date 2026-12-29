@@ -46,8 +46,6 @@ pub struct BlockHeadersManager<H: BlockHeaderStorage, M: MetadataStorage> {
     pub(super) pipeline: HeadersPipeline,
     /// Compiled-in checkpoints, which no fork may branch off below.
     checkpoint_manager: &'static CheckpointManager,
-    /// Height of the best validated ChainLock of this run, which may not have been saved.
-    pub(super) chain_locked: u32,
     /// Pending block announcements waiting for headers message (post-sync).
     pub(super) pending_announcements: HashMap<BlockHash, Instant>,
     /// Peers we've sent a GetHeaders to after sync, so Dash Core knows our tip
@@ -107,7 +105,6 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             metadata_storage,
             pipeline: HeadersPipeline::new(checkpoint_manager),
             checkpoint_manager,
-            chain_locked: 0,
             pending_announcements: HashMap::new(),
             announced_peers: HashSet::new(),
             network,
@@ -116,11 +113,12 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
     }
 
     pub(super) async fn tip(&self) -> SyncResult<BlockHeaderTip> {
-        let missing = || SyncError::MissingDependency("storage not initialized".to_string());
-        let storage = self.header_storage.read().await;
-        let height = storage.get_tip_height().await.ok_or_else(missing)?;
-        let header = storage.get_header(height).await?.ok_or_else(missing)?;
-        Ok(BlockHeaderTip::new(height, header))
+        self.header_storage
+            .read()
+            .await
+            .get_tip()
+            .await
+            .ok_or_else(|| SyncError::MissingDependency("storage not initialized".to_string()))
     }
 
     /// Stored hashes below the tip for a `getheaders` locator: ten one block apart, then
@@ -402,7 +400,6 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         let checkpoint = self.checkpoint_manager.last_checkpoint_before_height(tip);
         let final_height = chain_lock
             .map_or(0, |cl| cl.block_height)
-            .max(self.chain_locked)
             .max(checkpoint.map_or(0, Checkpoint::height));
 
         // Skip the headers we already store: a peer may resend part of our chain.
@@ -479,8 +476,8 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             self.refresh_tip_ancestors().await;
         }
 
-        // Last, and without failing, as the batches above already left the pipeline
-        // and their events would otherwise be dropped. Only a failed write stops the sync.
+        // Last, as the batches above already left the pipeline and an error drops their events.
+        // Only a failed write is returned, it stops the client.
         match self.store_completed_below().await {
             Err(e @ SyncError::Storage(StorageError::WriteFailed(_))) => return Err(e),
             Err(e) => tracing::warn!("Failed to store the headers synced below: {}", e),
@@ -753,15 +750,13 @@ mod tests {
         assert_eq!(manager.tip().await.unwrap().height(), 0);
     }
 
-    #[test_case(None, true, 5, Some(5); "no ChainLock")]
-    #[test_case(Some(6), true, 5, None; "below the ChainLock")]
-    #[test_case(Some(6), false, 5, None; "below a ChainLock that was not saved")]
-    #[test_case(Some(5), true, 5, Some(5); "at the ChainLock")]
-    #[test_case(Some(3), true, 5, Some(5); "above the ChainLock")]
+    #[test_case(None, 5, Some(5); "no ChainLock")]
+    #[test_case(Some(6), 5, None; "below the ChainLock")]
+    #[test_case(Some(5), 5, Some(5); "at the ChainLock")]
+    #[test_case(Some(3), 5, Some(5); "above the ChainLock")]
     #[tokio::test]
     async fn a_branch_off_below_the_best_chain_lock_is_no_fork(
         chain_locked: Option<u32>,
-        saved: bool,
         branch_off: u32,
         expected: Option<u32>,
     ) {
@@ -771,11 +766,11 @@ mod tests {
             .store_headers(&stored.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
             .await
             .unwrap();
-        if let Some(height) = chain_locked.filter(|_| saved) {
+        if let Some(height) = chain_locked {
             let bytes = serde_json::to_vec(&ChainLock::dummy(height)).unwrap();
             storage.store_metadata(BEST_CHAINLOCK_METADATA_STORAGE_KEY, &bytes).await.unwrap();
         }
-        let mut manager = BlockHeadersManager::new(
+        let manager = BlockHeadersManager::new(
             storage.block_headers(),
             storage.metadata(),
             create_test_checkpoint_manager(),
@@ -783,14 +778,6 @@ mod tests {
         )
         .await
         .unwrap();
-        if let Some(height) = chain_locked.filter(|_| !saved) {
-            let event = SyncEvent::ChainLockReceived {
-                chain_lock: ChainLock::dummy(height),
-                validated: true,
-            };
-            let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-            manager.handle_sync_event(&event, &network).await.unwrap();
-        }
 
         let branch = Header {
             prev_blockhash: stored[branch_off as usize].block_hash(),
