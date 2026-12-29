@@ -46,6 +46,9 @@ const MAX_QUEUED_PER_PEER: usize = MAX_INV_SIZE;
 /// Maximum number of pending IS locks awaiting their corresponding transaction.
 const MAX_PENDING_IS_LOCKS: usize = 1000;
 
+/// Maximum number of swept txids whose copies from peers are ignored.
+const MAX_SWEPT_TXIDS: usize = 1000;
+
 /// How long a downloaded txid stays in the dedup map.
 /// Covers the window where multiple peers respond to the initial `mempool` request.
 const SEEN_TXID_EXPIRY: Duration = Duration::from_secs(180);
@@ -431,6 +434,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                 if self.seen_txids.get(&txid).is_some_and(|t| t.elapsed() < SEEN_TXID_EXPIRY)
                     || self.pending_requests.contains_key(&txid)
                     || self.transactions.contains_key(&txid)
+                    || self.swept_txids.contains_key(&txid)
                 {
                     continue;
                 }
@@ -743,6 +747,12 @@ impl<W: WalletInterface> MempoolManager<W> {
             // Left in place, either entry would pass for a peer relay and have the next local
             // dispatch of `txid` reported as accepted.
             self.seen_txids.remove(txid);
+            if self.swept_txids.len() >= MAX_SWEPT_TXIDS {
+                let oldest = self.swept_txids.iter().min_by_key(|(_, swept_at)| **swept_at);
+                if let Some(oldest) = oldest.map(|(txid, _)| *txid) {
+                    self.swept_txids.remove(&oldest);
+                }
+            }
             self.swept_txids.insert(*txid, Instant::now());
             removed += u32::from(self.transactions.remove(txid).is_some());
             if let Some(state) = self.broadcasts.remove(txid) {
@@ -2903,6 +2913,54 @@ mod tests {
         sweep(&mut manager, &requests, txid, &winner, Sweep::Block).await;
         manager.prune_expired(Duration::ZERO);
         assert!(manager.swept_txids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_queued_transaction_is_not_requested_once_swept() {
+        let (mut manager, requests, rx) = create_test_manager();
+        manager.wallet.write().await.set_mempool_relevant(true);
+        let peer = test_socket_address(1);
+        manager.peers.insert(peer, Some(VecDeque::new()));
+        let requested: Vec<_> = (0..MAX_IN_FLIGHT as u32)
+            .map(|lock_time| Transaction {
+                lock_time,
+                ..test_transaction(54)
+            })
+            .collect();
+        let loser = test_transaction(55);
+        let txid = loser.txid();
+        let inv: Vec<_> =
+            requested.iter().chain([&loser]).map(|tx| Inventory::Transaction(tx.txid())).collect();
+        manager.handle_inv(&inv, peer, &requests).await.unwrap();
+        assert!(manager.queued.contains(&(peer, txid)), "every request slot is taken");
+        rx.sent_to_messages().await;
+
+        manager.handle_tx(loser, test_socket_address(2), &requests).await.unwrap();
+        sweep(&mut manager, &requests, txid, &test_transaction(56), Sweep::Block).await;
+        manager.handle_tx(requested[0].clone(), peer, &requests).await.unwrap();
+        manager.send_queued(&requests).await.unwrap();
+
+        assert!(manager.queued.is_empty());
+        assert!(!manager.pending_requests.contains_key(&txid));
+    }
+
+    #[tokio::test]
+    async fn test_swept_txids_are_bounded() {
+        let (mut manager, requests, _rx) = create_test_manager();
+        let txids: Vec<_> = (0..=MAX_SWEPT_TXIDS as u32)
+            .map(|lock_time| {
+                Transaction {
+                    lock_time,
+                    ..test_transaction(57)
+                }
+                .txid()
+            })
+            .collect();
+        for txid in &txids {
+            sweep(&mut manager, &requests, *txid, &test_transaction(58), Sweep::Block).await;
+        }
+        assert_eq!(manager.swept_txids.len(), MAX_SWEPT_TXIDS);
+        assert!(!manager.swept_txids.contains_key(&txids[0]), "the oldest one goes first");
     }
 
     #[tokio::test]
