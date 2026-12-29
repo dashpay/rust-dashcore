@@ -95,7 +95,7 @@ pub enum SyncEvent {
     },
 
     /// Block downloaded and processed through wallet. Also emitted for each
-    /// re-application of a stored block, with the one wallet it was re-applied for.
+    /// re-application of a stored block, with empty `wallets`.
     ///
     /// Emitted by: `BlocksManager`
     /// Consumed by: `FiltersManager` (for gap limit rescanning),
