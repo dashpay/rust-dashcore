@@ -1493,6 +1493,17 @@ impl ExtendedPubKey {
     /// Compute the scalar tweak added to this key to get a child key
     /// Compute the scalar tweak added to this key to get a child key
     pub fn ckd_pub_tweak(&self, i: ChildNumber) -> Result<(EcdsaSecretKey, ChainCode), Error> {
+        let (tweak, chain_code) = self.ckd_pub_tweak_bytes(i)?;
+        // IL must be less than n (order of the curve)
+        Ok((EcdsaSecretKey::from_bytes(&tweak)?, chain_code))
+    }
+
+    /// Returns the unchecked tweak and the chain code of a child key. The tweak stays bytes because
+    /// an `EcdsaSecretKey` computes its public key, which costs more than the derivation.
+    fn ckd_pub_tweak_bytes(
+        &self,
+        i: ChildNumber,
+    ) -> Result<([u8; ECDSA_SK_LEN], ChainCode), Error> {
         match i {
             ChildNumber::Hardened(_) | ChildNumber::Hardened256(_) => {
                 Err(Error::CannotDeriveFromHardenedKey)
@@ -1505,9 +1516,9 @@ impl ExtendedPubKey {
 
                 let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
 
-                let private_key = EcdsaSecretKey::from_bytes(&hmac_secret_half(&hmac_result))?;
+                let tweak = hmac_secret_half(&hmac_result);
                 let chain_code = ChainCode::from_hmac(hmac_result);
-                Ok((private_key, chain_code))
+                Ok((tweak, chain_code))
             }
             ChildNumber::Normal256(idx) => {
                 // UInt256 mode (index >= 2^32)
@@ -1520,19 +1531,18 @@ impl ExtendedPubKey {
 
                 let hmac_result: Hmac<sha512::Hash> = hmac_engine.finalize();
 
-                // IL must be less than n (order of the curve)
-                let private_key = EcdsaSecretKey::from_bytes(&hmac_secret_half(&hmac_result))?;
+                let tweak = hmac_secret_half(&hmac_result);
                 let chain_code = ChainCode::from_hmac(hmac_result);
 
-                Ok((private_key, chain_code))
+                Ok((tweak, chain_code))
             }
         }
     }
 
     /// Public->Public child key derivation
     pub fn ckd_pub(&self, i: ChildNumber) -> Result<ExtendedPubKey, Error> {
-        let (sk, chain_code) = self.ckd_pub_tweak(i)?;
-        let tweaked = self.public_key.add_tweak(&sk.to_bytes())?;
+        let (tweak, chain_code) = self.ckd_pub_tweak_bytes(i)?;
+        let tweaked = self.public_key.add_tweak(&tweak)?;
 
         Ok(ExtendedPubKey {
             network: self.network,

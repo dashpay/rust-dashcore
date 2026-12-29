@@ -25,7 +25,11 @@ tested-crates:
 
 # List the tested crates that files changed since `base` affect, with their dependents
 affected-crates base:
-    @{{ python }} .github/scripts/affected_crates.py {{ base }} {{ untested_crates }}
+    @{{ python }} .github/scripts/affected_crates.py crates {{ base }} {{ untested_crates }}
+
+# List the files changed since `base` that can behave differently on another OS or architecture
+platform-files base:
+    @{{ python }} .github/scripts/affected_crates.py platforms {{ base }}
 
 # A test run builds its crates together, which can hide a missing feature. The test targets add
 # the features of a crate's dev-dependencies, so the library and bins are also checked without them.

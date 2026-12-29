@@ -45,6 +45,7 @@ pub(super) trait Persistable:
 
 impl Persistable for Vec<u8> {
     const ITEMS_PER_SEGMENT: u32 = 2_000;
+    const CONTIGUOUS: bool = true;
 
     fn sentinel() -> &'static Self {
         static SENTINEL: Vec<u8> = Vec::new();

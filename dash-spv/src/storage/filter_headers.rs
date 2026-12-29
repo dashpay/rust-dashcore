@@ -3,7 +3,6 @@ use crate::storage::segments::SegmentCache;
 use crate::storage::PersistentStorage;
 use async_trait::async_trait;
 use dashcore::hash_types::FilterHeader;
-use std::ops::Range;
 use std::path::PathBuf;
 use tokio::sync::RwLock;
 
@@ -15,32 +14,7 @@ pub trait FilterHeaderStorage: Send + Sync + 'static {
         height: u32,
     ) -> StorageResult<()>;
 
-    /// Load a contiguous range of filter headers by height.
-    ///
-    /// Returns `StorageError::ReadFailed` when the range extends into a
-    /// segment queued for deletion by a prior `truncate_above` (before the next
-    /// `persist`). Callers must clamp the range to at most `get_filter_tip_height`.
-    async fn load_filter_headers(&self, range: Range<u32>) -> StorageResult<Vec<FilterHeader>>;
-
-    async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>> {
-        if let Some(tip_height) = self.get_filter_tip_height().await? {
-            if height > tip_height {
-                return Ok(None);
-            }
-        } else {
-            return Ok(None);
-        }
-
-        if let Some(start_height) = self.get_filter_start_height().await {
-            if height < start_height {
-                return Ok(None);
-            }
-        } else {
-            return Ok(None);
-        }
-
-        Ok(self.load_filter_headers(height..height + 1).await?.first().copied())
-    }
+    async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>>;
 
     async fn get_filter_tip_height(&self) -> StorageResult<Option<u32>>;
 
@@ -99,8 +73,8 @@ impl FilterHeaderStorage for PersistentFilterHeaderStorage {
         self.filter_headers.write().await.store_items_at_height(headers, height).await
     }
 
-    async fn load_filter_headers(&self, range: Range<u32>) -> StorageResult<Vec<FilterHeader>> {
-        self.filter_headers.write().await.get_items(range).await
+    async fn get_filter_header(&self, height: u32) -> StorageResult<Option<FilterHeader>> {
+        self.filter_headers.write().await.get_item(height).await
     }
 
     async fn get_filter_tip_height(&self) -> StorageResult<Option<u32>> {

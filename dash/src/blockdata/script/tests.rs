@@ -7,7 +7,7 @@ use super::*;
 use crate::blockdata::opcodes;
 use crate::consensus::encode::{deserialize, serialize};
 use crate::crypto::key::PublicKey;
-use crate::hash_types::{PubkeyHash, ScriptHash};
+use crate::hash_types::{PubkeyHash, ScriptHash, ScriptMerkleRoot};
 
 #[test]
 #[rustfmt::skip]
@@ -201,6 +201,15 @@ fn script_generators() {
     assert!(p2sh.is_p2sh());
     assert_eq!(script.to_p2sh(), p2sh);
 
+    let p2mr = ScriptBuf::new_p2mr(&ScriptMerkleRoot::from_byte_array([7; 32]));
+    assert_eq!(p2mr.to_bytes(), [&[0x52, 0x20][..], &[7; 32]].concat());
+    assert!(p2mr.is_p2mr());
+    // Another encoding of the push, another number or another length is not the output type.
+    assert!(!ScriptBuf::from_bytes([&[0x52, 0x4c, 0x20][..], &[7; 32]].concat()).is_p2mr());
+    assert!(!ScriptBuf::from_bytes([&[0x51, 0x20][..], &[7; 32]].concat()).is_p2mr());
+    assert!(!ScriptBuf::from_bytes([&[0x52, 0x21][..], &[7; 33]].concat()).is_p2mr());
+    assert!(!ScriptBuf::from_bytes([&[0x52, 0x20][..], &[7; 32], &[0x51]].concat()).is_p2mr());
+
     // Test data are taken from the second output of
     // 2ccb3a1f745eb4eefcf29391460250adda5fab78aaddb902d25d3cd97d9d8e61 transaction
     let data = hex!("aa21a9ed20280f53f2d21663cac89e6bd2ad19edbabb048cda08e73ed19e9268d0afea2a");
@@ -243,6 +252,16 @@ fn script_builder_verify() {
     assert_eq!(checkmultisig.to_hex_string(), "af");
     let checkmultisig2 = Builder::from(vec![0xae]).push_verify().into_script();
     assert_eq!(checkmultisig2.to_hex_string(), "af");
+
+    let ml_dsa = Builder::new().push_opcode(OP_CHECKMLDSA65SIG).push_verify().into_script();
+    assert_eq!(ml_dsa.to_hex_string(), "bd");
+    let ml_dsa2 = Builder::from(vec![0xbc]).push_verify().into_script();
+    assert_eq!(ml_dsa2.to_hex_string(), "bd");
+
+    let slh_dsa = Builder::new().push_opcode(OP_CHECKSLHDSA128SSIG).push_verify().into_script();
+    assert_eq!(slh_dsa.to_hex_string(), "bf");
+    let slh_dsa2 = Builder::from(vec![0xbe]).push_verify().into_script();
+    assert_eq!(slh_dsa2.to_hex_string(), "bf");
 
     let trick_slice = Builder::new()
         .push_slice([0xae]) // OP_CHECKMULTISIG

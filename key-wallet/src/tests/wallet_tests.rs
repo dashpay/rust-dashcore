@@ -104,7 +104,7 @@ fn test_wallet_creation_from_seed() {
     let seed = Seed::new([0x42; 64]);
 
     let wallet = Wallet::from_seed(
-        seed,
+        seed.clone(),
         Network::Testnet,
         crate::wallet::initialization::WalletAccountCreationOptions::Default,
     )
