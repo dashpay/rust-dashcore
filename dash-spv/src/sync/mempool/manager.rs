@@ -744,22 +744,22 @@ impl<W: WalletInterface> MempoolManager<W> {
         if self.broadcasts.is_empty() {
             return Vec::new();
         }
-        let unlocked = self.transactions.values().filter(|tx| !tx.is_instant_send);
+        let unlocked = self.transactions.iter().filter(|(_, tx)| !tx.is_instant_send);
         let unconfirmed = unlocked
-            .map(|tx| &tx.transaction)
-            .chain(self.broadcasts.values().map(|state| &state.transaction));
-        let mut spenders: HashMap<OutPoint, Vec<&Transaction>> = HashMap::new();
-        for tx in unconfirmed {
+            .map(|(txid, tx)| (*txid, &tx.transaction))
+            .chain(self.broadcasts.iter().map(|(txid, state)| (*txid, &state.transaction)));
+        // The txid is carried along, as a match on every input would hash the transaction again.
+        let mut spenders: HashMap<OutPoint, Vec<(Txid, &Transaction)>> = HashMap::new();
+        for (txid, tx) in unconfirmed {
             for input in &tx.input {
-                spenders.entry(input.previous_output).or_default().push(tx);
+                spenders.entry(input.previous_output).or_default().push((txid, tx));
             }
         }
 
         let mut beaten: HashMap<Txid, Txid> = HashMap::new();
         let mut queue = spent.to_vec();
         while let Some((outpoint, winner)) = queue.pop() {
-            for tx in spenders.get(&outpoint).into_iter().flatten() {
-                let txid = tx.txid();
+            for &(txid, tx) in spenders.get(&outpoint).into_iter().flatten() {
                 if txid != winner && beaten.insert(txid, winner).is_none() {
                     let outputs = 0..tx.output.len() as u32;
                     queue.extend(outputs.map(|vout| (OutPoint::new(txid, vout), winner)));
@@ -2874,23 +2874,22 @@ mod tests {
         assert_eq!(accepted_event_count(&events), 1);
     }
 
-    /// A fork can drop the winner and mine the beaten transaction. An announcement alone does
-    /// not prove that.
-    #[test_case(Arrival::Block)]
-    #[test_case(Arrival::LockOnly)]
+    /// An announcement alone does not prove that the beaten transaction won after all.
+    #[test_case(Arrival::LockOnly, Arrival::Block; "a block overturns the lock of the winner")]
+    #[test_case(Arrival::Block, Arrival::LockOnly; "a lock overturns the block of the winner")]
     #[tokio::test]
-    async fn test_conflicted_broadcast_is_accepted_once_it_wins(arrival: Arrival) {
+    async fn test_conflicted_broadcast_is_accepted_once_it_wins(beaten_by: Arrival, wins: Arrival) {
         let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
         let (loser, winner) = (spend(coin, 900), spend(coin, 700));
         let (mut manager, requests, _rx) = create_manager_with_two_peers();
         dispatch(&mut manager, &requests, &loser, BroadcastStatus::Pending).await;
         let holdout = *manager.broadcasts[&loser.txid()].holdout.iter().next().unwrap();
-        deliver(&mut manager, &requests, &winner, Arrival::Block, true).await;
+        deliver(&mut manager, &requests, &winner, beaten_by, true).await;
 
         let inv = [Inventory::Transaction(loser.txid())];
         assert!(manager.handle_inv(&inv, holdout, &requests).await.unwrap().is_empty());
 
-        let events = deliver(&mut manager, &requests, &loser, arrival, true).await;
+        let events = deliver(&mut manager, &requests, &loser, wins, true).await;
         assert_eq!(accepted_event_count(&events), 1);
         assert!(!manager.broadcasts.contains_key(&loser.txid()));
     }

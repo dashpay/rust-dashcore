@@ -81,8 +81,8 @@ pub enum BroadcastResult {
     /// outcome to `Accepted`.
     Uncertain,
     /// Another transaction took an input of it or of an unconfirmed ancestor, so it is not sent
-    /// again and a new dispatch of it ends the same way. A fork can still drop a mined winner
-    /// while no ChainLock covers its block, and an `Accepted` can then follow.
+    /// again and a new dispatch of it ends the same way. A block can still overturn the lock of
+    /// the winner, or a lock its block, and an `Accepted` can then follow.
     Conflicted {
         /// The mined or InstantSend-locked transaction that won.
         by: Txid,
