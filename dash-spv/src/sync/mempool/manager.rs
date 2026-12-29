@@ -582,8 +582,7 @@ impl<W: WalletInterface> MempoolManager<W> {
             // transaction the wallet ignored still reached us from the network. `seen_txids`
             // records recent downloads, and at this point it can only hold a txid some
             // peer sent us — our own copy is inserted after `start_broadcast` runs, and a second
-            // local dispatch never reaches here (`broadcasts` short-circuits it) unless
-            // `end_conflicted` ended the first, which clears the txid.
+            // local dispatch never reaches here (`broadcasts` short-circuits it).
             None => self
                 .seen_txids
                 .get(txid)
@@ -596,7 +595,8 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// network, withholding it from a holdout subset of peers.
     ///
     /// Idempotent per txid: repeated local dispatches of the same transaction
-    /// do not resend (the rebroadcast timer handles resends).
+    /// do not resend (the rebroadcast timer handles resends). One that ended as
+    /// conflicted reports so again.
     ///
     /// Returns the acceptance event when the network's verdict is already
     /// known (see [`Self::preexisting_acceptance`]); the transaction is still
@@ -607,8 +607,18 @@ impl<W: WalletInterface> MempoolManager<W> {
         network: &Arc<dyn NetworkManager>,
     ) -> Vec<SyncEvent> {
         let txid = tx.txid();
-        if self.broadcasts.contains_key(&txid) {
-            return Vec::new();
+        if let Some(state) = self.broadcasts.get(&txid) {
+            return match state.status {
+                BroadcastStatus::Conflicted {
+                    by,
+                } => vec![SyncEvent::TransactionBroadcastResult {
+                    txid,
+                    result: BroadcastResult::Conflicted {
+                        by,
+                    },
+                }],
+                _ => Vec::new(),
+            };
         }
 
         let known_acceptance = self.preexisting_acceptance(&txid);
@@ -693,8 +703,8 @@ impl<W: WalletInterface> MempoolManager<W> {
 
     /// Remove transactions from the mempool that have been confirmed in a block.
     ///
-    /// Confirmation is definitive acceptance: pending or uncertain broadcasts
-    /// for confirmed txids are promoted to accepted and dropped from tracking.
+    /// Confirmation is definitive acceptance: broadcasts for confirmed txids are
+    /// promoted to accepted, if they are not yet, and dropped from tracking.
     pub(super) fn remove_confirmed(&mut self, txids: &[Txid]) -> Vec<SyncEvent> {
         self.seen_txids.retain(|_, t| t.elapsed() < SEEN_TXID_EXPIRY);
         let mut events = Vec::new();
@@ -706,7 +716,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                     txid,
                     state.created_at.elapsed()
                 );
-                if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
+                if state.status != BroadcastStatus::Accepted {
                     events.push(SyncEvent::TransactionBroadcastResult {
                         txid: *txid,
                         result: BroadcastResult::Accepted {
@@ -759,21 +769,21 @@ impl<W: WalletInterface> MempoolManager<W> {
 
         let mut events = Vec::new();
         for (txid, by) in beaten {
-            let Some(state) = self.broadcasts.remove(&txid) else {
+            let Some(state) = self.broadcasts.get_mut(&txid) else {
                 continue;
             };
+            if matches!(state.status, BroadcastStatus::Conflicted { .. }) {
+                continue;
+            }
             tracing::warn!(
-                "Broadcast {} conflicts with {}, dropped after {:.1?}",
+                "Broadcast {} conflicts with {}, ended after {:.1?}",
                 txid,
                 by,
                 state.created_at.elapsed()
             );
-            // Left in place, either entry would pass for a peer relay and have a new local
-            // dispatch of `txid` reported as accepted.
-            self.seen_txids.remove(&txid);
-            if self.transactions.remove(&txid).is_some() {
-                self.progress.add_removed(1);
-            }
+            state.status = BroadcastStatus::Conflicted {
+                by,
+            };
             events.push(SyncEvent::TransactionBroadcastResult {
                 txid,
                 result: BroadcastResult::Conflicted {
@@ -781,7 +791,6 @@ impl<W: WalletInterface> MempoolManager<W> {
                 },
             });
         }
-        self.progress.set_tracked(self.transactions.len() as u32);
         events
     }
 
@@ -795,8 +804,8 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// If the transaction hasn't arrived yet, remembers the lock so it
     /// can be applied when the transaction is later received via `handle_tx`.
     ///
-    /// An InstantSend lock is definitive acceptance: any pending or uncertain
-    /// broadcast for the txid is promoted to accepted and dropped from tracking.
+    /// An InstantSend lock is definitive acceptance: a broadcast for the txid is
+    /// promoted to accepted, if it is not yet, and dropped from tracking.
     /// Every broadcast that conflicts with the locked transaction ends.
     pub(super) async fn process_instant_send(
         &mut self,
@@ -810,7 +819,7 @@ impl<W: WalletInterface> MempoolManager<W> {
                 txid,
                 state.created_at.elapsed()
             );
-            if matches!(state.status, BroadcastStatus::Pending | BroadcastStatus::Uncertain) {
+            if state.status != BroadcastStatus::Accepted {
                 events.push(SyncEvent::TransactionBroadcastResult {
                     txid,
                     result: BroadcastResult::Accepted {
@@ -912,7 +921,8 @@ impl<W: WalletInterface> MempoolManager<W> {
     /// Rebroadcast unconfirmed self-sent transactions.
     ///
     /// Each entry in `broadcasts` tracks when it was last sent. Entries whose
-    /// last send was more than `REBROADCAST_INTERVAL` ago are resent:
+    /// last send was more than `REBROADCAST_INTERVAL` ago are resent, unless they
+    /// ended as `Conflicted`:
     /// - `Pending`: targeted resend that keeps respecting the holdout set so
     ///   an acceptance echo remains possible. If every holdout peer has
     ///   disconnected, replacement holdouts are picked from peers that never
@@ -931,7 +941,8 @@ impl<W: WalletInterface> MempoolManager<W> {
         let current_peers: Vec<SocketAddr> = self.peers.keys().copied().collect();
         let mut count: usize = 0;
         for (txid, state) in &mut self.broadcasts {
-            if current_peers.is_empty() {
+            let has_ended = matches!(state.status, BroadcastStatus::Conflicted { .. });
+            if current_peers.is_empty() || has_ended {
                 continue;
             }
             // A pending broadcast that never reached any peer (no peers were
@@ -2719,6 +2730,9 @@ mod tests {
                 let deadline = Instant::now() + BroadcastConfig::default().acceptance_timeout;
                 manager.expire_broadcasts_at(deadline);
             }
+            BroadcastStatus::Conflicted {
+                ..
+            } => panic!("reached through `deliver`"),
             BroadcastStatus::Accepted => {
                 let holdout = *manager.broadcasts[&txid].holdout.iter().next().unwrap();
                 let inv = [Inventory::Transaction(txid)];
@@ -2794,7 +2808,9 @@ mod tests {
                     deliver(&mut manager, &requests, &winner, arrival, winner_is_relevant).await;
 
                 assert_eq!(conflicts(&events), expected, "{case}");
-                assert_eq!(manager.progress.tracked() as usize, manager.transactions.len());
+                let repeated =
+                    deliver(&mut manager, &requests, &winner, Arrival::Block, true).await;
+                assert_eq!(conflicts(&repeated), BTreeMap::new(), "reported once: {case}");
                 dispatch(&mut manager, &requests, &unrelated, BroadcastStatus::Pending).await;
                 rx.clear_sent().await;
                 manager.rebroadcast_if_due_at(&requests, later).await;
@@ -2811,8 +2827,15 @@ mod tests {
                     .collect();
                 assert_eq!(sent, [unrelated.txid()], "an ended broadcast is not resent: {case}");
 
+                rx.clear_sent().await;
+                manager.wallet.write().await.set_mempool_relevant(true);
+                let processed = manager.wallet.read().await.processed_transactions();
+                processed.lock().await.clear();
                 let again = manager.handle_tx(child.clone(), LOCAL_SENTINEL, &requests).await;
-                assert_eq!(accepted_event_count(&again.unwrap()), 0, "{case}");
+                let expected = BTreeMap::from([(child.txid(), winner.txid())]);
+                assert_eq!(conflicts(&again.unwrap()), expected, "{case}");
+                assert!(drain_tx_sends(&rx).await.is_empty(), "{case}");
+                assert!(processed.lock().await.is_empty(), "the wallet gets no copy: {case}");
             }
         }
     }
@@ -2849,6 +2872,27 @@ mod tests {
         let events = manager.handle_sync_event(&block, &requests).await.unwrap();
         assert_eq!(conflicts(&events), BTreeMap::new());
         assert_eq!(accepted_event_count(&events), 1);
+    }
+
+    /// A fork can drop the winner and mine the beaten transaction. An announcement alone does
+    /// not prove that.
+    #[test_case(Arrival::Block)]
+    #[test_case(Arrival::LockOnly)]
+    #[tokio::test]
+    async fn test_conflicted_broadcast_is_accepted_once_it_wins(arrival: Arrival) {
+        let coin = OutPoint::new(Txid::from_byte_array([1; 32]), 0);
+        let (loser, winner) = (spend(coin, 900), spend(coin, 700));
+        let (mut manager, requests, _rx) = create_manager_with_two_peers();
+        dispatch(&mut manager, &requests, &loser, BroadcastStatus::Pending).await;
+        let holdout = *manager.broadcasts[&loser.txid()].holdout.iter().next().unwrap();
+        deliver(&mut manager, &requests, &winner, Arrival::Block, true).await;
+
+        let inv = [Inventory::Transaction(loser.txid())];
+        assert!(manager.handle_inv(&inv, holdout, &requests).await.unwrap().is_empty());
+
+        let events = deliver(&mut manager, &requests, &loser, arrival, true).await;
+        assert_eq!(accepted_event_count(&events), 1);
+        assert!(!manager.broadcasts.contains_key(&loser.txid()));
     }
 
     #[test_case(true; "relevant winner")]

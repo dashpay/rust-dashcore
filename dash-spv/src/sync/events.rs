@@ -169,7 +169,8 @@ pub enum SyncEvent {
     /// locked, or confirmed), uncertain (no signal within the timeout) or
     /// conflicted (another transaction took an input of it or of an ancestor).
     /// An `Uncertain` outcome may later be followed by an `Accepted` one, and
-    /// both by a `Conflicted` one.
+    /// both by a `Conflicted` one. After a fork a `Conflicted` one may be
+    /// followed by `Accepted`.
     ///
     /// Emitted by: `MempoolManager`
     /// Consumed by: External listeners, `broadcast_transaction_and_wait`

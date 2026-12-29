@@ -81,7 +81,8 @@ pub enum BroadcastResult {
     /// outcome to `Accepted`.
     Uncertain,
     /// Another transaction took an input of it or of an unconfirmed ancestor, so it is not sent
-    /// again. A fork can still drop a mined winner while no ChainLock covers its block.
+    /// again and a new dispatch of it ends the same way. A fork can still drop a mined winner
+    /// while no ChainLock covers its block, and an `Accepted` can then follow.
     Conflicted {
         /// The mined or InstantSend-locked transaction that won.
         by: Txid,
@@ -104,10 +105,9 @@ impl std::fmt::Display for BroadcastResult {
 
 /// Internal lifecycle state of a tracked broadcast.
 ///
-/// Valid transitions: `Pending -> Accepted | Uncertain` and
-/// `Uncertain -> Accepted`. Every transition emits exactly one
-/// `SyncEvent::TransactionBroadcastResult`. A conflict ends the tracking from any
-/// state and reports [`BroadcastResult::Conflicted`].
+/// Valid transitions: `Pending -> Accepted | Uncertain`, `Uncertain -> Accepted`
+/// and any other state `-> Conflicted`. Every transition emits exactly one
+/// `SyncEvent::TransactionBroadcastResult`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BroadcastStatus {
     /// Broadcast sent, awaiting an acceptance signal.
@@ -116,6 +116,11 @@ pub(crate) enum BroadcastStatus {
     Accepted,
     /// Timed out without a definitive signal.
     Uncertain,
+    /// Beaten by another transaction. Kept so that the transaction is neither sent
+    /// nor taken for a peer relay when it is dispatched again.
+    Conflicted {
+        by: Txid,
+    },
 }
 
 /// Per-transaction broadcast tracking state.
