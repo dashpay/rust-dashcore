@@ -178,6 +178,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> SyncManager for FilterHeade
             }
         }
 
+        if self.pipeline.retry_below_due() {
+            return self.store_lower_batches(network).await;
+        }
+
         Ok(vec![])
     }
 
