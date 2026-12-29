@@ -69,11 +69,11 @@ pub struct ManagedWalletInfo {
     /// a ChainLocked block overturns the lock.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) instant_locked_spends: BTreeMap<OutPoint, Txid>,
-    /// Transactions refused because of `instant_locked_spends`, each with the locked
-    /// transaction that beat it. A child shares no input with that one, so only the txid of
-    /// its refused parent identifies it.
+    /// Transactions refused or removed because an InstantSend-locked one beat them, each with
+    /// that one. A child shares no input with it, so only the txid of its parent identifies the
+    /// child. An entry stays while the lock stands, also after the locked transaction is mined.
     #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) refused_transactions: BTreeMap<Txid, Txid>,
+    pub(crate) beaten_transactions: BTreeMap<Txid, Txid>,
     /// Outpoints observed spent by transactions seen in a processed block,
     /// mapped to the height of the block that spent them.
     ///
@@ -263,8 +263,8 @@ mod observed_spent_outpoints_serde {
 const MAX_OBSERVED_SPENT_OUTPOINTS: usize = 1_000_000;
 
 /// Upper bound on the number of [`ManagedWalletInfo::instant_locked_spends`] entries, and of
-/// [`ManagedWalletInfo::refused_transactions`]. An entry goes once the locked transaction is
-/// mined, so only a flood reaches it. Which entries are dropped then does not matter.
+/// [`ManagedWalletInfo::beaten_transactions`]. A wallet meets few conflicts, so only a flood
+/// reaches it. Which entries are dropped then does not matter.
 pub(crate) const MAX_INSTANT_LOCKED_SPENDS: usize = 100_000;
 
 /// Drop entries of `map` beyond [`MAX_INSTANT_LOCKED_SPENDS`], naming them `what` in the log.
@@ -291,7 +291,7 @@ impl ManagedWalletInfo {
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
             instant_locked_spends: BTreeMap::new(),
-            refused_transactions: BTreeMap::new(),
+            beaten_transactions: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -312,7 +312,7 @@ impl ManagedWalletInfo {
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
             instant_locked_spends: BTreeMap::new(),
-            refused_transactions: BTreeMap::new(),
+            beaten_transactions: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -343,7 +343,7 @@ impl ManagedWalletInfo {
             balance: WalletCoreBalance::default(),
             instant_send_locks: HashSet::new(),
             instant_locked_spends: BTreeMap::new(),
-            refused_transactions: BTreeMap::new(),
+            beaten_transactions: BTreeMap::new(),
             observed_spent_outpoints: BTreeMap::new(),
             spent_claims: BTreeMap::new(),
             account_generation: 0,
@@ -599,56 +599,63 @@ impl ManagedWalletInfo {
         drop_excess(&mut self.instant_locked_spends, "InstantSend-locked spends");
     }
 
-    /// Remember that `txid` was refused because the InstantSend-locked `winner` beat it.
-    pub(crate) fn note_refused_transaction(&mut self, txid: Txid, winner: Txid) {
-        self.refused_transactions.insert(txid, winner);
-        drop_excess(&mut self.refused_transactions, "refused transactions");
+    /// Remember that the InstantSend-locked `winner` beat the transactions `txids`.
+    pub(crate) fn note_beaten_transactions(&mut self, txids: &[Txid], winner: Txid) {
+        self.beaten_transactions.extend(txids.iter().map(|txid| (*txid, winner)));
+        drop_excess(&mut self.beaten_transactions, "beaten transactions");
     }
 
     /// Forget the locked spends that the final transaction `tx` settled: its own once it is
-    /// mined, those of a transaction in `swept`, and those a ChainLocked `tx` overturned.
+    /// mined, and those of a transaction that lost its lock. That one is in `swept`, a ChainLocked
+    /// `tx` spends its input, or it beat `tx` before `tx` became final.
     pub(crate) fn settle_instant_locked_spends(
         &mut self,
         tx: &Transaction,
         context: &TransactionContext,
         swept: &[Txid],
     ) {
-        if self.instant_locked_spends.is_empty() {
+        if self.instant_locked_spends.is_empty() && self.beaten_transactions.is_empty() {
             return;
         }
-        let mut settled: BTreeSet<Txid> = swept.iter().copied().collect();
-        if context.confirmed() {
+        let mut lost: BTreeSet<Txid> = swept.iter().copied().collect();
+        if context.confirmed() || context.is_instant_send() {
             let txid = tx.txid();
-            settled.extend(
-                tx.input
-                    .iter()
-                    .filter_map(|input| self.instant_locked_spends.get(&input.previous_output))
-                    .filter(|spender| **spender == txid || context.is_chain_locked()),
-            );
+            lost.extend(self.beaten_transactions.get(&txid));
+            for outpoint in tx.input.iter().map(|input| input.previous_output) {
+                let Some(spender) = self.instant_locked_spends.get(&outpoint).copied() else {
+                    continue;
+                };
+                if spender != txid && context.is_chain_locked() {
+                    lost.insert(spender);
+                } else if spender == txid && context.confirmed() {
+                    self.instant_locked_spends.remove(&outpoint);
+                }
+            }
         }
-        self.forget_instant_locked_spends(&settled);
+        self.forget_instant_locked_spends(&lost);
     }
 
-    /// Forget the locked spends of `spenders` and the transactions refused because of them.
+    /// Forget the locked spends of `spenders` and the transactions they beat.
     fn forget_instant_locked_spends(&mut self, spenders: &BTreeSet<Txid>) {
         if !spenders.is_empty() {
             self.instant_locked_spends.retain(|_, spender| !spenders.contains(spender));
-            self.refused_transactions.retain(|_, winner| !spenders.contains(winner));
+            self.beaten_transactions.retain(|_, winner| !spenders.contains(winner));
         }
     }
 
     /// Returns the InstantSend-locked transaction, other than `tx` itself, that spends an
-    /// input of `tx` or beat a refused ancestor of it. The caller passes the `txid` of `tx`,
-    /// because computing it hashes `tx`.
+    /// input of `tx`, or beat `tx` or an ancestor of it before. The caller passes the `txid` of
+    /// `tx`, because computing it hashes `tx`.
     pub(crate) fn instant_locked_conflict(&self, tx: &Transaction, txid: Txid) -> Option<Txid> {
         tx.input
             .iter()
             .filter_map(|input| self.instant_locked_spends.get(&input.previous_output))
             .find(|spender| **spender != txid)
+            .or_else(|| self.beaten_transactions.get(&txid))
             .or_else(|| {
                 tx.input
                     .iter()
-                    .find_map(|input| self.refused_transactions.get(&input.previous_output.txid))
+                    .find_map(|input| self.beaten_transactions.get(&input.previous_output.txid))
             })
             .copied()
     }

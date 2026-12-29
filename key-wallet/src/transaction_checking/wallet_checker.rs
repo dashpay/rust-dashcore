@@ -11,6 +11,7 @@ use crate::account::AccountType;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
 use crate::managed_account::transaction_record::{InputDetail, TransactionRecord};
 use crate::managed_account::ManagedAccountRef;
+use crate::wallet::managed_wallet_info::helpers::WalletConflictSweep;
 use crate::wallet::managed_wallet_info::locked_outpoints::masternode_collateral;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -416,17 +417,22 @@ impl ManagedWalletInfo {
         }
 
         if context == TransactionContext::Mempool {
-            if let Some(winner) = self.instant_locked_conflict(tx, txid) {
+            let winner = self.instant_locked_conflict(tx, txid);
+            if let Some(winner) = winner.filter(|_| !self.transaction_is_settled(&txid)) {
                 tracing::info!(
                     %txid,
                     locked_txid = %winner,
                     "Not recording a transaction that an InstantSend-locked one beat"
                 );
-                if update_state {
-                    self.note_refused_transaction(txid, winner);
-                }
+                let sweep = if update_state {
+                    self.refuse_transaction(tx, txid, winner)
+                } else {
+                    WalletConflictSweep::default()
+                };
                 return Some(TransactionCheckResult {
                     conflicts_with: Some(winner),
+                    swept_transactions: sweep.txids,
+                    released_outpoints: sweep.released_outpoints,
                     ..TransactionCheckResult::default()
                 });
             }

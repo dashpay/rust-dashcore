@@ -292,22 +292,34 @@ async fn final_spend_makes_a_recordless_claim_permanent(
     assert_eq!(second_account(&ctx).utxos.contains_key(&spent), !is_final);
 }
 
-/// A claim on a loser's own output, naming the loser's child: both are swept,
-/// and the output of a deleted transaction is not a coin coming free.
+/// A claim on a loser's own output, naming the loser's child: the child is swept
+/// with it, and the output of a dead transaction is not a coin coming free.
+#[test_case::test_case(false; "recorded loser")]
+#[test_case::test_case(true; "refused loser")]
 #[tokio::test]
-async fn released_claim_on_a_swept_transactions_output_is_not_reported() {
+async fn released_claim_on_a_losers_output_is_not_reported(refused: bool) {
     let (mut ctx, _) = restore_context();
     let contested = OutPoint::new(Txid::from([0x55; 32]), 0);
     let loser = spend_paying(&[contested], &ctx.receive_address);
     let change = OutPoint::new(loser.txid(), 0);
     let child = spend_paying(&[change], &ctx.receive_address);
     ctx.managed_wallet.restore_spent_outpoints(&[(change, Some(child.txid()))]);
-    ctx.check_transaction(&loser, TransactionContext::Mempool).await;
-    ctx.check_transaction(&child, TransactionContext::Mempool).await;
 
-    let result = ctx.check_transaction(&spending_tx(&[contested]), in_block(100)).await;
+    let result = if refused {
+        let mut winner = spend_paying(&[contested], &ctx.receive_address);
+        winner.lock_time = 1;
+        let lock = TransactionContext::InstantSend(InstantLock::default());
+        ctx.check_transaction(&winner, lock).await;
+        ctx.check_transaction(&child, TransactionContext::Mempool).await;
+        ctx.check_transaction(&loser, TransactionContext::Mempool).await
+    } else {
+        ctx.check_transaction(&loser, TransactionContext::Mempool).await;
+        ctx.check_transaction(&child, TransactionContext::Mempool).await;
+        ctx.check_transaction(&spending_tx(&[contested]), in_block(100)).await
+    };
 
-    assert_eq!(result.swept_transactions.len(), 2);
+    assert_eq!(result.swept_transactions.contains(&loser.txid()), !refused);
+    assert!(result.swept_transactions.contains(&child.txid()));
     assert!(result.released_outpoints.is_empty());
 }
 

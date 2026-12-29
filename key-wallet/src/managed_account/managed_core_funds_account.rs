@@ -780,8 +780,9 @@ impl ManagedCoreFundsAccount {
             .collect()
     }
 
-    /// Drop the outputs and the unconfirmed records of `losers`: transactions that `winner`, which
-    /// spends `spent`, beat, and their descendants.
+    /// Drop the outputs and the unconfirmed records of `losers`: transactions that `winner` beat,
+    /// and their descendants. The coins in `spent` stay spent, because a final transaction took
+    /// them.
     ///
     /// Only the loser's *outputs* are reverted. Where the winner spends every
     /// input the loser did — the ordinary resend — that is complete: those
@@ -845,8 +846,8 @@ impl ManagedCoreFundsAccount {
         freed.retain(|outpoint| !spent.contains(outpoint));
         let released = self.release_spent_marks(&freed);
 
-        // Report only coins that outlive this sweep. The descendant closure
-        // above removes transactions that spent a loser's *own* change, so
+        // Report only coins that outlive this sweep. The descendants in
+        // `losers` spent a loser's *own* change, so
         // `freed` holds outpoints belonging to the losers themselves — and
         // those are not coins becoming spendable, they are outputs of
         // transactions being deleted for never being able to confirm.
@@ -1873,6 +1874,9 @@ mod conflict_sweep_walk_tests {
         let winner = spend(vec![contested, outpoint(1, 0)]);
         descendant_walk_instrumentation::reset();
         let mut wallet = wallet_with(account);
+        let without_loser = spend(vec![outpoint(2, 0)]);
+        wallet.sweep_conflicts(&without_loser, &in_block(100));
+        assert_eq!(descendant_walk_instrumentation::count(), 0, "nothing to walk from");
         let sweep = wallet.sweep_conflicts(&winner, &in_block(100));
 
         assert_eq!(sweep.txids.len(), DEPTH, "every link of the chain is swept");

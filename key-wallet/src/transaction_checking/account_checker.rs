@@ -99,9 +99,9 @@ pub struct TransactionCheckResult {
     /// a ProRegTx. Filled also for an otherwise irrelevant transaction. See
     /// [`ManagedWalletInfo::locked_outpoints`](crate::wallet::ManagedWalletInfo::locked_outpoints).
     pub locked_outpoints: Vec<OutPoint>,
-    /// The InstantSend-locked transaction that beat the checked unlocked one, or a refused
-    /// ancestor of it, to an input. The checked one is not recorded and every other field keeps
-    /// its default. It cannot confirm unless a ChainLocked block overturns the lock.
+    /// The InstantSend-locked transaction that beat the checked unlocked one, or an ancestor of
+    /// it, to an input. The checked one is not recorded, and what was built on it is in
+    /// `swept_transactions`. It cannot confirm unless a ChainLocked block overturns the lock.
     pub conflicts_with: Option<Txid>,
 }
 

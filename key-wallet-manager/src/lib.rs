@@ -112,6 +112,9 @@ pub struct CheckTransactionsResult {
     /// see [`crate::events::WalletEvent::TransactionsSwept`] for why a
     /// consumer needs this set named explicitly instead of re-deriving it.
     pub per_wallet_released_outpoints: BTreeMap<WalletId, Vec<OutPoint>>,
+    /// The InstantSend-locked transaction each wallet refused the checked one for. It, and not
+    /// the checked one, beat the transactions in `per_wallet_swept`.
+    pub(crate) per_wallet_conflicts_with: BTreeMap<WalletId, Txid>,
     /// Outpoints this check added to each wallet's lock set, grouped by
     /// wallet: the collateral of a ProRegTx (see
     /// [`ManagedWalletInfo::locked_outpoints`]). Gathered whether or not the
@@ -641,6 +644,10 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
                         .entry(*wallet_id)
                         .or_default()
                         .extend(check_result.released_outpoints);
+                }
+
+                if let Some(winner) = check_result.conflicts_with {
+                    result.per_wallet_conflicts_with.insert(*wallet_id, winner);
                 }
 
                 if !check_result.locked_outpoints.is_empty() {

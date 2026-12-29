@@ -183,7 +183,6 @@ impl ManagedWalletInfo {
         tx: &Transaction,
         context: &TransactionContext,
     ) -> WalletConflictSweep {
-        let mut result = WalletConflictSweep::default();
         if context.confirmed() || context.is_instant_send() {
             for input in &tx.input {
                 if let Some(claimant) = self.spent_claims.get_mut(&input.previous_output) {
@@ -191,18 +190,66 @@ impl ManagedWalletInfo {
                 }
             }
         }
+        let losers: BTreeSet<Txid> = self
+            .accounts
+            .all_accounts()
+            .into_iter()
+            .filter_map(|account| account.as_funds())
+            .flat_map(|funds| funds.transactions_beaten_by(tx, context))
+            .collect();
+        let result = if losers.is_empty() {
+            WalletConflictSweep::default()
+        } else {
+            let winner = tx.txid();
+            let spent = tx.input.iter().map(|input| input.previous_output).collect();
+            let result = self.drop_with_descendants(losers, winner, &spent);
+            if context.is_instant_send() {
+                self.note_beaten_transactions(&result.txids, winner);
+            }
+            result
+        };
+        self.settle_instant_locked_spends(tx, context, &result.txids);
+        result
+    }
+
+    /// Refuse the unlocked `tx`, which the InstantSend-locked `winner` beat: remember it, and
+    /// drop the recorded unconfirmed transactions built on it.
+    pub(crate) fn refuse_transaction(
+        &mut self,
+        tx: &Transaction,
+        txid: Txid,
+        winner: Txid,
+    ) -> WalletConflictSweep {
+        let spent = tx
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .filter(|outpoint| self.instant_locked_spends.contains_key(outpoint))
+            .collect();
+        let result = self.drop_with_descendants(BTreeSet::from([txid]), winner, &spent);
+        self.note_beaten_transactions(&[txid], winner);
+        self.note_beaten_transactions(&result.txids, winner);
+        result
+    }
+
+    /// Drop the unconfirmed records of `losers`, and of the transactions built on them, from
+    /// every account. `spent` are the coins of the losers that stay spent, as `winner` or
+    /// another final transaction took them.
+    fn drop_with_descendants(
+        &mut self,
+        mut losers: BTreeSet<Txid>,
+        winner: Txid,
+        spent: &BTreeSet<OutPoint>,
+    ) -> WalletConflictSweep {
+        let records =
+            self.accounts.all_accounts().into_iter().flat_map(|a| a.transactions().values());
+        add_descendants(records, &mut losers, winner);
+
+        let mut result = WalletConflictSweep::default();
         let mut taken = Vec::new();
         for account in self.accounts.all_accounts_mut() {
             if let ManagedAccountRefMut::Funds(funds) = account {
-                let mut losers = funds.transactions_beaten_by(tx, context);
-                if losers.is_empty() {
-                    taken.push(Vec::new());
-                    continue;
-                }
-                let winner = tx.txid();
-                let spent = tx.input.iter().map(|input| input.previous_output).collect();
-                add_descendants(funds.transactions().values(), &mut losers, winner);
-                let swept = funds.drop_losers(&losers, winner, &spent);
+                let swept = funds.drop_losers(&losers, winner, spent);
                 result.txids.extend(swept.txids);
                 result.released_outpoints.extend(swept.released_outpoints);
                 taken.push(swept.taken);
@@ -237,11 +284,10 @@ impl ManagedWalletInfo {
             result.released_outpoints.retain(|outpoint| {
                 !self.spent_claims.contains_key(outpoint)
                     && !funds.iter().any(|account| account.is_outpoint_spent(outpoint))
-                    && result.txids.binary_search(&outpoint.txid).is_err()
+                    && !losers.contains(&outpoint.txid)
             });
             self.give_back(taken, &result.released_outpoints);
         }
-        self.settle_instant_locked_spends(tx, context, &result.txids);
         result
     }
 
