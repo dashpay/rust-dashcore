@@ -45,6 +45,9 @@ pub enum BlsError {
     /// No items were given to aggregate.
     #[error("No items provided for aggregation")]
     EmptyAggregation,
+    /// Random source failed.
+    #[error("Random source failed")]
+    EntropyUnavailable,
     /// Envelope encodes past its size bound.
     #[error("Envelope encodes past its size bound")]
     EnvelopeTooLarge,
@@ -94,6 +97,7 @@ impl From<PkcBlsError> for BlsError {
             PkcBlsError::DuplicateMessage => Self::DuplicateMessage,
             PkcBlsError::DuplicateShareId => Self::DuplicateShareId,
             PkcBlsError::EmptyAggregation => Self::EmptyAggregation,
+            PkcBlsError::EntropyUnavailable => Self::EntropyUnavailable,
             PkcBlsError::EnvelopeTooLarge => Self::EnvelopeTooLarge,
             PkcBlsError::IndexOutOfRange => Self::IndexOutOfRange,
             PkcBlsError::IndexTooLarge => Self::IndexTooLarge,
