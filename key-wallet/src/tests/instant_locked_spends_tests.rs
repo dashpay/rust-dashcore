@@ -283,6 +283,24 @@ async fn descendants_of_a_refused_spend_are_refused_until_the_lock_is_overturned
 }
 
 #[tokio::test]
+async fn a_preview_names_the_winner_without_remembering_the_refusal() {
+    let (mut ctx, coin) = funded().await;
+    let change = change_address(&mut ctx);
+    let winner = spend(&[coin], &[&change], 900_000);
+    ctx.check_transaction(&winner, locked(&winner)).await;
+    let refused = spend(&[coin], &[&change], 800_000);
+    let child = spend(&[OutPoint::new(refused.txid(), 0)], &[&change], 700_000);
+
+    for (tx, expected) in [(&refused, Some(winner.txid())), (&child, None)] {
+        let result = ctx
+            .managed_wallet
+            .check_core_transaction(tx, TransactionContext::Mempool, &mut ctx.wallet, false, false)
+            .await;
+        assert_eq!(result.conflicts_with, expected);
+    }
+}
+
+#[tokio::test]
 async fn mining_the_winner_forgets_the_transactions_it_beat() {
     let (mut ctx, coin) = funded().await;
     let change = change_address(&mut ctx);
