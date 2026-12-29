@@ -1386,16 +1386,22 @@ mod tests {
         fs::write(temp_dir.path().join("filters"), []).unwrap();
         let mut manager = create_test_manager().await;
         manager.filter_storage = storage.filters();
-        // The batch reaches into a third segment, so one of the two in memory has to be saved.
-        let filters = (0..4_500)
-            .map(|h| (FilterMatchKey::new(h, BlockHash::dummy(h)), BlockFilter::new(&[1])))
-            .collect();
-        manager.pending_batches.insert(FiltersBatch::new(0, 4_499, filters));
+        // The last batch reaches into a third segment, so one of the two in memory has to be saved.
+        for heights in [0..500, 500..1_500, 1_500..2_500, 2_500..3_500, 3_500..4_500] {
+            let (start, end) = (heights.start, heights.end - 1);
+            let filters = heights
+                .map(|h| (FilterMatchKey::new(h, BlockHash::dummy(h)), BlockFilter::new(&[1])))
+                .collect();
+            manager.pending_batches.insert(FiltersBatch::new(start, end, filters));
+        }
 
         let result = manager.store_and_match_batches().await;
 
         assert!(matches!(result, Err(SyncError::Storage(StorageError::WriteFailed(_)))));
-        assert_eq!(storage.filters().read().await.filter_tip_height().await.unwrap(), 3_999);
+        let filters = storage.filters();
+        let filters = filters.read().await;
+        assert_eq!(filters.filter_tip_height().await.unwrap(), 3_999);
+        assert_eq!(filters.load_filters(0..4_000).await.unwrap(), vec![vec![1]; 4_000]);
     }
 
     async fn create_multi_test_manager<W: WalletInterface>(
