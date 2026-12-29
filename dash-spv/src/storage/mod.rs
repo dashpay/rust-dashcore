@@ -540,9 +540,9 @@ impl masternode::MasternodeStorage for DiskStorageManager {
 
 #[cfg(test)]
 mod tests {
+    use super::segments::FAILING_SAVES;
     use super::*;
     use dashcore::Header as BlockHeader;
-    use std::fs;
     use tempfile::TempDir;
     use test_case::test_case;
 
@@ -781,16 +781,20 @@ mod tests {
 
     /// Whichever save fails while headers are stored below the lowest ones, the disk holds no gap,
     /// and the same headers can be stored again.
-    #[test_case(15, 19_990; "tip in the lowest segment")]
-    #[test_case(30, 19_990; "tip in the next segment")]
-    #[test_case(15, 40_020; "batch reaches above the tip too")]
+    #[test_case(15, 19_990, 3; "tip in the lowest segment")]
+    #[test_case(30, 19_990, 4; "tip in the next segment")]
+    #[test_case(15, 40_020, 6; "batch reaches above the tip too")]
     #[tokio::test]
-    async fn test_failed_save_below_leaves_no_gap(count: usize, batch: usize) -> StorageResult<()> {
+    async fn test_failed_save_below_leaves_no_gap(
+        count: usize,
+        batch: usize,
+        highest_segment: u32,
+    ) -> StorageResult<()> {
         let headers = hashed_batch(19_990..60_010);
         let stored = &headers[19_990..];
         let below = &headers[..batch];
 
-        for failing in 1..=6 {
+        for failing in 1..=highest_segment {
             let temp_dir = TempDir::new()?;
             let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
             let mut storage = DiskStorageManager::new(&config).await?;
@@ -798,22 +802,15 @@ mod tests {
             storage.persist().await;
             storage.store_headers_at_height(&stored[10..count], 39_990).await?;
 
-            // A directory in place of the file makes the save fail.
-            let folder = temp_dir.path().join("block_headers");
-            let path = folder.join(format!("segment_{failing:06}.dat"));
-            let saved = fs::read(&path).ok();
-            let _ = fs::remove_file(&path);
-            fs::create_dir(&path)?;
+            FAILING_SAVES.set(Some((failing, 0)));
             let _ = storage.store_headers_at_height(below, 19_990).await;
             storage.persist().await;
-            fs::remove_dir(&path)?;
-            if let Some(saved) = saved {
-                fs::write(&path, saved)?;
-            }
+            assert!(FAILING_SAVES.take().is_some_and(|(_, failed)| failed > 0), "{failing}");
 
             // This clears the storage if it finds a gap.
             StorageMigrator::migrate(temp_dir.path()).await?;
-            assert!(folder.join("segment_000003.dat").exists(), "segment {failing}");
+            let segment = temp_dir.path().join("block_headers/segment_000003.dat");
+            assert!(segment.exists(), "segment {failing}");
 
             storage.store_headers_at_height(below, 19_990).await?;
             storage.persist().await;

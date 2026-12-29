@@ -1,5 +1,7 @@
 //! Segment management and persistence for items implementing the Persistable trait.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::{
     any,
     collections::{HashMap, HashSet},
@@ -101,6 +103,12 @@ impl Persistable for HashedBlock {
 
         &SENTINEL
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The segment whose saves fail, and how many did.
+    pub(super) static FAILING_SAVES: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
 }
 
 /// In-memory cache for all segments of items
@@ -633,6 +641,12 @@ impl<I: Persistable> Segment<I> {
     pub async fn persist(&mut self, segments_dir: impl Into<PathBuf>) -> StorageResult<()> {
         if self.state == SegmentState::Clean {
             return Ok(());
+        }
+
+        #[cfg(test)]
+        if let Some((id, failed)) = FAILING_SAVES.get().filter(|(id, _)| *id == self.segment_id) {
+            FAILING_SAVES.set(Some((id, failed + 1)));
+            return Err(StorageError::WriteFailed("failed by the test".to_string()));
         }
 
         let segments_dir = segments_dir.into();
