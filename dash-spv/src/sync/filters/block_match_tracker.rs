@@ -184,23 +184,15 @@ impl BlockMatchTracker {
         pass
     }
 
-    /// Records the pass of the block for the `wallets` it is in flight or already recorded
-    /// for, and returns its number with the block's `(height, batch_start)` once no wallet
-    /// waits for it. A pass that the running scan did not ask for comes without `wallets`.
+    /// Records the pass of the block for `wallets`, and returns its number with the block's
+    /// `(height, batch_start)` once no wallet waits for it.
     pub(super) fn report_pass(
         &mut self,
         height: u32,
         hash: BlockHash,
         wallets: &BTreeSet<WalletId>,
     ) -> (u64, Option<(u32, u32)>) {
-        let awaiting = self.blocks_remaining.get(&hash).map(|block| &block.awaiting);
-        let recorded = self.already_processed_wallets(&FilterMatchKey::new(height, hash));
-        let requested = wallets
-            .iter()
-            .filter(|id| awaiting.is_some_and(|a| a.contains(*id)) || recorded.contains(*id))
-            .copied()
-            .collect();
-        let pass = self.record_processed(height, hash, &requested);
+        let pass = self.record_processed(height, hash, wallets);
         (pass, self.finish_in_flight(&hash, wallets))
     }
 
@@ -252,6 +244,11 @@ impl BlockMatchTracker {
     /// True when there is no in-flight or processed-record state.
     pub(super) fn is_empty(&self) -> bool {
         self.blocks_remaining.is_empty() && self.processed_blocks_per_wallet.is_empty()
+    }
+
+    /// Whether a requested block has not been reported yet.
+    pub(super) fn has_in_flight(&self) -> bool {
+        !self.blocks_remaining.is_empty()
     }
 
     /// Drop all in-flight and processed-record state.
@@ -363,35 +360,6 @@ mod tests {
         tracker.track(&FilterMatchKey::new(200, other), 0, both.clone());
         assert_eq!(tracker.finish_in_flight(&other, &BTreeSet::from([wallet_a])), None);
         assert_eq!(tracker.finish_in_flight(&other, &both), Some((200, 0)));
-
-        // A pass no request waits for is not recorded, so the next scan still
-        // requests the block.
-        tracker.clear();
-        let (_, finished) = tracker.report_pass(100, hash, &BTreeSet::from([wallet_a]));
-        assert_eq!(finished, None);
-        assert_eq!(
-            tracker.track(&key, 0, BTreeSet::from([wallet_a])),
-            BlockTrackResult::NewlyTracked {
-                wallets: BTreeSet::from([wallet_a])
-            }
-        );
-        assert_eq!(
-            tracker.report_pass(100, hash, &BTreeSet::from([wallet_a, wallet_b])).1,
-            Some((100, 0))
-        );
-        assert_eq!(tracker.already_processed_wallets(&key), BTreeSet::from([wallet_a]));
-
-        // A re-application comes without wallets and is not recorded. Scripts derived
-        // before it queue the block once more, although that pass already saw them.
-        let recorded = tracker.last_pass(&key, &wallet_a);
-        let (reapplied, _) = tracker.report_pass(100, hash, &BTreeSet::new());
-        assert_eq!(tracker.last_pass(&key, &wallet_a), recorded);
-        assert_eq!(
-            tracker.track_for_new_scripts(&key, 0, BTreeMap::from([(wallet_a, reapplied - 1)])),
-            BlockTrackResult::NewlyTracked {
-                wallets: BTreeSet::from([wallet_a])
-            }
-        );
 
         // A wallet that checks a block against the addresses it derives saw
         // them in the deriving pass. Scripts of a later pass still re-queue it.

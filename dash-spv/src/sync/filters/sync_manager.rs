@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::WalletInterface;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+use std::mem;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -205,27 +206,12 @@ impl<
 
             // React to BlockProcessed events from the BlocksManager
             SyncEvent::BlockProcessed {
-                scan,
                 block_hash,
                 height,
                 wallets,
                 new_scripts,
                 ..
             } => {
-                // A block applied for a scan before this one can have been applied without the
-                // scripts this scan was started for, or to a wallet that was removed since. What it
-                // brought is matched once the wallet has it, at the latest before a batch commits.
-                if scan.is_some_and(|scan| scan != self.scan) {
-                    return Ok(vec![]);
-                }
-                // A block applied once more on a wallet's wish ends no wait and is not recorded,
-                // which can cost one more pass of it.
-                let none = BTreeSet::new();
-                let wallets = if scan.is_some() {
-                    wallets
-                } else {
-                    &none
-                };
                 // Record per-wallet processing so a future scan can give a
                 // late-added wallet its own pass at this block via the
                 // `tracker.track` residual.
@@ -262,6 +248,7 @@ impl<
         // wallets are not re-scanned from scratch.
         if matches!(self.state(), SyncState::Syncing | SyncState::Synced | SyncState::WaitForEvents)
         {
+            let was_restarting = mem::take(&mut self.is_restarting);
             let committed = self.progress.committed_height();
             let wallet_read = self.wallet.read().await;
             let behind = wallet_read.wallets_behind(committed);
@@ -280,6 +267,22 @@ impl<
                 // that reports 0 yet needs nothing below the floor, wiping the in-flight
                 // filter batches before any can complete.
                 if restart_at <= committed {
+                    // A late report for a block of this scan would end a wait of the next one.
+                    if self.tracker.has_in_flight() {
+                        if !was_restarting {
+                            tracing::info!(
+                                "Restarting the scan at {} once the requested blocks are applied",
+                                restart_at
+                            );
+                            // These batches must certify no wallet: one that is removed and added
+                            // again during the wait lacks the blocks that were applied before.
+                            for batch in self.active_batches.values_mut() {
+                                batch.set_scanned_wallets(BTreeMap::new());
+                            }
+                        }
+                        self.is_restarting = true;
+                        return Ok(vec![]);
+                    }
                     tracing::info!(
                         "Wallet synced_height {} fell below filter committed_height {}, restarting scan at {}",
                         stale_min_synced,
