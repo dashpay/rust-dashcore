@@ -105,10 +105,11 @@ async fn restored_spends_survive_finality_without_records() {
     assert_eq!(ctx.managed_wallet.balance.total(), 0);
 }
 
-#[test_case::test_case(false; "conflict")]
-#[test_case::test_case(true; "abandonment")]
+#[test_case::test_case(false, false; "conflict")]
+#[test_case::test_case(false, true; "conflict after the funding")]
+#[test_case::test_case(true, false; "abandonment")]
 #[tokio::test]
-async fn restored_spends_release_only_removed_claimants(abandon: bool) {
+async fn restored_spends_release_only_removed_claimants(abandon: bool, funded_first: bool) {
     for kind in 0..3 {
         let (mut ctx, address) = restore_context();
         let funding = Transaction::dummy(&address, 20..21, &[150_000, 90_000]);
@@ -125,6 +126,10 @@ async fn restored_spends_release_only_removed_claimants(abandon: bool) {
         ctx.check_transaction(&loser, TransactionContext::Mempool).await;
         assert!(ctx.bip44_account().has_transaction(&loser.txid()));
         assert!(!second_account(&ctx).has_transaction(&loser.txid()));
+        if funded_first {
+            ctx.check_transaction(&funding, in_block(99)).await;
+            assert!(second_account(&ctx).utxos.is_empty());
+        }
         if abandon {
             assert_eq!(ctx.managed_wallet.abandon_transaction(loser.txid()).records_removed, 1);
         } else {
@@ -134,7 +139,9 @@ async fn restored_spends_release_only_removed_claimants(abandon: bool) {
         }
         assert_eq!(claim_on(&ctx, &spent), (kind != 0).then_some(claimant));
         assert_eq!(claim_on(&ctx, &unrelated), Some(None));
-        ctx.check_transaction(&funding, TransactionContext::Mempool).await;
+        if !funded_first {
+            ctx.check_transaction(&funding, TransactionContext::Mempool).await;
+        }
         let account = second_account(&ctx);
         assert_eq!(
             account.utxos.contains_key(&spent),
@@ -142,6 +149,7 @@ async fn restored_spends_release_only_removed_claimants(abandon: bool) {
             "claimant kind {kind}, abandon={abandon}"
         );
         assert!(!account.utxos.contains_key(&unrelated));
+        assert_eq!(ctx.managed_wallet.balance.total(), u64::from(kind == 0) * 150_000);
     }
 }
 
