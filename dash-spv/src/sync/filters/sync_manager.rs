@@ -242,6 +242,7 @@ impl<
     }
 
     async fn tick(&mut self, network: &Arc<dyn NetworkManager>) -> SyncResult<Vec<SyncEvent>> {
+        self.track_wallets().await;
         // Detect a wallet that was added behind our scan progress and rescan
         // from its `synced_height`. Reset committed_height to the lowest
         // synced_height across the stale wallets only, so already-synced

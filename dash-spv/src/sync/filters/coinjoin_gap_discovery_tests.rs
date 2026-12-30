@@ -58,14 +58,18 @@ use crate::storage::{
 use crate::sync::BlocksManager;
 use crate::test_utils::{test_socket_address, MockNetworkManager};
 use crate::types::HashedBlockHeader;
+use dashcore::address::Payload;
 use dashcore::bip158::BlockFilterWriter;
 use dashcore::consensus::encode::serialize;
+use dashcore::hash_types::FilterHeader;
 use dashcore::network::message::NetworkMessage;
+use dashcore::network::message_filter::CFilter;
 use dashcore::{
     Address, Block, BlockHash, Header, Network, OutPoint, Transaction, TxIn, TxOut, Txid, Witness,
 };
 use key_wallet::account::{AccountType, ManagedAccountTrait, StandardAccountType};
 use key_wallet::managed_account::address_pool::DEFAULT_COINJOIN_GAP_LIMIT;
+use key_wallet::managed_account::address_pool::DEFAULT_EXTERNAL_GAP_LIMIT;
 use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
@@ -75,6 +79,7 @@ use key_wallet::ChildIndex;
 use key_wallet_manager::test_utils::{coinjoin_external_addresses, external_addresses};
 use key_wallet_manager::WalletManager;
 use std::ops::Range;
+use std::slice;
 use test_case::test_case;
 
 /// Deterministic test wallet seed (standard BIP-39 test vector mnemonic).
@@ -864,6 +869,472 @@ async fn a_wallet_added_again_is_scanned_anew() {
     let wallet = wallet.read().await;
     assert_eq!(wallet.get_wallet_info(&id).unwrap().utxos().len(), 2);
     assert_eq!(wallet.wallet_synced_height(&id), 4_999);
+}
+
+const GAP: usize = DEFAULT_EXTERNAL_GAP_LIMIT as usize;
+
+/// Adds a second wallet (BIP-39 test vector) to `manager`, as a host does at runtime.
+fn add_second_wallet(manager: &mut WalletManager<ManagedWalletInfo>) -> WalletId {
+    let mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    let options = WalletAccountCreationOptions::Default;
+    manager.create_wallet_from_mnemonic(mnemonic, 0, options).expect("second wallet")
+}
+
+/// Whether `events` report the filters synced.
+fn completes(events: &[SyncEvent]) -> bool {
+    events.iter().any(|event| matches!(event, SyncEvent::FiltersSyncComplete { .. }))
+}
+
+/// Returns the blocks `events` ask for, with the wallets each is asked for.
+fn needed(events: &[SyncEvent]) -> BTreeMap<FilterMatchKey, BTreeSet<WalletId>> {
+    let mut needed: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for event in events {
+        if let SyncEvent::BlocksNeeded {
+            blocks,
+        } = event
+        {
+            for (block, wallets) in blocks {
+                needed.entry(block.clone()).or_default().extend(wallets);
+            }
+        }
+    }
+    needed
+}
+
+/// A filters manager over a real wallet, with the blocks a test keeps, named by their keys.
+struct Rig {
+    manager: CjFiltersManager,
+    wallet: Arc<RwLock<WalletManager<ManagedWalletInfo>>>,
+    network: Arc<dyn NetworkManager>,
+    blocks: HashMap<BlockHash, Block>,
+    filters: Vec<(BlockFilter, FilterMatchKey)>,
+    /// The wallet of `TEST_MNEMONIC`.
+    a: WalletId,
+}
+
+impl Rig {
+    async fn new() -> Self {
+        let (manager, wallet, a) = new_manager().await;
+        Self {
+            manager,
+            wallet,
+            network: Arc::new(MockNetworkManager::new()),
+            blocks: HashMap::new(),
+            filters: vec![],
+            a,
+        }
+    }
+
+    async fn addresses(&self, count: usize) -> Vec<Address> {
+        external_addresses(&*self.wallet.read().await, &self.a, BIP44, count as u32)
+    }
+
+    /// Keeps `block` for the passes. Its filter matches its outputs and `elements`.
+    fn keep(&mut self, height: u32, block: Block, elements: &[Vec<u8>]) -> FilterMatchKey {
+        let key = FilterMatchKey::new(height, block.block_hash());
+        self.filters.push((filter_with_elements(&block, elements), key.clone()));
+        self.blocks.insert(*key.hash(), block);
+        key
+    }
+
+    /// Keeps a block at `height` that pays `addresses`.
+    fn block(&mut self, height: u32, addresses: &[Address]) -> FilterMatchKey {
+        self.keep(height, block_paying(height, addresses).0, &[])
+    }
+
+    /// Stores the chain over `heights` with the filters of the kept blocks, then restarts.
+    async fn start(&mut self, heights: Range<u32>) -> Vec<SyncEvent> {
+        store_chain(&self.manager, heights, &self.filters).await;
+        self.restart().await
+    }
+
+    /// Replaces the manager with one built over the same storage.
+    async fn reopen(&mut self) {
+        self.manager = FiltersManager::new(
+            Arc::clone(&self.wallet),
+            Arc::clone(&self.manager.header_storage),
+            Arc::clone(&self.manager.filter_header_storage),
+            Arc::clone(&self.manager.filter_storage),
+            0,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Reopens the manager and reports the tip to it.
+    async fn restart(&mut self) -> Vec<SyncEvent> {
+        self.reopen().await;
+        let tip_height = self.manager.progress.target_height();
+        self.handle(&SyncEvent::FilterHeadersSyncComplete {
+            tip_height,
+        })
+        .await
+    }
+
+    /// Asserts that `events` report the filters complete only when no wallet is behind: they ask
+    /// for no block, and neither does the next tick.
+    async fn checked(&mut self, events: Vec<SyncEvent>) -> Vec<SyncEvent> {
+        if completes(&events) {
+            let committed = self.manager.progress.committed_height();
+            assert!(self.wallet.read().await.wallets_behind(committed).is_empty());
+            assert!(needed(&events).is_empty());
+            assert!(self.manager.tick(&self.network).await.unwrap().is_empty());
+        }
+        events
+    }
+
+    async fn tick(&mut self) -> Vec<SyncEvent> {
+        let events = self.manager.tick(&self.network).await.unwrap();
+        self.checked(events).await
+    }
+
+    async fn handle(&mut self, event: &SyncEvent) -> Vec<SyncEvent> {
+        let events = self.manager.handle_sync_event(event, &self.network).await.unwrap();
+        self.checked(events).await
+    }
+
+    /// A peer delivers the filters at `heights`, after the missing filter headers up to there,
+    /// chained from genesis, are stored.
+    async fn deliver(&mut self, heights: Range<u32>) -> Vec<SyncEvent> {
+        let storage = Arc::clone(&self.manager.header_storage);
+        let headers = storage.read().await.load_headers(0..heights.end).await.unwrap();
+        let filter_headers = Arc::clone(&self.manager.filter_header_storage);
+        let stored = filter_headers.read().await.get_filter_tip_height().await.unwrap();
+        let (mut events, mut filter_header) = (vec![], FilterHeader::all_zeros());
+        for (height, header) in (0..).zip(&headers) {
+            let kept = self.filters.iter().find(|(_, key)| key.height() == height);
+            let filter =
+                kept.map_or_else(|| BlockFilter::new(&[0; 32]), |(filter, _)| filter.clone());
+            filter_header = filter.filter_header(&filter_header);
+            if stored.is_none_or(|tip| height > tip) {
+                let mut storage = filter_headers.write().await;
+                storage.store_filter_headers_at_height(&[filter_header], height).await.unwrap();
+            }
+            if !heights.contains(&height) {
+                continue;
+            }
+            let message = NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: *header.hash(),
+                filter: filter.content,
+            });
+            let peer = test_socket_address(1);
+            let handled = self.manager.handle_message(peer, message.into(), &self.network).await;
+            events.extend(self.checked(handled.unwrap()).await);
+        }
+        events
+    }
+
+    /// Extends the chain by an empty block and delivers its filter header and filter.
+    async fn next_block(&mut self) -> Vec<SyncEvent> {
+        let storage = Arc::clone(&self.manager.header_storage);
+        let height = storage.read().await.get_tip_height().await.unwrap() + 1;
+        anchor_headers_at(&storage, height, 1).await;
+        self.deliver(height + 1..height + 1).await;
+        let stored = SyncEvent::FilterHeadersStored {
+            start_height: height,
+            end_height: height,
+            tip_height: height,
+        };
+        let mut events = self.handle(&stored).await;
+        events.extend(self.tick().await);
+        events.extend(self.deliver(height..height + 1).await);
+        events.extend(self.tick().await);
+        events
+    }
+
+    /// Applies `block` to wallet `id` and returns the pass the blocks manager reports.
+    async fn process(&self, id: WalletId, block: &FilterMatchKey) -> SyncEvent {
+        process_block(&self.wallet, [id], &self.blocks[block.hash()], block.height()).await
+    }
+
+    async fn apply(&mut self, id: WalletId, block: &FilterMatchKey) -> Vec<SyncEvent> {
+        let pass = self.process(id, block).await;
+        self.handle(&pass).await
+    }
+
+    /// Applies the blocks `events` ask for, in height order with a tick per round, until
+    /// five ticks in a row ask for none. The filters must end synced. Returns how often
+    /// each block was applied.
+    async fn drive(&mut self, mut events: Vec<SyncEvent>) -> BTreeMap<FilterMatchKey, usize> {
+        let (mut passes, mut idle) = (BTreeMap::new(), 0);
+        while idle < 5 {
+            events.extend(self.tick().await);
+            let asked = needed(&events);
+            events.clear();
+            idle += 1;
+            for (block, wallets) in asked {
+                idle = 0;
+                let applied = passes.entry(block.clone()).or_default();
+                *applied += 1;
+                assert!(*applied < 64, "runaway rescan loop");
+                let data = &self.blocks[block.hash()];
+                let pass = process_block(&self.wallet, wallets, data, block.height()).await;
+                events.extend(self.handle(&pass).await);
+            }
+        }
+        assert_eq!(self.manager.state(), SyncState::Synced);
+        passes
+    }
+
+    /// A mempool transaction pays `address`, which makes the wallet derive addresses.
+    async fn receive(&self, seed: u32, address: &Address) {
+        let receipt = block_paying(seed, slice::from_ref(address)).0.txdata.remove(0);
+        self.wallet.write().await.process_mempool_transaction(&receipt, None).await;
+    }
+
+    async fn synced(&self, id: WalletId) -> u32 {
+        self.wallet.read().await.wallet_synced_height(&id)
+    }
+
+    async fn confirmed(&self, id: WalletId) -> u64 {
+        self.wallet.read().await.get_wallet_balance(&id).expect("balance").confirmed()
+    }
+}
+
+/// A payment to a script derived after the payment's filter was committed is found within
+/// [`SCRIPT_LOOKBACK`] filters below the batch that commits next, and with it the `ProRegTx`
+/// that names its coin.
+#[test_case(2 * GAP - 1, 10_000 - SCRIPT_LOOKBACK, false, true ; "at the lower end")]
+#[test_case(2 * GAP - 1, 9_999 - SCRIPT_LOOKBACK, false, false ; "one below the lower end")]
+#[test_case(3 * GAP - 3, 9_999, false, true ; "last block below the deriving batch")]
+#[test_case(4 * GAP - 3, 14_000, true, true ; "mempool scripts during a scan")]
+#[tokio::test]
+async fn a_payment_below_the_derived_script_is_found(
+    index: usize,
+    height: u32,
+    mempool: bool,
+    found: bool,
+) {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let addresses = rig.addresses(4 * GAP).await;
+    // `reveal` derives up to index `2 * GAP - 1`, `later` up to `3 * GAP - 2`, the receipt on.
+    let target = rig.block(height, &[addresses[index].clone()]);
+    let reveal = rig.block(12_000, &[addresses[GAP - 1].clone()]);
+    let later = rig.block(13_000, &[addresses[2 * GAP - 2].clone()]);
+    let coin = serialize(&OutPoint::new(rig.blocks[target.hash()].txdata[0].txid(), 0));
+    let registration = rig.keep(height + 1, block_paying(height + 1, &[]).0, &[coin]);
+    // Matches a script `later` derives, so its batch is still open for the receipt.
+    let chance = [addresses[2 * GAP + 1].script_pubkey().into_bytes()];
+    rig.keep(17_000, Block::dummy(17_000, vec![]), &chance);
+    let tip = 15_000 + 5_000 * u32::from(mempool);
+    rig.wallet.write().await.update_wallet_synced_height(&a, 9_999);
+    let events = rig.start(0..tip).await;
+    assert!(needed(&events).keys().eq([&reveal]));
+    assert!(needed(&rig.apply(a, &reveal).await).keys().eq([&later]));
+    let events = rig.apply(a, &later).await;
+    if mempool {
+        assert_eq!(rig.synced(a).await, 14_999);
+        rig.receive(16_000, &addresses[3 * GAP - 2]).await;
+    }
+    let passes = rig.drive(events).await;
+    assert_eq!((passes.contains_key(&target), passes.contains_key(&registration)), (found, found));
+    assert_eq!(rig.confirmed(a).await, (2 + u64::from(found)) * DENOMINATION);
+    assert_eq!(rig.synced(a).await, tip - 1);
+}
+
+/// Two wallets grow before the same block, one of them restored at the tip.
+#[tokio::test]
+async fn two_wallets_look_back_together() {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let b = add_second_wallet(&mut *rig.wallet.write().await);
+    let a_addresses = rig.addresses(2 * GAP).await;
+    let b_addresses = external_addresses(&*rig.wallet.read().await, &b, BIP44, 2 * GAP as u32);
+    let both = [a_addresses[GAP + 5].clone(), b_addresses[GAP + 5].clone()];
+    rig.block(3_000, &both);
+    let only_b = rig.block(8_500, &both[1..]);
+    let cut = rig.keep(4_000, block_paying(4_000, &[]).0, &[vec![1]]);
+    rig.filters.last_mut().unwrap().0.content.truncate(1);
+    rig.wallet.write().await.update_wallet_synced_height(&a, 9_999);
+    rig.wallet.write().await.update_wallet_synced_height(&b, 9_999);
+    rig.start(0..10_000).await;
+    rig.receive(300, &a_addresses[GAP - 1]).await;
+    rig.receive(301, &b_addresses[GAP - 1]).await;
+    let events = rig.next_block().await;
+    let asked = needed(&events);
+    assert_eq!(asked[&only_b], BTreeSet::from([b]));
+    assert_eq!(asked[&cut], BTreeSet::from([a, b]));
+    rig.drive(events).await;
+    assert_eq!((rig.confirmed(a).await, rig.confirmed(b).await), (DENOMINATION, 2 * DENOMINATION));
+    assert_eq!((rig.synced(a).await, rig.synced(b).await), (10_000, 10_000));
+}
+
+/// A late block that changes the wallet is followed by a rescan from it, so a coin spent since
+/// stays spent. X at 40 pays the indices `paid`, Y at 60 spends its first output, and Z at 30
+/// pays the index a payment to `GAP + 5` reveals. The wallet was restored at the tip.
+#[test_case(&[0, GAP + 5], false, 100, 4 ; "block shared with a spent coin")]
+#[test_case(&[GAP + 2], true, 100, 2 ; "the client stops once the block is applied")]
+#[test_case(&[3], false, 41, 1 ; "the tip block pays an address watched all along")]
+#[test_case(&[2 * GAP + 9], false, 100, 0 ; "false match")]
+#[tokio::test]
+async fn a_late_block_is_corrected_by_the_rescan_from_it(
+    paid: &[usize],
+    crash: bool,
+    tip: u32,
+    confirmed: u64,
+) {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let addresses = rig.addresses(3 * GAP).await;
+    let paid: Vec<_> = paid.iter().map(|index| addresses[*index].clone()).collect();
+    let (x, _, _) = block_paying(40, &paid);
+    let mut spend = block_paying(60, &addresses[1..3]).0.txdata.remove(0);
+    spend.input[0].previous_output = OutPoint::new(x.txdata[0].txid(), 0);
+    let script = |address: &Address| address.script_pubkey().into_bytes();
+    let x = rig.keep(40, x, &[script(&addresses[GAP + 5])]);
+    rig.keep(60, Block::dummy(60, vec![spend]), &[script(&paid[0])]);
+    rig.block(30, &[addresses[2 * GAP + 3].clone()]);
+    rig.wallet.write().await.update_wallet_synced_height(&a, tip - 1);
+    let events = rig.start(0..tip).await;
+    rig.drive(events).await;
+
+    rig.receive(44, &addresses[GAP - 1]).await;
+    let mut events = rig.next_block().await;
+    assert!(needed(&events).contains_key(&x));
+    assert_eq!(rig.manager.state(), SyncState::Syncing);
+    if crash {
+        rig.process(a, &x).await;
+        events = rig.restart().await;
+    }
+    rig.drive(events).await;
+    assert_eq!(rig.confirmed(a).await, confirmed * DENOMINATION);
+    assert_eq!(rig.synced(a).await, tip);
+}
+
+/// A lookback that finds a block for another new script requests it again.
+#[tokio::test]
+async fn a_second_lookback_requests_an_unchanged_block_again() {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let addresses = rig.addresses(3 * GAP).await;
+    let (spender, _, _) = block_paying(40, &[addresses[2 * GAP + 3].clone()]);
+    let spent = [GAP + 5, 2 * GAP].map(|index| addresses[index].script_pubkey().into_bytes());
+    let spender = rig.keep(40, spender, &spent);
+    let events = rig.start(0..5_000).await;
+    rig.drive(events).await;
+    rig.receive(300, &addresses[GAP - 1]).await;
+    let events = rig.next_block().await;
+    assert!(needed(&events).keys().eq([&spender]));
+    // More scripts while the batch waits for the block.
+    rig.receive(301, &addresses[GAP + 10]).await;
+    rig.drive(events).await;
+    assert_eq!((rig.confirmed(a).await, rig.synced(a).await), (DENOMINATION, 5_000));
+}
+
+/// A batch whose lookback cannot read its filters does not commit, and the next tick retries it.
+#[tokio::test]
+async fn a_lookback_that_cannot_read_its_filters_is_retried() {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let addresses = rig.addresses(2 * GAP).await;
+    let target = rig.block(4_500, &[addresses[GAP + 5].clone()]);
+    let reveal = rig.block(9_000, &[addresses[GAP - 1].clone()]);
+    rig.wallet.write().await.update_wallet_synced_height(&a, 4_999);
+    let events = rig.start(0..10_000).await;
+    assert!(needed(&events).keys().eq([&reveal]));
+    let pass = rig.process(a, &reveal).await;
+    rig.manager.filter_storage.write().await.truncate_above(4_000).await.unwrap();
+    assert!(rig.manager.handle_sync_event(&pass, &rig.network).await.is_err());
+    assert_eq!(rig.synced(a).await, 4_999);
+
+    store_filters(&rig.manager, 4_001..10_000, &rig.filters).await;
+    let events = rig.tick().await;
+    assert!(needed(&events).keys().eq([&target]));
+    rig.drive(events).await;
+    assert_eq!((rig.confirmed(a).await, rig.synced(a).await), (2 * DENOMINATION, 9_999));
+}
+
+/// A rescan for another wallet commits a batch that does not certify the first one, whose new
+/// scripts still wait for their lookback then.
+#[tokio::test]
+async fn a_rescan_for_another_wallet_keeps_a_lookback_due() {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let addresses = rig.addresses(2 * GAP).await;
+    let target = rig.block(50, &[addresses[GAP + 5].clone()]);
+    let events = rig.start(0..100).await;
+    rig.drive(events).await;
+    rig.receive(300, &addresses[GAP - 1]).await;
+    let b = add_second_wallet(&mut *rig.wallet.write().await);
+    assert!(rig.drive(vec![]).await.is_empty());
+    assert_eq!(rig.synced(b).await, 99);
+    let events = rig.next_block().await;
+    assert!(needed(&events).keys().eq([&target]));
+    rig.drive(events).await;
+    assert_eq!((rig.confirmed(a).await, rig.synced(a).await), (DENOMINATION, 100));
+}
+
+/// A wallet added at the tip of a running client looks back for what it derives before the next
+/// block, also when the same wallet was removed right before and had matched those scripts.
+#[test_case(false ; "new to the client")]
+#[test_case(true ; "added again from an older save")]
+#[tokio::test]
+async fn a_wallet_added_at_the_tip_looks_back(again: bool) {
+    let mut rig = Rig::new().await;
+    let b = add_second_wallet(&mut *rig.wallet.write().await);
+    let addresses = external_addresses(&*rig.wallet.read().await, &b, BIP44, 2 * GAP as u32);
+    let target = rig.block(50, &[addresses[GAP + 5].clone()]);
+    if !again {
+        rig.wallet.write().await.remove_wallet(&b).expect("remove");
+    }
+    let events = rig.start(0..100).await;
+    rig.drive(events).await;
+    if again {
+        rig.receive(300, &addresses[GAP - 1]).await;
+        let events = rig.next_block().await;
+        rig.drive(events).await;
+        rig.wallet.write().await.remove_wallet(&b).expect("remove");
+        assert!(rig.tick().await.is_empty());
+    }
+    let tip = rig.synced(rig.a).await;
+    add_second_wallet(&mut *rig.wallet.write().await);
+    rig.wallet.write().await.update_wallet_synced_height(&b, tip);
+    assert!(rig.tick().await.is_empty());
+    rig.receive(301, &addresses[GAP - 1]).await;
+    let events = rig.next_block().await;
+    assert!(needed(&events).keys().eq([&target]));
+    rig.drive(events).await;
+    assert_eq!((rig.confirmed(b).await, rig.synced(b).await), (DENOMINATION, tip + 1));
+}
+
+/// The provider owner keys pool of `wallet_id`.
+fn owner_key_pool<'a>(
+    manager: &'a mut WalletManager<ManagedWalletInfo>,
+    wallet_id: &WalletId,
+) -> &'a mut AddressPool {
+    let info = manager.get_wallet_info_mut(wallet_id).expect("wallet info");
+    let owner = info.accounts.provider_owner_keys.as_mut().expect("owner keys account");
+    owner.managed_account_type_mut().address_pools_mut().remove(0)
+}
+
+/// A provider owner key derived after the filters below it were committed is matched
+/// as the bare key hash a `ProRegTx` adds to its block's filter.
+#[tokio::test]
+async fn a_provider_key_derived_after_the_commit_is_looked_back() {
+    let mut rig = Rig::new().await;
+    let a = rig.a;
+    let wallet = rig.wallet.read().await.get_wallet(&a).expect("wallet").clone();
+    let key_source = wallet.key_source_for_account(AccountType::ProviderOwnerKeys);
+    let derive = |pool: &mut AddressPool| {
+        pool.generate_addresses(1, &key_source).expect("derive").remove(0).address
+    };
+    let derived = derive(&mut owner_key_pool(&mut *rig.wallet.write().await, &a).clone());
+    let Payload::PubkeyHash(key_hash) = derived.payload() else {
+        panic!("owner keys are P2PKH");
+    };
+    let key_hash = <[u8; 20]>::from(*key_hash).to_vec();
+    let registration = rig.keep(40, block_paying(40, &[]).0, &[key_hash]);
+    let events = rig.start(0..100).await;
+    rig.drive(events).await;
+
+    assert_eq!(derive(owner_key_pool(&mut *rig.wallet.write().await, &a)), derived);
+    let events = rig.next_block().await;
+    assert!(needed(&events).contains_key(&registration));
+    // A wallet removed while its block is in flight does not hold the filters syncing.
+    rig.wallet.write().await.remove_wallet(&a).expect("remove");
+    rig.drive(events).await;
 }
 
 const SECOND_BIP44: AccountType = AccountType::Standard {
