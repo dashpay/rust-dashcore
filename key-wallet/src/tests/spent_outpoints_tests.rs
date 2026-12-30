@@ -105,10 +105,13 @@ async fn restored_spends_survive_finality_without_records() {
     assert_eq!(ctx.managed_wallet.balance.total(), 0);
 }
 
-#[test_case::test_case(false; "conflict")]
-#[test_case::test_case(true; "abandonment")]
+/// `funded` is when the funding arrives: 0 before the loser, 1 after it, 2 once it is removed.
+#[test_case::test_case(false, 0; "conflict, funding before the loser")]
+#[test_case::test_case(false, 1; "conflict, funding after the loser")]
+#[test_case::test_case(false, 2; "conflict")]
+#[test_case::test_case(true, 2; "abandonment")]
 #[tokio::test]
-async fn restored_spends_release_only_removed_claimants(abandon: bool) {
+async fn restored_spends_release_only_removed_claimants(abandon: bool, funded: u8) {
     for kind in 0..3 {
         let (mut ctx, address) = restore_context();
         let funding = Transaction::dummy(&address, 20..21, &[150_000, 90_000]);
@@ -122,9 +125,16 @@ async fn restored_spends_release_only_removed_claimants(abandon: bool) {
             _ => Some(Txid::from([0x99; 32])),
         };
         ctx.managed_wallet.restore_spent_outpoints(&[(spent, claimant), (unrelated, None)]);
+        if funded == 0 {
+            ctx.check_transaction(&funding, in_block(99)).await;
+        }
         ctx.check_transaction(&loser, TransactionContext::Mempool).await;
         assert!(ctx.bip44_account().has_transaction(&loser.txid()));
-        assert!(!second_account(&ctx).has_transaction(&loser.txid()));
+        assert_eq!(second_account(&ctx).has_transaction(&loser.txid()), funded == 0);
+        if funded == 1 {
+            ctx.check_transaction(&funding, in_block(99)).await;
+        }
+        assert!(second_account(&ctx).utxos.is_empty());
         if abandon {
             assert_eq!(ctx.managed_wallet.abandon_transaction(loser.txid()).records_removed, 1);
         } else {
@@ -134,7 +144,9 @@ async fn restored_spends_release_only_removed_claimants(abandon: bool) {
         }
         assert_eq!(claim_on(&ctx, &spent), (kind != 0).then_some(claimant));
         assert_eq!(claim_on(&ctx, &unrelated), Some(None));
-        ctx.check_transaction(&funding, TransactionContext::Mempool).await;
+        if funded == 2 {
+            ctx.check_transaction(&funding, TransactionContext::Mempool).await;
+        }
         let account = second_account(&ctx);
         assert_eq!(
             account.utxos.contains_key(&spent),
@@ -142,6 +154,7 @@ async fn restored_spends_release_only_removed_claimants(abandon: bool) {
             "claimant kind {kind}, abandon={abandon}"
         );
         assert!(!account.utxos.contains_key(&unrelated));
+        assert_eq!(ctx.managed_wallet.balance.total(), u64::from(kind == 0) * 150_000);
     }
 }
 

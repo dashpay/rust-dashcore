@@ -217,7 +217,11 @@ impl ManagedWalletInfo {
             result.txids.sort_unstable();
             result.txids.dedup();
             let removed = result.txids.iter().copied().collect();
-            result.released_outpoints.extend(self.release_spent_claims(&removed));
+            let (released, held) = self.release_spent_claims(&removed);
+            result.released_outpoints.extend(released);
+            for (taken, held) in taken.iter_mut().zip(held) {
+                taken.extend(held);
+            }
             result.released_outpoints.sort_unstable();
             result.released_outpoints.dedup();
             result.retain_unclaimed(&self.accounts);
@@ -299,8 +303,12 @@ impl ManagedWalletInfo {
     /// Release every spent-output claim whose claimant is in `removed`, with
     /// the output an account kept for it, whether or not the claimant has a
     /// record. Returns the outpoints released, except outputs of a removed
-    /// transaction: those are not coins coming free, they never existed.
-    fn release_spent_claims(&mut self, removed: &BTreeSet<Txid>) -> Vec<OutPoint> {
+    /// transaction: those are not coins coming free, they never existed. The kept outputs are
+    /// returned as one list per funds account in order.
+    fn release_spent_claims(
+        &mut self,
+        removed: &BTreeSet<Txid>,
+    ) -> (Vec<OutPoint>, Vec<Vec<Utxo>>) {
         let mut released = Vec::new();
         self.spent_claims.retain(|outpoint, claimant| {
             let named = claimant.is_some_and(|txid| removed.contains(&txid));
@@ -309,15 +317,15 @@ impl ManagedWalletInfo {
             }
             !named
         });
+        let mut held = Vec::new();
         for account in self.accounts.all_accounts_mut() {
             if let ManagedAccountRefMut::Funds(funds) = account {
-                for outpoint in &released {
-                    funds.claim_guarded_outputs.remove(outpoint);
-                }
+                let kept = released.iter().filter_map(|o| funds.claim_guarded_outputs.remove(o));
+                held.push(kept.collect());
             }
         }
         released.retain(|outpoint| !removed.contains(&outpoint.txid));
-        released
+        (released, held)
     }
 
     /// Whether any account holds `txid` as settled by the network.
