@@ -1462,13 +1462,25 @@ mod tests {
         PersistentFilterStorage,
         W,
     > {
+        create_multi_test_manager_with_floor(wallet, 0).await
+    }
+
+    async fn create_multi_test_manager_with_floor<W: WalletInterface>(
+        wallet: Arc<RwLock<W>>,
+        sync_floor: u32,
+    ) -> FiltersManager<
+        PersistentBlockHeaderStorage,
+        PersistentFilterHeaderStorage,
+        PersistentFilterStorage,
+        W,
+    > {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         FiltersManager::new(
             wallet,
             storage.block_headers(),
             storage.filter_headers(),
             storage.filters(),
-            0,
+            sync_floor,
         )
         .await
         .unwrap()
@@ -4097,8 +4109,7 @@ mod tests {
     #[tokio::test]
     async fn rewind_of_a_wallet_added_at_the_tip_before_the_first_scan_rescans() {
         let wallet = Arc::new(RwLock::new(MultiMockWallet::new()));
-        let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
-        manager.sync_floor = 1;
+        let mut manager = create_multi_test_manager_with_floor(Arc::clone(&wallet), 1).await;
         seed_anchored_storage(&manager, 1, 99).await;
         let state = MockWalletState {
             synced_height: 100,
@@ -4119,23 +4130,37 @@ mod tests {
     }
 
     /// A wallet born after the tip and added before the first scan completes the sync, and is not
-    /// taken for one that was set back.
+    /// taken for one that was set back, also when its synced height is below its birth height.
+    #[test_case(false ; "as created")]
+    #[test_case(true ; "truncated")]
     #[tokio::test]
-    async fn a_wallet_born_after_the_tip_added_before_the_first_scan_completes_the_sync() {
+    async fn a_wallet_born_after_the_tip_added_before_the_first_scan_completes_the_sync(
+        truncated: bool,
+    ) {
         let wallet =
             Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(Network::Regtest)));
         let mut manager = create_multi_test_manager(Arc::clone(&wallet)).await;
         seed_anchored_storage(&manager, 1, 99).await;
         {
             let mut wallet = wallet.write().await;
-            let wallet_id = wallet
+            wallet
                 .create_wallet_from_mnemonic(
                     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
                     101,
                     WalletAccountCreationOptions::Default,
                 )
                 .unwrap();
-            wallet.get_wallet_info_mut(&wallet_id).unwrap().update_synced_height(0);
+            if truncated {
+                wallet.truncate_above(0).unwrap();
+            }
+            assert_eq!(
+                wallet.synced_height(),
+                if truncated {
+                    0
+                } else {
+                    100
+                }
+            );
         }
 
         let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
