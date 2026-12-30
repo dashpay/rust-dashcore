@@ -249,50 +249,31 @@ impl<
         if matches!(self.state(), SyncState::Syncing | SyncState::Synced | SyncState::WaitForEvents)
         {
             let was_restarting = mem::take(&mut self.is_restarting);
-            let committed = self.progress.committed_height();
-            let wallet_read = self.wallet.read().await;
-            let behind = wallet_read.wallets_behind(committed);
-            let stale_min_synced =
-                behind.iter().map(|id| wallet_read.wallet_synced_height(id)).min();
-            let birth_height = wallet_read.earliest_required_height().await;
-            drop(wallet_read);
-            if let Some(stale_min_synced) = stale_min_synced {
-                // Where a restart would actually resume: `start_download` floors the
-                // scan at the wallets' birth heights and at the stored headers' start.
-                let scan_floor = birth_height
-                    .max(self.header_storage.read().await.get_start_height().await.unwrap_or(0));
-                let restart_at = stale_min_synced.saturating_add(1).max(scan_floor);
-                // Restart only if that reaches below the committed frontier. Comparing
-                // the raw `synced_height` instead would fire on every tick for a wallet
-                // that reports 0 yet needs nothing below the floor, wiping the in-flight
-                // filter batches before any can complete.
-                if restart_at <= committed {
-                    // A late report for a block of this scan would end a wait of the next one.
-                    if self.tracker.has_in_flight() {
-                        if !was_restarting {
-                            tracing::info!(
-                                "Restarting the scan at {} once the requested blocks are applied",
-                                restart_at
-                            );
-                            // These batches must certify no wallet: one that is removed and added
-                            // again during the wait lacks the blocks that were applied before.
-                            for batch in self.active_batches.values_mut() {
-                                batch.set_scanned_wallets(BTreeMap::new());
-                            }
+            if let Some(stale_min_synced) = self.rescan_from().await {
+                // A late report for a block of this scan would end a wait of the next one.
+                if self.tracker.has_in_flight() {
+                    if !was_restarting {
+                        tracing::info!(
+                            "Restarting the scan from wallet synced_height {} once the requested blocks are applied",
+                            stale_min_synced
+                        );
+                        // These batches must certify no wallet: one that is removed and added
+                        // again during the wait lacks the blocks that were applied before.
+                        for batch in self.active_batches.values_mut() {
+                            batch.set_scanned_wallets(BTreeMap::new());
                         }
-                        self.is_restarting = true;
-                        return Ok(vec![]);
                     }
-                    tracing::info!(
-                        "Wallet synced_height {} fell below filter committed_height {}, restarting scan at {}",
-                        stale_min_synced,
-                        committed,
-                        restart_at
-                    );
-                    self.reset_for_rescan();
-                    self.progress.update_committed_height(stale_min_synced);
-                    return self.start_download(network).await;
+                    self.is_restarting = true;
+                    return Ok(vec![]);
                 }
+                tracing::info!(
+                    "Wallet synced_height {} fell below filter committed_height {}, restarting scan",
+                    stale_min_synced,
+                    self.progress.committed_height()
+                );
+                self.reset_for_rescan();
+                self.progress.update_committed_height(stale_min_synced);
+                return self.start_download(network).await;
             }
         }
 

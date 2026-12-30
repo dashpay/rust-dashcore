@@ -254,6 +254,28 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             && self.filter_pipeline.is_idle()
     }
 
+    /// Returns the lowest `synced_height` of the wallets behind the committed height, if
+    /// a scan from there starts below the committed height.
+    pub(super) async fn rescan_from(&self) -> Option<u32> {
+        let committed = self.progress.committed_height();
+        let wallet_read = self.wallet.read().await;
+        let behind = wallet_read.wallets_behind(committed);
+        let stale_min_synced =
+            behind.iter().map(|id| wallet_read.wallet_synced_height(id)).min()?;
+        let birth_height = wallet_read.earliest_required_height().await;
+        drop(wallet_read);
+        // Where a restart would actually resume: `start_download` floors the
+        // scan at the wallets' birth heights and at the stored headers' start.
+        let scan_floor = birth_height
+            .max(self.header_storage.read().await.get_start_height().await.unwrap_or(0));
+        let restart_at = stale_min_synced.saturating_add(1).max(scan_floor);
+        // Restart only if that reaches below the committed frontier. Comparing
+        // the raw `synced_height` instead would fire on every tick for a wallet
+        // that reports 0 yet needs nothing below the floor, wiping the in-flight
+        // filter batches before any can complete.
+        (restart_at <= committed).then_some(stale_min_synced)
+    }
+
     /// Drop all in-flight processing state so a fresh scan can begin from a
     /// rolled-back `committed_height`. Used by the wallet-rescan trigger in
     /// `tick` when a wallet's `synced_height` falls below the manager's
@@ -1009,6 +1031,15 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             .collect();
         warn_unreadable(batch_start, &unreadable);
 
+        Ok(self.request_rescan(batch_start, block_to_wallets))
+    }
+
+    /// Requests the blocks a rescan matched. The batch at `batch_start` waits for them.
+    fn request_rescan(
+        &mut self,
+        batch_start: u32,
+        block_to_wallets: BTreeMap<FilterMatchKey, BTreeMap<WalletId, RescanMatch>>,
+    ) -> Vec<SyncEvent> {
         let mut events = Vec::new();
         let mut blocks_needed: BTreeMap<FilterMatchKey, BTreeSet<WalletId>> = BTreeMap::new();
         let mut new_blocks_count = 0;
@@ -1067,7 +1098,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             });
         }
 
-        Ok(events)
+        events
     }
 
     /// Scan a specific batch, matching its filters against each behind-wallet's
