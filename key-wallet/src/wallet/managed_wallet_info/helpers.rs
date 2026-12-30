@@ -215,9 +215,12 @@ impl ManagedWalletInfo {
                 // loser's inputs in `retain_unclaimed` below.
                 ManagedAccountRefMut::Keys(keys) => {
                     for txid in &losers {
-                        if keys.transactions_mut().remove(txid).is_some() {
-                            result.txids.push(*txid);
-                        }
+                        let Some(record) = keys.transactions_mut().remove(txid) else {
+                            continue;
+                        };
+                        result.txids.push(*txid);
+                        let inputs = record.transaction.input.iter().map(|i| i.previous_output);
+                        result.released_outpoints.extend(inputs.filter(|i| !spent.contains(i)));
                     }
                 }
             }

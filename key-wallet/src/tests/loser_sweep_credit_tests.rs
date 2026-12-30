@@ -162,8 +162,9 @@ async fn a_coin_whose_funding_the_same_sweep_removed_is_not_credited(l2_loses_an
     assert_eq!(ctx.managed_wallet.balance.total(), 0);
 }
 
-/// An asset lock spends a coin that is not ours and credits our identity key, so only the
-/// identity account records it. It goes when it loses to W, or when its parent L does.
+/// An asset lock credits our identity key and spends a coin that is not ours and one whose
+/// funding arrives later, so only the identity account records it. It goes when it loses to W,
+/// or when its parent L does, and the later coin is reported released.
 #[test_case(true; "its parent loses")]
 #[test_case(false; "it shares an input with w")]
 #[tokio::test]
@@ -185,8 +186,10 @@ async fn an_asset_lock_only_the_identity_account_holds_is_swept(built_on_a_loser
     } else {
         (foreign, foreign)
     };
+    let late_funding = Transaction::dummy(&ctx.receive_address, 2..3, &[B]);
+    let late = OutPoint::new(late_funding.txid(), 0);
     let credited = A - 2_000;
-    let mut asset_lock = spend(&[input], credited);
+    let mut asset_lock = spend(&[input, late], credited);
     asset_lock.version = 3;
     asset_lock.output[0].script_pubkey = ScriptBuf::new_op_return(&[]);
     asset_lock.special_transaction_payload =
@@ -203,10 +206,13 @@ async fn an_asset_lock_only_the_identity_account_holds_is_swept(built_on_a_loser
         ctx.managed_wallet.accounts.all_accounts().into_iter().filter(is_held).collect();
     assert_eq!(holders.len(), 1);
     assert!(holders[0].as_funds().is_none(), "only the identity account holds it");
+    ctx.check_transaction(&late_funding, TransactionContext::InBlock(block_info(100))).await;
 
     let winner = spend(&[contested], A - 3_000);
     let result = ctx.check_transaction(&winner, TransactionContext::InBlock(block_info(101))).await;
     assert!(result.swept_transactions.contains(&asset_lock.txid()));
+    assert_eq!(result.released_outpoints, vec![late], "only the asset lock spent it");
+    assert!(ctx.bip44_account().utxos.contains_key(&late));
     assert!(!ctx.managed_wallet.accounts.all_accounts().iter().any(is_held));
 }
 
