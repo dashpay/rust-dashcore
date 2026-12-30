@@ -1667,20 +1667,22 @@ mod tests {
     async fn backfill_requests_one_window_at_a_time() {
         let dir = TempDir::new().unwrap();
         let config = ClientConfig::testnet().with_storage_path(dir.path());
-        let storage = DiskStorageManager::new(&config).await.unwrap();
-        let stored_start = BACKFILL_WINDOW + 1_500;
-        anchor_headers_at(&storage.block_headers(), 0, stored_start + 1).await;
+        let mut storage = DiskStorageManager::new(&config).await.unwrap();
+        let tip = BACKFILL_WINDOW + 1_500;
+        anchor_headers_at(&storage.block_headers(), 0, tip + 1).await;
+        let filter_headers = backfill_filter_headers(0..tip + 1);
+        storage.store_filter_headers_at_height(&filter_headers, 0).await.unwrap();
+        storage.store_filter(tip, &backfill_filter().content).await.unwrap();
         let mut manager = retaining_manager(&storage, 0).await;
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
 
-        manager.request_backfill(0, stored_start, &network).await.unwrap();
+        filter_headers_reach(&mut manager, tip, &network).await;
         assert_eq!(lowest_requested(&mock).await, 1_500);
 
-        mock.clear_sent().await;
-        mock.release_requests_in_play().await;
-        manager.filter_pipeline = FiltersPipeline::new();
-        manager.request_backfill(0, 1_500, &network).await.unwrap();
+        assert_eq!(reply_with_filters(&mut manager, 1_501..tip, &network).await, Some(2_500));
+        assert_eq!(lowest_requested(&mock).await, 1_500);
+        assert_eq!(reply_with_filters(&mut manager, 1_500..1_501, &network).await, Some(1_500));
         assert_eq!(lowest_requested(&mock).await, 0);
     }
 
