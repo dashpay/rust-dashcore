@@ -1051,10 +1051,10 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
         let storage = DiskStorageManager::new(&config).await.unwrap();
-        // A file in place of the folder makes every save fail.
-        fs::write(temp_dir.path().join("block_headers"), []).unwrap();
         let headers = storage.block_headers();
         headers.write().await.store_headers_at_height(&chain[10_010..], 10_010).await.unwrap();
+        // A file in place of the folder makes every save fail.
+        fs::write(temp_dir.path().join("block_headers"), []).unwrap();
         let mut manager = BlockHeadersManager::new(
             headers,
             storage.metadata(),

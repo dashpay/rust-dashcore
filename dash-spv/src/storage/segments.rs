@@ -4,6 +4,7 @@ use std::{
     any,
     collections::{HashMap, HashSet},
     fs,
+    io::ErrorKind,
     ops::Range,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -221,26 +222,28 @@ impl<I: Persistable> SegmentCache<I> {
             }
         }
 
-        let segment = Segment::load(&self.segments_dir, *segment_id).await?;
-        if segment.state == SegmentState::Clean {
-            tracing::trace!(
-                "SegmentCache<{}>: segment {segment_id} cache miss",
-                any::type_name::<I>()
-            );
-        } else if I::CONTIGUOUS
+        let stored = I::CONTIGUOUS
             && self.start_height.zip(self.tip_height).is_some_and(|(start, tip)| {
                 (Self::height_to_segment_id(start)..=Self::height_to_segment_id(tip))
                     .contains(segment_id)
-            })
-        {
-            // Its items were stored and are not in memory. They are gone, unless an error hides the
-            // file.
-            self.segments_dir.join(I::segment_file_name(*segment_id)).try_exists()?;
-            return Err(StorageError::Corruption(format!(
-                "{} is missing",
-                I::segment_file_name(*segment_id)
-            )));
-        }
+            });
+        let segment = match Segment::load(&self.segments_dir, *segment_id).await? {
+            Some(segment) => {
+                tracing::trace!(
+                    "SegmentCache<{}>: segment {segment_id} cache miss",
+                    any::type_name::<I>()
+                );
+                segment
+            }
+            // Its items are not in memory, so they are gone.
+            None if stored => {
+                return Err(StorageError::Corruption(format!(
+                    "{} is missing",
+                    I::segment_file_name(*segment_id)
+                )));
+            }
+            None => Segment::new(*segment_id, Vec::new(), SegmentState::Dirty),
+        };
 
         let segment = self.segments.entry(*segment_id).or_insert(segment);
         Ok(segment)
@@ -357,10 +360,15 @@ impl<I: Persistable> SegmentCache<I> {
 
         // A fixed-size item of a segment that is not resident is read on its
         // own, without loading the segment.
-        let path = self.segments_dir.join(I::segment_file_name(segment_id));
         let item = match I::ENCODED_SIZE {
-            Some(size) if !self.segments.contains_key(&segment_id) && path.exists() => {
-                ChecksummedFile::new(path).read_unverified_at(offset as u64 * size)?
+            Some(size) if !self.segments.contains_key(&segment_id) => {
+                let path = self.segments_dir.join(I::segment_file_name(segment_id));
+                match ChecksummedFile::new(path).read_unverified_at(offset as u64 * size) {
+                    Err(StorageError::Io(e)) if e.kind() == ErrorKind::NotFound => {
+                        self.get_segment_mut(&segment_id).await?.get_single(offset).clone()
+                    }
+                    item => item?,
+                }
             }
             _ => self.get_segment_mut(&segment_id).await?.get_single(offset).clone(),
         };
@@ -627,19 +635,16 @@ impl<I: Persistable> Segment<I> {
         None
     }
 
-    pub async fn load(base_path: &Path, segment_id: u32) -> StorageResult<Self> {
+    /// Returns `None` if the segment has no file.
+    pub async fn load(base_path: &Path, segment_id: u32) -> StorageResult<Option<Self>> {
         // Load segment from disk
         let segment_path = base_path.join(I::segment_file_name(segment_id));
 
-        let (items, state) = if segment_path.exists() {
-            (ChecksummedFile::new(segment_path).read().await?, SegmentState::Clean)
-        } else {
-            let mut vec = Vec::new();
-            vec.resize(Self::ITEMS_PER_SEGMENT as usize, I::sentinel().clone());
-            (vec, SegmentState::Dirty)
-        };
-
-        Ok(Self::new(segment_id, items, state))
+        match ChecksummedFile::new(segment_path).read().await {
+            Ok(items) => Ok(Some(Self::new(segment_id, items, SegmentState::Clean))),
+            Err(StorageError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn persist(&mut self, segments_dir: impl Into<PathBuf>) -> StorageResult<()> {
@@ -783,6 +788,7 @@ mod tests {
             fs::remove_dir_all(&headers_dir).unwrap();
             fs::write(&headers_dir, []).unwrap();
             assert!(matches!(headers.get_item(5).await, Err(StorageError::Io(_))));
+            assert!(matches!(headers.get_items(5..6).await, Err(StorageError::Io(_))));
         }
     }
 
@@ -900,7 +906,7 @@ mod tests {
         assert_eq!(segment.state, SegmentState::Clean);
 
         let mut loaded_segment =
-            Segment::<FilterHeader>::load(tmp_dir.path(), segment_id).await.unwrap();
+            Segment::<FilterHeader>::load(tmp_dir.path(), segment_id).await.unwrap().unwrap();
 
         assert_eq!(loaded_segment.first_valid_offset(), Some(0));
         assert_eq!(loaded_segment.last_valid_offset(), Some(MAX_ITEMS / 2 - 1));
