@@ -57,7 +57,8 @@ impl SyncManagerTaskContext {
     }
 
     /// Emits [`SyncEvent::StorageCorrupted`] when `error` is a storage corruption, and returns a
-    /// failed write. It ends the manager's task, which stops the client and reports the error.
+    /// failed read or write. It ends the manager's task, which stops the client and reports the
+    /// error.
     fn handle_storage_error(&self, error: SyncError) -> SyncResult<()> {
         match error {
             SyncError::Storage(StorageError::Corruption(error)) => {
@@ -66,7 +67,7 @@ impl SyncManagerTaskContext {
                 });
                 Ok(())
             }
-            SyncError::Storage(StorageError::WriteFailed(_)) => Err(error),
+            SyncError::Storage(StorageError::Io(_) | StorageError::WriteFailed(_)) => Err(error),
             _ => Ok(()),
         }
     }
@@ -372,10 +373,20 @@ pub trait SyncManager: Send + Sync + std::fmt::Debug {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::BlockHeadersProgress;
+    use crate::storage::{
+        BlockStorage, PersistentBlockHeaderStorage, PersistentBlockStorage, PersistentStorage,
+    };
+    use crate::sync::{BlockHeadersProgress, BlocksManager};
     use crate::test_utils::MockNetworkManager;
+    use crate::types::HashedBlock;
+    use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
+    use key_wallet_manager::FilterMatchKey;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use tokio::sync::mpsc;
+    use tempfile::TempDir;
+    use tokio::sync::{mpsc, RwLock};
+    use tokio::time::{sleep, timeout};
 
     /// Mock manager for testing the task runner.
     struct MockManager {
@@ -439,6 +450,60 @@ mod tests {
         }
     }
 
+    /// Returns a context for a manager task, and the network event sender that keeps it running.
+    fn task_context(
+        progress: SyncManagerProgress,
+    ) -> (SyncManagerTaskContext, broadcast::Sender<NetworkEvent>) {
+        let network_event_sender = broadcast::Sender::new(100);
+        let context = SyncManagerTaskContext {
+            message_receiver: mpsc::unbounded_channel().1,
+            sync_event_sender: broadcast::Sender::new(100),
+            network_event_receiver: network_event_sender.subscribe(),
+            network: Arc::new(MockNetworkManager::new()),
+            shutdown: CancellationToken::new(),
+            progress_sender: watch::channel(progress).0,
+        };
+        (context, network_event_sender)
+    }
+
+    /// A needed block whose segment file cannot be read ends the task with the error.
+    #[tokio::test]
+    async fn a_failed_read_ends_the_manager_task() {
+        let temp_dir = TempDir::new().unwrap();
+        let headers = PersistentBlockHeaderStorage::open(temp_dir.path()).await.unwrap();
+        let mut blocks = PersistentBlockStorage::open(temp_dir.path()).await.unwrap();
+        // The cache holds two segments, so the third one evicts the first.
+        for height in [200, 1_100, 2_100] {
+            blocks.store_block(height, HashedBlock::dummy(height, vec![])).await.unwrap();
+        }
+        // A folder in place of the file makes every read fail.
+        let segment = temp_dir.path().join("blocks/segment_000000.dat");
+        fs::remove_file(&segment).unwrap();
+        fs::create_dir(&segment).unwrap();
+
+        let manager = BlocksManager::new(
+            Arc::new(RwLock::new(MockWallet::new())),
+            Arc::new(RwLock::new(headers)),
+            Arc::new(RwLock::new(blocks)),
+        )
+        .await;
+        let (context, _network_events) = task_context(manager.progress());
+        let sync_events = context.sync_event_sender.clone();
+        let task = tokio::spawn(manager.run(context));
+        while sync_events.receiver_count() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let key = FilterMatchKey::new(200, *HashedBlock::dummy(200, vec![]).hash());
+        sync_events
+            .send(SyncEvent::BlocksNeeded {
+                blocks: BTreeMap::from([(key, BTreeSet::from([MOCK_WALLET_ID]))]),
+            })
+            .unwrap();
+
+        let result = timeout(Duration::from_secs(20), task).await.expect("the task ends").unwrap();
+        assert!(matches!(result, Err(SyncError::Storage(StorageError::Io(_)))), "{result:?}");
+    }
+
     #[tokio::test]
     async fn test_manager_task_shutdown() {
         let tick_count = Arc::new(AtomicU32::new(0));
@@ -449,26 +514,13 @@ mod tests {
             tick_count: tick_count.clone(),
         };
 
-        let (_msg_tx, message_receiver) = mpsc::unbounded_channel();
-        let sync_event_sender = broadcast::Sender::<SyncEvent>::new(100);
-        let network_event_sender = broadcast::Sender::<NetworkEvent>::new(100);
-        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
-        let shutdown = CancellationToken::new();
-        let (progress_sender, _progress_rx) = watch::channel(manager.progress());
-
-        let context = SyncManagerTaskContext {
-            message_receiver,
-            sync_event_sender,
-            network_event_receiver: network_event_sender.subscribe(),
-            network,
-            shutdown: shutdown.clone(),
-            progress_sender,
-        };
+        let (context, _network_events) = task_context(manager.progress());
+        let shutdown = context.shutdown.clone();
 
         let handle = tokio::spawn(async move { manager.run(context).await });
 
         // Let the 100ms tick fire a few times.
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        sleep(Duration::from_millis(250)).await;
         shutdown.cancel();
 
         let result = handle.await.unwrap();
