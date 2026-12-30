@@ -194,6 +194,9 @@ pub struct FiltersManager<
     /// Lowest height to sync down to, whatever a wallet's birth height: the
     /// explicit start height, or else the network's HD sync floor.
     sync_floor: u32,
+    /// Whether a new scan waits until the requested blocks are applied. The running one commits and
+    /// scans no batch meanwhile, as it could go on finding blocks up to the tip.
+    pub(super) is_restarting: bool,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -235,6 +238,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             processing_height: 0,
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
+            is_restarting: false,
         })
     }
 
@@ -610,6 +614,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// Returns events for blocks that need to be downloaded.
     pub(super) async fn try_process_batch(&mut self) -> SyncResult<Vec<SyncEvent>> {
         let mut events = Vec::new();
+        if self.is_restarting {
+            return Ok(events);
+        }
 
         // Phase 1: Commit completed batches in order
         events.extend(self.try_commit_batches().await?);
@@ -769,6 +776,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// Create lookahead batches up to MAX_LOOKAHEAD_BATCHES.
     async fn try_create_lookahead_batches(&mut self) -> SyncResult<Vec<SyncEvent>> {
         let mut events = Vec::new();
+        if self.is_restarting {
+            return Ok(events);
+        }
 
         while self.active_batches.len() < MAX_LOOKAHEAD_BATCHES {
             // Find where next batch should start
@@ -1382,8 +1392,6 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
         let storage = DiskStorageManager::new(&config).await.unwrap();
-        // A file in place of the folder makes every save fail.
-        fs::write(temp_dir.path().join("filters"), []).unwrap();
         let headers: Vec<_> =
             Header::dummy_batch(0..4_500).iter().map(HashedBlockHeader::from).collect();
         storage.block_headers().write().await.store_headers(&headers).await.unwrap();
@@ -1419,8 +1427,12 @@ mod tests {
         // The fourth batch reaches into a third segment, so one of the two in memory has to be
         // saved. It is stored with its last filter.
         let mut result = Ok(vec![]);
-        for header in &headers[500..] {
+        for (index, header) in headers[500..].iter().enumerate() {
             result.unwrap();
+            if index == 3_000 {
+                // The first three are stored. A file in place of the folder makes every save fail.
+                fs::write(temp_dir.path().join("filters"), []).unwrap();
+            }
             let message = NetworkMessage::CFilter(CFilter {
                 filter_type: 0,
                 block_hash: *header.hash(),
