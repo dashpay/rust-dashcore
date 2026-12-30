@@ -1443,6 +1443,9 @@ fn test_get_protx_diff(cl: &Client) {
     let height = cl.get_block_count().unwrap();
     let protx_diff = cl.get_protx_diff(1, height).unwrap();
     assert!(!protx_diff.mn_list.is_empty());
+
+    let before_dip3 = cl.get_protx_diff(1, 1).unwrap();
+    assert_eq!(before_dip3.merkle_root_mn_list, None);
 }
 
 fn test_get_protx_info(cl: &Client, pro_tx_hash: ProTxHash) {

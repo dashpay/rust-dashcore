@@ -186,8 +186,15 @@ pub struct CoinbaseTxDetails {
     pub height: i32,
     #[serde(rename = "merkleRootMNList", with = "serde_hex")]
     merkle_root_mn_list: Vec<u8>,
-    #[serde(rename = "merkleRootQuorums", with = "serde_hex")]
-    merkle_root_quorums: Vec<u8>,
+    /// `None` before version 2 of the coinbase payload.
+    #[serde(
+        default,
+        rename = "merkleRootQuorums",
+        serialize_with = "serialize_hex_opt",
+        deserialize_with = "deserialize_hex_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    merkle_root_quorums: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
@@ -3196,10 +3203,24 @@ pub struct MasternodeDiff {
     pub mn_list: Vec<QuorumMasternodeListItem>,
     pub deleted_quorums: Vec<QuorumItemDeleted>,
     pub new_quorums: Vec<QuorumMinableCommitments>,
-    #[serde(rename = "merkleRootMNList", with = "serde_hex")]
-    pub merkle_root_mn_list: Vec<u8>,
-    #[serde(rename = "merkleRootQuorums", with = "serde_hex")]
-    pub merkle_root_quorums: Vec<u8>,
+    /// `None` for a block from before DIP3.
+    #[serde(
+        default,
+        rename = "merkleRootMNList",
+        serialize_with = "serialize_hex_opt",
+        deserialize_with = "deserialize_hex_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub merkle_root_mn_list: Option<Vec<u8>>,
+    /// `None` before version 2 of the coinbase payload.
+    #[serde(
+        default,
+        rename = "merkleRootQuorums",
+        serialize_with = "serialize_hex_opt",
+        deserialize_with = "deserialize_hex_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub merkle_root_quorums: Option<Vec<u8>>,
 }
 
 #[serde_as]
@@ -3451,6 +3472,16 @@ impl Error for HexError {}
 impl From<DecodeVariableLengthBytesError> for HexError {
     fn from(err: DecodeVariableLengthBytesError) -> HexError {
         HexError(err)
+    }
+}
+
+fn serialize_hex_opt<S: Serializer>(
+    bytes: &Option<Vec<u8>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match bytes {
+        Some(bytes) => serde_hex::serialize(bytes, serializer),
+        None => serializer.serialize_none(),
     }
 }
 

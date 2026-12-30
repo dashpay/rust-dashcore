@@ -35,6 +35,16 @@ fn getblock_reads_blocks_with_and_without_a_coinbase_payload() {
         "merkleRootMNList": "00".repeat(32),
         "merkleRootQuorums": "00".repeat(32)
     });
-    let with_payload: GetBlockResult = serde_json::from_value(block).expect("block from DIP3");
+    let with_payload: GetBlockResult =
+        serde_json::from_value(block.clone()).expect("block from DIP3");
     assert_eq!(with_payload.cb_tx.map(|cb_tx| (cb_tx.version, cb_tx.height)), Some((2, 432)));
+
+    block["cbTx"] = json!({"version": 1, "height": 7000, "merkleRootMNList": "00".repeat(32)});
+    let version_1: GetBlockResult =
+        serde_json::from_value(block).expect("version 1 of the coinbase payload");
+    let serialized = serde_json::to_value(version_1).unwrap();
+    assert_eq!(
+        serialized["cbTx"],
+        json!({"version": 1, "height": 7000, "merkleRootMNList": "00".repeat(32)})
+    );
 }
