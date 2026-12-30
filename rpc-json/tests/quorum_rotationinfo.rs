@@ -47,10 +47,10 @@ fn quorum_rotation_info_reads_core_field_names_with_and_without_extra_share() {
             "signers": "0f",
             "validMembersCount": 4,
             "validMembers": "0f",
-            "quorumPublicKey": "00".repeat(48),
-            "quorumVvecHash": "00".repeat(32),
-            "quorumSig": "00".repeat(96),
-            "membersSig": "00".repeat(96)
+            "quorumPublicKey": "01".repeat(48),
+            "quorumVvecHash": "02".repeat(32),
+            "quorumSig": "03".repeat(96),
+            "membersSig": "04".repeat(96)
         }],
         "quorumSnapshotList": [],
         "mnListDiffList": []
@@ -61,7 +61,14 @@ fn quorum_rotation_info_reads_core_field_names_with_and_without_extra_share() {
     assert_eq!(info.quorum_snapshot_at_h_minus_2c.mn_skip_list, [300, -299]);
     assert_eq!(info.quorum_snapshot_at_h_minus_3c.mn_skip_list, [3]);
     assert_eq!(info.mn_list_diff_tip.deleted_mns, [deleted.parse().unwrap()]);
-    assert_eq!(info.last_commitment_per_index[0].quorum_index, 1);
+    let commitment = &info.last_commitment_per_index[0];
+    assert_eq!(commitment.quorum_index, 1);
+    assert_eq!(commitment.signers, [0x0f]);
+    assert_eq!(commitment.valid_members, [0x0f]);
+    assert_eq!(commitment.quorum_public_key, [1; 48]);
+    assert_eq!(commitment.quorum_vvec_hash, [2; 32]);
+    assert_eq!(commitment.quorum_sig, [3; 96]);
+    assert_eq!(commitment.members_sig, [4; 96]);
     assert_eq!(info.quorum_snapshot_at_h_minus_4c, None);
     assert_eq!(info.mn_list_diff_at_h_minus_4c, None);
 

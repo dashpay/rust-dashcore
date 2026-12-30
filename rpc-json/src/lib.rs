@@ -215,11 +215,17 @@ pub struct GetBlockResult {
     pub strippedsize: Option<usize>,
     pub height: usize,
     pub version: i32,
-    #[serde(default, deserialize_with = "deserialize_hex_opt")]
+    #[serde(
+        default,
+        serialize_with = "serialize_hex_opt",
+        deserialize_with = "deserialize_hex_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub version_hex: Option<Vec<u8>>,
     pub merkleroot: TxMerkleNode,
     pub tx: Vec<Txid>,
     /// `None` for a block from before DIP3.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cb_tx: Option<CoinbaseTxDetails>,
     pub time: usize,
     pub mediantime: usize,
@@ -3078,7 +3084,6 @@ pub struct QuorumConnection {
     pub quorum_connections: Option<Vec<QuorumConnectionInfo>>,
 }
 
-#[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuorumMinableCommitments {
@@ -3088,18 +3093,18 @@ pub struct QuorumMinableCommitments {
     pub quorum_hash: QuorumHash,
     pub quorum_index: u32,
     pub signers_count: u32,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub signers: Vec<u8>,
     pub valid_members_count: u32,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub valid_members: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub quorum_public_key: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub quorum_vvec_hash: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub quorum_sig: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub members_sig: Vec<u8>,
 }
 
@@ -3183,20 +3188,19 @@ pub struct QuorumMasternodeListItem {
     pub service: SocketAddr,
     #[serde(with = "serde_hex")]
     pub pub_key_operator: Vec<u8>,
-    #[serde_as(as = "Bytes")]
-    pub voting_address: Vec<u8>,
+    #[serde(deserialize_with = "deserialize_address_or_hash")]
+    pub voting_address: [u8; 20],
     pub is_valid: bool,
 }
 
-#[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MasternodeDiff {
     pub base_block_hash: BlockHash,
     pub block_hash: BlockHash,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub cb_tx_merkle_tree: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub cb_tx: Vec<u8>,
     #[serde(rename = "deletedMNs")]
     pub deleted_mns: Vec<ProTxHash>,

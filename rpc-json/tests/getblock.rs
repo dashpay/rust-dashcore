@@ -28,6 +28,10 @@ fn getblock_reads_blocks_with_and_without_a_coinbase_payload() {
         serde_json::from_value(block.clone()).expect("block before DIP3");
     assert_eq!(before_dip3.cb_tx, None);
     assert_eq!(before_dip3.chainwork.to_lower_hex_string(), chainwork);
+    let serialized = serde_json::to_value(&before_dip3).unwrap();
+    assert_eq!(serialized.get("cbTx"), None);
+    assert_eq!(serialized["versionHex"], "00000001");
+    assert_eq!(serde_json::from_value::<GetBlockResult>(serialized).unwrap(), before_dip3);
 
     block["cbTx"] = json!({
         "version": 2,

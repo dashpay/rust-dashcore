@@ -1412,6 +1412,10 @@ fn test_get_quorum_rotationinfo(cl: &Client) {
             .unwrap_or(&info.mn_list_diff_at_h_minus_3c);
         assert_eq!(oldest_diff.base_block_hash, base);
     }
+
+    let commitment = &info.last_commitment_per_index[0];
+    let quorum = cl.get_quorum_info(commitment.llmq_type, &commitment.quorum_hash, None).unwrap();
+    assert_eq!(commitment.quorum_public_key, quorum.quorum_public_key);
 }
 
 fn test_get_quorum_selectquorum(cl: &Client) {
@@ -1454,7 +1458,12 @@ fn test_get_bls_generate(cl: &Client) {
 fn test_get_protx_diff(cl: &Client) {
     let height = cl.get_block_count().unwrap();
     let protx_diff = cl.get_protx_diff(1, height).unwrap();
-    assert!(!protx_diff.mn_list.is_empty());
+    let block = cl.get_block(&protx_diff.block_hash).unwrap();
+    assert_eq!(protx_diff.cb_tx, serialize(&block.txdata[0]));
+    let masternode = &protx_diff.mn_list[0];
+    let pro_tx_hash = masternode.pro_reg_tx_hash.to_lower_hex_string().parse().unwrap();
+    let state = cl.get_protx_info(&pro_tx_hash, None).unwrap().state;
+    assert_eq!(masternode.voting_address, state.voting_address);
 
     let before_dip3 = cl.get_protx_diff(1, 1).unwrap();
     assert_eq!(before_dip3.merkle_root_mn_list, None);
