@@ -10,6 +10,7 @@ use dashcore::blockdata::transaction::special_transaction::coinbase::CoinbasePay
 use dashcore::blockdata::transaction::special_transaction::provider_update_registrar::ProviderUpdateRegistrarPayload;
 use dashcore::blockdata::transaction::special_transaction::provider_update_revocation::ProviderUpdateRevocationPayload;
 use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
+use dashcore::blockdata::transaction::special_transaction::provider_update_shared_registrar::ProviderUpdateSharedRegistrarPayload;
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::blockdata::transaction::Transaction;
 use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
@@ -94,6 +95,27 @@ fn test_classify_provider_update_registrar_transaction() {
     };
     tx.special_transaction_payload =
         Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(payload));
+
+    assert_eq!(
+        TransactionRouter::classify_transaction(&tx),
+        TransactionType::ProviderUpdateRegistrar
+    );
+}
+
+#[test]
+fn test_classify_provider_update_shared_registrar_transaction() {
+    let mut tx = Transaction::dummy(&test_addr(), 0..1, &[100_000_000]);
+    tx.special_transaction_payload =
+        Some(TransactionPayload::ProviderUpdateSharedRegistrarPayloadType(
+            ProviderUpdateSharedRegistrarPayload {
+                version: 1,
+                pro_tx_hash: Txid::from_byte_array([1; 32]),
+                operator_public_key: BLSPublicKey::from([0; 48]),
+                voting_key_hash: [2; 20].into(),
+                inputs_hash: [3; 32].into(),
+                signatures: Vec::new(),
+            },
+        ));
 
     assert_eq!(
         TransactionRouter::classify_transaction(&tx),

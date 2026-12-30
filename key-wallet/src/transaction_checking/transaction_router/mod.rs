@@ -43,7 +43,11 @@ impl TransactionRouter {
     pub fn classify_transaction(tx: &Transaction) -> TransactionType {
         match tx.tx_type() {
             TxType::ProviderRegistration => TransactionType::ProviderRegistration,
-            TxType::ProviderUpdateRegistrar => TransactionType::ProviderUpdateRegistrar,
+            // The shared update sets a voting and an operator key too, so it goes to the same
+            // accounts.
+            TxType::ProviderUpdateRegistrar | TxType::ProviderUpdateSharedRegistrar => {
+                TransactionType::ProviderUpdateRegistrar
+            }
             TxType::ProviderUpdateService => TransactionType::ProviderUpdateService,
             TxType::ProviderUpdateRevocation => TransactionType::ProviderUpdateRevocation,
             TxType::AssetLock => TransactionType::AssetLock,
@@ -51,13 +55,13 @@ impl TransactionRouter {
             TxType::Coinbase => TransactionType::Coinbase,
             TxType::QuorumCommitment | TxType::MnhfSignal => TransactionType::Ignored,
             // Classic and pre-DIP-0002 transactions are classified by shape. So are the shared
-            // masternode types and special types we can't parse yet: they may still spend or
-            // pay wallet coins, so they are checked across every fund-bearing account.
+            // masternode types that set no key and special types we can't parse yet: they may
+            // still spend or pay wallet coins, so they are checked across every fund-bearing
+            // account.
             TxType::Classic
             | TxType::ClassicalWithNonStandardVersionTypeBytes(_)
             | TxType::ProviderDissolve
             | TxType::ProviderUpdateShare
-            | TxType::ProviderUpdateSharedRegistrar
             | TxType::Unknown(_) => {
                 if tx.is_coin_base() {
                     TransactionType::Coinbase
