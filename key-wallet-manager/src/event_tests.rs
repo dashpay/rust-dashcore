@@ -1,5 +1,6 @@
 use super::test_helpers::*;
 use super::*;
+use crate::test_utils::coinjoin_external_addresses;
 use crate::wallet_interface::WalletInterface;
 use dashcore::block::{Block, Header, Version};
 use dashcore::blockdata::script::Builder;
@@ -1179,6 +1180,69 @@ async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height() {
          consumer a finality horizon the winner does not have"
     );
     assert_eq!(swept.4, &vec![coin_b], "only the coin the winner did not take is released");
+}
+
+/// A mirror that applies `account_balances` of each event in order holds the wallet's balances,
+/// also for an account that only the sweep changed.
+#[test_case(true, true; "mined winner that pays us")]
+#[test_case(true, false; "mined winner that pays others")]
+#[test_case(false, true; "locked winner that pays us")]
+#[test_case(false, false; "locked winner that pays others")]
+#[tokio::test]
+async fn events_report_every_account_a_sweep_changed(mined: bool, pays_us: bool) {
+    let (mut manager, wallet_id, addr) = setup_manager_with_wallet();
+    let coinjoin_addr = coinjoin_external_addresses(&manager, &wallet_id, 1).remove(0);
+    let wallets = BTreeSet::from([wallet_id]);
+    let funding = create_tx_paying_to(&addr, 0x6a);
+    let block = make_block(vec![funding.clone()], 0x6a, 2000);
+    manager.process_block_for_wallets(&block, block.block_hash(), 100, &wallets).await;
+
+    let mut loser = create_tx_paying(&[addr.clone(), coinjoin_addr], 0);
+    loser.input[0].previous_output = OutPoint::new(funding.txid(), 0);
+    manager.process_mempool_transaction(&loser, None).await;
+    let account_balances = |manager: &WalletManager<ManagedWalletInfo>| {
+        manager.get_wallet_info(&wallet_id).unwrap().account_balances()
+    };
+    let mut mirror = account_balances(&manager);
+    let mut rx = manager.subscribe_events();
+
+    let payee = if pays_us {
+        addr
+    } else {
+        Address::dummy(Network::Testnet, 1)
+    };
+    let mut winner = create_tx_paying_to(&payee, 0);
+    winner.input = loser.input.clone();
+    if mined {
+        let block = make_block(vec![winner], 0x6b, 2100);
+        manager.process_block_for_wallets(&block, block.block_hash(), 101, &wallets).await;
+    } else {
+        let lock = dummy_instant_lock(winner.txid());
+        manager.process_mempool_transaction(&winner, Some(lock)).await;
+    }
+
+    for event in drain_events(&mut rx) {
+        match event {
+            WalletEvent::TransactionsSwept {
+                account_balances,
+                ..
+            }
+            | WalletEvent::TransactionDetected {
+                account_balances,
+                ..
+            }
+            | WalletEvent::TransactionInstantLocked {
+                account_balances,
+                ..
+            }
+            | WalletEvent::BlockProcessed {
+                account_balances,
+                ..
+            } => mirror.extend(account_balances),
+            _ => {}
+        }
+    }
+    assert_eq!(mirror, account_balances(&manager));
 }
 
 #[tokio::test]
