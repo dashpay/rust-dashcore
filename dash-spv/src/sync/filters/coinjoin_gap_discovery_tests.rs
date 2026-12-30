@@ -37,12 +37,14 @@
 //!    block also paying an address that only a later block derives.
 //! 9. [`a_scan_that_waits_to_start_over_does`] — a wrong block, a removed wallet,
 //!    a lost connection or another rescan leaves no wait open.
+//! 10. [`a_wallet_added_again_is_scanned_anew`] — a scan of a wallet that was
+//!     removed does not count for the same wallet added again.
 //!
 //! Each test drives the manager the way the production event loop does:
 //! `try_process_batch` → `BlocksNeeded` → blocks manager →
 //! `WalletInterface::process_block_for_wallets` → `BlockProcessed` (with the
 //! wallet's freshly derived scripts) → `handle_sync_event` → commit-time
-//! rescan, iterated to quiescence. Tests 8 and 9 run the real `BlocksManager`,
+//! rescan, iterated to quiescence. Tests 8 to 10 run the real `BlocksManager`,
 //! the others a stand-in. Deterministic: fixed mnemonic, synthetic blocks, real
 //! BIP-158 filters, no network.
 
@@ -827,6 +829,41 @@ async fn a_scan_that_waits_to_start_over_does(meanwhile: Meanwhile) {
         assert_eq!(wallet.get_wallet_info(&id).unwrap().utxos().len(), due.count());
         assert_eq!(wallet.wallet_synced_height(&id), 10_999);
     }
+}
+
+/// A wallet is removed and added again while its first batch is scanned. The batch does not count
+/// for the new one, which lacks the block that was applied before.
+#[tokio::test]
+async fn a_wallet_added_again_is_scanned_anew() {
+    let (mut filters, wallet, id) = new_manager().await;
+    let addresses = external_addresses(&*wallet.read().await, &id, BIP44, 2);
+    let paid = [(100, vec![addresses[0].clone()]), (200, vec![addresses[1].clone()])];
+    let paying = store_blocks_paying(&filters, 4_999, &paid).await;
+    let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+    let headers = filters.header_storage.clone();
+    let mut blocks = BlocksManager::new(wallet.clone(), headers, storage.blocks()).await;
+    let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+    let complete = SyncEvent::FilterHeadersSyncComplete {
+        tip_height: 4_999,
+    };
+    settle(&mut filters, &mut blocks, &network, vec![complete]).await;
+    let reports = apply(&mut blocks, &paying[0], &network).await;
+    settle(&mut filters, &mut blocks, &network, reports).await;
+
+    {
+        let mut wallet = wallet.write().await;
+        wallet.remove_wallet(&id).unwrap();
+        let options = WalletAccountCreationOptions::Default;
+        let added = wallet.create_wallet_from_mnemonic(TEST_MNEMONIC, 0, options).unwrap();
+        assert_eq!(added, id);
+    }
+    let reports = apply(&mut blocks, &paying[1], &network).await;
+    settle(&mut filters, &mut blocks, &network, reports).await;
+
+    assert_eq!(filters.state(), SyncState::Synced);
+    let wallet = wallet.read().await;
+    assert_eq!(wallet.get_wallet_info(&id).unwrap().utxos().len(), 2);
+    assert_eq!(wallet.wallet_synced_height(&id), 4_999);
 }
 
 const SECOND_BIP44: AccountType = AccountType::Standard {

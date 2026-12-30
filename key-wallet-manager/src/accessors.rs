@@ -78,6 +78,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
             self.wallets.remove(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
         let info =
             self.wallet_infos.remove(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
+        *self.past_generations.entry(*wallet_id).or_default() += info.account_generation() + 1;
         Ok((wallet, info))
     }
 
