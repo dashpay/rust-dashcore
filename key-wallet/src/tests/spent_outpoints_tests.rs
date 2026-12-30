@@ -19,7 +19,7 @@ use crate::wallet::initialization::WalletAccountCreationOptions;
 use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
 use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use crate::wallet::{ManagedWalletInfo, Wallet};
-use crate::Network;
+use crate::{Network, Utxo};
 
 /// The next receive address of BIP44 account `index`.
 fn receive_address(
@@ -156,6 +156,27 @@ async fn restored_spends_release_only_removed_claimants(abandon: bool, funded: u
         assert!(!account.utxos.contains_key(&unrelated));
         assert_eq!(ctx.managed_wallet.balance.total(), u64::from(kind == 0) * 150_000);
     }
+}
+
+/// A host restored the loser's record into account 0 and its output into account 1.
+#[tokio::test]
+async fn an_output_restored_apart_from_its_record_goes_with_its_loser() {
+    let (mut ctx, address) = restore_context();
+    let contested = OutPoint::new(Txid::from([0x55; 32]), 0);
+    let loser = spend_paying(&[contested], &address);
+    let output = OutPoint::new(loser.txid(), 0);
+    let utxo = Utxo::new(output, loser.output[0].clone(), address, 0, false);
+    assert!(ctx.managed_wallet.restore_utxos(&ctx.wallet, [utxo]).unwrap().is_empty());
+    let account = ctx.managed_wallet.first_bip44_managed_account_mut().unwrap();
+    account.transactions_mut().insert(loser.txid(), record_from_tx(&loser));
+    ctx.managed_wallet.update_balance();
+    assert_eq!(ctx.managed_wallet.balance.total(), 140_000);
+
+    let result = ctx.check_transaction(&spending_tx(&[contested]), in_block(100)).await;
+
+    assert_eq!(result.swept_transactions, vec![loser.txid()]);
+    assert!(!second_account(&ctx).utxos.contains_key(&output));
+    assert_eq!(ctx.managed_wallet.balance.total(), 0);
 }
 
 /// Fund account 0, spend the coin and ChainLock the spend, which leaves the
