@@ -296,7 +296,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
     /// Create a wallet from mnemonic and return it as serialized bytes
     ///
-    /// This function creates a wallet from a mnemonic phrase and returns it as bincode-serialized bytes.
+    /// This function creates a wallet from a mnemonic phrase and returns its `Wallet::backup`.
     /// It supports downgrading to a public-key-only wallet for security purposes.
     ///
     /// # Arguments
@@ -363,8 +363,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         }
 
         // Serialize the wallet to bytes
-        let serialized_bytes = bincode::encode_to_vec(&final_wallet, bincode::config::standard())
-            .map_err(|e| {
+        let serialized_bytes = final_wallet.backup().map_err(|e| {
             WalletError::InvalidParameter(format!("Failed to serialize wallet: {}", e))
         })?;
 
@@ -497,7 +496,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
     /// Import a wallet from serialized bytes
     ///
-    /// Deserializes a wallet from bincode-encoded bytes and adds it to the manager.
+    /// Restores a wallet with `Wallet::restore` and adds it to the manager.
     /// This is useful for restoring wallets from backups or transferring wallets
     /// between systems.
     ///
@@ -507,7 +506,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
     /// tip if no historical scan is desired.
     ///
     /// # Arguments
-    /// * `wallet_bytes` - The bincode-serialized wallet bytes
+    /// * `wallet_bytes` - The bytes of `Wallet::backup`, or the bincode-serialized wallet
     /// * `birth_height` - Birth height for wallet scanning (0 to sync from genesis)
     ///
     /// # Returns
@@ -519,12 +518,9 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         wallet_bytes: &[u8],
         birth_height: CoreBlockHeight,
     ) -> Result<WalletId, WalletError> {
-        // Deserialize the wallet from bincode
-        let wallet: Wallet = bincode::decode_from_slice(wallet_bytes, bincode::config::standard())
-            .map_err(|e| {
-                WalletError::InvalidParameter(format!("Failed to deserialize wallet: {}", e))
-            })?
-            .0;
+        let wallet = Wallet::restore(wallet_bytes).map_err(|e| {
+            WalletError::InvalidParameter(format!("Failed to deserialize wallet: {}", e))
+        })?;
 
         // Compute wallet ID from the wallet's root public key
         let wallet_id = wallet.compute_wallet_id();

@@ -1,14 +1,18 @@
 //! Wallet backup and restore functionality
 //!
-//! This module provides serialization and deserialization methods for wallets
-//! using bincode for efficient binary storage.
+//! The format is in `file.rs`.
 
+#[cfg(feature = "bincode")]
+use super::file;
 use crate::wallet::Wallet;
 #[cfg(feature = "bincode")]
 use crate::Error;
 
 impl Wallet {
     /// Create a backup of this wallet
+    ///
+    /// The backup contains the wallet's secrets unencrypted. Builds with any features can restore
+    /// it, but older versions of this crate can't.
     ///
     /// # Returns
     /// A `Vec<u8>` containing the serialized wallet data
@@ -27,11 +31,19 @@ impl Wallet {
     /// ```
     #[cfg(feature = "bincode")]
     pub fn backup(&self) -> Result<Vec<u8>, Error> {
-        bincode::encode_to_vec(self, bincode::config::standard())
-            .map_err(|e| Error::Serialization(format!("Failed to backup wallet: {}", e)))
+        file::encode(self)
     }
 
     /// Restore a wallet from a backup
+    ///
+    /// This also reads the backups of older versions, and the `bincode` encoding of a wallet, from
+    /// builds with any features. If this build lacks the feature `bls` or `eddsa`, it can't use the
+    /// account that needs it, but the wallet and its clones keep it for the next
+    /// [`Wallet::backup`]. Their `serde` and `bincode` encodings leave it out, and so does a new
+    /// wallet made from [`Wallet::accounts`].
+    ///
+    /// The older backups don't say how long they are. One that was cut can read as a wallet without
+    /// its last accounts, so compare its length where that is known.
     ///
     /// # Arguments
     /// * `backup_data` - The serialized wallet data
@@ -48,9 +60,7 @@ impl Wallet {
     /// ```
     #[cfg(feature = "bincode")]
     pub fn restore(backup_data: &[u8]) -> Result<Self, Error> {
-        bincode::decode_from_slice(backup_data, bincode::config::standard())
-            .map(|(wallet, _)| wallet)
-            .map_err(|e| Error::Serialization(format!("Failed to restore wallet: {}", e)))
+        file::decode(backup_data)
     }
 }
 
