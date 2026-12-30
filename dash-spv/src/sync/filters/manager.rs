@@ -1392,8 +1392,6 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
         let storage = DiskStorageManager::new(&config).await.unwrap();
-        // A file in place of the folder makes every save fail.
-        fs::write(temp_dir.path().join("filters"), []).unwrap();
         let headers: Vec<_> =
             Header::dummy_batch(0..4_500).iter().map(HashedBlockHeader::from).collect();
         storage.block_headers().write().await.store_headers(&headers).await.unwrap();
@@ -1429,8 +1427,12 @@ mod tests {
         // The fourth batch reaches into a third segment, so one of the two in memory has to be
         // saved. It is stored with its last filter.
         let mut result = Ok(vec![]);
-        for header in &headers[500..] {
+        for (index, header) in headers[500..].iter().enumerate() {
             result.unwrap();
+            if index == 3_000 {
+                // The first three are stored. A file in place of the folder makes every save fail.
+                fs::write(temp_dir.path().join("filters"), []).unwrap();
+            }
             let message = NetworkMessage::CFilter(CFilter {
                 filter_type: 0,
                 block_hash: *header.hash(),
