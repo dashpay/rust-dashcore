@@ -656,7 +656,6 @@ mod tests {
     use crate::transaction_checking::TransactionType;
     use crate::utxo::Utxo;
     use crate::wallet::initialization::WalletAccountCreationOptions;
-    use crate::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
     use crate::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use crate::wallet::{ManagedWalletInfo, Wallet};
     use crate::ChildIndex;
@@ -4969,29 +4968,6 @@ mod tests {
         assert!(!ctx.bip44_account().transactions().contains_key(&spend.txid()));
         assert_eq!(ctx.bip44_account().utxos.len(), 2);
         assert_eq!(ctx.managed_wallet.balance.total(), 2 * MAX_MONEY);
-    }
-
-    /// A coin that two accounts track counts once per account toward
-    /// `MAX_MONEY`, so spending it is accepted.
-    #[tokio::test]
-    async fn test_spending_a_coin_two_accounts_track_is_accepted() {
-        let mut ctx = TestWalletContext::new_random();
-        let second = AccountType::Standard {
-            index: ChildIndex::new_const(1),
-            standard_account_type: StandardAccountType::BIP44Account,
-        };
-        ctx.managed_wallet.add_managed_account_from_xpub(second, ctx.xpub).unwrap();
-        let funding = paying(1, &[&ctx.receive_address], MAX_MONEY / 2 + 1);
-        let funded = ctx.check_transaction(&funding, in_block(100, 1)).await;
-        assert_eq!(funded.affected_accounts.len(), 2);
-
-        let foreign = TestWalletContext::new_random().receive_address;
-        let mut spend = paying(2, &[&foreign], 1_000);
-        spend.input[0].previous_output = OutPoint::new(funding.txid(), 0);
-        let result = ctx.check_transaction(&spend, in_block(101, 2)).await;
-
-        assert_eq!(result.affected_accounts.len(), 2);
-        assert!(ctx.bip44_account().utxos.is_empty());
     }
 
     /// A funding transaction arriving after its spender adds no input that

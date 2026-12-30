@@ -115,8 +115,14 @@ fn test_account_management() {
         index: ChildIndex::new_const(2),
         standard_account_type: StandardAccountType::BIP44Account,
     };
+    let mut foreign_xpub = || {
+        let other = manager
+            .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::Default)
+            .unwrap();
+        manager.get_wallet(&other).unwrap().accounts.all_accounts()[0].account_xpub
+    };
+    let (xpub, reused_xpub) = (foreign_xpub(), foreign_xpub());
     let wallet = manager.get_wallet(&wallet_id).unwrap();
-    let xpub = wallet.accounts.all_accounts()[0].account_xpub;
     let account_count = wallet.accounts.all_accounts().len();
     manager
         .get_wallet_info_mut(&wallet_id)
@@ -127,6 +133,22 @@ fn test_account_management() {
     assert!(matches!(result, Err(WalletError::AccountCreation(_))), "got {result:?}");
     let wallet = manager.get_wallet(&wallet_id).unwrap();
     assert!(wallet.accounts.account_of_type(taken).is_none());
+    assert_eq!(wallet.accounts.all_accounts().len(), account_count);
+
+    // An xpub a managed-only account watches cannot be added again under another index.
+    let standard = |index| AccountType::Standard {
+        index: ChildIndex::new_const(index),
+        standard_account_type: StandardAccountType::BIP44Account,
+    };
+    manager
+        .get_wallet_info_mut(&wallet_id)
+        .unwrap()
+        .add_managed_account_from_xpub(standard(3), reused_xpub)
+        .unwrap();
+    let result = manager.create_account(&wallet_id, standard(4), Some(reused_xpub));
+    assert!(matches!(result, Err(WalletError::AccountCreation(_))), "got {result:?}");
+    let wallet = manager.get_wallet(&wallet_id).unwrap();
+    assert!(wallet.accounts.account_of_type(standard(4)).is_none());
     assert_eq!(wallet.accounts.all_accounts().len(), account_count);
 }
 

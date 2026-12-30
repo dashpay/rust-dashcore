@@ -301,6 +301,19 @@ impl ManagedWalletInfo {
         if self.accounts.contains_managed_account_type(managed_account.managed_account_type()) {
             return Err(already_exists());
         }
+        if !account_type.is_contact_owned() {
+            let scripts = managed_account.as_ref().all_script_pubkeys();
+            let watched = self.accounts.all_accounts().into_iter().any(|a| {
+                !a.managed_account_type().is_contact_owned()
+                    && scripts.iter().any(|script| a.contains_script_pub_key(script))
+            });
+            if watched {
+                return Err(Error::InvalidParameter(format!(
+                    "Addresses of {:?} are already watched by another account",
+                    account_type
+                )));
+            }
+        }
         self.accounts.insert(managed_account)?;
         // A new core account has no filter coverage yet, so the synced height no longer
         // holds for the wallet and must not let pruning drop spends its coins still need.
