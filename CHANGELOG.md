@@ -4,6 +4,112 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.47.0 - 2026-12-29
+
+### Highlights
+
+- **Post-quantum cryptography for Dash Platform:** `dashcore-crypto` adds ML-DSA-65 and ML-DSA-44, SLH-DSA-SHA2-128s, ML-KEM-768 and ML-KEM-1024, ECDSA P-384, two hybrids with P-384 and the post-quantum address hashes, `key-wallet` derives these keys from the seed, and `dashcore` reads and builds P2MR addresses (#1612, #1613, #1614, #1620, #1615, #1618, #1635, #1636, #1736, #1739, #1740, #1742).
+- **SPV history below the checkpoint:** a wallet added with an earlier birth height now syncs the headers and filters below the stored ones, and finds its history (#921).
+- **Storage integrity:** `dash-spv` storage carries checksums and resyncs when data is missing or damaged. The first start after upgrading rewrites the stored segments and syncs the masternode lists once, and an earlier release that opens the upgraded storage clears it and syncs from scratch (#1407, #1544, #1545, #1721).
+- **Harder against bad and slow peers:** headers must pass the median time rule, a block needs a coinbase, a bad filter or filter header batch bans its sender, and requests held by silent or refusing peers are sent to another one (#1718, #1709, #1647, #1710, #1473, #1474, #1532, #1374).
+
+### Added
+
+- ML-DSA-65 and SLH-DSA-SHA2-128s signatures and the `P2pqkh` and `P2pqsh` address hashes in `dashcore-crypto` (#1612) @QuantumExplorer
+- ML-KEM-768 and ML-KEM-1024 in `dashcore-crypto`, behind the `ml-kem` feature (#1613) @QuantumExplorer
+- ECDSA P-384, behind `ecdsa-p384`, and the ML-DSA-65 + ECDSA P-384 composite, behind `ml-dsa-ecdsa-p384`, in `dashcore-crypto` (#1614) @QuantumExplorer
+- P-384 key tweaking and the composite's Platform key type number (#1617, #1619) @QuantumExplorer
+- ML-DSA-44 keys and their derivation (#1620) @QuantumExplorer
+- The ML-KEM-768 and ECDH P-384 hybrid KEM in `dashcore-crypto` (#1635) @QuantumExplorer
+- `key-wallet` derives ML-DSA-65, SLH-DSA, ML-KEM, composite, P-384 and hashed composite identity keys from the seed (#1615, #1618, #1636, #1742) @QuantumExplorer
+- **Breaking:** `key-wallet` derives hardened DashPay receiving keys and the key exchange sender recovery sub-feature. `DerivationPathReference` gains `KeyExchangeSenderRecovery` (#1664, #1740) @QuantumExplorer
+- **Breaking:** P2MR addresses. `AddressEncoding` gains `bech32_hrp` and `BuilderError` gains a variant (#1736) @QuantumExplorer
+- **Breaking:** build P2MR leaf scripts and tree roots. `OP_RETURN_188` to `OP_RETURN_191` become `OP_CHECKMLDSA65SIG`, `OP_CHECKMLDSA65SIGVERIFY`, `OP_CHECKSLHDSA128SSIG` and `OP_CHECKSLHDSA128SSIGVERIFY` (#1739) @QuantumExplorer
+- **Breaking:** lock masternode collateral out of coin selection. `TransactionCheckResult`, `CheckTransactionsResult`, `WalletEvent::BlockProcessed`, `WalletEvent::TransactionDetected` and the serialized `ManagedWalletInfo` carry the locked outpoints (#1391) @llbartekll
+- `masternode_collateral` and `holds_coin` in `key-wallet` (#1400) @llbartekll
+- **Breaking:** check that the masternode list is current. `SpvError` gains `MasternodeListNotCurrent` (#1722) @shumkov
+- **Breaking:** sync the headers and filters below the stored ones for a wallet with an earlier birth height. `SyncEvent` gains `HeadersBackfillNeeded` (#921) @ZocoLini
+- **Breaking:** verify `dash-spv` storage with checksums, and resync when it is damaged. `SyncEvent` gains `StorageCorrupted`, and `SyncError::Storage` holds a `StorageError` instead of a `String` (#1407) @ZocoLini
+- Ask `dash-spv` where the stored filters begin and what the sync floor is (#1737) @QuantumExplorer
+- **Breaking:** opt in to mempool relay while filters are still syncing, with the new `ClientConfig::mempool_during_sync` (#1512) @PastaPastaPasta
+- Log whether each broadcast transaction gets an InstantSend lock (#1611) @romchornyi
+- `Signer::approve_inputs`, so a signer can see the coins a build spends (#1509) @PastaPastaPasta
+- `Mnemonic::from_phrase_in` parses a phrase against one named wordlist (#1674) @PastaPastaPasta
+- `ManagedCoreFundsAccount::computed_balance` (#1701) @ZocoLini
+- `EcdsaSecretKey::generate_with` (#1440) @lklimek
+
+### Changed
+
+- **Breaking:** `ChildNumber` holds a validated `ChildIndex`, and so do `AccountType` indexes. `ChildNumber::from_normal_idx`, `from_hardened_idx` and `DerivationPathBuilder` are removed, and the `dip9` path builders reject out-of-range indexes by type (#1323, #1328) @ZocoLini
+- **Breaking:** simplify and encapsulate `AddressPool`. Its builder, stats, labels, metadata, pruning, range and scan helpers and the batch address getters are removed (#1377) @ZocoLini
+- **Breaking:** remove the unused transaction checking APIs, among them `TransactionCheckResult::state_modified` and the `WalletPlatformChecker` trait (#1479) @ZocoLini
+- **Breaking:** detect a stale bloom filter with `monitor_hash`, and remove `monitor_revision` (#1359) @ZocoLini
+- **Breaking:** the managed account constructors return errors instead of panicking (#1378) @ZocoLini
+- **Breaking:** `Seed` is wiped on drop and is no longer `Copy`, and `Wallet::from_seed_bytes` is removed (#1704) @ZocoLini
+- **Breaking:** `TransactionsSwept` carries the winner's block in `winner_block` instead of `winner_mined_height` (#1507) @PastaPastaPasta
+- **Breaking:** `StorageError` keeps only storage failures. `NotFound`, `InvalidArgument` and `Serialization` are removed (#1502) @ZocoLini
+- **Breaking:** each `dash-spv` validator has its own error type, and `ValidationError` and `ValidationResult` are removed (#1646) @ZocoLini
+- **Breaking:** `get_quorum_at_height` returns `SpvError::QuorumHistoryNotCovered` for a height the masternode lists don't cover, which a caller should retry instead of treating the quorum as absent (#1558) @ZocoLini
+- **Breaking:** the sync managers handle invalid peer data themselves. `SyncError::Validation` and `SyncError::MasternodeSyncFailed` are removed (#1647) @ZocoLini
+- **Breaking:** `BlockTransactionsRequest::indexes` is a `BTreeSet<u16>` (#1451) @PastaPastaPasta
+- **Breaking:** `QuorumEntry::validate_structure` takes the `Network`, and regtest quorums may have one signer (#1729) @shumkov
+- **Breaking:** typed masternode payout addresses in `dashcore-rpc-json` (#1580) @shumkov
+- **Breaking:** `create_wallet` in `dashcore-rpc` takes the wallet type (#1642) @xdustinface
+- **Breaking:** bump the `base-sdk` crates, with `dash-pkc` 0.4.0-beta and its BLS12-381 names (#1682) @kwvg
+- The `base-sdk` and `rust-bitcoin` crates come from crates.io instead of Git, which reverts #1224 (#1360) @kwvg
+- Update `bip39` to 3.0.0, `x509-parser` to 0.18, `serde_with` to 3.24, `ml-dsa` to 0.1.3 and `ml-kem` to 0.3.8 (#1380, #1383, #1382, #1696, #1697) @dependabot
+- Name service flags as Dash Core does (#1351) @PastaPastaPasta
+- Faster rescans, filter handling, index merges and public key derivation (#1358, #1356, #1414, #1368, #1344, #1355, #1711, #1707) @xdustinface @PastaPastaPasta
+
+### Fixed
+
+- **Breaking:** refuse BIP32 derivation past depth 255 instead of overflowing, with the new `MaxDepthExceeded` (#1322) @ZocoLini
+- **Breaking:** reject builds Dash Core won't relay: more than one `OP_RETURN`, or one on an asset lock (#1589) @xdustinface
+- **Breaking:** cap asset locks at 100 inputs and at the standard size (#1541) @ZocoLini
+- **Breaking:** match identity top-ups by credit output (#1731) @QuantumExplorer
+- **Breaking:** decode lengths and message sizes to Dash Core's bounds (#1362) @PastaPastaPasta
+- **Breaking:** read `gettxoutsetinfo` with `hash_serialized_3`, `muhash` or no hash (#1354) @PastaPastaPasta
+- **Breaking:** send the `protx info` hash in display order and read a fractional operator reward (#1538) @ZocoLini
+- **Breaking:** decode the status of a masternode that is not ready (#1539) @ZocoLini
+- **Breaking:** read the `warnings` array of Dash Core 24.1 (#1691) @PastaPastaPasta
+- **Breaking:** check quorum commitment bits against the members (#1730) @shumkov
+- **Breaking:** refuse a `QRInfo` of an unconfigured rotation type, and remove `fixed_isd_llmq_type`. A devnet client must be configured with the type its devnet runs (#1591) @xdustinface
+- **Breaking:** settle filter requests when the reply arrives (#1370) @xdustinface
+- Reject high-S signatures in `verify_data_signature` (#1379) @ZocoLini
+- Derive the BIP39 seed in wiped buffers (#1393) @PastaPastaPasta
+- Reject transactions whose payload can't be encoded, instead of panicking on `txid` (#1625) @ZocoLini
+- Refuse a block filter with an impossible or unreadable element count, and fetch the block of a filter that can't be decoded (#1720, #1733, #1719) @PastaPastaPasta
+- Check the median time of block headers, and refuse a block without a coinbase (#1718, #1709) @PastaPastaPasta
+- Check every checkpoint whatever the peers report, and detect forks with a full block locator (#1582, #1398) @ZocoLini
+- Find and verify quorums retired from the newest masternode list (#1557) @ZocoLini
+- Defer unverified InstantSend locks, drop those of unknown cycles, and evict the oldest early one when full (#1336, #1584, #1610) @lklimek @ZocoLini @romchornyi
+- Announce an InstantSend lock that arrived before its transaction (#1508) @PastaPastaPasta
+- Keep mempool announcements made during spam (#1645) @ZocoLini
+- Propagate storage errors from the sync paths, persist segments in ascending order, and start over when a filter file is missing (#1421, #1545, #1721) @ZocoLini @PastaPastaPasta
+- Resync when a header store has a gap on open (#1544) @ZocoLini
+- Serialize `clear_storage` with `run` (#1723) @shumkov
+- Tell an empty filter header store from genesis (#1426) @ZocoLini
+- Certify a rescan from the wallet birth height, bump the account generation on a rewind, and record a block pass only for wallets awaiting it (#1543, #1546, #1601) @romchornyi @xdustinface
+- Wait for old filter replies after a rescan, and take every sync event in the fork branch (#1595, #1506) @xdustinface @ZocoLini
+- Don't kick or empty the peer set for idle, partial or shared stalls (#1332, #1333, #1388, #1345) @xdustinface
+- Route header and block requests to the shortest queue, cost `getheaders2` by its reply, and size byte caps from the served rate (#1349, #1365, #1369, #1371, #1564) @xdustinface
+- Hedge blocks and filter batches held by slow or silent peers, and retry skipped or refused requests elsewhere (#1343, #1387, #1473, #1531, #1532, #1474, #1563, #1374) @xdustinface
+- Drop a `cfheaders` the peer was not asked for (#1710) @PastaPastaPasta
+- Swap out slow peers reliably, and skip banned, turned-away and unsuitable ones when dialing (#1514, #1528, #1480, #1482, #1554) @xdustinface
+- Keep bans across a redial, reclaim expired ones, and dial gossiped peers only when seeds run out (#1483, #1587, #1372) @xdustinface
+- Hash `headers2` off the async peer reader (#1441) @ZocoLini
+- Quiet idle and per-tick network logs (#1334) @xdustinface
+- Extend address windows before confirming, and report addresses used within one check or derived by a mempool transaction (#1456, #1467, #1455) @PastaPastaPasta
+- Credit again the coins only a swept loser spent (#1519) @PastaPastaPasta
+- Fund a build from chosen outpoints of an account (#1672) @PastaPastaPasta
+- Refuse transactions whose amounts exceed `MAX_MONEY` (#1677) @PastaPastaPasta
+- Report funds awaiting finality for a too large asset lock (#1662) @ZocoLini
+- Register accounts made by `create_account` (#1596) @xdustinface
+- Validate an `AddressPool` on decode (#1590) @xdustinface
+- Return the extended path from `IndexConstPath` (#1666) @QuantumExplorer
+- Fix the dashd test harness: keep an already loaded wallet, remove its datadirs, wait while `dashd` starts slowly and let masternodes sign the first ChainLock (#1422, #1605, #1627, #1686) @PastaPastaPasta @xdustinface
+- Build the masternode seeds fetcher with `rustls` 0.23.49 (#1650) @ZocoLini
+
 ## 0.46.1 - 2026-11-23
 
 ### Highlights
