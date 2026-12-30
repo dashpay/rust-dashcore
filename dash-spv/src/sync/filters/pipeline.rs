@@ -21,7 +21,7 @@ use crate::sync::filters::batch::FiltersBatch;
 use crate::sync::filters::batch_tracker::BatchTracker;
 
 /// Batch size for filter requests.
-const FILTER_BATCH_SIZE: u32 = 1000;
+pub(super) const FILTER_BATCH_SIZE: u32 = 1000;
 
 /// Pipeline for downloading compact block filters.
 #[derive(Debug)]

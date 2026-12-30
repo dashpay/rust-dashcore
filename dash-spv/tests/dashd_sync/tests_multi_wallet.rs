@@ -4,6 +4,7 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::ChildIndex;
 use key_wallet_manager::WalletManager;
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
@@ -662,12 +663,14 @@ async fn anchor_at_checkpoint(config: &ClientConfig, node: &DashCoreNode, height
 /// A wallet born at genesis, added after the client anchored on a checkpoint
 /// above it synced one born at the tip, gets its full history, optionally
 /// across a restart and a block mined meanwhile.
-#[test_case(false, false ; "at runtime")]
-#[test_case(false, true ; "at runtime mining")]
-#[test_case(true, false ; "across restart")]
-#[test_case(true, true ; "across restart mining")]
+#[test_case(false, false, false ; "at runtime")]
+#[test_case(false, true, false ; "at runtime mining")]
+#[test_case(true, false, false ; "across restart")]
+#[test_case(true, true, false ; "across restart mining")]
+#[test_case(false, true, true ; "retaining filters at runtime")]
+#[test_case(true, false, true ; "retaining filters across restart")]
 #[tokio::test]
-async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
+async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool, retain: bool) {
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -685,6 +688,8 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
     let mut handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
     wait_for_sync(&mut handle.progress_receiver, height).await;
 
+    let initial = handle.client.progress().await.filters().unwrap().processed();
+    ctx.client_config.retain_filters.store(retain, Ordering::Relaxed);
     if restart {
         handle.stop().await;
     }
@@ -709,6 +714,19 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
     wait_for_wallet_synced(&wallet, &tip_id, tip).await;
 
     let progress = handle.client.progress().await;
+    if retain {
+        let earlier = if restart {
+            initial
+        } else {
+            0
+        };
+        assert!(initial > 0);
+        assert_eq!(
+            earlier + progress.filters().unwrap().processed(),
+            tip + 1,
+            "each filter is downloaded once"
+        );
+    }
     for (part, state) in [
         (
             progress.headers().unwrap() as &dyn ProgressPercentage,
