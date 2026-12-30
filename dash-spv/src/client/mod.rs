@@ -138,7 +138,7 @@ mod tests {
         client.network.close_network_events().await;
 
         timeout(Duration::from_secs(5), async {
-            while client.detached_tasks.lock().await.is_empty() {
+            while client.detached_tasks.running() == 0 {
                 sleep(Duration::from_millis(10)).await;
             }
         })
@@ -149,6 +149,52 @@ mod tests {
         assert_eq!(Arc::strong_count(&client.storage), 1);
     }
 
+    /// While a stop waits for the task that stops a failed loop, a second loop that fails can still
+    /// end. Otherwise a stop of that second loop, which has `sync_loop` locked, would never return,
+    /// and the task of the first loop would never get that lock.
+    #[tokio::test]
+    async fn two_stops_and_two_failed_loops_do_not_wait_for_each_other() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet()
+            .without_filters()
+            .without_masternodes()
+            .with_storage_path(temp_dir.path());
+        let client = offline_client(config).await;
+        client.run().await.unwrap();
+
+        let mut sync_loop = client.sync_loop.lock().await;
+        client.network.close_network_events().await;
+        timeout(Duration::from_secs(5), async {
+            while client.detached_tasks.running() == 0 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first loop must be stopped by a detached task");
+        client.run_locked(&mut sync_loop).await.unwrap();
+
+        let waiting = client.clone();
+        let mut first = tokio::spawn(async move { waiting.detached_tasks.wait().await });
+        let waits = timeout(Duration::from_millis(200), &mut first).await;
+        assert!(waits.is_err(), "the first loop's own stop waits for the lock");
+
+        client.network.close_network_events().await;
+        timeout(Duration::from_secs(5), async {
+            while client.is_running() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the second loop must fail");
+        let second = sync_loop.take().expect("the second loop waits for its stop");
+        timeout(Duration::from_secs(30), client.stop_locked(second))
+            .await
+            .expect("the second loop must end");
+        assert_eq!(client.detached_tasks.running(), 2, "each loop detached its own stop");
+        drop(sync_loop);
+        timeout(Duration::from_secs(30), first).await.expect("the first stop must end").unwrap();
+    }
+
     #[tokio::test]
     async fn a_run_during_a_clear_starts_on_the_wiped_storage() {
         let temp_dir = TempDir::new().unwrap();
@@ -157,8 +203,9 @@ mod tests {
         client.run().await.unwrap();
 
         timeout(Duration::from_secs(30), async {
-            // `clear_storage` cannot return while this is held, so the run below overlaps it.
-            let detached_tasks = client.detached_tasks.lock().await;
+            // `clear_storage` cannot return while this task runs, so the run below overlaps it.
+            let (release, released) = tokio::sync::oneshot::channel::<()>();
+            client.detached_tasks.spawn(async move { drop(released.await) });
             let clearing = client.clone();
             let clearing = tokio::spawn(async move { clearing.clear_storage().await });
             while client.is_running() {
@@ -167,7 +214,7 @@ mod tests {
             }
             client.run().await.unwrap();
             assert!(!clearing.is_finished());
-            drop(detached_tasks);
+            release.send(()).unwrap();
             clearing.await.unwrap().unwrap();
         })
         .await
