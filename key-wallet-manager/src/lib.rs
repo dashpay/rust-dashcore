@@ -30,7 +30,7 @@ use dashcore::blockdata::transaction::{OutPoint, Transaction};
 use dashcore::prelude::CoreBlockHeight;
 use dashcore::Txid;
 use key_wallet::account::{AccountCollection, StandardAccountType};
-use key_wallet::bip32::ChildNumber;
+use key_wallet::bip32::{self, ChildNumber};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::{DerivedAddressInfo, TransactionContext};
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
@@ -53,6 +53,10 @@ const DEFAULT_WALLET_EVENT_CAPACITY: usize = 1000;
 
 /// The depth of `m/44'/coin'/account'`.
 const ACCOUNT_DEPTH: u8 = 3;
+
+/// The length in base58 of an extended key with a 256-bit child number (DIP14). Others take 111
+/// characters.
+const MAX_EXTENDED_KEY_LEN: usize = 151;
 
 /// Unique identifier for a wallet (32-byte hash)
 pub type WalletId = [u8; 32];
@@ -418,6 +422,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
     /// Import a wallet from an extended private key and add it to the manager
     ///
+    /// A `tprv` key fits every network but mainnet, and the wallet takes the manager's network.
+    ///
     /// # Arguments
     /// * `xprv` - The extended private key string (base58check encoded)
     /// * `birth_height` - Birth height for wallet scanning (0 to sync from genesis)
@@ -425,7 +431,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
     ///
     /// # Returns
     /// * `Ok(WalletId)` - The computed wallet ID
-    /// * `Err(WalletError)` - If the wallet already exists or creation fails
+    /// * `Err(WalletError)` - If the key is not for this network, the wallet already exists or creation
+    ///   fails
     pub fn import_wallet_from_extended_priv_key(
         &mut self,
         xprv: &str,
@@ -433,27 +440,14 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         account_creation_options: key_wallet::wallet::initialization::WalletAccountCreationOptions,
     ) -> Result<WalletId, WalletError> {
         // Parse the extended private key
-        let extended_priv_key = ExtendedPrivKey::from_str(xprv)
-            .map_err(|e| WalletError::InvalidParameter(format!("Invalid xprv: {}", e)))?;
+        let mut extended_priv_key: ExtendedPrivKey = parse_extended_key(xprv)?;
+        extended_priv_key.network = self.network_for_key(extended_priv_key.network)?;
 
         // Create wallet from extended private key
         let wallet = Wallet::from_extended_key(extended_priv_key, account_creation_options)
             .map_err(|e| WalletError::WalletCreation(e.to_string()))?;
 
-        // Compute wallet ID from the wallet's root public key
-        let wallet_id = wallet.compute_wallet_id();
-
-        // Check if wallet already exists
-        if self.wallets.contains_key(&wallet_id) {
-            return Err(WalletError::WalletExists(wallet_id));
-        }
-
-        // Create managed wallet info
-        let managed_info = T::from_wallet(&wallet, birth_height);
-
-        self.wallets.insert(wallet_id, wallet);
-        self.wallet_infos.insert(wallet_id, managed_info);
-        Ok(wallet_id)
+        self.insert_wallet_with(wallet, |wallet| T::from_wallet(wallet, birth_height))
     }
 
     /// Import a wallet from an extended public key and add it to the manager
@@ -463,6 +457,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
     /// or import the key of an account with
     /// [`import_wallet_from_account_xpub`](Self::import_wallet_from_account_xpub).
     ///
+    /// A `tpub` key fits every network but mainnet, and the wallet takes the manager's network.
+    ///
     /// # Arguments
     /// * `xpub` - The extended public key string (base58check encoded)
     /// * `birth_height` - Birth height for wallet scanning (0 to sync from genesis)
@@ -471,7 +467,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
     ///
     /// # Returns
     /// * `Ok(WalletId)` - The computed wallet ID
-    /// * `Err(WalletError)` - If the wallet already exists or creation fails
+    /// * `Err(WalletError)` - If the key is not for this network, the wallet already exists or creation
+    ///   fails
     pub fn import_wallet_from_xpub(
         &mut self,
         xpub: &str,
@@ -479,8 +476,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         can_sign_externally: bool,
     ) -> Result<WalletId, WalletError> {
         // Parse the extended public key
-        let extended_pub_key = ExtendedPubKey::from_str(xpub)
-            .map_err(|e| WalletError::InvalidParameter(format!("Invalid xpub: {}", e)))?;
+        let mut extended_pub_key: ExtendedPubKey = parse_extended_key(xpub)?;
+        extended_pub_key.network = self.network_for_key(extended_pub_key.network)?;
 
         // Create an empty account collection for the watch-only wallet
         let accounts = AccountCollection::default();
@@ -489,20 +486,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         let wallet = Wallet::from_xpub(extended_pub_key, accounts, can_sign_externally)
             .map_err(|e| WalletError::WalletCreation(e.to_string()))?;
 
-        // Compute wallet ID from the wallet's root public key
-        let wallet_id = wallet.compute_wallet_id();
-
-        // Check if wallet already exists
-        if self.wallets.contains_key(&wallet_id) {
-            return Err(WalletError::WalletExists(wallet_id));
-        }
-
-        // Create managed wallet info
-        let managed_info = T::from_wallet(&wallet, birth_height);
-
-        self.wallets.insert(wallet_id, wallet);
-        self.wallet_infos.insert(wallet_id, managed_info);
-        Ok(wallet_id)
+        self.insert_wallet_with(wallet, |wallet| T::from_wallet(wallet, birth_height))
     }
 
     /// Import the extended public key of a BIP44 account (`m/44'/coin'/account'`) as a wallet with
@@ -530,15 +514,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         birth_height: CoreBlockHeight,
         can_sign_externally: bool,
     ) -> Result<WalletId, WalletError> {
-        let mut key = ExtendedPubKey::from_str(xpub)
-            .map_err(|e| WalletError::InvalidParameter(format!("Invalid xpub: {e}")))?;
-        if (key.network == Network::Mainnet) != (self.network == Network::Mainnet) {
-            return Err(WalletError::InvalidParameter(format!(
-                "The xpub is not for {}",
-                self.network
-            )));
-        }
-        key.network = self.network;
+        let mut key: ExtendedPubKey = parse_extended_key(xpub)?;
+        key.network = self.network_for_key(key.network)?;
         let index = match key.child_number {
             ChildNumber::Hardened(index) if key.depth == ACCOUNT_DEPTH => index,
             _ => {
@@ -556,14 +533,16 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         wallet
             .add_account(account_type, Some(key))
             .map_err(|e| WalletError::AccountCreation(e.to_string()))?;
-        let wallet_id = wallet.wallet_id;
-        if self.wallets.contains_key(&wallet_id) {
-            return Err(WalletError::WalletExists(wallet_id));
+        self.insert_wallet_with(wallet, |wallet| T::from_wallet(wallet, birth_height))
+    }
+
+    /// Returns the manager's network if it fits an extended key, which only tells mainnet from the
+    /// other networks
+    fn network_for_key(&self, key_network: Network) -> Result<Network, WalletError> {
+        if key_network.addr_params().ext_pubkey != self.network.addr_params().ext_pubkey {
+            return Err(WalletError::InvalidNetwork);
         }
-        let managed_info = T::from_wallet(&wallet, birth_height);
-        self.wallets.insert(wallet_id, wallet);
-        self.wallet_infos.insert(wallet_id, managed_info);
-        Ok(wallet_id)
+        Ok(self.network)
     }
 
     /// Import a wallet from serialized bytes
@@ -853,6 +832,15 @@ impl WalletManager<ManagedWalletInfo> {
             .await
             .map_err(|e| WalletError::TransactionBuild(e.to_string()))
     }
+}
+
+/// Parse an extended key. The time to decode base58 grows with the square of its length, so a text
+/// that is too long isn't decoded.
+fn parse_extended_key<K: FromStr<Err = bip32::Error>>(text: &str) -> Result<K, WalletError> {
+    if text.len() > MAX_EXTENDED_KEY_LEN {
+        return Err(WalletError::InvalidParameter("The extended key is too long".to_string()));
+    }
+    text.parse().map_err(|e| WalletError::InvalidParameter(format!("Invalid extended key: {e}")))
 }
 
 /// Helper function for getting current timestamp
