@@ -212,12 +212,14 @@ pub struct GetBlockResult {
     pub version_hex: Option<Vec<u8>>,
     pub merkleroot: TxMerkleNode,
     pub tx: Vec<Txid>,
-    pub cb_tx: CoinbaseTxDetails,
+    /// `None` for a block from before DIP3.
+    pub cb_tx: Option<CoinbaseTxDetails>,
     pub time: usize,
     pub mediantime: usize,
     pub nonce: u32,
     pub bits: String,
     pub difficulty: f64,
+    #[serde(with = "serde_hex")]
     pub chainwork: Vec<u8>,
     pub n_tx: usize,
     pub previousblockhash: Option<BlockHash>,
@@ -3159,7 +3161,7 @@ pub struct QuorumMemberOfResult(pub Vec<QuorumMemberOf>);
 pub struct QuorumSnapshot {
     pub active_quorum_members: Vec<bool>,
     pub mn_skip_list_mode: u8,
-    pub mn_skip_list: Vec<u8>,
+    pub mn_skip_list: Vec<i32>,
 }
 
 #[serde_as]
@@ -3190,7 +3192,7 @@ pub struct MasternodeDiff {
     #[serde_as(as = "Bytes")]
     pub cb_tx: Vec<u8>,
     #[serde(rename = "deletedMNs")]
-    pub deleted_mns: Vec<QuorumMasternodeListItem>,
+    pub deleted_mns: Vec<ProTxHash>,
     pub mn_list: Vec<QuorumMasternodeListItem>,
     pub deleted_quorums: Vec<QuorumItemDeleted>,
     pub new_quorums: Vec<QuorumMinableCommitments>,
@@ -3302,14 +3304,25 @@ impl From<MasternodeListDiffIntermediate> for MasternodeListDiff {
 pub struct QuorumRotationInfo {
     pub extra_share: bool,
     pub quorum_snapshot_at_h_minus_c: QuorumSnapshot,
+    #[serde(rename = "quorumSnapshotAtHMinus2C")]
     pub quorum_snapshot_at_h_minus_2c: QuorumSnapshot,
+    #[serde(rename = "quorumSnapshotAtHMinus3C")]
     pub quorum_snapshot_at_h_minus_3c: QuorumSnapshot,
+    /// Present only with `extra_share`.
+    #[serde(rename = "quorumSnapshotAtHMinus4C", skip_serializing_if = "Option::is_none")]
+    pub quorum_snapshot_at_h_minus_4c: Option<QuorumSnapshot>,
     pub mn_list_diff_tip: MasternodeDiff,
     pub mn_list_diff_h: MasternodeDiff,
     pub mn_list_diff_at_h_minus_c: MasternodeDiff,
+    #[serde(rename = "mnListDiffAtHMinus2C")]
     pub mn_list_diff_at_h_minus_2c: MasternodeDiff,
+    #[serde(rename = "mnListDiffAtHMinus3C")]
     pub mn_list_diff_at_h_minus_3c: MasternodeDiff,
-    pub block_hash_list: Vec<BlockHash>,
+    /// Present only with `extra_share`.
+    #[serde(rename = "mnListDiffAtHMinus4C", skip_serializing_if = "Option::is_none")]
+    pub mn_list_diff_at_h_minus_4c: Option<MasternodeDiff>,
+    /// The newest commitment of each quorum index.
+    pub last_commitment_per_index: Vec<QuorumMinableCommitments>,
     pub quorum_snapshot_list: Vec<QuorumSnapshot>,
     pub mn_list_diff_list: Vec<MasternodeDiff>,
 }
