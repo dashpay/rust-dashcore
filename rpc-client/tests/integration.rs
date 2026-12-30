@@ -1400,6 +1400,18 @@ fn test_get_quorum_rotationinfo(cl: &Client) {
     assert!(info.extra_share);
     assert!(info.quorum_snapshot_at_h_minus_4c.is_some());
     assert!(info.mn_list_diff_at_h_minus_4c.is_some());
+
+    let base = cl.get_block_hash(1).unwrap();
+    for extra_share in [None, Some(false), Some(true)] {
+        let info = cl.get_quorum_rotationinfo(&tip, extra_share, Some(&base.to_string())).unwrap();
+        assert_eq!(info.extra_share, extra_share == Some(true));
+        let oldest_diff = info
+            .mn_list_diff_list
+            .first()
+            .or(info.mn_list_diff_at_h_minus_4c.as_ref())
+            .unwrap_or(&info.mn_list_diff_at_h_minus_3c);
+        assert_eq!(oldest_diff.base_block_hash, base);
+    }
 }
 
 fn test_get_quorum_selectquorum(cl: &Client) {
