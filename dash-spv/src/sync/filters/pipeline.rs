@@ -119,6 +119,11 @@ impl FiltersPipeline {
         self.draining.remove(block_hash).is_some()
     }
 
+    /// The stops of the draining batches.
+    pub(super) fn draining_stops(&self) -> Vec<BlockHash> {
+        self.draining.keys().copied().collect()
+    }
+
     /// Drops the cached stop `stop` after its request was released, so a rescan does not wait
     /// for its reply. The next [`Self::send_pending`] reads the stop again.
     pub(super) fn forget_stop(&mut self, stop: &BlockHash) {

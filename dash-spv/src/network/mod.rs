@@ -119,6 +119,12 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// sent is dropped.
     async fn release_request(&self, key: RequestKey);
 
+    /// Drops those of `keys` whose request was not sent yet, and returns them. The others stay
+    /// tracked until their reply ends.
+    async fn cancel_unsent(&self, _keys: Vec<RequestKey>) -> Vec<RequestKey> {
+        Vec::new()
+    }
+
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound>;
 
     fn events(&self) -> broadcast::Receiver<NetworkEvent>;

@@ -32,8 +32,7 @@ pub trait FilterStorage: Send + Sync + 'static {
 
     /// Drop every stored filter, leaving the storage empty.
     ///
-    /// Like `truncate_above`, the deletion is not durable until the next
-    /// successful `persist` call.
+    /// Deletes the files at once.
     #[cfg(any(test, feature = "test-utils"))]
     async fn clear_filters(&mut self) -> StorageResult<()>;
 

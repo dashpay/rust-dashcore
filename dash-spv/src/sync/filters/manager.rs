@@ -15,7 +15,7 @@ use super::batch::FiltersBatch;
 use super::block_match_tracker::{BlockMatchTracker, BlockTrackResult};
 use super::pipeline::{FiltersPipeline, FILTER_BATCH_SIZE};
 use crate::error::SyncResult;
-use crate::network::NetworkManager;
+use crate::network::{NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
 use crate::sync::{FiltersProgress, SyncEvent, SyncManager, SyncState};
 
@@ -427,6 +427,15 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             self.progress.update_committed_height(scan_start.saturating_sub(1));
             self.set_state(SyncState::Syncing);
             self.backfill_to = Some(scan_start);
+            // Filters above the stored ones are dropped until the scan starts, so take back what
+            // the scan before requested and was not sent yet.
+            let earlier = self.filter_pipeline.draining_stops();
+            let earlier = earlier.into_iter().map(RequestKey::CFilters).collect();
+            for key in network.cancel_unsent(earlier).await {
+                if let RequestKey::CFilters(stop) = key {
+                    self.filter_pipeline.finish_draining(&stop);
+                }
+            }
             self.filter_pipeline.init(stored_start, stored_start - 1);
             self.request_backfill(scan_start, stored_start, network).await?;
             return Ok(vec![]);
@@ -1829,6 +1838,34 @@ mod tests {
         assert_eq!(reply_with_filters(&mut manager, 0..2_000, &network).await, Some(0));
         assert_eq!(take_filter_requests(&mock).await, [replaced], "the replaced ones come again");
         reply_with_filters(&mut manager, replaced.0..replaced.1 + 1, &network).await;
+        assert_eq!(manager.progress.committed_height(), BACKFILL_TIP - 1);
+    }
+
+    /// An older wallet joins while the filters above the stored ones are requested.
+    #[tokio::test]
+    async fn backfill_takes_back_the_unsent_requests_above_the_stored_filters() {
+        let dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet().with_storage_path(dir.path());
+        let storage = backfill_storage(&config, 0..BACKFILL_TIP, 1_000..2_000).await;
+        let mut manager = backfill_manager(&storage, 999).await;
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        filter_headers_reach(&mut manager, BACKFILL_TIP - 1, &network).await;
+        assert_eq!(take_filter_requests(&mock).await, [(2_000, 2_999), (3_000, 3_008)]);
+
+        let unsent = RequestKey::CFilters(Header::dummy(3_008).block_hash());
+        mock.hold_back(unsent).await;
+        manager.wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&network).await.unwrap();
+        assert_eq!(take_filter_requests(&mock).await, [(0, 999)]);
+        assert_eq!(mock.requests_in_play().await, 2, "the sent one drains");
+
+        assert_eq!(reply_with_filters(&mut manager, 0..1_000, &network).await, Some(0));
+        assert_eq!(take_filter_requests(&mock).await, [(3_000, 3_008)]);
+        reply_with_filters(&mut manager, 2_999..3_000, &network).await;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(take_filter_requests(&mock).await, [(2_000, 2_999)]);
+        reply_with_filters(&mut manager, 2_000..BACKFILL_TIP, &network).await;
         assert_eq!(manager.progress.committed_height(), BACKFILL_TIP - 1);
     }
 

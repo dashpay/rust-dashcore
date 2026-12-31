@@ -202,17 +202,34 @@ impl Broker {
                 drop(reqs);
                 self.wake();
             }
-            Some(ReqState::Queued(_)) => self.drop_queued(key, &reqs).await,
+            Some(ReqState::Queued(_)) => self.drop_queued(&HashSet::from([key]), &reqs).await,
             Some(ReqState::Arrived) | None => {}
         }
     }
 
-    /// Drops the queued messages carrying `key` that no other registered key still needs.
-    async fn drop_queued(&self, key: &RequestKey, reqs: &HashMap<RequestKey, ReqState>) {
+    /// Unregisters those of `keys` whose request is still queued, drops them from the queue and
+    /// returns them.
+    pub async fn cancel_queued(&self, mut keys: Vec<RequestKey>) -> Vec<RequestKey> {
+        let mut reqs = self.requests.lock().await;
+        keys.retain(|key| matches!(reqs.get(key), Some(ReqState::Queued(_))));
+        for key in &keys {
+            reqs.remove(key);
+        }
+        self.drop_queued(&keys.iter().collect(), &reqs).await;
+        keys
+    }
+
+    /// Drops the queued messages carrying one of `dropped` that no registered key still needs.
+    async fn drop_queued(
+        &self,
+        dropped: &HashSet<&RequestKey>,
+        reqs: &HashMap<RequestKey, ReqState>,
+    ) {
         self.queue
             .remove(|msg| {
                 let keys = request_keys(msg);
-                keys.contains(key) && !keys.iter().any(|k| reqs.contains_key(k))
+                keys.iter().any(|k| dropped.contains(k))
+                    && !keys.iter().any(|k| reqs.contains_key(k))
             })
             .await;
     }
@@ -288,7 +305,7 @@ impl Broker {
             Some(ReqState::OnWire(o)) if o.peer == peer || o.hedges.contains(&peer) => {}
             Some(ReqState::Queued(_)) => {
                 reqs.remove(&key);
-                self.drop_queued(&key, &reqs).await;
+                self.drop_queued(&HashSet::from([&key]), &reqs).await;
             }
             _ => return,
         }
@@ -1060,6 +1077,21 @@ mod tests {
 
         assert_eq!(gone.in_flight_bytes(), 0);
         assert!(other.in_flight_bytes() > 0);
+    }
+
+    #[tokio::test]
+    async fn only_queued_requests_are_cancelled() {
+        let broker = Broker::new();
+        let peer = ConnectedPeer::for_test(conn(1, 0)).await;
+        broker.mark_on_wire(&get_cfilters(0), peer.id()).await;
+        broker.enqueue(1, get_cfilters(1)).await;
+        broker.enqueue(2, get_cfilters(2)).await;
+
+        let key = |start| RequestKey::CFilters(BlockHash::dummy(start));
+        assert_eq!(broker.cancel_queued(vec![key(0), key(1), key(3)]).await, [key(1)]);
+        assert_eq!(broker.state_of(&key(1)).await, None);
+        assert_eq!(start_heights(&broker.queue.pop_n(3).await), [2]);
+        assert!(broker.state_of(&key(0)).await.is_some(), "its reply is on its way");
     }
 
     #[tokio::test]
