@@ -4706,7 +4706,7 @@ mod tests {
     async fn anchored_chain_tick_does_not_rerequest_in_flight_filters() {
         let mut manager = create_anchored_test_manager(200_000, 10).await;
         // Drop the stored filters so the batch needs a real download.
-        manager.filter_storage.write().await.truncate_above(0).await.unwrap();
+        manager.filter_storage.write().await.clear_filters().await.unwrap();
         manager.progress.update_stored_height(0);
 
         let mock = Arc::new(MockNetworkManager::new());
@@ -4755,7 +4755,7 @@ mod tests {
         invalid: bool,
     ) {
         let mut manager = create_anchored_test_manager(200_000, 10).await;
-        manager.filter_storage.write().await.truncate_above(0).await.unwrap();
+        manager.filter_storage.write().await.clear_filters().await.unwrap();
         manager.progress.update_stored_height(0);
         // The scan starts above the anchor, so a wallet rewind can restart it below.
         manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_004);
@@ -4811,7 +4811,7 @@ mod tests {
     #[tokio::test]
     async fn rescan_waits_for_old_replies_it_overlaps() {
         let mut manager = create_anchored_test_manager(200_000, 2_000).await;
-        manager.filter_storage.write().await.truncate_above(0).await.unwrap();
+        manager.filter_storage.write().await.clear_filters().await.unwrap();
         manager.wallet.write().await.update_wallet_synced_height(&MOCK_WALLET_ID, 200_499);
 
         let mock = Arc::new(MockNetworkManager::new());
