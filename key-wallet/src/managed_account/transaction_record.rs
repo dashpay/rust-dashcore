@@ -463,6 +463,7 @@ mod tests {
             TransactionContext::InstantSend(lock.clone()),
             50000,
         );
+        assert_eq!(locked.instant_lock.as_ref(), Some(&lock));
         let bytes = encode_to_vec(&locked, config::standard()).unwrap();
         let (mut decoded, _) =
             decode_from_slice::<TransactionRecord, _>(&bytes, config::standard()).unwrap();

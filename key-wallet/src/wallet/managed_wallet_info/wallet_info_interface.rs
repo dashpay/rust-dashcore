@@ -790,6 +790,7 @@ mod tests {
             "an unconfirmed record must take the lock, got {}",
             record.context
         );
+        assert_eq!(record.instant_lock.as_ref(), Some(&lock));
 
         let mined = TransactionContext::InBlock(BlockInfo::new(
             2_000,
