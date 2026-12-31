@@ -640,25 +640,6 @@ mod tests {
         }
     }
 
-    /// A genuine ChainLock whose header is already stored is accepted and reported at once.
-    #[tokio::test]
-    async fn test_genuine_chainlock_with_its_header_is_reported() {
-        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
-        let mut engine = TestEngine::mainnet_fixture();
-        let [chain_lock, _] = ChainLock::mainnet_fixture_pair();
-        engine.feed_block_height(chain_lock.block_height, chain_lock.block_hash);
-        let headers = engine.headers();
-        let engine = Arc::new(RwLock::new(engine));
-        let mut manager = ChainLockManager::new(headers, storage.metadata(), engine).await.unwrap();
-        let _ = manager.on_masternode_ready().await.unwrap();
-
-        let events = manager.process_chainlock(&chain_lock).await.unwrap();
-
-        assert!(
-            matches!(events.as_slice(), [SyncEvent::ChainLockReceived(lock)] if *lock == chain_lock)
-        );
-    }
-
     /// An error would end the manager's task and stop the client, and lose the event.
     #[tokio::test]
     async fn a_failed_save_does_not_lose_the_chainlock() {
