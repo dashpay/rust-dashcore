@@ -65,7 +65,7 @@ repos:
       - id: commit-subject-length
         name: commit subject length
         description: Commit subject must not exceed 72 characters
-        entry: '\A[^\n]{73,}'
+        entry: '\A(?!Merge |Revert "|(fixup|squash|amend)! )[^\n]{73,}'
         args: [--multiline]
         language: pygrep
         stages: [commit-msg]
