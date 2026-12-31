@@ -1111,7 +1111,7 @@ mod tests {
         broker.enqueue(3, NetworkMessage::GetData(blocks)).await;
         let [first, second] = [first, second].map(RequestKey::Block);
         assert!(
-            broker.cancel_queued(std::slice::from_ref(&second)).await.is_empty(),
+            broker.cancel_queued(slice::from_ref(&second)).await.is_empty(),
             "one is still wanted"
         );
         broker.release(&first).await;

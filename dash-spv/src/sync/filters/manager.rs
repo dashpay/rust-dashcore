@@ -278,6 +278,18 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         self.filter_pipeline.reset();
     }
 
+    /// Takes back what the scan before a rescan requested and was not sent yet. Its filters would
+    /// be dropped, as the new scan has not requested them yet.
+    pub(super) async fn cancel_unsent(&mut self, network: &Arc<dyn NetworkManager>) {
+        let stops = self.filter_pipeline.draining_stops();
+        let keys = stops.into_iter().map(RequestKey::CFilters).collect();
+        for key in network.cancel_unsent(keys).await {
+            if let RequestKey::CFilters(stop) = key {
+                self.filter_pipeline.finish_draining(&stop);
+            }
+        }
+    }
+
     async fn load_filters(
         &self,
         start_height: u32,
@@ -427,15 +439,6 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             self.progress.update_committed_height(scan_start.saturating_sub(1));
             self.set_state(SyncState::Syncing);
             self.backfill_to = Some(scan_start);
-            // Filters above the stored ones are dropped until the scan starts, so take back what
-            // the scan before requested and was not sent yet.
-            let earlier = self.filter_pipeline.draining_stops();
-            let earlier = earlier.into_iter().map(RequestKey::CFilters).collect();
-            for key in network.cancel_unsent(earlier).await {
-                if let RequestKey::CFilters(stop) = key {
-                    self.filter_pipeline.finish_draining(&stop);
-                }
-            }
             self.filter_pipeline.init(stored_start, stored_start - 1);
             self.request_backfill(scan_start, stored_start, network).await?;
             return Ok(vec![]);
@@ -1690,12 +1693,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let config = ClientConfig::testnet().with_storage_path(dir.path());
         let storage = backfill_storage(&config, 0..BACKFILL_TIP, 2_500..BACKFILL_TIP).await;
-        let mut manager = backfill_manager(&storage, 0).await;
+        let mut manager = backfill_manager(&storage, BACKFILL_TIP - 2).await;
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
-        // As left by the wallets synced before the older one joined.
-        manager.progress.update_committed_height(BACKFILL_TIP - 1);
         filter_headers_reach(&mut manager, BACKFILL_TIP - 1, &network).await;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(manager.progress.committed_height(), BACKFILL_TIP - 1);
+        manager.wallet.write().await.truncate_above(0).unwrap();
+        manager.tick(&network).await.unwrap();
         assert_eq!(take_filter_requests(&mock).await, [(0, 999), (1_000, 1_999), (2_000, 2_499)]);
         assert_eq!(manager.progress.committed_height(), 0);
 
@@ -1888,7 +1893,9 @@ mod tests {
     async fn a_scan_that_fails_to_start_after_a_backfill_starts(disconnect: bool) {
         let stop = |height: u32| Header::dummy(height).block_hash();
         let header_storage = Arc::new(RwLock::new(FailingFrom {
-            inner: MockHeaderStorage::new([999, 2_008].map(|h| (stop(h), h)).into()),
+            inner: MockHeaderStorage::new(
+                (0..1_000).chain([2_008]).map(|h| (stop(h), h)).collect(),
+            ),
             unreadable: stop(2_008),
             readable: 0,
             reads: AtomicUsize::new(0),
@@ -1912,10 +1919,15 @@ mod tests {
         assert_eq!(take_filter_requests(&mock).await, [(0, 999)]);
 
         for height in 0..1_000 {
-            let filter = backfill_filter().content;
-            manager.filter_pipeline.receive_with_data(height, stop(height), &filter);
+            let reply = NetworkMessage::CFilter(CFilter {
+                filter_type: 0,
+                block_hash: stop(height),
+                filter: backfill_filter().content,
+            });
+            let peer = test_socket_address(1);
+            let handled = manager.handle_message(peer, reply.into(), &network).await;
+            assert_eq!(handled.is_err(), height == 999, "{height}");
         }
-        assert!(manager.tick(&network).await.is_err());
         assert_eq!(storage.filter_start_height().await, Some(0));
 
         header_storage.write().await.readable = usize::MAX;
