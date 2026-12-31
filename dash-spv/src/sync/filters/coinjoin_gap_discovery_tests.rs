@@ -1268,10 +1268,11 @@ async fn a_rescan_for_another_wallet_keeps_a_lookback_due() {
 
 /// A wallet added at the tip of a running client looks back for what it derives before the next
 /// block, also when the same wallet was removed right before and had matched those scripts.
-#[test_case(false ; "new to the client")]
-#[test_case(true ; "added again from an older save")]
+#[test_case(false, false ; "new to the client")]
+#[test_case(true, false ; "added again from an older save")]
+#[test_case(true, true ; "added again before the next tick")]
 #[tokio::test]
-async fn a_wallet_added_at_the_tip_looks_back(again: bool) {
+async fn a_wallet_added_at_the_tip_looks_back(again: bool, at_once: bool) {
     let mut rig = Rig::new().await;
     let b = add_second_wallet(&mut *rig.wallet.write().await);
     let addresses = external_addresses(&*rig.wallet.read().await, &b, BIP44, 2 * GAP as u32);
@@ -1286,7 +1287,9 @@ async fn a_wallet_added_at_the_tip_looks_back(again: bool) {
         let events = rig.next_block().await;
         rig.drive(events).await;
         rig.wallet.write().await.remove_wallet(&b).expect("remove");
-        assert!(rig.tick().await.is_empty());
+        if !at_once {
+            assert!(rig.tick().await.is_empty());
+        }
     }
     let tip = rig.synced(rig.a).await;
     add_second_wallet(&mut *rig.wallet.write().await);

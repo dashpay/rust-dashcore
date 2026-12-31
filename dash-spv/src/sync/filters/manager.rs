@@ -212,8 +212,9 @@ pub struct FiltersManager<
     /// Whether a new scan waits until the requested blocks are applied. The running one commits and
     /// scans no batch meanwhile, as it could go on finding blocks up to the tip.
     pub(super) is_restarting: bool,
-    /// Everything each wallet had matched against the filters up to its `synced_height`.
-    matched: HashMap<WalletId, HashSet<Vec<u8>>>,
+    /// Everything each wallet had matched against the filters up to its `synced_height`, with
+    /// the account generation it was noted at.
+    matched: HashMap<WalletId, (u64, HashSet<Vec<u8>>)>,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -778,7 +779,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                             .max(scan_floor.saturating_sub(1));
                         if effective_synced.saturating_add(1) >= batch_start {
                             wallet.update_wallet_synced_height(wallet_id, end);
-                            self.matched.insert(*wallet_id, batch.tested(wallet_id));
+                            let items = batch.tested(wallet_id);
+                            self.matched.insert(*wallet_id, (*generation_at_scan, items));
                             // A committed batch certifies the whole range for
                             // this wallet, so it is also the wallet's maturity
                             // clock: filters have no false negatives and every
@@ -926,14 +928,22 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     }
 
     /// Takes what a wallet added since the last call watches as matched already, and forgets
-    /// removed wallets.
+    /// removed wallets. A new generation can be a wallet that was removed and added again in
+    /// between, so only what it still watches stays matched.
     pub(super) async fn track_wallets(&mut self) {
         let wallet = self.wallet.read().await;
         // Every wallet the manager holds: none can sit at `u32::MAX`.
         let held = wallet.wallets_behind(u32::MAX);
         self.matched.retain(|id, _| held.contains(id));
         for id in held {
-            self.matched.entry(id).or_insert_with(|| watched(&*wallet, &id));
+            let generation = wallet.wallet_account_generation(&id);
+            let (noted, items) =
+                self.matched.entry(id).or_insert_with(|| (generation, watched(&*wallet, &id)));
+            if *noted != generation {
+                let watched = watched(&*wallet, &id);
+                items.retain(|item| watched.contains(item));
+                *noted = generation;
+            }
         }
     }
 
@@ -956,7 +966,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             // A wallet the batch does not certify is rescanned from its own height instead.
             let certified = synced.max(scan_floor.saturating_sub(1)) + 1 >= batch_start
                 && wallet.wallet_account_generation(id) == *generation;
-            if let Some(known) = self.matched.get(id).filter(|_| certified) {
+            if let Some((_, known)) = self.matched.get(id).filter(|_| certified) {
                 let mut items = batch.new_items(id, known);
                 items.retain(|item| item.len() != OUTPOINT_LEN);
                 if !items.is_empty() {
