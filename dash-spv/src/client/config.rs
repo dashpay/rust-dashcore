@@ -2,8 +2,6 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 use std::time::Duration;
 
 use dashcore::network::constants::NetworkExt;
@@ -50,12 +48,6 @@ pub struct ClientConfig {
 
     /// Whether to enable filter syncing.
     pub enable_filters: bool,
-
-    /// Whether a scan that starts below the stored filters keeps them and downloads only the
-    /// missing ones, instead of downloading all of them again. Read at each scan start. Clones
-    /// of the configuration share the setting, so it can be changed while the client runs. A new
-    /// value given to `update_config` applies once the client starts again.
-    pub retain_filters: Arc<AtomicBool>,
 
     /// Whether to enable masternode syncing.
     pub enable_masternodes: bool,
@@ -128,7 +120,6 @@ impl Default for ClientConfig {
             storage_path: PathBuf::from("./dash-spv-storage"),
             validation_mode: ValidationMode::Full,
             enable_filters: true,
-            retain_filters: Arc::default(),
             enable_masternodes: true,
             max_peers: 3,
             user_agent: concat!("/dash-spv:", env!("CARGO_PKG_VERSION"), "/").to_string(),

@@ -4,7 +4,6 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::ChildIndex;
 use key_wallet_manager::WalletManager;
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
@@ -661,16 +660,14 @@ async fn anchor_at_checkpoint(config: &ClientConfig, node: &DashCoreNode, height
 }
 
 /// A wallet born at genesis, added after the client anchored on a checkpoint
-/// above it synced one born at the tip, gets its full history, optionally
-/// across a restart and a block mined meanwhile.
-#[test_case(false, false, false ; "at runtime")]
-#[test_case(false, true, false ; "at runtime mining")]
-#[test_case(true, false, false ; "across restart")]
-#[test_case(true, true, false ; "across restart mining")]
-#[test_case(false, true, true ; "retaining filters at runtime")]
-#[test_case(true, false, true ; "retaining filters across restart")]
+/// above it synced one born at the tip, gets its full history and downloads
+/// each filter once, optionally across a restart and a block mined meanwhile.
+#[test_case(false, false ; "at runtime")]
+#[test_case(false, true ; "at runtime mining")]
+#[test_case(true, false ; "across restart")]
+#[test_case(true, true ; "across restart mining")]
 #[tokio::test]
-async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool, retain: bool) {
+async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -689,7 +686,6 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool, retain
     wait_for_sync(&mut handle.progress_receiver, height).await;
 
     let initial = handle.client.progress().await.filters().unwrap().processed();
-    ctx.client_config.retain_filters.store(retain, Ordering::Relaxed);
     if restart {
         handle.stop().await;
     }
@@ -714,19 +710,17 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool, retain
     wait_for_wallet_synced(&wallet, &tip_id, tip).await;
 
     let progress = handle.client.progress().await;
-    if retain {
-        let earlier = if restart {
-            initial
-        } else {
-            0
-        };
-        assert!(initial > 0);
-        assert_eq!(
-            earlier + progress.filters().unwrap().processed(),
-            tip + 1,
-            "each filter is downloaded once"
-        );
-    }
+    let earlier = if restart {
+        initial
+    } else {
+        0
+    };
+    assert!(initial > 0);
+    assert_eq!(
+        earlier + progress.filters().unwrap().processed(),
+        tip + 1,
+        "each filter is downloaded once"
+    );
     for (part, state) in [
         (
             progress.headers().unwrap() as &dyn ProgressPercentage,
@@ -740,6 +734,48 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool, retain
     }
     ctx.assert_wallet_synced_at(&progress, &wallet, &history_id, tip).await;
     assert_eq!(count_wallet_transactions(&wallet, &tip_id).await, 0);
+    handle.stop().await;
+}
+
+/// A wallet added below the synced ones after the network replaced the last block finds
+/// what the block in its place pays it.
+#[tokio::test]
+async fn test_wallet_added_below_synced_wallet_after_a_reorg() {
+    let Some(ctx) = TestContext::new(TestChain::Full).await else {
+        return;
+    };
+    if !ctx.dashd.supports_mining {
+        return;
+    }
+    let node = &ctx.dashd.node;
+    let height = ctx.dashd.initial_height;
+    anchor_at_checkpoint(&ctx.client_config, node, height / 2).await;
+    let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(Network::Regtest)));
+    let tip_id = wallet
+        .write()
+        .await
+        .create_wallet_from_mnemonic(SECONDARY_MNEMONIC, height, default_test_account_options())
+        .unwrap();
+    let mut handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
+    let miner = node.get_new_address_from_wallet("default");
+    let replaced = node.generate_blocks(1, &miner)[0];
+    wait_for_sync(&mut handle.progress_receiver, height + 1).await;
+
+    let address = reserve_first_address(EMPTY_MNEMONIC).await;
+    node.invalidate_block(&replaced);
+    node.generate_blocks(1, &address);
+    node.generate_blocks(1, &miner);
+    let tip = height + 2;
+    wait_for_sync(&mut handle.progress_receiver, tip).await;
+
+    let older_id = wallet
+        .write()
+        .await
+        .create_wallet_from_mnemonic(EMPTY_MNEMONIC, 0, default_test_account_options())
+        .unwrap();
+    wait_for_wallet_synced(&wallet, &older_id, tip).await;
+    wait_for_wallet_synced(&wallet, &tip_id, tip).await;
+    assert_eq!(count_wallet_transactions(&wallet, &older_id).await, 1);
     handle.stop().await;
 }
 
