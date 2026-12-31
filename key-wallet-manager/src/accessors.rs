@@ -3,6 +3,7 @@
 use crate::{
     current_timestamp, WalletCoreBalance, WalletError, WalletEvent, WalletId, WalletManager,
 };
+use key_wallet::account::AccountType;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::TransactionRecord;
 use key_wallet::ChildIndex;
@@ -77,6 +78,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
             self.wallets.remove(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
         let info =
             self.wallet_infos.remove(wallet_id).ok_or(WalletError::WalletNotFound(*wallet_id))?;
+        *self.past_generations.entry(*wallet_id).or_default() += info.account_generation() + 1;
         Ok((wallet, info))
     }
 
@@ -246,6 +248,13 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
     /// Snapshot the current balance of every managed wallet.
     pub(crate) fn snapshot_balances(&self) -> BTreeMap<WalletId, WalletCoreBalance> {
         self.wallet_infos.iter().map(|(id, info)| (*id, info.balance())).collect()
+    }
+
+    /// Snapshot the current balance of every account of every managed wallet.
+    pub(crate) fn snapshot_account_balances(
+        &self,
+    ) -> BTreeMap<WalletId, BTreeMap<AccountType, WalletCoreBalance>> {
+        self.wallet_infos.iter().map(|(id, info)| (*id, info.account_balances())).collect()
     }
 
     /// Get all outpoints from wallet UTXOs across all managed wallets.

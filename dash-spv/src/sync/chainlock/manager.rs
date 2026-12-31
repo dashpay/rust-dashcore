@@ -140,7 +140,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> ChainLockManager<H, M> {
             self.progress.add_valid(1);
             self.progress.update_best_validated_height(pending.block_height);
             self.best_chainlock = Some(pending.clone());
-            self.save_best_chainlock().await?;
+            self.save_best_chainlock().await;
             return Ok(Some(pending));
         }
 
@@ -239,7 +239,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> ChainLockManager<H, M> {
 
             // Update best ChainLock and persist to storage
             self.best_chainlock = Some(chainlock.clone());
-            self.save_best_chainlock().await?;
+            self.save_best_chainlock().await;
         } else if validated {
             // A genuine signature does not make it ours: keep it pending until
             // the header arrives and its hash can be checked.
@@ -267,18 +267,22 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> ChainLockManager<H, M> {
         Ok(vec![SyncEvent::ChainLockReceived(chainlock.clone())])
     }
 
-    /// Persist the best chainlock to metadata storage.
-    async fn save_best_chainlock(&self) -> StorageResult<()> {
+    /// Persist the best chainlock to metadata storage. A failure is only logged: until the next
+    /// chainlock is saved, a restart knows an older one.
+    async fn save_best_chainlock(&self) {
         let Some(chainlock) = &self.best_chainlock else {
-            return Ok(());
+            return;
         };
-        let bytes =
-            serde_json::to_vec(chainlock).map_err(|e| StorageError::WriteFailed(e.to_string()))?;
-        self.metadata_storage
-            .write()
-            .await
-            .store_metadata(BEST_CHAINLOCK_METADATA_STORAGE_KEY, &bytes)
-            .await
+        let saved = match serde_json::to_vec(chainlock) {
+            Ok(bytes) => {
+                let mut storage = self.metadata_storage.write().await;
+                storage.store_metadata(BEST_CHAINLOCK_METADATA_STORAGE_KEY, &bytes).await
+            }
+            Err(e) => Err(StorageError::WriteFailed(e.to_string())),
+        };
+        if let Err(e) = saved {
+            tracing::warn!("Failed to store the best ChainLock: {}", e);
+        }
     }
 
     /// Load the best chainlock from metadata storage and restore progress.
@@ -329,7 +333,7 @@ mod tests {
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentMetadataStorage, StorageManager,
     };
     use crate::sync::{ManagerIdentifier, SyncManager, SyncManagerProgress, SyncState};
-    use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
     use crate::Network;
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::network::message::NetworkMessage;
@@ -655,6 +659,26 @@ mod tests {
         );
     }
 
+    /// An error would end the manager's task and stop the client, and lose the event.
+    #[tokio::test]
+    async fn a_failed_save_does_not_lose_the_chainlock() {
+        let [chain_lock, _] = ChainLock::mainnet_fixture_pair();
+        let mut engine = TestEngine::mainnet_fixture();
+        engine.feed_block_height(chain_lock.block_height, chain_lock.block_hash);
+        let metadata = Arc::new(RwLock::new(FailingMetadataStorage));
+        let mut manager =
+            ChainLockManager::new(engine.headers(), metadata, Arc::new(RwLock::new(engine)))
+                .await
+                .unwrap();
+        let _ = manager.on_masternode_ready().await.unwrap();
+
+        let events = manager.process_chainlock(&chain_lock).await.unwrap();
+
+        assert!(
+            matches!(events.as_slice(), [SyncEvent::ChainLockReceived(lock)] if *lock == chain_lock)
+        );
+    }
+
     #[tokio::test]
     async fn test_chainlock_keeps_only_best() {
         let mut manager = create_test_manager().await;
@@ -737,7 +761,7 @@ mod tests {
         {
             let mut manager = create_test_manager_with_storage(&storage).await;
             manager.best_chainlock = Some(chainlock.clone());
-            manager.save_best_chainlock().await.unwrap();
+            manager.save_best_chainlock().await;
         }
 
         // Fresh manager sharing the same storage should load the chainlock automatically
@@ -803,14 +827,14 @@ mod tests {
         {
             let mut manager = create_test_manager_with_storage(&storage).await;
             manager.best_chainlock = Some(create_test_chainlock(100));
-            manager.save_best_chainlock().await.unwrap();
+            manager.save_best_chainlock().await;
         }
 
         // Save a higher chainlock
         {
             let mut manager = create_test_manager_with_storage(&storage).await;
             manager.best_chainlock = Some(create_test_chainlock(200));
-            manager.save_best_chainlock().await.unwrap();
+            manager.save_best_chainlock().await;
         }
 
         // Load and verify only the latest is stored
@@ -831,7 +855,7 @@ mod tests {
         {
             let mut manager = create_test_manager_with_storage(&storage).await;
             manager.best_chainlock = Some(create_test_chainlock(200));
-            manager.save_best_chainlock().await.unwrap();
+            manager.save_best_chainlock().await;
         }
 
         // Load and try to process a lower chainlock

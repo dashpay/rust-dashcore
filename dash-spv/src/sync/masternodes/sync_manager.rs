@@ -110,7 +110,10 @@ impl<H: BlockHeaderStorage> SyncManager for MasternodesManager<H> {
                         // the next peer, and the existing budget still gives up on a
                         // deterministically-bad response after MAX_RETRY_ATTEMPTS.
                         self.sync_state.qrinfo_rejected();
-                        return Err(e.into_sync_error());
+                        return match e {
+                            FeedError::HeaderStorage(e) => Err(e.into()),
+                            FeedError::Refused(_) => Ok(vec![]),
+                        };
                     }
                 };
 
@@ -188,7 +191,7 @@ impl<H: BlockHeaderStorage> SyncManager for MasternodesManager<H> {
                             e
                         );
                         network.ban_peer(peer).await;
-                        return Err(e.into_sync_error());
+                        return Ok(vec![]);
                     }
                     Err(FeedError::HeaderStorage(e)) => return Err(e.into()),
                     Err(e) => {
@@ -536,14 +539,16 @@ mod tests {
     use super::{
         qrinfo_timeout_for, MAX_RETRY_ATTEMPTS, QRINFO_STALL_WATCHDOG, QRINFO_TIMEOUT_SCHEDULE_SECS,
     };
-    use crate::error::StorageError;
+    use crate::error::{MasternodeListNotCurrentError, StorageError};
     use crate::network::{InboundMessage, NetworkManager, RequestKey};
     use crate::sml_engine::test_support::quorum_entry;
     use crate::sml_engine::MasternodeListEngine;
     use crate::storage::{
         BlockHeaderStorage, DiskStorageManager, PersistentBlockHeaderStorage, StorageManager,
     };
-    use crate::sync::{MasternodesManager, SyncEvent, SyncManager, SyncState};
+    use crate::sync::{
+        BlockHeadersProgress, MasternodesManager, SyncEvent, SyncManager, SyncProgress, SyncState,
+    };
     use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::types::HashedBlockHeader;
     use crate::SyncError;
@@ -562,8 +567,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
-    use std::time::Duration;
-    use std::time::Instant;
+    use std::time::{Duration, Instant, SystemTime};
     use tokio::sync::RwLock;
 
     /// The QRInfo retry budget escalates: a tight first timeout fails over
@@ -1103,15 +1107,16 @@ mod tests {
             ..MnListDiff::dummy_between(0, 0)
         };
 
-        let result = manager
+        let events = manager
             .handle_message(
                 test_socket_address(1),
                 NetworkMessage::MnListDiff(Box::new(contradictory)).into(),
                 &network,
             )
-            .await;
+            .await
+            .unwrap();
 
-        assert!(matches!(result, Err(SyncError::MasternodeSyncFailed(_))), "got {result:?}");
+        assert!(events.is_empty(), "got {events:?}");
         assert_eq!(mock.banned_peers().await, vec![test_socket_address(1)]);
         assert!(
             !mock.released_keys().await.contains(&RequestKey::MnListDiff(block_hash)),
@@ -1262,6 +1267,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(diff_requests(&mock).await, vec![(hashes[TIP as usize], target)]);
+
+        // Two more blocks arrive while no diff is answered.
+        for height in [TIP + 2, TIP + 3] {
+            announce_tip(&mut manager, &network, height).await;
+        }
+        assert_eq!(manager.state(), SyncState::Synced);
+        let mut headers = BlockHeadersProgress::default();
+        headers.set_state(SyncState::Synced);
+        headers.update_tip_height(TIP + 3);
+        headers.update_tip_time(Header::dummy(TIP + 3).time);
+        let mut progress = SyncProgress::default();
+        progress.update_headers(headers);
+        progress.update_masternodes(manager.progress.clone());
+        assert_eq!(
+            progress.check_masternode_list(Network::Regtest, SystemTime::now()),
+            Err(MasternodeListNotCurrentError::BehindTip {
+                list_height: TIP,
+                header_tip: TIP + 3,
+            })
+        );
     }
 
     /// Stores the header at `height` and tells the manager it is the new
@@ -1378,15 +1403,8 @@ mod tests {
         };
 
         for attempt in 0..MAX_RETRY_ATTEMPTS - 1 {
-            let err = manager
-                .handle_message(peer, bad_response(), &network)
-                .await
-                .expect_err("the engine must reject this filler QRInfo");
-            assert!(
-                matches!(err, SyncError::MasternodeSyncFailed(_)),
-                "expected MasternodeSyncFailed, got {:?}",
-                err
-            );
+            let events = manager.handle_message(peer, bad_response(), &network).await.unwrap();
+            assert!(events.is_empty(), "got {events:?}");
 
             let in_flight = manager
                 .sync_state
@@ -1417,10 +1435,8 @@ mod tests {
         // Budget spent. The last rejection must terminate rather than dispatch
         // again. On an empty engine it leaves the manager `Syncing` with nothing
         // in flight, since nothing leaves `Error`.
-        manager
-            .handle_message(peer, bad_response(), &network)
-            .await
-            .expect_err("the engine must reject this filler QRInfo");
+        let events = manager.handle_message(peer, bad_response(), &network).await.unwrap();
+        assert!(events.is_empty(), "got {events:?}");
         manager.tick(&network).await.expect("giving up is not a tick error");
         assert!(
             !mock.sent_messages().await.iter().any(|m| matches!(m, NetworkMessage::GetQRInfo(_))),

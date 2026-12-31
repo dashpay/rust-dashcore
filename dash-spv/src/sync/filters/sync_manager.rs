@@ -1,13 +1,18 @@
-use crate::error::{SyncError, SyncResult};
+use crate::error::SyncResult;
 use crate::network::{InboundMessage, MessageType, NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, FilterHeaderStorage, FilterStorage};
+use crate::sync::filters::util::get_prev_filter_header;
 use crate::sync::sync_manager::ensure_not_started;
 use crate::sync::{
     FiltersManager, ManagerIdentifier, SyncEvent, SyncManager, SyncManagerProgress, SyncState,
 };
+use crate::validation::{FilterValidationInput, FilterValidator, Validator};
 use async_trait::async_trait;
+use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::WalletInterface;
+use std::collections::BTreeMap;
+use std::mem;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -136,14 +141,33 @@ impl<
             tracing::warn!(
                 block_hash = %cfilter.block_hash,
                 peer = %peer,
-                "Received CFilter for unknown block hash, rejecting as invalid"
+                "Received CFilter for unknown block hash, dropping it"
             );
-            // TODO: should we penalize the peer a bit?
-            return Err(SyncError::Validation(format!(
-                "CFilter references unknown block hash {}",
-                cfilter.block_hash
-            )));
+            return Ok(vec![]);
         };
+
+        // A filter that does not hash to its stored header can only come from its sender.
+        let filter_header_storage = self.filter_header_storage.read().await;
+        let Some(expected_header) = filter_header_storage.get_filter_header(h).await? else {
+            // No batch wants a filter above the stored filter headers.
+            return Ok(vec![]);
+        };
+        let prev_filter_header = get_prev_filter_header(&*filter_header_storage, h).await?;
+        drop(filter_header_storage);
+        let input = FilterValidationInput {
+            height: h,
+            filter: &BlockFilter::new(&cfilter.filter),
+            prev_filter_header,
+            expected_header,
+        };
+        if let Err(e) = FilterValidator::new().validate(input) {
+            tracing::warn!("Invalid filter from {}: {}", peer, e);
+            network.ban_peer(peer).await;
+            // This may be the last filter of its batch, which then is requested again.
+            network.release_request(RequestKey::CFilters(cfilter.block_hash)).await;
+            self.filter_pipeline.forget_stop(&cfilter.block_hash);
+            return Ok(vec![]);
+        }
 
         // Buffer filter in pipeline
         let request_over =
@@ -224,6 +248,7 @@ impl<
         // wallets are not re-scanned from scratch.
         if matches!(self.state(), SyncState::Syncing | SyncState::Synced | SyncState::WaitForEvents)
         {
+            let was_restarting = mem::take(&mut self.is_restarting);
             let committed = self.progress.committed_height();
             let wallet_read = self.wallet.read().await;
             let behind = wallet_read.wallets_behind(committed);
@@ -242,6 +267,22 @@ impl<
                 // that reports 0 yet needs nothing below the floor, wiping the in-flight
                 // filter batches before any can complete.
                 if restart_at <= committed {
+                    // A late report for a block of this scan would end a wait of the next one.
+                    if self.tracker.has_in_flight() {
+                        if !was_restarting {
+                            tracing::info!(
+                                "Restarting the scan at {} once the requested blocks are applied",
+                                restart_at
+                            );
+                            // These batches must certify no wallet: one that is removed and added
+                            // again during the wait lacks the blocks that were applied before.
+                            for batch in self.active_batches.values_mut() {
+                                batch.set_scanned_wallets(BTreeMap::new());
+                            }
+                        }
+                        self.is_restarting = true;
+                        return Ok(vec![]);
+                    }
                     tracing::info!(
                         "Wallet synced_height {} fell below filter committed_height {}, restarting scan at {}",
                         stale_min_synced,

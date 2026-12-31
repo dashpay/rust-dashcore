@@ -29,7 +29,7 @@ use dashcore_rpc::{
 };
 
 use dashcore_rpc::dashcore::address::NetworkUnchecked;
-use dashcore_rpc::dashcore::{BlockHash, ProTxHash, QuorumHash, ScriptBuf};
+use dashcore_rpc::dashcore::{ProTxHash, QuorumHash, ScriptBuf};
 use dashcore_rpc::dashcore_rpc_json::{GetBlockTemplateModes, ProTxRevokeReason, ScanTxOutRequest};
 use dashcore_rpc::json::ProTxListType;
 use dashcore_rpc::json::QuorumType::LlmqTest;
@@ -176,8 +176,7 @@ fn test_wallet_node_endpoints(wallet_client: &Client, node: &DashCoreNode) {
     // SKIP test_get_best_chain_lock(wallet_client);
     test_get_block_count(wallet_client);
     test_get_block_hash(wallet_client);
-    // TODO(dashcore): - fails to parse block
-    // test_get_block(wallet_client);
+    test_get_block(wallet_client);
     // SKIP test_get_block_header_get_block_header_info(wallet_client);
     // SKIP test_get_block_stats(wallet_client);
     test_get_address_info(wallet_client);
@@ -270,8 +269,7 @@ fn test_evo_node_endpoints(evo_client: &Client, wallet_client: &Client, pro_tx_h
 
     // TODO: fix - needs real protx hash
     // test_get_quorum_memberof(evo_client);
-    // TODO: fix - needs real block hash
-    // test_get_quorum_rotationinfo(evo_client);
+    test_get_quorum_rotationinfo(evo_client);
 
     test_get_quorum_selectquorum(evo_client);
 
@@ -281,7 +279,7 @@ fn test_evo_node_endpoints(evo_client: &Client, wallet_client: &Client, pro_tx_h
     test_get_bls_fromsecret(evo_client);
     test_get_bls_generate(evo_client);
 
-    // SKIP test_get_protx_diff(evo_client);
+    test_get_protx_diff(evo_client);
     test_get_protx_info(evo_client, pro_tx_hash);
 
     // SKIP test_get_protx_list(evo_client);
@@ -378,7 +376,6 @@ fn test_get_block_hash(cl: &Client) {
     assert_eq!(cl.get_block_hash(h).unwrap(), cl.get_best_block_hash().unwrap());
 }
 
-#[allow(dead_code)]
 fn test_get_block(cl: &Client) {
     let tip = cl.get_best_block_hash().unwrap();
     let block = cl.get_block(&tip).unwrap();
@@ -390,6 +387,9 @@ fn test_get_block(cl: &Client) {
     let info = cl.get_block_info(&tip).unwrap();
     assert_eq!(info.hash, tip);
     assert_eq!(info.confirmations, 1);
+
+    let before_dip3 = cl.get_block_hash(1).unwrap();
+    assert_eq!(cl.get_block_info(&before_dip3).unwrap().cb_tx, None);
 }
 
 #[expect(dead_code, reason = "skipped until it passes")]
@@ -1390,12 +1390,32 @@ fn test_get_quorum_memberof(cl: &Client) {
     assert!(quorum_memberof.0[0].height > 0);
 }
 
-#[allow(dead_code)]
 fn test_get_quorum_rotationinfo(cl: &Client) {
-    let block_hash =
-        BlockHash::from_str("0000012197b7ca6360af3756c6a49c217dbbdf8b595fd55e0fcef7ffcd546044")
-            .unwrap();
-    let _quorum_rotationinfo = cl.get_quorum_rotationinfo(&block_hash, None, None).unwrap();
+    let tip = cl.get_best_block_hash().unwrap();
+    let info = cl.get_quorum_rotationinfo(&tip, None, None).unwrap();
+    assert!(!info.extra_share);
+    assert_eq!(info.quorum_snapshot_at_h_minus_4c, None);
+
+    let info = cl.get_quorum_rotationinfo(&tip, Some(true), None).unwrap();
+    assert!(info.extra_share);
+    assert!(info.quorum_snapshot_at_h_minus_4c.is_some());
+    assert!(info.mn_list_diff_at_h_minus_4c.is_some());
+
+    let base = cl.get_block_hash(1).unwrap();
+    for extra_share in [None, Some(false), Some(true)] {
+        let info = cl.get_quorum_rotationinfo(&tip, extra_share, Some(&base.to_string())).unwrap();
+        assert_eq!(info.extra_share, extra_share == Some(true));
+        let oldest_diff = info
+            .mn_list_diff_list
+            .first()
+            .or(info.mn_list_diff_at_h_minus_4c.as_ref())
+            .unwrap_or(&info.mn_list_diff_at_h_minus_3c);
+        assert_eq!(oldest_diff.base_block_hash, base);
+    }
+
+    let commitment = &info.last_commitment_per_index[0];
+    let quorum = cl.get_quorum_info(commitment.llmq_type, &commitment.quorum_hash, None).unwrap();
+    assert_eq!(commitment.quorum_public_key, quorum.quorum_public_key);
 }
 
 fn test_get_quorum_selectquorum(cl: &Client) {
@@ -1435,9 +1455,18 @@ fn test_get_bls_generate(cl: &Client) {
 
 // ---------------------- ProTx cl tests---------------------
 
-#[expect(dead_code, reason = "skipped until it passes")]
 fn test_get_protx_diff(cl: &Client) {
-    let _protx_diff = cl.get_protx_diff(1000, 1000).unwrap();
+    let height = cl.get_block_count().unwrap();
+    let protx_diff = cl.get_protx_diff(1, height).unwrap();
+    let block = cl.get_block(&protx_diff.block_hash).unwrap();
+    assert_eq!(protx_diff.cb_tx, serialize(&block.txdata[0]));
+    let masternode = &protx_diff.mn_list[0];
+    let pro_tx_hash = masternode.pro_reg_tx_hash.to_lower_hex_string().parse().unwrap();
+    let state = cl.get_protx_info(&pro_tx_hash, None).unwrap().state;
+    assert_eq!(masternode.voting_address, state.voting_address);
+
+    let before_dip3 = cl.get_protx_diff(1, 1).unwrap();
+    assert_eq!(before_dip3.merkle_root_mn_list, None);
 }
 
 fn test_get_protx_info(cl: &Client, pro_tx_hash: ProTxHash) {

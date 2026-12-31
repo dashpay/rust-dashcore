@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::sml_engine::MasternodeListEngine;
 use crate::storage::BlockHeaderStorage;
@@ -21,7 +21,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         &self,
         quorum: &QualifiedQuorumEntry,
     ) -> Result<(), QuorumValidationError> {
-        quorum.quorum_entry.validate_structure()?;
+        quorum.quorum_entry.validate_structure(self.network)?;
         let quorum_hash = quorum.quorum_entry.quorum_hash;
         let height = self.height_if_known(&quorum_hash).await.ok_or_else(|| {
             QuorumValidationError::RequiredBlockNotPresent(quorum_hash, "quorum height".to_string())
@@ -68,7 +68,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
             .zip(members)
             .map(|(quorum, members)| {
                 let quorum_hash = quorum.quorum_entry.quorum_hash;
-                let result = quorum.quorum_entry.validate_structure().and_then(|()| {
+                let result = quorum.quorum_entry.validate_structure(self.network).and_then(|()| {
                     if !quorum.quorum_entry.llmq_type.is_rotating_quorum_type() {
                         return Err(QuorumValidationError::ExpectedOnlyRotatedQuorums(
                             quorum_hash,
@@ -87,14 +87,37 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
     }
 }
 
-/// Checks `quorum`'s signatures against the `members` that signed it.
+/// Checks that the bitsets of `quorum` match its `members`, then its signatures against the
+/// members that signed it.
 fn validate_signed_by(
     quorum: &QualifiedQuorumEntry,
     members: &[&QualifiedMasternodeListEntry],
 ) -> Result<(), QuorumValidationError> {
-    let signers = members.iter().enumerate().filter_map(|(i, member)| {
-        quorum.quorum_entry.signers.get(i)?.then_some(&member.masternode_list_entry)
-    });
+    // Dash Core requires both bitsets to be clear beyond the last member.
+    let entry = &quorum.quorum_entry;
+    let count = |bits: &[bool]| bits.iter().filter(|&&bit| bit).count() as u64;
+    if entry.valid_members.iter().skip(members.len()).any(|&bit| bit) {
+        return Err(QuorumValidationError::UnresolvedValidMembers {
+            set: count(&entry.valid_members),
+            resolved: count(&entry.valid_members[..members.len()]),
+        });
+    }
+
+    // The DKG in Dash Core gives each masternode one member index, so a commitment sets at most
+    // one `signers` bit per masternode. `CFinalCommitment::Verify` does not check this.
+    let signers = members
+        .iter()
+        .zip(&entry.signers)
+        .filter_map(|(member, signed)| signed.then_some(&member.masternode_list_entry));
+    let registrations: BTreeSet<_> = signers.clone().map(|mn| mn.pro_reg_tx_hash).collect();
+    let set = count(&entry.signers);
+    let resolved = registrations.len() as u64;
+    if resolved < set {
+        return Err(QuorumValidationError::UnresolvedSigners {
+            set,
+            resolved,
+        });
+    }
     quorum.validate(signers, BlsScheme::Modern)
 }
 

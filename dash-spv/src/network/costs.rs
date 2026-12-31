@@ -236,6 +236,16 @@ impl Ledger {
         }
     }
 
+    /// Whether the peer owes `msg`, if that is a `cfheaders`. Any connected peer could otherwise
+    /// answer for the one asked. Ask before [`Self::settle`].
+    pub(super) async fn is_asked_for(&self, msg: &NetworkMessage) -> bool {
+        let NetworkMessage::CFHeaders(m) = msg else {
+            return true;
+        };
+        let reply = Reply::CfHeaders(m.stop_hash);
+        self.awaited.lock().await.iter().any(|a| a.reply == reply)
+    }
+
     /// Settles what `msg` answers and returns the requests it proves the peer skipped. A
     /// request the peer still owes a later copy of is not reported, since it may answer that.
     pub async fn settle(&self, msg: &NetworkMessage, size: u64) -> Vec<RequestKey> {
@@ -320,7 +330,6 @@ mod tests {
     use super::*;
     use crate::network::broker::request_keys;
     use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
-    use dashcore::hash_types::FilterHeader;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
@@ -330,15 +339,6 @@ mod tests {
 
     fn locator() -> GetHeadersMessage {
         GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0))
-    }
-
-    fn cfheaders(stop: u32) -> NetworkMessage {
-        NetworkMessage::CFHeaders(CFHeaders {
-            filter_type: 0,
-            stop_hash: BlockHash::dummy(stop),
-            previous_filter_header: FilterHeader::all_zeros(),
-            filter_hashes: Vec::new(),
-        })
     }
 
     fn cfilter(block: u32) -> NetworkMessage {
@@ -395,6 +395,29 @@ mod tests {
         assert_eq!(ledger.in_flight_bytes(), in_flight);
     }
 
+    /// A `cfheaders` counts only from the peer it was asked of, for that batch, and once. A peer
+    /// announces headers unasked.
+    #[test_case(None, NetworkMessage::CFHeaders(CFHeaders::dummy(3)), false, false; "without a request")]
+    #[test_case(Some(get_cfheaders(3)), NetworkMessage::CFHeaders(CFHeaders::dummy(3)), true, false; "asked for")]
+    #[test_case(Some(get_cfheaders(3)), NetworkMessage::CFHeaders(CFHeaders::dummy(4)), false, false; "another batch")]
+    #[test_case(None, NetworkMessage::Headers(Vec::new()), true, true; "a headers announcement")]
+    #[tokio::test]
+    async fn cfheaders_must_be_asked_for(
+        request: Option<NetworkMessage>,
+        reply: NetworkMessage,
+        first: bool,
+        again: bool,
+    ) {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        if let Some(request) = request {
+            ledger.charge(&request).await;
+        }
+
+        assert_eq!(ledger.is_asked_for(&reply).await, first);
+        ledger.settle(&reply, 100).await;
+        assert_eq!(ledger.is_asked_for(&reply).await, again);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_peer_is_silent_while_it_owes_a_reply_and_answers_nothing() {
         let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
@@ -424,7 +447,7 @@ mod tests {
     /// The peer skipped the first request of a kind it answers in order, so the reply to the second
     /// settles both, sized as if nothing was skipped. A streamed filter counts toward a filter
     /// batch only. Returns whether the skip is reported: not while a later copy is owed.
-    #[test_case(get_cfheaders(1), get_cfheaders(2), None, cfheaders(2), get_cfheaders(3) => true; "filter headers")]
+    #[test_case(get_cfheaders(1), get_cfheaders(2), None, NetworkMessage::CFHeaders(CFHeaders::dummy(2)), get_cfheaders(3) => true; "filter headers")]
     #[test_case(get_cfilters(1), get_cfilter_range(2, 3), Some(cfilter(2)), cfilter(3), get_cfilters(4) => true; "filters")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(3).block_hash()) => true; "blocks")]
     #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), Some(cfilter(0)), block(2), get_cfilters(3) => true; "a filter batch before a block")]

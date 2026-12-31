@@ -4,6 +4,7 @@ use std::{
     any,
     collections::{HashMap, HashSet},
     fs,
+    io::ErrorKind,
     ops::Range,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -45,6 +46,7 @@ pub(super) trait Persistable:
 
 impl Persistable for Vec<u8> {
     const ITEMS_PER_SEGMENT: u32 = 2_000;
+    const CONTIGUOUS: bool = true;
 
     fn sentinel() -> &'static Self {
         static SENTINEL: Vec<u8> = Vec::new();
@@ -220,13 +222,28 @@ impl<I: Persistable> SegmentCache<I> {
             }
         }
 
-        let segment = Segment::load(&self.segments_dir, *segment_id).await?;
-        if segment.state == SegmentState::Clean {
-            tracing::trace!(
-                "SegmentCache<{}>: segment {segment_id} cache miss",
-                any::type_name::<I>()
-            );
-        }
+        let stored = I::CONTIGUOUS
+            && self.start_height.zip(self.tip_height).is_some_and(|(start, tip)| {
+                (Self::height_to_segment_id(start)..=Self::height_to_segment_id(tip))
+                    .contains(segment_id)
+            });
+        let segment = match Segment::load(&self.segments_dir, *segment_id).await? {
+            Some(segment) => {
+                tracing::trace!(
+                    "SegmentCache<{}>: segment {segment_id} cache miss",
+                    any::type_name::<I>()
+                );
+                segment
+            }
+            // Its items are not in memory, so they are gone.
+            None if stored => {
+                return Err(StorageError::Corruption(format!(
+                    "{} is missing",
+                    I::segment_file_name(*segment_id)
+                )));
+            }
+            None => Segment::new(*segment_id, Vec::new(), SegmentState::Dirty),
+        };
 
         let segment = self.segments.entry(*segment_id).or_insert(segment);
         Ok(segment)
@@ -346,8 +363,12 @@ impl<I: Persistable> SegmentCache<I> {
         let item = match I::ENCODED_SIZE {
             Some(size) if !self.segments.contains_key(&segment_id) => {
                 let path = self.segments_dir.join(I::segment_file_name(segment_id));
-
-                ChecksummedFile::new(path).read_unverified_at(offset as u64 * size)?
+                match ChecksummedFile::new(path).read_unverified_at(offset as u64 * size) {
+                    Err(StorageError::Io(e)) if e.kind() == ErrorKind::NotFound => {
+                        self.get_segment_mut(&segment_id).await?.get_single(offset).clone()
+                    }
+                    item => item?,
+                }
             }
             _ => self.get_segment_mut(&segment_id).await?.get_single(offset).clone(),
         };
@@ -365,30 +386,40 @@ impl<I: Persistable> SegmentCache<I> {
             return Ok(());
         }
 
-        let mut height = start_height;
-
         tracing::trace!(
             "SegmentsCache: storing {} items starting at height {}",
             items.len(),
-            height,
+            start_height,
         );
 
-        for item in items {
+        // The items below the lowest stored one go in last and downwards, from that one.
+        let below = self.start_height.map_or(0, |start| start.saturating_sub(start_height));
+        let below = items.len().min(below as usize);
+
+        for index in (below..items.len()).chain((0..below).rev()) {
+            let height = start_height + index as u32;
             let segment_id = Self::height_to_segment_id(height);
             let offset = Self::height_to_offset(height);
 
+            // Filling downwards enters a new segment here. The one above is saved first, so that
+            // no save leaves a gap on disk.
+            if index < below && offset == I::ITEMS_PER_SEGMENT - 1 {
+                if let Some(above) = self.segments.get_mut(&(segment_id + 1)) {
+                    above.persist(&self.segments_dir).await?;
+                }
+            }
+
             // Update segment
             let segment = self.get_segment_mut(&segment_id).await?;
-            segment.insert(item.clone(), offset);
-
-            height += 1;
+            segment.insert(items[index].clone(), offset);
         }
 
         // Update cached tip height and start height
         // if needed
+        let last_height = start_height + items.len() as u32 - 1;
         self.tip_height = match self.tip_height {
-            Some(current) => Some(current.max(height - 1)),
-            None => Some(height - 1),
+            Some(current) => Some(current.max(last_height)),
+            None => Some(last_height),
         };
 
         self.start_height = match self.start_height {
@@ -604,19 +635,16 @@ impl<I: Persistable> Segment<I> {
         None
     }
 
-    pub async fn load(base_path: &Path, segment_id: u32) -> StorageResult<Self> {
+    /// Returns `None` if the segment has no file.
+    pub async fn load(base_path: &Path, segment_id: u32) -> StorageResult<Option<Self>> {
         // Load segment from disk
         let segment_path = base_path.join(I::segment_file_name(segment_id));
 
-        let (items, state) = if segment_path.exists() {
-            (ChecksummedFile::new(segment_path).read().await?, SegmentState::Clean)
-        } else {
-            let mut vec = Vec::new();
-            vec.resize(Self::ITEMS_PER_SEGMENT as usize, I::sentinel().clone());
-            (vec, SegmentState::Dirty)
-        };
-
-        Ok(Self::new(segment_id, items, state))
+        match ChecksummedFile::new(segment_path).read().await {
+            Ok(items) => Ok(Some(Self::new(segment_id, items, SegmentState::Clean))),
+            Err(StorageError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn persist(&mut self, segments_dir: impl Into<PathBuf>) -> StorageResult<()> {
@@ -665,11 +693,8 @@ impl<I: Persistable> Segment<I> {
 
         let offset = offset as usize;
 
-        // If, at any moment, we allow the Segment to replace non
-        // sentinel items, feel free to remove this debug assert.
-        // This a bug prevention mechanism based on the assumption that
-        // we are not storing an already valid and stored item.
-        debug_assert!(self.items[offset] == *I::sentinel());
+        // A batch whose save failed is stored again, so the same item is fine.
+        debug_assert!(self.items[offset] == *I::sentinel() || self.items[offset] == item);
 
         self.items[offset] = item;
 
@@ -734,6 +759,38 @@ mod tests {
 
     use super::*;
     use crate::test_utils::corrupt_file;
+
+    /// Headers are read one by one or as a range. Stored blocks have gaps, and one that is gone is
+    /// downloaded again.
+    #[tokio::test]
+    async fn test_missing_segment_is_corruption_unless_items_may_be_missing() {
+        let tmp_dir = TempDir::new().unwrap();
+        let [headers_dir, blocks_dir] = ["headers", "blocks"].map(|name| tmp_dir.path().join(name));
+        let mut headers = SegmentCache::load_or_new(&headers_dir).await.unwrap();
+        let chain: Vec<_> =
+            BlockHeader::dummy_batch(0..20_001).iter().map(HashedBlockHeader::from).collect();
+        headers.store_items_at_height(&chain, 0).await.unwrap();
+        fs::remove_file(headers_dir.join(HashedBlockHeader::segment_file_name(0))).unwrap();
+        let mut blocks = SegmentCache::load_or_new(&blocks_dir).await.unwrap();
+        for height in [0, 1_000, 2_000] {
+            let block = HashedBlock::dummy(height, vec![]);
+            blocks.store_items_at_height(&[block], height).await.unwrap();
+        }
+        fs::remove_file(blocks_dir.join(HashedBlock::segment_file_name(0))).unwrap();
+
+        assert!(matches!(headers.get_item(5).await, Err(StorageError::Corruption(_))));
+        assert!(matches!(headers.get_items(5..6).await, Err(StorageError::Corruption(_))));
+        assert_eq!(blocks.get_item(0).await.unwrap(), None);
+
+        // A file that can't be looked up may still be there.
+        #[cfg(unix)]
+        {
+            fs::remove_dir_all(&headers_dir).unwrap();
+            fs::write(&headers_dir, []).unwrap();
+            assert!(matches!(headers.get_item(5).await, Err(StorageError::Io(_))));
+            assert!(matches!(headers.get_items(5..6).await, Err(StorageError::Io(_))));
+        }
+    }
 
     #[tokio::test]
     async fn test_segment_cache_eviction() {
@@ -849,7 +906,7 @@ mod tests {
         assert_eq!(segment.state, SegmentState::Clean);
 
         let mut loaded_segment =
-            Segment::<FilterHeader>::load(tmp_dir.path(), segment_id).await.unwrap();
+            Segment::<FilterHeader>::load(tmp_dir.path(), segment_id).await.unwrap().unwrap();
 
         assert_eq!(loaded_segment.first_valid_offset(), Some(0));
         assert_eq!(loaded_segment.last_valid_offset(), Some(MAX_ITEMS / 2 - 1));

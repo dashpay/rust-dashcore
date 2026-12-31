@@ -52,12 +52,10 @@ msrv: msrv-toolchain
 
 # Audit dependencies with cargo-deny
 deny:
-    cargo deny check
+    cargo deny --all-features check
 
-# `--all-features` turns on `keep-finalized-transactions`, so key-wallet-manager also runs with its defaults
 # Run the tests of the given crates, or of every tested crate
 test *crates: (_cargo "test" crates)
-    {{ if crates =~ '^$|(^| )key-wallet-manager( |$)' { "cargo test -p key-wallet-manager --no-fail-fast" } else { "" } }}
 
 # CI skips the summary, as its next step writes the lcov report
 # Run the tests of the given crates, or of every tested crate, under cargo-llvm-cov and print a coverage summary
@@ -67,8 +65,10 @@ coverage *crates: _coverage-clean (_cargo "llvm-cov --no-report" crates)
 _coverage-clean:
     cargo llvm-cov clean --workspace
 
+# `--all-features` turns on `keep-finalized-transactions`, so key-wallet-manager also runs with its defaults
 _cargo command crates:
     {{ python }} {{ setup_dashd }} -- cargo {{ command }} {{ if crates == "" { all_packages } else { prepend("-p ", crates) } }} --all-features --no-fail-fast
+    {{ if crates =~ '^$|(^| )key-wallet-manager( |$)' { "cargo " + command + " -p key-wallet-manager --no-fail-fast" } else { "" } }}
 
 # Defaults to the core crypto crates for their unsafe code
 # Run crates' tests under AddressSanitizer on nightly

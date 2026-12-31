@@ -205,6 +205,26 @@ async fn beat_with_a_locked_spend(ctx: &mut TestWalletContext, coin: OutPoint) {
     assert_eq!(result.swept_transactions.len(), 1);
 }
 
+/// A ChainLocked spend beats an InstantSend-locked one, also when that is the only transaction
+/// the account holds unconfirmed.
+#[tokio::test]
+async fn a_chain_locked_spend_beats_the_only_unconfirmed_one_with_a_lock() {
+    let (mut ctx, a, b) = funded().await;
+    let loser = spend(&[a, b], A + B - 1_000);
+    let lock = InstantLock {
+        txid: loser.txid(),
+        inputs: vec![a, b],
+        ..InstantLock::default()
+    };
+    ctx.check_transaction(&loser, TransactionContext::InstantSend(lock)).await;
+
+    let winner = spend(&[a], A - 1_000);
+    let block = TransactionContext::InChainLockedBlock(block_info(101));
+    let result = ctx.check_transaction(&winner, block).await;
+    assert_eq!(result.swept_transactions, vec![loser.txid()]);
+    assert!(ctx.bip44_account().utxos.contains_key(&b), "only the loser spent B");
+}
+
 /// F's lock arrives after L took F:1. When W beats L, F:1 is credited as locked, as F is now.
 #[tokio::test]
 async fn a_coin_given_back_takes_its_fundings_lock_as_it_is_now() {

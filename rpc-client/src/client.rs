@@ -1383,11 +1383,12 @@ pub trait RpcApi: Sized {
             "rotationinfo".into(),
             into_json(block_request_hash)?,
             opt_into_json(extra_share)?,
-            opt_into_json(base_block_hash)?,
+            // Core 23 and later take a list of base blocks here.
+            opt_into_json(base_block_hash.map(|hash| [hash]))?,
         ];
         self.call::<json::QuorumRotationInfo>(
             "quorum",
-            handle_defaults(&mut args, &[false.into(), "".into(), null()]),
+            handle_defaults(&mut args, &[false.into(), null()]),
         )
     }
 

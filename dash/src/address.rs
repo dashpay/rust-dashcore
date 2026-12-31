@@ -17,7 +17,8 @@
 
 //! Dash addresses.
 //!
-//! Support for ordinary base58 Dash addresses and private keys.
+//! Support for ordinary base58 Dash addresses and private keys, and for the Bech32m
+//! addresses of P2MR outputs.
 //!
 //! # Example: creating a new address from a randomly-generated key pair
 //!
@@ -45,17 +46,43 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::str::FromStr;
 
+use bech32::primitives::decode::{
+    ChecksumError, PaddingError, UncheckedHrpstring, UncheckedHrpstringError,
+};
+use bech32::{Bech32m, Hrp};
 use internals::write_err;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
+use thiserror::Error as ThisError;
 
 use crate::base58;
 use crate::blockdata::constants::MAX_SCRIPT_ELEMENT_SIZE;
 use crate::blockdata::script::{Script, ScriptBuf};
 use crate::crypto::key::PublicKey;
-use crate::hash_types::{PubkeyHash, ScriptHash};
+use crate::hash_types::{PubkeyHash, ScriptHash, ScriptMerkleRoot};
 use crate::network::constants::Network;
 use crate::prelude::*;
+
+/// The DIP-18 type byte of a P2MR address.
+const P2MR_TYPE_BYTE: u8 = 0x30;
+
+/// The longest Bech32m string, in characters.
+const MAX_BECH32M_LEN: usize = 90;
+
+/// Why a string under a DIP-18 human-readable part is not Bech32m.
+#[derive(Debug, Clone, PartialEq, Eq, ThisError)]
+#[non_exhaustive]
+pub enum Bech32mError {
+    /// A character, the case or the separator is invalid.
+    #[error("invalid Bech32m string")]
+    Parse(#[source] UncheckedHrpstringError),
+    /// The checksum is not a Bech32m checksum of the string.
+    #[error("invalid Bech32m checksum")]
+    Checksum(#[source] ChecksumError),
+    /// The bits after the last byte are five or more, or not zero.
+    #[error("invalid Bech32m padding")]
+    Padding(#[source] PaddingError),
+}
 
 /// Address error.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -69,8 +96,17 @@ pub enum Error {
     InvalidBase58PayloadLength(usize),
     /// Address size more than 520 bytes is not allowed.
     ExcessiveScriptSize,
-    /// Script is not a p2pkh or p2sh.
+    /// Script is not a p2pkh, p2sh or p2mr.
     UnrecognizedScript,
+    /// Bech32m encoding error.
+    Bech32m(Bech32mError),
+    /// The Bech32m address is of a type outside Dash Core's ranges, such as a Dash Platform
+    /// address, so it names no Core script.
+    NonCoreAddressType(u8),
+    /// The Bech32m address is of a type reserved for Dash Core that has no script yet.
+    ReservedAddressType(u8),
+    /// The Bech32m decoded correctly but the payload was the wrong length.
+    InvalidBech32mPayloadLength(usize),
     /// Address type is either invalid or not supported in rust-dashcore.
     UnknownAddressType(String),
     /// Address's network differs from required one.
@@ -93,7 +129,17 @@ impl fmt::Display for Error {
                 write!(f, "length {} invalid for this base58 type", l)
             }
             Error::ExcessiveScriptSize => write!(f, "script size exceed 520 bytes"),
-            Error::UnrecognizedScript => write!(f, "script is not a p2pkh or p2sh"),
+            Error::UnrecognizedScript => write!(f, "script is not a p2pkh, p2sh or p2mr"),
+            Error::Bech32m(ref e) => write_err!(f, "bech32m address encoding error"; e),
+            Error::NonCoreAddressType(ref t) => {
+                write!(f, "address type {:#04x} is not a Dash Core address type", t)
+            }
+            Error::ReservedAddressType(ref t) => {
+                write!(f, "address type {:#04x} is reserved for Dash Core and has no script", t)
+            }
+            Error::InvalidBech32mPayloadLength(ref l) => {
+                write!(f, "length {} invalid for a p2mr address, must be 33", l)
+            }
             Error::UnknownAddressType(ref s) => write!(
                 f,
                 "unknown address type: '{}' is either invalid or not supported in rust-dash",
@@ -117,10 +163,14 @@ impl std::error::Error for Error {
 
         match self {
             Base58(e) => Some(e),
+            Bech32m(e) => Some(e),
             InvalidAddressVersion(_)
             | InvalidBase58PayloadLength(_)
             | ExcessiveScriptSize
             | UnrecognizedScript
+            | NonCoreAddressType(_)
+            | ReservedAddressType(_)
+            | InvalidBech32mPayloadLength(_)
             | UnknownAddressType(_)
             | NetworkValidation {
                 ..
@@ -136,6 +186,13 @@ impl From<base58::DecodeCheckError> for Error {
     }
 }
 
+#[doc(hidden)]
+impl From<Bech32mError> for Error {
+    fn from(e: Bech32mError) -> Error {
+        Error::Bech32m(e)
+    }
+}
+
 /// The different types of addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -145,6 +202,8 @@ pub enum AddressType {
     P2pkh,
     /// Pay to script hash.
     P2sh,
+    /// Pay to Merkle root.
+    P2mr,
 }
 
 impl fmt::Display for AddressType {
@@ -152,6 +211,7 @@ impl fmt::Display for AddressType {
         f.write_str(match *self {
             AddressType::P2pkh => "p2pkh",
             AddressType::P2sh => "p2sh",
+            AddressType::P2mr => "p2mr",
         })
     }
 }
@@ -162,6 +222,7 @@ impl FromStr for AddressType {
         match s {
             "p2pkh" => Ok(AddressType::P2pkh),
             "p2sh" => Ok(AddressType::P2sh),
+            "p2mr" => Ok(AddressType::P2mr),
             _ => Err(Error::UnknownAddressType(s.to_owned())),
         }
     }
@@ -175,6 +236,8 @@ pub enum Payload {
     PubkeyHash(PubkeyHash),
     /// P2SH address.
     ScriptHash(ScriptHash),
+    /// P2MR address.
+    MerkleRoot(ScriptMerkleRoot),
 }
 
 impl Payload {
@@ -194,6 +257,10 @@ impl Payload {
         } else if script.is_p2sh() {
             let bytes = script.as_bytes()[2..22].try_into().expect("statically 20B long");
             Payload::ScriptHash(ScriptHash::from_byte_array(bytes))
+        } else if script.is_p2mr() {
+            let mut root = [0; 32];
+            root.copy_from_slice(&script.as_bytes()[2..34]);
+            Payload::MerkleRoot(ScriptMerkleRoot::from_byte_array(root))
         } else {
             return Err(Error::UnrecognizedScript);
         })
@@ -204,6 +271,7 @@ impl Payload {
         match *self {
             Payload::PubkeyHash(ref hash) => ScriptBuf::new_p2pkh(hash),
             Payload::ScriptHash(ref hash) => ScriptBuf::new_p2sh(hash),
+            Payload::MerkleRoot(ref root) => ScriptBuf::new_p2mr(root),
         }
     }
 
@@ -217,7 +285,10 @@ impl Payload {
             Payload::ScriptHash(ref hash) if script.is_p2sh() => {
                 &script.as_bytes()[2..22] == <ScriptHash as AsRef<[u8; 20]>>::as_ref(hash)
             }
-            Payload::PubkeyHash(_) | Payload::ScriptHash(_) => false,
+            Payload::MerkleRoot(ref root) if script.is_p2mr() => {
+                &script.as_bytes()[2..34] == <ScriptMerkleRoot as AsRef<[u8; 32]>>::as_ref(root)
+            }
+            Payload::PubkeyHash(_) | Payload::ScriptHash(_) | Payload::MerkleRoot(_) => false,
         }
     }
 
@@ -236,13 +307,42 @@ impl Payload {
         Ok(Payload::ScriptHash(script.script_hash()))
     }
 
-    /// Returns a byte slice of the inner program of the payload. If the payload
-    /// is a script hash or pubkey hash, a reference to the hash is returned.
+    /// Returns a byte slice of the inner program of the payload: the hash of a script hash or
+    /// pubkey hash, the root of a Merkle root.
     fn inner_prog_as_bytes(&self) -> &[u8] {
         match self {
             Payload::ScriptHash(hash) => hash.as_ref(),
             Payload::PubkeyHash(hash) => hash.as_ref(),
+            Payload::MerkleRoot(root) => root.as_ref(),
         }
+    }
+
+    /// Decodes the payload of a string under a DIP-18 human-readable part.
+    ///
+    /// Only type `0x30` with a 32-byte root builds a script. A script built from another type
+    /// or length that Dash Core reserves could be spent by anyone.
+    fn from_bech32m(s: &str) -> Result<Payload, Error> {
+        let checked = UncheckedHrpstring::new(s)
+            .map_err(Bech32mError::Parse)?
+            .validate_and_remove_checksum::<Bech32m>()
+            .map_err(Bech32mError::Checksum)?;
+        let mut bytes = checked.byte_iter();
+        let type_byte = bytes.next().ok_or(Error::InvalidBech32mPayloadLength(0))?;
+        if !matches!(type_byte, 0x30..=0x7f | 0xc0..=0xc7) {
+            return Err(Error::NonCoreAddressType(type_byte));
+        }
+        // The decoder drops the bits after the last byte, so strings that differ only there
+        // would otherwise be one address.
+        checked.validate_segwit_padding().map_err(Bech32mError::Padding)?;
+        if type_byte != P2MR_TYPE_BYTE {
+            return Err(Error::ReservedAddressType(type_byte));
+        }
+        let mut root = [0; 32];
+        if bytes.len() != root.len() {
+            return Err(Error::InvalidBech32mPayloadLength(bytes.len() + 1));
+        }
+        root.iter_mut().zip(bytes).for_each(|(to, from)| *to = from);
+        Ok(Payload::MerkleRoot(ScriptMerkleRoot::from_byte_array(root)))
     }
 }
 
@@ -255,6 +355,8 @@ pub struct AddressEncoding<'a> {
     pub p2pkh_prefix: u8,
     /// base58 version byte for p2sh payloads (e.g. 0x05 for "3..." addresses).
     pub p2sh_prefix: u8,
+    /// Bech32m human-readable part for p2mr payloads (e.g. "dash" for "dash1x..." addresses).
+    pub bech32_hrp: Hrp,
 }
 
 impl<'a> fmt::Display for AddressEncoding<'a> {
@@ -271,6 +373,13 @@ impl<'a> fmt::Display for AddressEncoding<'a> {
                 prefixed[0] = self.p2sh_prefix;
                 prefixed[1..].copy_from_slice(&hash[..]);
                 fmt.write_str(base58::Base58CkString::encode_unbounded(&prefixed[..]).as_str())
+            }
+            Payload::MerkleRoot(root) => {
+                let mut prefixed = [0; 33];
+                prefixed[0] = P2MR_TYPE_BYTE;
+                prefixed[1..].copy_from_slice(&root[..]);
+                bech32::encode_lower_to_fmt::<Bech32m, _>(fmt, self.bech32_hrp, &prefixed)
+                    .map_err(|_| fmt::Error)
             }
         }
     }
@@ -309,13 +418,36 @@ impl NetworkValidation for NetworkUnchecked {
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 enum AddressPrefix {
-    /// Mainnet: base58 `X`/`7`.
+    /// Mainnet: base58 `X`/`7`, Bech32m `dash`.
     Mainnet,
-    /// Testnet, devnet and regtest: base58 `y`/`8`.
+    /// Testnet, devnet and regtest: base58 `y`/`8`, Bech32m `tdash`.
     Testnet,
 }
 
 impl AddressPrefix {
+    const ALL: [AddressPrefix; 2] = [AddressPrefix::Mainnet, AddressPrefix::Testnet];
+
+    /// A network whose addresses are encoded with this prefix.
+    fn network(self) -> Network {
+        match self {
+            AddressPrefix::Mainnet => Network::Mainnet,
+            AddressPrefix::Testnet => Network::Testnet,
+        }
+    }
+
+    /// Returns the prefix whose Bech32m human-readable part `s` is under, in either case.
+    ///
+    /// A string too long for Bech32m is under none, so its length alone refuses it.
+    fn of_bech32m(s: &str) -> Option<Self> {
+        if s.len() > MAX_BECH32M_LEN {
+            return None;
+        }
+        let (hrp, _) = s.rsplit_once('1')?;
+        Self::ALL
+            .into_iter()
+            .find(|prefix| hrp.eq_ignore_ascii_case(prefix.network().addr_params().bech32_hrp))
+    }
+
     /// Determines the prefix an address built for `network` is encoded with.
     fn for_network(network: Network) -> Self {
         match network {
@@ -425,6 +557,8 @@ struct AddressInner {
 ///
 /// * [BIP13 - Address Format for pay-to-script-hash](https://github.com/bitcoin/bips/blob/master/bip-0013.mediawiki)
 /// * [BIP16 - Pay to Script Hash](https://github.com/bitcoin/bips/blob/master/bip-0016.mediawiki)
+/// * [DIP18 - Dash Platform Payment Address Encodings](https://github.com/dashpay/dips/blob/master/dip-0018.md),
+///   whose Bech32m layout and human-readable parts a P2MR address uses with type byte `0x30`
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 ///
 /// The `#[repr(transparent)]` attribute is used to guarantee that the layout of the
@@ -543,6 +677,7 @@ impl<C> bincode::Decode<C> for AddressType {
         match val {
             0 => Ok(AddressType::P2pkh),
             1 => Ok(AddressType::P2sh),
+            2 => Ok(AddressType::P2mr),
             _ => Err(bincode::error::DecodeError::OtherString("invalid address type".to_string())),
         }
     }
@@ -557,6 +692,7 @@ impl<'de, C> bincode::BorrowDecode<'de, C> for AddressType {
         match val {
             0 => Ok(AddressType::P2pkh),
             1 => Ok(AddressType::P2sh),
+            2 => Ok(AddressType::P2mr),
             _ => Err(bincode::error::DecodeError::OtherString("invalid address type".to_string())),
         }
     }
@@ -583,25 +719,23 @@ impl<V: NetworkValidation> Address<V> {
     /// `address_type_internal`.
     ///
     /// # Returns
-    /// None if unknown or non-standard.
+    /// None if unknown.
     fn address_type_internal(&self) -> Option<AddressType> {
         match self.payload() {
             Payload::PubkeyHash(_) => Some(AddressType::P2pkh),
             Payload::ScriptHash(_) => Some(AddressType::P2sh),
+            Payload::MerkleRoot(_) => Some(AddressType::P2mr),
         }
     }
 
     /// Format the address for the usage by `Debug` and `Display` implementations.
     fn fmt_internal(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
-        let addr_params = match self.0.prefix {
-            AddressPrefix::Mainnet => Network::Mainnet,
-            _ => Network::Testnet,
-        }
-        .addr_params();
+        let addr_params = self.0.prefix.network().addr_params();
         let encoding = AddressEncoding {
             payload: self.payload(),
             p2pkh_prefix: addr_params.pubkey_addr,
             p2sh_prefix: addr_params.script_addr,
+            bech32_hrp: Hrp::parse_unchecked(addr_params.bech32_hrp),
         };
 
         use fmt::Display;
@@ -644,10 +778,21 @@ impl Address {
         Ok(Address::new(network, Payload::p2sh(script)?))
     }
 
+    /// Creates a pay to Merkle root address from the root of a script tree.
+    ///
+    /// Until post-quantum outputs are active on the chain, anyone can spend such an output.
+    #[inline]
+    pub fn p2mr(merkle_root: ScriptMerkleRoot, network: Network) -> Address {
+        Address::new(network, Payload::MerkleRoot(merkle_root))
+    }
+
     /// Gets the address type of the address.
     ///
+    /// A type says what the address is, not that it is standard to pay or spend:
+    /// see [`is_spend_standard`](Self::is_spend_standard).
+    ///
     /// # Returns
-    /// None if unknown or non-standard.
+    /// None if unknown.
     #[inline]
     pub fn address_type(&self) -> Option<AddressType> {
         self.address_type_internal()
@@ -663,14 +808,16 @@ impl Address {
     /// can use this method to check whether or not they can spend from this address.
     /// </details>
     ///
+    /// P2MR is the exception: it is not standard, and a sender must not pay it yet. No
+    /// network has activated post-quantum outputs, and until one does anyone can spend them.
     pub fn is_spend_standard(&self) -> bool {
-        self.address_type().is_some()
+        matches!(self.address_type(), Some(AddressType::P2pkh | AddressType::P2sh))
     }
 
     /// Checks whether or not the address is following Dash standardness rules.
     #[deprecated(since = "0.30.0", note = "Use Address::is_spend_standard instead")]
     pub fn is_standard(&self) -> bool {
-        self.address_type().is_some()
+        self.is_spend_standard()
     }
 
     /// Constructs an [`Address`] from an output script (`scriptPubkey`).
@@ -837,7 +984,16 @@ impl FromStr for Address<NetworkUnchecked> {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Address<NetworkUnchecked>, Error> {
-        // Dash only supports base58 addresses (P2PKH and P2SH)
+        if let Some(prefix) = AddressPrefix::of_bech32m(s) {
+            let payload = Payload::from_bech32m(s)?;
+            return Ok(Address(
+                AddressInner {
+                    payload,
+                    prefix,
+                },
+                PhantomData,
+            ));
+        }
         if s.len() > 50 {
             return Err(Error::InvalidBase58PayloadLength(s.len() * 11 / 15));
         }
@@ -872,8 +1028,12 @@ impl FromStr for Address<NetworkUnchecked> {
 mod tests {
     use core::str::FromStr;
 
+    use bech32::Fe32;
+    use bech32::primitives::iter::{ByteIterExt, Fe32IterExt};
+    use test_case::test_case;
+
     use super::*;
-    use crate::Network::{Mainnet, Testnet};
+    use crate::Network::{Devnet, Mainnet, Regtest, Testnet};
     use crate::crypto::key::PublicKey;
 
     fn roundtrips(addr: &Address) {
@@ -1138,6 +1298,143 @@ mod tests {
         assert!(!address.is_related_to_pubkey(&unused_pubkey))
     }
 
+    #[test_case(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "dash1xqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p735sl35",
+        "tdash1xqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p7w4yukl";
+        "counting root"
+    )]
+    #[test_case(
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "dash1xqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqslvm72",
+        "tdash1xqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq07ccep";
+        "zero root"
+    )]
+    #[test_case(
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "dash1xrllllllllllllllllllllllllllllllllllllllllllllllllll7y4cvuf",
+        "tdash1xrllllllllllllllllllllllllllllllllllllllllllllllllll7m5v0mz";
+        "ones root"
+    )]
+    #[test_case(
+        "3f8180dc28dbfc8ff9995b8052ba808c3a85b9f8e3053fb8e011ac3c83290749",
+        "dash1xqlcrqxu9rdlerlen9dcq546szxr4pdelr3s20acuqg6c0yr9yr5jj0jd38",
+        "tdash1xqlcrqxu9rdlerlen9dcq546szxr4pdelr3s20acuqg6c0yr9yr5jdwxwkv";
+        "root of a one-leaf tree"
+    )]
+    #[test_case(
+        "e359b5d92990b29500572cad9b78541064b4ba656c89673d728c7b8b8c909fa0",
+        "dash1xr34ndwe9xgt99gq2uk2mxmc2sgxfd96v4kgjeeaw2x8hzuvjz06qzed3gd",
+        "tdash1xr34ndwe9xgt99gq2uk2mxmc2sgxfd96v4kgjeeaw2x8hzuvjz06qacej0x";
+        "root of a two-leaf tree"
+    )]
+    fn test_p2mr_address(root: &str, mainnet: &str, testnet: &str) {
+        let script = ScriptBuf::from_hex(&format!("5220{root}")).unwrap();
+        let root = root.parse::<ScriptMerkleRoot>().unwrap();
+
+        for (network, string) in [(Mainnet, mainnet), (Testnet, testnet)] {
+            let addr = Address::p2mr(root, network);
+            assert_eq!(addr.script_pubkey(), script);
+            assert_eq!(addr.to_string(), string);
+            assert_eq!(addr.address_type(), Some(AddressType::P2mr));
+            assert!(!addr.is_spend_standard());
+            assert_eq!(addr.as_unchecked().payload_to_vec(), root.to_byte_array());
+            assert_eq!(Address::from_str(&string.to_uppercase()).unwrap().assume_checked(), addr);
+            roundtrips(&addr);
+        }
+
+        let parsed = Address::from_str(testnet).unwrap();
+        assert!([Testnet, Devnet, Regtest].iter().all(|n| parsed.is_valid_for_network(*n)));
+        assert!(parsed.require_network(Mainnet).is_err());
+        assert!(Address::from_str(mainnet).unwrap().require_network(Testnet).is_err());
+    }
+
+    #[test_case(
+        "dash1xyqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p7tt9qjr"
+        => Err(Error::ReservedAddressType(0x31));
+        "type after p2mr"
+    )]
+    #[test_case(
+        "dash1cqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p7neuzxg"
+        => Err(Error::ReservedAddressType(0xc0));
+        "type kept for ecdsa outputs"
+    )]
+    #[test_case(
+        "dash1kqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p7dq2ayc"
+        => Err(Error::NonCoreAddressType(0xb0));
+        "platform type"
+    )]
+    #[test_case(
+        "dash1xqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv7d864u"
+        => Err(Error::InvalidBech32mPayloadLength(21));
+        "20-byte root"
+    )]
+    #[test_case(
+        "dash1xqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p7ygqn5k"
+        => Err(Error::Bech32m(Bech32mError::Checksum(ChecksumError::InvalidResidue)));
+        "bech32 checksum"
+    )]
+    #[test_case(
+        "dash1xqqqzqsrqszsvpcgpy9qkrqdpq83qygjzv2p29shrqv35xcur50p735sl35"
+        => Err(Error::Bech32m(Bech32mError::Checksum(ChecksumError::InvalidResidue)));
+        "one substitution"
+    )]
+    #[test_case(
+        "dash1xqqqzQsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p735sl35"
+        => matches Err(Error::Bech32m(Bech32mError::Parse(_)));
+        "mixed case"
+    )]
+    #[test_case(
+        "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"
+        => matches Err(Error::InvalidBase58PayloadLength(_));
+        "another prefix"
+    )]
+    fn test_p2mr_address_refused(s: &str) -> Result<Address<NetworkUnchecked>, Error> {
+        Address::from_str(s)
+    }
+
+    /// Spells five-bit groups as a Bech32m string, for payloads no encoder writes.
+    fn bech32m_of_groups(groups: impl Iterator<Item = Fe32>) -> String {
+        let hrp = Hrp::parse("dash").unwrap();
+        groups.with_checksum::<Bech32m>(&hrp).chars().collect()
+    }
+
+    #[test]
+    fn test_p2mr_address_over_bech32m_length_refused() {
+        let hrp = Hrp::parse("dash").unwrap();
+        let longest = bech32::encode_lower::<Bech32m>(hrp, &[P2MR_TYPE_BYTE; 49]).unwrap();
+        assert_eq!(longest.len(), MAX_BECH32M_LEN);
+        assert_eq!(Address::from_str(&longest), Err(Error::InvalidBech32mPayloadLength(49)));
+
+        let too_long = bech32::encode_lower::<Bech32m>(hrp, &[P2MR_TYPE_BYTE; 50]).unwrap();
+        assert_eq!(
+            Address::from_str(&too_long),
+            Err(Error::InvalidBase58PayloadLength(too_long.len() * 11 / 15))
+        );
+    }
+
+    #[test]
+    fn test_p2mr_address_padding_refused() {
+        let payload = [&[P2MR_TYPE_BYTE][..], &[0xab; 32]].concat();
+        let groups: Vec<Fe32> = payload.iter().copied().bytes_to_fes().collect();
+        let addr = Address::p2mr(ScriptMerkleRoot::from_byte_array([0xab; 32]), Mainnet);
+        assert_eq!(bech32m_of_groups(groups.iter().copied()), addr.to_string());
+
+        let mut non_zero = groups.clone();
+        let last = non_zero.last_mut().unwrap();
+        *last = Fe32::try_from(last.to_u8() | 1).unwrap();
+        assert_eq!(
+            Address::from_str(&bech32m_of_groups(non_zero.into_iter())),
+            Err(Error::Bech32m(Bech32mError::Padding(PaddingError::NonZero)))
+        );
+
+        let too_much = groups.into_iter().chain([Fe32::Q]);
+        assert_eq!(
+            Address::from_str(&bech32m_of_groups(too_much)),
+            Err(Error::Bech32m(Bech32mError::Padding(PaddingError::TooMuch)))
+        );
+    }
+
     #[test]
     fn test_fail_address_from_script() {
         // Test that unrecognized scripts fail
@@ -1152,6 +1449,24 @@ mod tests {
     fn valid_address_parses_correctly() {
         let addr = AddressType::from_str("p2pkh").expect("false negative while parsing address");
         assert_eq!(addr, AddressType::P2pkh);
+
+        let addr = AddressType::P2mr.to_string().parse::<AddressType>();
+        assert_eq!(addr, Ok(AddressType::P2mr));
+    }
+
+    #[test]
+    #[cfg(feature = "bincode")]
+    fn address_type_bincode_round_trips() {
+        let config = bincode::config::standard();
+        for (address_type, byte) in
+            [(AddressType::P2pkh, 0), (AddressType::P2sh, 1), (AddressType::P2mr, 2)]
+        {
+            assert_eq!(bincode::encode_to_vec(address_type, config).unwrap(), [byte]);
+            let owned: AddressType = bincode::decode_from_slice(&[byte], config).unwrap().0;
+            let borrowed: AddressType =
+                bincode::borrow_decode_from_slice(&[byte], config).unwrap().0;
+            assert_eq!((owned, borrowed), (address_type, address_type));
+        }
     }
 
     #[test]
@@ -1166,6 +1481,8 @@ mod tests {
         let addresses = [
             "XgjvsEewx8SHii5SFYM856eU2qGrJuZ3AN", // P2PKH
             "7fH3aFXJ5TWv5eNScx7m4FCf3XD27mXYHq", // P2SH
+            "dash1xqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p735sl35", // P2MR
+            "dash1xrllllllllllllllllllllllllllllllllllllllllllllllllll7y4cvuf", // P2MR
         ];
         for addr in &addresses {
             let addr = Address::from_str(addr).unwrap().require_network(Network::Mainnet).unwrap();
@@ -1207,6 +1524,7 @@ mod tests {
     fn serde_deserialize_network_checked_agrees_with_bincode_decode() {
         let testnet_strings = [
             "yWZBnVvSxS5xSq27dHVAJpuqbt7vvwGFL1", // P2PKH
+            "tdash1xqqqzqsrqszsvpcgpy9qkrqdpc83qygjzv2p29shrqv35xcur50p7w4yukl", // P2MR
         ];
         for s in testnet_strings {
             let unchecked = Address::<NetworkUnchecked>::from_str(s).unwrap();

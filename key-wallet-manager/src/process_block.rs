@@ -67,6 +67,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
         let mut relevant_positions: BTreeMap<WalletId, BTreeSet<usize>> = BTreeMap::new();
         let mut listed_txids: HashSet<Txid> = HashSet::new();
 
+        let mut account_balances = self.snapshot_account_balances();
         // A transaction can pay an address that a later transaction of this
         // block derives. So every wallet that derived addresses checks the
         // whole block again, until none derives more.
@@ -145,6 +146,9 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
                     };
                     let released_outpoints =
                         per_wallet_released.remove(&wallet_id).unwrap_or_default();
+                    let current = info.account_balances();
+                    let prior =
+                        account_balances.insert(wallet_id, current.clone()).unwrap_or_default();
                     let event = WalletEvent::TransactionsSwept {
                         wallet_id,
                         txids,
@@ -152,7 +156,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
                         winner_block: Some(tx_info),
                         released_outpoints,
                         balance: info.balance(),
-                        account_balances: BTreeMap::new(),
+                        account_balances: diff_account_balances(&prior, &current),
                     };
                     self.emit_event(event);
                 }
@@ -208,6 +212,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             }
             None => TransactionContext::Mempool,
         };
+        // Taken before the check, as a sweep refreshes the cached balances on its own.
+        let prior_account_balances = self.snapshot_account_balances();
         let CheckTransactionsResult {
             affected_wallets,
             new_addresses: mut per_wallet_derived,
@@ -229,22 +235,22 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             0
         };
 
-        // Refresh cached balances for affected wallets before emitting so
-        // every event carries a post-change balance, snapshotting before
-        // and after to surface only accounts whose balance actually
-        // changed. The cached `.balance` field is stale until
-        // `update_balance()` runs, so the pre-snapshot taken here captures
-        // the pre-transaction state.
+        // Refresh cached balances before emitting so every event carries a
+        // post-change balance, and surface only accounts whose balance
+        // actually changed. A winner that does not concern a wallet can still
+        // sweep one of its transactions.
         let mut per_wallet_account_diff: BTreeMap<
             WalletId,
             BTreeMap<AccountType, WalletCoreBalance>,
         > = BTreeMap::new();
-        for wallet_id in &affected_wallets {
+        for (wallet_id, prior) in &prior_account_balances {
+            if !affected_wallets.contains(wallet_id) && !per_wallet_swept.contains_key(wallet_id) {
+                continue;
+            }
             if let Some(info) = self.wallet_infos.get_mut(wallet_id) {
-                let prior = info.account_balances();
                 info.update_balance();
                 let current = info.account_balances();
-                per_wallet_account_diff.insert(*wallet_id, diff_account_balances(&prior, &current));
+                per_wallet_account_diff.insert(*wallet_id, diff_account_balances(prior, &current));
             }
         }
 
@@ -447,7 +453,8 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
     }
 
     fn wallet_account_generation(&self, wallet_id: &WalletId) -> u64 {
-        self.wallet_infos.get(wallet_id).map(|info| info.account_generation()).unwrap_or(0)
+        let past = self.past_generations.get(wallet_id).copied().unwrap_or(0);
+        past + self.wallet_infos.get(wallet_id).map(|info| info.account_generation()).unwrap_or(0)
     }
 
     fn update_wallet_synced_height(&mut self, wallet_id: &WalletId, height: CoreBlockHeight) {
@@ -574,10 +581,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
         // `mark_instant_send_utxos` recomputes balances internally when any
         // UTXO is newly marked, so we have to snapshot per-account balances
         // up front to surface the diff afterwards.
-        let mut prior_account_balances: BTreeMap<
-            WalletId,
-            BTreeMap<AccountType, WalletCoreBalance>,
-        > = self.wallet_infos.iter().map(|(id, info)| (*id, info.account_balances())).collect();
+        let mut prior_account_balances = self.snapshot_account_balances();
 
         let mut affected_wallets = Vec::new();
         for (wallet_id, info) in self.wallet_infos.iter_mut() {

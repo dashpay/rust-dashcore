@@ -191,7 +191,8 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
             events.push(SyncEvent::BlockProcessed {
                 block_hash: *block.hash(),
                 height,
-                wallets,
+                // No scan asked for this pass, so it ends no wait.
+                wallets: BTreeSet::new(),
                 new_scripts: result.new_scripts,
                 confirmed_txids,
             });
@@ -350,9 +351,11 @@ mod tests {
         assert_eq!(mock.sent_messages().await, vec![get_block(hash)]);
 
         let peer = test_socket_address(1);
-        let result =
-            manager.handle_message(peer, NetworkMessage::Block(invalid).into(), &network).await;
-        assert!(result.is_err(), "{result:?}");
+        let events = manager
+            .handle_message(peer, NetworkMessage::Block(invalid).into(), &network)
+            .await
+            .unwrap();
+        assert!(events.is_empty());
         assert_eq!(mock.banned_peers().await, vec![peer]);
         assert_eq!(mock.sent_messages().await, vec![get_block(hash), get_block(hash)]);
     }
@@ -399,7 +402,7 @@ mod tests {
     }
 
     /// A re-application reports its own `BlockProcessed` with the scripts it
-    /// derived, but does not count as another processed block.
+    /// derived, but no wallet, and does not count as another processed block.
     #[tokio::test]
     async fn test_process_buffered_blocks_reapplies_requested_stored_block() {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
@@ -442,7 +445,7 @@ mod tests {
         let derived_scripts = BTreeMap::from([(MOCK_WALLET_ID, vec![derived.script_pubkey()])]);
         assert_eq!(
             reported,
-            vec![(100, &wallets, &BTreeMap::new()), (200, &wallets, &derived_scripts)]
+            vec![(100, &wallets, &BTreeMap::new()), (200, &BTreeSet::new(), &derived_scripts)]
         );
 
         let processed = wallet.read().await.processed_blocks();
