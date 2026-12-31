@@ -3,7 +3,8 @@
 
 use bincode::config::standard;
 use bincode::Encode;
-use key_wallet::account::{AccountCollection, AccountType};
+use key_wallet::account::account_collection::DashpayAccountKey;
+use key_wallet::account::{Account, AccountCollection, AccountType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{ChildIndex, Mnemonic, Network, Seed, Wallet};
 
@@ -80,6 +81,12 @@ fn framed(wallet: &[u8]) -> Vec<u8> {
 
 fn refusal(bytes: &[u8]) -> String {
     Wallet::restore(bytes).unwrap_err().to_string()
+}
+
+fn assert_no_backup(wallet: &Wallet, reason: &str) {
+    let error = wallet.backup().unwrap_err().to_string();
+    assert!(error.contains("Failed to backup wallet") && error.contains(reason), "{error}");
+    assert!(refusal(&framed(&encoded(wallet))).contains(reason));
 }
 
 #[test]
@@ -174,6 +181,7 @@ fn an_account_under_another_type_is_refused_only_where_the_layouts_differ() {
         let restored = Wallet::restore(&older_backup(&wallet, bls, eddsa)).unwrap();
         assert_eq!(encoded(&restored), encoded(&wallet));
     }
+    assert_eq!(encoded(&Wallet::restore(&wallet.backup().unwrap()).unwrap()), encoded(&wallet));
 
     let mut other_class = wallet.clone();
     let payment = other_class.accounts.platform_payment_accounts.values_mut().next().unwrap();
@@ -184,11 +192,34 @@ fn an_account_under_another_type_is_refused_only_where_the_layouts_differ() {
     for (bls, eddsa) in layouts {
         assert!(refusal(&older_backup(&other_class, bls, eddsa)).contains("under its own type"));
     }
+    assert_no_backup(&other_class, "under its own type");
 
     wallet.add_account(receiving(1), None).unwrap();
     *wallet.accounts.dashpay_receival_accounts.values_mut().next().unwrap() = account;
     for (bls, eddsa) in layouts {
         assert!(refusal(&older_backup(&wallet, bls, eddsa)).contains("under its own type"));
     }
-    assert_eq!(encoded(&Wallet::restore(&wallet.backup().unwrap()).unwrap()), encoded(&wallet));
+    assert_no_backup(&wallet, "under its own type");
+}
+
+#[test]
+fn a_wallet_too_large_to_restore_gets_no_backup() {
+    let mut wallet = mnemonic_wallet().to_watch_only();
+    let account = wallet.accounts.standard_bip44_accounts[&index(0)].clone();
+    let too_many = (64 << 20) / size_of::<(DashpayAccountKey, Account)>() + 1;
+    for number in 0..too_many {
+        let mut user_identity_id = [0; 32];
+        user_identity_id[..size_of::<usize>()].copy_from_slice(&number.to_be_bytes());
+        let account_type = AccountType::DashpayReceivingFunds {
+            index: index(0),
+            user_identity_id,
+            friend_identity_id: [0; 32],
+        };
+        let account = Account {
+            account_type,
+            ..account.clone()
+        };
+        wallet.accounts.insert(account).unwrap();
+    }
+    assert_no_backup(&wallet, "LimitExceeded");
 }

@@ -14,6 +14,9 @@ impl Wallet {
     /// The backup contains the wallet's secrets unencrypted. Builds with any features can restore
     /// it, but older versions of this crate can't.
     ///
+    /// This fails if [`Wallet::restore`] would refuse the backup, for example because
+    /// [`Wallet::accounts`] has a DashPay account under another key than its own.
+    ///
     /// # Returns
     /// A `Vec<u8>` containing the serialized wallet data
     ///

@@ -20,7 +20,7 @@
 //! byte is the network's number.
 
 use core::fmt::Display;
-use core::{ptr, result};
+use core::{mem, ptr, result};
 
 use bincode::config::{self, Configuration, Limit, LittleEndian, Varint};
 use bincode::de::Decoder;
@@ -28,6 +28,7 @@ use bincode::enc::write::SizeWriter;
 use bincode::enc::Encoder;
 use bincode::error::{DecodeError, EncodeError};
 use bincode::{Decode, Encode};
+use zeroize::Zeroizing;
 
 use super::unsupported_accounts::UnsupportedAccounts;
 use super::{Wallet, WalletType};
@@ -40,6 +41,8 @@ const VERSION: u8 = 1;
 const RESERVED: [u8; 12] = [0; 12];
 /// Magic, version, flags and length.
 const HEADER_LEN: usize = MAGIC.len() + 6;
+
+const MISPLACED: DecodeError = DecodeError::Other("an account is not under its own type");
 
 /// The most bytes that lengths in a file may claim, far above any real wallet.
 const DECODE_LIMIT: usize = 64 * 1024 * 1024;
@@ -85,22 +88,42 @@ fn refused(reason: impl Display) -> Error {
     Error::Serialization(format!("Failed to restore wallet: {reason}"))
 }
 
+fn not_backed_up(reason: impl Display) -> Error {
+    Error::Serialization(format!("Failed to backup wallet: {reason}"))
+}
+
 pub(super) fn encode(wallet: &Wallet) -> Result<Vec<u8>> {
-    let failed = |e| Error::Serialization(format!("Failed to backup wallet: {e}"));
-    let wallet = StoredWallet(wallet);
+    let Wallet {
+        network,
+        wallet_id,
+        wallet_type,
+        accounts,
+        unsupported_accounts,
+    } = wallet;
+    let root = (network, wallet_id, wallet_type);
+    let accounts = AllAccounts {
+        supported: accounts,
+        unsupported: unsupported_accounts,
+    };
     let mut size = SizeWriter::default();
-    bincode::encode_into_writer(&wallet, &mut size, config::standard()).map_err(failed)?;
-    let len = u32::try_from(size.bytes_written)
-        .map_err(|_| Error::Serialization("Failed to backup wallet: it is too large".into()))?;
+    bincode::encode_into_writer((&root, &accounts), &mut size, config::standard())
+        .map_err(not_backed_up)?;
+    let len = u32::try_from(size.bytes_written).map_err(|_| not_backed_up("it is too large"))?;
 
     // Sized up front, so that no copy of the secrets is left behind by growing.
-    let mut out = Vec::with_capacity(HEADER_LEN + size.bytes_written + RESERVED.len());
+    let mut out =
+        Zeroizing::new(Vec::with_capacity(HEADER_LEN + size.bytes_written + RESERVED.len()));
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&[VERSION, 0]);
     out.extend_from_slice(&len.to_le_bytes());
-    bincode::encode_into_std_write(&wallet, &mut out, config::standard()).map_err(failed)?;
+    bincode::encode_into_std_write(root, &mut *out, config::standard()).map_err(not_backed_up)?;
+    let accounts_at = out.len();
+    bincode::encode_into_std_write(&accounts, &mut *out, config::standard())
+        .map_err(not_backed_up)?;
+    // Only the accounts can be too many or misplaced, and reading the rest would copy the secrets.
+    decode_all_accounts(&out[accounts_at..]).map_err(not_backed_up)?;
     out.extend_from_slice(&RESERVED);
-    Ok(out)
+    Ok(mem::take(&mut *out))
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Wallet> {
@@ -126,13 +149,13 @@ fn decode_versioned(file: &[u8]) -> Result<Wallet> {
         return Err(refused("it has data that this version of key-wallet doesn't know"));
     }
     let (root, accounts) = decode_root(wallet)?;
-    Ok(root.with(decode_accounts(accounts, Places::ALL)?))
+    Ok(root.with(decode_all_accounts(accounts).map_err(refused)?))
 }
 
 fn decode_unversioned(bytes: &[u8]) -> Result<Wallet> {
     let (root, bytes) = decode_root(bytes)?;
     let mut misplaced = false;
-    let mut refusal = refused("no layout fits");
+    let mut refusal = DecodeError::Other("no layout fits");
     for places in UNVERSIONED {
         match decode_accounts(bytes, places) {
             Ok(accounts) if accounts.are_in_place() => return Ok(root.with(accounts)),
@@ -141,9 +164,9 @@ fn decode_unversioned(bytes: &[u8]) -> Result<Wallet> {
         }
     }
     if misplaced {
-        refusal = refused("an account is not under its own type");
+        refusal = MISPLACED;
     }
-    Err(refusal)
+    Err(refused(refusal))
 }
 
 type Config = Configuration<LittleEndian, Varint, Limit<DECODE_LIMIT>>;
@@ -154,12 +177,19 @@ fn decode_root(bytes: &[u8]) -> Result<(StoredRoot, &[u8])> {
     Ok((root, bytes.get(read..).unwrap_or_default()))
 }
 
-fn decode_accounts(bytes: &[u8], places: Places) -> Result<StoredAccounts> {
+fn decode_accounts(bytes: &[u8], places: Places) -> result::Result<StoredAccounts, DecodeError> {
     let config: Config = config::standard().with_limit();
-    let (accounts, read) =
-        bincode::decode_from_slice_with_context(bytes, config, places).map_err(refused)?;
+    let (accounts, read) = bincode::decode_from_slice_with_context(bytes, config, places)?;
     if read != bytes.len() {
-        return Err(refused("bytes are left over"));
+        return Err(DecodeError::Other("bytes are left over"));
+    }
+    Ok(accounts)
+}
+
+fn decode_all_accounts(bytes: &[u8]) -> result::Result<StoredAccounts, DecodeError> {
+    let accounts = decode_accounts(bytes, Places::ALL)?;
+    if !accounts.are_in_place() {
+        return Err(MISPLACED);
     }
     Ok(accounts)
 }
@@ -184,19 +214,14 @@ impl StoredRoot {
     }
 }
 
-/// Writes a wallet with the places of all accounts.
-struct StoredWallet<'a>(&'a Wallet);
+/// Writes the places of all accounts.
+struct AllAccounts<'a> {
+    supported: &'a AccountCollection,
+    unsupported: &'a UnsupportedAccounts,
+}
 
-impl Encode for StoredWallet<'_> {
+impl Encode for AllAccounts<'_> {
     fn encode<E: Encoder>(&self, encoder: &mut E) -> result::Result<(), EncodeError> {
-        let Wallet {
-            network,
-            wallet_id,
-            wallet_type,
-            accounts,
-            unsupported_accounts,
-        } = self.0;
-        (network, wallet_id, wallet_type).encode(encoder)?;
         // Destructured whole, so that a new kind of account has to be added here.
         let AccountCollection {
             standard_bip44_accounts,
@@ -217,13 +242,13 @@ impl Encode for StoredWallet<'_> {
             dashpay_receival_accounts,
             dashpay_external_accounts,
             platform_payment_accounts,
-        } = accounts;
+        } = self.supported;
         let UnsupportedAccounts {
             #[cfg(not(feature = "bls"))]
                 operator_keys: provider_operator_keys,
             #[cfg(not(feature = "eddsa"))]
                 platform_keys: provider_platform_keys,
-        } = unsupported_accounts;
+        } = self.unsupported;
         standard_bip44_accounts.encode(encoder)?;
         standard_bip32_accounts.encode(encoder)?;
         coinjoin_accounts.encode(encoder)?;

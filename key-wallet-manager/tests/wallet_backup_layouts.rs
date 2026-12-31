@@ -339,11 +339,17 @@ fn refuses_a_damaged_bls_or_ed25519_account() {
         [&NEITHER[..at], place, &NEITHER[at..]].concat()
     };
     let (bls, eddsa) = (place(BLS), place(EDDSA));
-    for (account, other) in [(bls, eddsa), (eddsa, bls)] {
+    let empty = &[0][..];
+    for (account, other, before, after) in
+        [(bls, eddsa, &[][..], empty), (eddsa, bls, empty, &[][..])]
+    {
+        let both = |account: &[u8]| version_1(&with(&[before, account, after].concat()));
         assert!(Wallet::restore(&with(account)).is_ok());
+        assert!(Wallet::restore(&both(account)).is_ok());
         let mut account = account.to_vec();
         account[TYPE] = other[TYPE];
         assert_refused(&with(&account), "under its own type");
+        assert_refused(&both(&account), "under its own type");
     }
 
     assert_eq!(bls[KEY_LEN], 48);

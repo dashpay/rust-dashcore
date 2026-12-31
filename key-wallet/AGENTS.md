@@ -27,4 +27,4 @@ This crate handles key material. Correctness comes before performance, and priva
 
 ## Features
 
-`bls` and `eddsa` add BLS and Ed25519 accounts. `serde` and `bincode` add serialization, `bincode` is needed for backup and restore. `keep-finalized-transactions` keeps full records of ChainLocked transactions, which are otherwise reduced to their txids. Run `cargo test -p key-wallet --all-features` to cover every variant.
+`bls` and `eddsa` add BLS and Ed25519 accounts. `serde` and `bincode` add serialization, `bincode` is needed for backup and restore. `keep-finalized-transactions` keeps full records of ChainLocked transactions, which are otherwise reduced to their txids. Run `cargo test -p key-wallet --all-features` to cover every variant. What a build without `bls` or `eddsa` does with a wallet backup is tested in `key-wallet-manager/tests/wallet_backup_layouts.rs`, which `just test key-wallet-manager` runs with both features, one and neither.
