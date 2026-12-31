@@ -57,6 +57,9 @@ impl FiltersProgress {
     }
 
     /// Get the committed height (all batches up to this height fully processed).
+    ///
+    /// It stands still while filters below the stored ones are filled in. `processed`,
+    /// `last_activity`, `missing_below` and `percentage` move meanwhile.
     pub fn committed_height(&self) -> u32 {
         self.committed_height
     }
