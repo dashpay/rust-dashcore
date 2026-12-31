@@ -1548,13 +1548,14 @@ mod tests {
     use crate::client::ClientConfig;
     use crate::network::broker::request_keys;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilters, get_mnlistdiff, test_socket_address,
+    };
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
     use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
     use dashcore::network::message_filter::{CFHeaders, CFilter};
-    use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::{Block, BlockHash, Header, Network, Transaction};
     use futures::{poll, FutureExt};
     use std::slice;
@@ -2818,9 +2819,9 @@ mod tests {
     /// A peer ignores a request but answers each later one, as Dash Core does with a `getmnlistd`
     /// over its rate limit. A block proves the skip, a transaction does not.
     #[test_case(NetworkMessage::GetHeaders(GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0))), true; "getheaders")]
-    #[test_case(NetworkMessage::GetMnListD(GetMnListDiff { base_block_hash: BlockHash::dummy(1), block_hash: BlockHash::dummy(4) }), true; "getmnlistd")]
+    #[test_case(get_mnlistdiff(1), true; "getmnlistd")]
     #[test_case(get_cfheaders(1), true; "getcfheaders")]
-    #[test_case(NetworkMessage::GetMnListD(GetMnListDiff { base_block_hash: BlockHash::dummy(1), block_hash: BlockHash::dummy(4) }), false; "getmnlistd before transactions")]
+    #[test_case(get_mnlistdiff(1), false; "getmnlistd before transactions")]
     #[tokio::test(start_paused = true)]
     async fn an_ignored_request_leaves_a_peer_that_answers_later_ones(
         ignored: NetworkMessage,

@@ -171,7 +171,7 @@ struct Awaited {
 /// A message that answers a request.
 #[derive(Debug)]
 pub(super) struct Answer {
-    /// The request, if this completes its only reply.
+    /// The request, if this completes its only reply and is not an empty `headers`.
     pub(super) key: Option<RequestKey>,
     /// Requests sent before it and not since, which the peer passed over.
     pub(super) passed: Vec<RequestKey>,
@@ -320,7 +320,13 @@ impl Ledger {
         self.latency_ns.fetch_add(ns, Ordering::Relaxed);
         self.latency_count.fetch_add(1, Ordering::Relaxed);
         self.latency_max_ns.fetch_max(ns, Ordering::Relaxed);
-        answer.key = a.key;
+        // Only the tip's manager can use a reply without headers, and it releases the key itself.
+        let empty = match msg {
+            NetworkMessage::Headers(headers) => headers.is_empty(),
+            NetworkMessage::Headers2(m) => m.headers.is_empty(),
+            _ => false,
+        };
+        answer.key = a.key.filter(|_| !empty);
         Some(answer)
     }
 
@@ -334,11 +340,12 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilter_range, get_cfilters, get_mnlistdiff,
+    };
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
-    use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::{Block, Header};
     use test_case::test_case;
     use tokio::time;
@@ -357,13 +364,6 @@ mod tests {
 
     fn block(n: u32) -> NetworkMessage {
         NetworkMessage::Block(Block::dummy(n, Vec::new()))
-    }
-
-    fn get_mnlistdiff() -> NetworkMessage {
-        NetworkMessage::GetMnListD(GetMnListDiff {
-            base_block_hash: BlockHash::dummy(1),
-            block_hash: BlockHash::dummy(4),
-        })
     }
 
     fn headers2() -> NetworkMessage {
@@ -406,6 +406,18 @@ mod tests {
 
         ledger.settle(&reply, charged).await;
         assert_eq!(ledger.in_flight_bytes(), in_flight);
+    }
+
+    /// Returns whether the reply completes its request, so that it is no longer waited for.
+    #[test_case(NetworkMessage::Headers(vec![Header::dummy(2)]) => true; "with headers")]
+    #[test_case(NetworkMessage::Headers(Vec::new()) => false; "empty")]
+    #[test_case(headers2() => false; "empty and compressed")]
+    #[tokio::test]
+    async fn an_empty_headers_reply_completes_no_request(reply: NetworkMessage) -> bool {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        let compressed = matches!(reply, NetworkMessage::Headers2(_));
+        ledger.charge(&as_sent(&NetworkMessage::GetHeaders(locator()), compressed)).await;
+        ledger.settle(&reply, 100).await.expect("an answer").key.is_some()
     }
 
     /// A `cfheaders` counts only from the peer it was asked of, for that batch, and once. A peer
@@ -466,8 +478,8 @@ mod tests {
     #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), Some(cfilter(0)), block(2), get_cfilters(3) => true; "a filter batch before a block")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(1).block_hash()) => false; "a block asked again")]
     #[test_case(NetworkMessage::GetHeaders2(locator()), get_block(Header::dummy(2).block_hash()), None, block(2), get_cfilters(3) => true; "headers before a block")]
-    #[test_case(get_mnlistdiff(), get_cfheaders(2), None, NetworkMessage::CFHeaders(CFHeaders::dummy(2)), get_cfheaders(3) => true; "a masternode list before filter headers")]
-    #[test_case(get_mnlistdiff(), get_cfheaders(2), None, NetworkMessage::CFHeaders(CFHeaders::dummy(2)), get_mnlistdiff() => false; "a masternode list asked again")]
+    #[test_case(get_mnlistdiff(1), get_cfheaders(2), None, NetworkMessage::CFHeaders(CFHeaders::dummy(2)), get_cfheaders(3) => true; "a masternode list before filter headers")]
+    #[test_case(get_mnlistdiff(1), get_cfheaders(2), None, NetworkMessage::CFHeaders(CFHeaders::dummy(2)), get_mnlistdiff(1) => false; "a masternode list asked again")]
     #[tokio::test]
     async fn a_reply_settles_the_requests_its_peer_skipped(
         skipped: NetworkMessage,
