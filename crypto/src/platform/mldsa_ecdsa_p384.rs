@@ -10,7 +10,7 @@
 //! the label as its FIPS 204 context, and ECDSA P-384 with SHA-384. A signature verifies only
 //! if both halves do, so the caller's context binds both.
 //!
-//! The ECDSA half is encoded as [`crate::ecdsa_p384`] encodes it, not as the RFC does: a
+//! The ECDSA half is encoded as [`crate::platform::ecdsa_p384`] encodes it, not as the RFC does: a
 //! compressed point, `r || s` with the lower `s`, and the raw scalar. RFC public keys and
 //! signatures convert to this encoding with public operations only.
 
@@ -18,25 +18,23 @@ use hashes::sha512;
 use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
-use crate::ecdsa_p384::{
+use crate::mldsa::{
+    MlDsa65Error, MlDsa65PublicKey, MlDsa65SecretKey, MlDsa65Signature, MlDsaCtxStr,
+    MLDSA_65_PK_LEN, MLDSA_65_SEED_LEN, MLDSA_65_SIG_LEN, MLDSA_CTX_MAX_LEN,
+};
+use crate::platform::ecdsa_p384::{
     EcdsaP384Error, EcdsaP384PublicKey, EcdsaP384SecretKey, ECDSA_P384_PK_LEN,
     ECDSA_P384_SECRET_KEY_LEN, ECDSA_P384_SIG_LEN,
 };
-use crate::ml_dsa::{
-    MlDsa65Error, MlDsa65PublicKey, MlDsa65SecretKey, ML_DSA_65_PK_LEN, ML_DSA_65_SEED_LEN,
-    ML_DSA_65_SIG_LEN,
-};
-use crate::MAX_CONTEXT_LEN;
 
 /// Encoded public key length: the ML-DSA-65 key and the compressed P-384 point.
-pub const ML_DSA_65_ECDSA_P384_PK_LEN: usize = ML_DSA_65_PK_LEN + ECDSA_P384_PK_LEN;
+pub const MLDSA_65_ECDSA_P384_PK_LEN: usize = MLDSA_65_PK_LEN + ECDSA_P384_PK_LEN;
 
 /// Encoded signature length: the ML-DSA-65 signature and the P-384 `r || s`.
-pub const ML_DSA_65_ECDSA_P384_SIG_LEN: usize = ML_DSA_65_SIG_LEN + ECDSA_P384_SIG_LEN;
+pub const MLDSA_65_ECDSA_P384_SIG_LEN: usize = MLDSA_65_SIG_LEN + ECDSA_P384_SIG_LEN;
 
 /// Encoded private key length: the ML-DSA-65 seed and the P-384 scalar.
-pub const ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN: usize =
-    ML_DSA_65_SEED_LEN + ECDSA_P384_SECRET_KEY_LEN;
+pub const MLDSA_65_ECDSA_P384_SECRET_KEY_LEN: usize = MLDSA_65_SEED_LEN + ECDSA_P384_SECRET_KEY_LEN;
 
 /// `CompositeAlgorithmSignatures2025`, the prefix of every message representative.
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
@@ -49,18 +47,18 @@ const LABEL: &[u8] = b"COMPSIG-MLDSA65-ECDSA-P384-SHA512";
 pub enum MlDsa65EcdsaP384Error {
     /// The public key does not have the length of an encoded key.
     #[error(
-        "invalid ML-DSA-65 + ECDSA P-384 public key length {0} (expected {ML_DSA_65_ECDSA_P384_PK_LEN})"
+        "invalid ML-DSA-65 + ECDSA P-384 public key length {0} (expected {MLDSA_65_ECDSA_P384_PK_LEN})"
     )]
     InvalidPublicKeyLength(usize),
 
     /// The signature does not have the length of an encoded signature.
     #[error(
-        "invalid ML-DSA-65 + ECDSA P-384 signature length {0} (expected {ML_DSA_65_ECDSA_P384_SIG_LEN})"
+        "invalid ML-DSA-65 + ECDSA P-384 signature length {0} (expected {MLDSA_65_ECDSA_P384_SIG_LEN})"
     )]
     InvalidSignatureLength(usize),
 
     /// The context string is longer than RFC 10073 allows.
-    #[error("invalid ML-DSA-65 + ECDSA P-384 context length {0} (at most {MAX_CONTEXT_LEN})")]
+    #[error("invalid ML-DSA-65 + ECDSA P-384 context length {0} (at most {MLDSA_CTX_MAX_LEN})")]
     InvalidContextLength(usize),
 
     /// The ML-DSA-65 half failed.
@@ -83,10 +81,10 @@ impl MlDsa65EcdsaP384SecretKey {
     /// Reads the 32 byte ML-DSA-65 seed followed by the 48 byte P-384 scalar, as
     /// [`Self::from_parts`] does.
     pub fn from_bytes(
-        bytes: &[u8; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN],
+        bytes: &[u8; MLDSA_65_ECDSA_P384_SECRET_KEY_LEN],
     ) -> Result<Self, MlDsa65EcdsaP384Error> {
-        let (seed_bytes, scalar_bytes) = bytes.split_at(ML_DSA_65_SEED_LEN);
-        let mut seed = Zeroizing::new([0; ML_DSA_65_SEED_LEN]);
+        let (seed_bytes, scalar_bytes) = bytes.split_at(MLDSA_65_SEED_LEN);
+        let mut seed = Zeroizing::new([0; MLDSA_65_SEED_LEN]);
         let mut scalar = Zeroizing::new([0; ECDSA_P384_SECRET_KEY_LEN]);
         seed.copy_from_slice(seed_bytes);
         scalar.copy_from_slice(scalar_bytes);
@@ -96,12 +94,12 @@ impl MlDsa65EcdsaP384SecretKey {
     /// Builds the key from the ML-DSA-65 seed and the P-384 scalar, which must be between 1
     /// and `n - 1`. RFC 10073 section 3.1 forbids using either half in another key.
     pub fn from_parts(
-        ml_dsa_seed: &[u8; ML_DSA_65_SEED_LEN],
+        ml_dsa_seed: &[u8; MLDSA_65_SEED_LEN],
         ecdsa_scalar: &[u8; ECDSA_P384_SECRET_KEY_LEN],
     ) -> Result<Self, MlDsa65EcdsaP384Error> {
         let ecdsa = EcdsaP384SecretKey::from_bytes(ecdsa_scalar)?;
         Ok(Self {
-            ml_dsa: MlDsa65SecretKey::from_seed(ml_dsa_seed),
+            ml_dsa: MlDsa65SecretKey::from_bytes(ml_dsa_seed),
             ecdsa,
         })
     }
@@ -119,14 +117,14 @@ impl MlDsa65EcdsaP384SecretKey {
         &self,
         message: &[u8],
         context: &[u8],
-    ) -> Result<[u8; ML_DSA_65_ECDSA_P384_SIG_LEN], MlDsa65EcdsaP384Error> {
+    ) -> Result<[u8; MLDSA_65_ECDSA_P384_SIG_LEN], MlDsa65EcdsaP384Error> {
         let representative = message_representative(message, context_len(context)?, context);
-        let ml_dsa = self.ml_dsa.sign(&representative, LABEL)?;
+        let ml_dsa = self.ml_dsa.sign_message(&representative, MlDsaCtxStr::from_bytes(LABEL)?)?;
         let ecdsa = self.ecdsa.sign(&representative)?;
 
-        let mut signature = [0; ML_DSA_65_ECDSA_P384_SIG_LEN];
-        let (ml_dsa_half, ecdsa_half) = signature.split_at_mut(ML_DSA_65_SIG_LEN);
-        ml_dsa_half.copy_from_slice(&ml_dsa);
+        let mut signature = [0; MLDSA_65_ECDSA_P384_SIG_LEN];
+        let (ml_dsa_half, ecdsa_half) = signature.split_at_mut(MLDSA_65_SIG_LEN);
+        ml_dsa_half.copy_from_slice(&ml_dsa.to_bytes());
         ecdsa_half.copy_from_slice(&ecdsa);
         Ok(signature)
     }
@@ -143,21 +141,21 @@ impl MlDsa65EcdsaP384PublicKey {
     /// Decodes the ML-DSA-65 key followed by the compressed P-384 point. The point must be on
     /// the curve.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MlDsa65EcdsaP384Error> {
-        if bytes.len() != ML_DSA_65_ECDSA_P384_PK_LEN {
-            return Err(MlDsa65EcdsaP384Error::InvalidPublicKeyLength(bytes.len()));
-        }
-        let (ml_dsa, ecdsa) = bytes.split_at(ML_DSA_65_PK_LEN);
+        let (ml_dsa, ecdsa) = bytes
+            .split_first_chunk()
+            .filter(|(_, ecdsa)| ecdsa.len() == ECDSA_P384_PK_LEN)
+            .ok_or(MlDsa65EcdsaP384Error::InvalidPublicKeyLength(bytes.len()))?;
         let ecdsa = EcdsaP384PublicKey::from_bytes(ecdsa)?;
         Ok(Self {
-            ml_dsa: MlDsa65PublicKey::from_bytes(ml_dsa)?,
+            ml_dsa: MlDsa65PublicKey::from_bytes(ml_dsa),
             ecdsa,
         })
     }
 
     /// Returns the encoded public key.
-    pub fn to_bytes(&self) -> [u8; ML_DSA_65_ECDSA_P384_PK_LEN] {
-        let mut bytes = [0; ML_DSA_65_ECDSA_P384_PK_LEN];
-        let (ml_dsa, ecdsa) = bytes.split_at_mut(ML_DSA_65_PK_LEN);
+    pub fn to_bytes(&self) -> [u8; MLDSA_65_ECDSA_P384_PK_LEN] {
+        let mut bytes = [0; MLDSA_65_ECDSA_P384_PK_LEN];
+        let (ml_dsa, ecdsa) = bytes.split_at_mut(MLDSA_65_PK_LEN);
         ml_dsa.copy_from_slice(&self.ml_dsa.to_bytes());
         ecdsa.copy_from_slice(&self.ecdsa.to_bytes());
         bytes
@@ -171,12 +169,16 @@ impl MlDsa65EcdsaP384PublicKey {
         signature: &[u8],
     ) -> Result<(), MlDsa65EcdsaP384Error> {
         let context_len = context_len(context)?;
-        if signature.len() != ML_DSA_65_ECDSA_P384_SIG_LEN {
-            return Err(MlDsa65EcdsaP384Error::InvalidSignatureLength(signature.len()));
-        }
+        let (ml_dsa, ecdsa) = signature
+            .split_first_chunk()
+            .filter(|(_, ecdsa)| ecdsa.len() == ECDSA_P384_SIG_LEN)
+            .ok_or(MlDsa65EcdsaP384Error::InvalidSignatureLength(signature.len()))?;
         let representative = message_representative(message, context_len, context);
-        let (ml_dsa, ecdsa) = signature.split_at(ML_DSA_65_SIG_LEN);
-        self.ml_dsa.verify(&representative, LABEL, ml_dsa)?;
+        self.ml_dsa.verify_message(
+            &representative,
+            MlDsaCtxStr::from_bytes(LABEL)?,
+            &MlDsa65Signature::from_bytes(ml_dsa)?,
+        )?;
         self.ecdsa.verify(&representative, ecdsa)?;
         Ok(())
     }
@@ -201,15 +203,15 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::p384_encoding::test_utils::{
-        bytes, compress_trailing_point, unwrap_trailing_scalar,
-    };
-    use crate::platform_address::{
+    use crate::platform::address::{
         P2pqkhHash, P2pqshKeyHash, PLATFORM_KEY_TYPE_ML_DSA_65_ECDSA_P384,
     };
+    use crate::platform::p384_encoding::test_utils::{
+        bytes, compress_trailing_point, unwrap_trailing_scalar,
+    };
 
-    const SECRET_KEY: [u8; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN] =
-        [7; ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN];
+    const SECRET_KEY: [u8; MLDSA_65_ECDSA_P384_SECRET_KEY_LEN] =
+        [7; MLDSA_65_ECDSA_P384_SECRET_KEY_LEN];
     const MESSAGE: &[u8] = b"message";
     const CONTEXT: &[u8] = b"DASH_PLATFORM_ADDRESS";
 
@@ -233,7 +235,7 @@ mod tests {
 
     fn rfc_vector() -> RfcVector {
         let json: Value =
-            serde_json::from_str(include_str!("../tests/data/rfc10073_mldsa65_ecdsa_p384.json"))
+            serde_json::from_str(include_str!("../../tests/data/rfc10073_mldsa65_ecdsa_p384.json"))
                 .expect("parse the vector");
         let field = |name: &str| bytes(json[name].as_str().expect("a string field"));
         RfcVector {
@@ -248,13 +250,13 @@ mod tests {
 
     /// Converts an RFC 10073 public key to the encoding here by compressing its point.
     fn transcode_public_key(rfc_public_key: &[u8]) -> Vec<u8> {
-        compress_trailing_point(rfc_public_key, ML_DSA_65_PK_LEN)
+        compress_trailing_point(rfc_public_key, MLDSA_65_PK_LEN)
     }
 
     /// Converts an RFC 10073 signature to the encoding here: `r || s` out of the DER, with
     /// `n - s` for an `s` in the upper half.
     fn transcode_signature(rfc_signature: &[u8]) -> Vec<u8> {
-        let (ml_dsa, der) = rfc_signature.split_at(ML_DSA_65_SIG_LEN);
+        let (ml_dsa, der) = rfc_signature.split_at(MLDSA_65_SIG_LEN);
         let ecdsa = Signature::from_der(der).expect("decode the DER signature");
         [ml_dsa, &ecdsa.normalize_s().to_bytes()].concat()
     }
@@ -267,9 +269,9 @@ mod tests {
 
     #[test]
     fn sizes_are_the_sum_of_the_halves() {
-        assert_eq!(ML_DSA_65_ECDSA_P384_PK_LEN, 2001);
-        assert_eq!(ML_DSA_65_ECDSA_P384_SIG_LEN, 3405);
-        assert_eq!(ML_DSA_65_ECDSA_P384_SECRET_KEY_LEN, 80);
+        assert_eq!(MLDSA_65_ECDSA_P384_PK_LEN, 2001);
+        assert_eq!(MLDSA_65_ECDSA_P384_SIG_LEN, 3405);
+        assert_eq!(MLDSA_65_ECDSA_P384_SECRET_KEY_LEN, 80);
     }
 
     /// The RFC key pair and both RFC signatures, converted with public operations only,
@@ -288,7 +290,7 @@ mod tests {
         assert!(public_key.verify(&vector.message, &vector.context, &signature).is_err());
         assert!(public_key.verify(&vector.message, &[], &with_context).is_err());
 
-        let secret_key = unwrap_trailing_scalar(&vector.secret_key, ML_DSA_65_SEED_LEN)
+        let secret_key = unwrap_trailing_scalar(&vector.secret_key, MLDSA_65_SEED_LEN)
             .try_into()
             .expect("80 bytes");
         let secret_key =
@@ -306,7 +308,7 @@ mod tests {
         let public_key =
             MlDsa65EcdsaP384PublicKey::from_bytes(&transcode_public_key(&vector.public_key))
                 .expect("decode the RFC key");
-        let (ml_dsa, der) = vector.signature_with_context.split_at(ML_DSA_65_SIG_LEN);
+        let (ml_dsa, der) = vector.signature_with_context.split_at(MLDSA_65_SIG_LEN);
         let ecdsa = Signature::from_der(der).expect("decode the DER signature");
         let upper = [ml_dsa, &ecdsa.to_bytes()].concat();
 
@@ -377,8 +379,8 @@ mod tests {
         }
 
         let (first, second) = (&signatures[0], &signatures[1]);
-        let ml_dsa_of_first = [&first[..ML_DSA_65_SIG_LEN], &second[ML_DSA_65_SIG_LEN..]].concat();
-        let ecdsa_of_first = [&second[..ML_DSA_65_SIG_LEN], &first[ML_DSA_65_SIG_LEN..]].concat();
+        let ml_dsa_of_first = [&first[..MLDSA_65_SIG_LEN], &second[MLDSA_65_SIG_LEN..]].concat();
+        let ecdsa_of_first = [&second[..MLDSA_65_SIG_LEN], &first[MLDSA_65_SIG_LEN..]].concat();
         for context in [ADDRESS_CONTEXTS[0], ADDRESS_CONTEXTS[1]] {
             assert!(public_key.verify(MESSAGE, context, &ml_dsa_of_first).is_err());
             assert!(public_key.verify(MESSAGE, context, &ecdsa_of_first).is_err());
@@ -398,30 +400,31 @@ mod tests {
         ml_dsa_altered[0] ^= 1;
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &ml_dsa_altered),
-            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerificationFailed))
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
         );
 
         let mut ecdsa_altered = signature;
-        ecdsa_altered[ML_DSA_65_SIG_LEN] ^= 1;
+        ecdsa_altered[MLDSA_65_SIG_LEN] ^= 1;
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &ecdsa_altered),
             Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::VerificationFailed))
         );
 
-        let (seed, scalar) = SECRET_KEY.split_at(ML_DSA_65_SEED_LEN);
-        let standalone_ml_dsa = MlDsa65SecretKey::from_seed(seed.try_into().expect("32 bytes"))
-            .sign(MESSAGE, CONTEXT)
-            .expect("sign with ML-DSA-65 alone");
+        let (seed, scalar) = SECRET_KEY.split_at(MLDSA_65_SEED_LEN);
+        let standalone_ml_dsa = MlDsa65SecretKey::from_bytes(seed.try_into().expect("32 bytes"))
+            .sign_message(MESSAGE, MlDsaCtxStr::from_bytes(CONTEXT).expect("a short context"))
+            .expect("sign with ML-DSA-65 alone")
+            .to_bytes();
         let ecdsa_key =
             EcdsaP384SecretKey::from_bytes(scalar.try_into().expect("48 bytes")).expect("read");
         let standalone_ecdsa = ecdsa_key.sign(MESSAGE).expect("sign with ECDSA P-384 alone");
         let with_standalone_ml_dsa =
-            [&standalone_ml_dsa[..], &signature[ML_DSA_65_SIG_LEN..]].concat();
+            [&standalone_ml_dsa[..], &signature[MLDSA_65_SIG_LEN..]].concat();
         let with_standalone_ecdsa =
-            [&signature[..ML_DSA_65_SIG_LEN], &standalone_ecdsa[..]].concat();
+            [&signature[..MLDSA_65_SIG_LEN], &standalone_ecdsa[..]].concat();
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &with_standalone_ml_dsa),
-            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerificationFailed))
+            Err(MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::VerifyFailed))
         );
         assert_eq!(
             public_key.verify(MESSAGE, CONTEXT, &with_standalone_ecdsa),
@@ -429,13 +432,19 @@ mod tests {
         );
 
         let encoded_key = public_key.to_bytes();
-        let ml_dsa_key = &encoded_key[..ML_DSA_65_PK_LEN];
-        let (ml_dsa_half, ecdsa_half) = signature.split_at(ML_DSA_65_SIG_LEN);
-        let ml_dsa_key = MlDsa65PublicKey::from_bytes(ml_dsa_key).expect("decode the key");
+        let ml_dsa_key = &encoded_key[..MLDSA_65_PK_LEN];
+        let (ml_dsa_half, ecdsa_half) = signature.split_at(MLDSA_65_SIG_LEN);
+        let ml_dsa_key = MlDsa65PublicKey::from_bytes(ml_dsa_key.try_into().expect("1952 bytes"));
+        let ml_dsa_half = MlDsa65Signature::from_bytes(ml_dsa_half.try_into().expect("3309 bytes"))
+            .expect("decode the signature");
         for context in [CONTEXT, LABEL, &[]] {
             assert_eq!(
-                ml_dsa_key.verify(MESSAGE, context, ml_dsa_half),
-                Err(MlDsa65Error::VerificationFailed)
+                ml_dsa_key.verify_message(
+                    MESSAGE,
+                    MlDsaCtxStr::from_bytes(context).expect("a short context"),
+                    &ml_dsa_half
+                ),
+                Err(MlDsa65Error::VerifyFailed)
             );
         }
         assert_eq!(
@@ -456,14 +465,14 @@ mod tests {
         assert_eq!(MlDsa65EcdsaP384PublicKey::from_bytes(&encoded_key), Ok(public_key.clone()));
 
         let bytes = [&encoded_key[..], &[0; 48]].concat();
-        for len in [0, ML_DSA_65_PK_LEN, ML_DSA_65_ECDSA_P384_PK_LEN - 1, 2002, 2049] {
+        for len in [0, MLDSA_65_PK_LEN, MLDSA_65_ECDSA_P384_PK_LEN - 1, 2002, 2049] {
             assert_eq!(
                 MlDsa65EcdsaP384PublicKey::from_bytes(&bytes[..len]),
                 Err(MlDsa65EcdsaP384Error::InvalidPublicKeyLength(len))
             );
         }
         let bytes = [&signature[..], &[0; 8]].concat();
-        for len in [0, ML_DSA_65_SIG_LEN, ML_DSA_65_ECDSA_P384_SIG_LEN - 1, 3406, 3411] {
+        for len in [0, MLDSA_65_SIG_LEN, MLDSA_65_ECDSA_P384_SIG_LEN - 1, 3406, 3411] {
             assert_eq!(
                 public_key.verify(MESSAGE, CONTEXT, &bytes[..len]),
                 Err(MlDsa65EcdsaP384Error::InvalidSignatureLength(len))
@@ -471,23 +480,23 @@ mod tests {
         }
 
         let mut compact_form = encoded_key;
-        compact_form[ML_DSA_65_PK_LEN] = 0x05;
+        compact_form[MLDSA_65_PK_LEN] = 0x05;
         assert_eq!(
             MlDsa65EcdsaP384PublicKey::from_bytes(&compact_form),
             Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::InvalidPublicKey))
         );
 
         let mut zero_scalar = SECRET_KEY;
-        zero_scalar[ML_DSA_65_SEED_LEN..].fill(0);
+        zero_scalar[MLDSA_65_SEED_LEN..].fill(0);
         assert!(matches!(
             MlDsa65EcdsaP384SecretKey::from_bytes(&zero_scalar),
             Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::InvalidSecretKey))
         ));
         assert!(matches!(
-            MlDsa65EcdsaP384SecretKey::from_parts(&[7; ML_DSA_65_SEED_LEN], &[0; 48]),
+            MlDsa65EcdsaP384SecretKey::from_parts(&[7; MLDSA_65_SEED_LEN], &[0; 48]),
             Err(MlDsa65EcdsaP384Error::EcdsaP384(EcdsaP384Error::InvalidSecretKey))
         ));
-        let from_parts = MlDsa65EcdsaP384SecretKey::from_parts(&[7; ML_DSA_65_SEED_LEN], &[7; 48])
+        let from_parts = MlDsa65EcdsaP384SecretKey::from_parts(&[7; MLDSA_65_SEED_LEN], &[7; 48])
             .expect("read the key");
         assert_eq!(from_parts.public_key(), public_key);
 

@@ -10,14 +10,14 @@
 use core::fmt;
 
 #[cfg(feature = "bls")]
-use dash_pkc::__deps::rand_core::CryptoRng;
+use dash_pkc::__deps::rand_core::TryCryptoRng;
 #[cfg(feature = "bls")]
 use dash_pkc::bls24::{Bls24SecretKey as PkcSecretKey, Bls24SkShare as PkcSkShare};
 use dash_types::make_sbytes;
 #[cfg(feature = "bls")]
 use delegate::delegate;
 #[cfg(feature = "bls")]
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use super::BLS24_SK_LEN;
 #[cfg(feature = "bls")]
@@ -38,7 +38,7 @@ impl Bls24SkBytes {
 
 /// A BLS24-509 secret key.
 #[cfg(feature = "bls")]
-#[derive(Clone, Eq, PartialEq, Zeroize)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Bls24SecretKey(PkcSecretKey);
 
 #[cfg(feature = "bls")]
@@ -88,8 +88,8 @@ impl Bls24SecretKey {
     }
 
     /// Draws a random key from `rng`.
-    pub fn generate(rng: &mut impl CryptoRng) -> Self {
-        Self(PkcSecretKey::generate(rng))
+    pub fn generate<R: TryCryptoRng + ?Sized>(rng: &mut R) -> Result<Self, BlsError> {
+        PkcSecretKey::generate(rng).map(Self).map_err(|_| BlsError::EntropyUnavailable)
     }
 
     /// Whether `pubkey` is the public key of this key.
@@ -102,7 +102,7 @@ impl Bls24SecretKey {
         &self,
         threshold: usize,
         ids: &[BlsShareId],
-        rng: &mut impl CryptoRng,
+        rng: &mut impl TryCryptoRng,
     ) -> Result<Vec<Bls24SkShare>, BlsError> {
         Ok(self
             .0
@@ -211,8 +211,8 @@ mod tests {
         );
         assert_eq!(Bls24SecretKey::from_ikm(&[1; 31]).unwrap_err(), BlsError::InvalidKeyMaterial);
         assert_ne!(
-            Bls24SecretKey::generate(&mut CounterRng(0)),
-            Bls24SecretKey::generate(&mut CounterRng(1))
+            Bls24SecretKey::generate(&mut CounterRng(0)).unwrap(),
+            Bls24SecretKey::generate(&mut CounterRng(1)).unwrap()
         );
     }
 
