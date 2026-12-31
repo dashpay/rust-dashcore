@@ -528,9 +528,11 @@ impl ManagedCoreFundsAccount {
                     if let Some(held) = self.spent_before_funded.remove(&input.previous_output) {
                         self.unsettled_spends.entry(txid).or_default().push(held);
                     }
-                    // Not kept under the spend: a fork dropping it must not credit
-                    // a coin that only a claim kept out of `utxos`.
-                    self.claim_guarded_outputs.remove(&input.previous_output);
+                    // So is one a claim kept aside. A fork dropping the spend does not credit it:
+                    // `truncate_above` skips a coin that is still claimed.
+                    if let Some(kept) = self.claim_guarded_outputs.remove(&input.previous_output) {
+                        self.unsettled_spends.entry(txid).or_default().push(kept);
+                    }
 
                     if let Some(spent) = self.utxos.remove(&input.previous_output) {
                         tracing::debug!(

@@ -41,6 +41,7 @@ mod tests {
     use super::{ClientConfig, DashSpvClient};
     use crate::client::config::MempoolStrategy;
     use crate::error::MasternodeListNotCurrentError::{Disabled, NotRunning, Syncing};
+    use crate::storage::{FilterStorage, StorageManager};
     use crate::test_utils::MockNetworkManager;
     use crate::Network;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -176,6 +177,31 @@ mod tests {
         assert!(client.tip_header().await.is_some(), "the running client has its anchor stored");
         assert!(client.progress().await.masternodes().is_ok());
         client.stop().await;
+    }
+
+    #[tokio::test]
+    async fn stored_filters_start_height_is_the_lowest_stored_filter() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet().with_storage_path(temp_dir.path());
+        let client = offline_client(config.clone()).await;
+        assert_eq!(client.stored_filters_start_height().await, None);
+
+        {
+            let mut storage = client.storage.lock().await;
+            for height in 5_000..5_003 {
+                storage.store_filter(height, &[1, 2, 3]).await.unwrap();
+            }
+            // Saves the filters, as stopping a running client does.
+            storage.stop().await;
+        }
+        assert_eq!(client.stored_filters_start_height().await, Some(5_000));
+
+        drop(client);
+        let reopened = offline_client(config).await;
+        assert_eq!(reopened.stored_filters_start_height().await, Some(5_000));
+
+        reopened.clear_storage().await.unwrap();
+        assert_eq!(reopened.stored_filters_start_height().await, None);
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 //! The Dash hardened tree: hardened-only HMAC-SHA512 derivation with no curve arithmetic, as
-//! SLIP-0010 derives Ed25519, for the Platform keys BIP32 cannot derive. It has no extended public
-//! keys, so a watch-only wallet cannot derive these keys or their addresses.
+//! SLIP-0010 derives Ed25519, for the post-quantum keys BIP32 cannot derive. It has no extended
+//! public keys, so a watch-only wallet cannot derive these keys or their addresses.
 
 use dashcore_crypto::ecdsa_p384::{
     private_key_from_extra_random_bits, ECDSA_P384_EXTRA_RANDOM_BITS_LEN, ECDSA_P384_SECRET_KEY_LEN,
@@ -61,7 +61,7 @@ impl Node {
     }
 
     /// The halves of a composite are expanded under labels of their own, so neither is ever a
-    /// standalone key or a half of the other composite. RFC 10073 and the Composite ML-KEM
+    /// standalone key or a half of another composite. RFC 10073 and the Composite ML-KEM
     /// specification require that.
     fn private_key(&self, key_type: HardenedKeyType) -> Result<Zeroizing<Vec<u8>>> {
         match key_type {
@@ -80,6 +80,11 @@ impl Node {
                 b"Dash hardened ML_KEM_768_ECDH_P384 ML_KEM_768",
                 64,
                 b"Dash hardened ML_KEM_768_ECDH_P384 ECDH_P384",
+            ),
+            HardenedKeyType::MlDsa65EcdsaP384Hash256 => self.composite_private_key(
+                b"Dash hardened ML_DSA_65_ECDSA_P384_HASH256 ML_DSA_65",
+                32,
+                b"Dash hardened ML_DSA_65_ECDSA_P384_HASH256 ECDSA_P384",
             ),
         }
     }
@@ -152,6 +157,7 @@ mod tests {
     const MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const IDENTITY_ID: [u8; 32] = [0x11; 32];
+    const FRIEND_ID: [u8; 32] = [0x22; 32];
     const REQUEST_ID: [u8; 32] = [0x22; 32];
     const CONTRACT_ID: [u8; 32] = [0x33; 32];
 
@@ -207,7 +213,7 @@ mod tests {
                     .to_bytes()
                     .to_vec()
             }
-            HardenedKeyType::MlDsa65EcdsaP384 => {
+            HardenedKeyType::MlDsa65EcdsaP384 | HardenedKeyType::MlDsa65EcdsaP384Hash256 => {
                 MlDsa65EcdsaP384SecretKey::from_bytes(private_key.try_into().expect("80 bytes"))
                     .expect("valid scalar")
                     .public_key()
@@ -353,6 +359,15 @@ mod tests {
         "identity composite key"
     )]
     #[test_case(
+        identity_key(Network::Mainnet, HardenedKeyType::MlDsa65EcdsaP384Hash256, 0, 0),
+        "m/9'/5'/5'/0'/14'/0'/0'",
+        "72031d37632d8de6bee2eda78d4bcfc1f7a12db4e180529bcb9e38b23ab89bb3",
+        "ecef0b1464bf181d402f78d71fe9a92f24bea91e8decd5f1ec9615adcbda6a4d",
+        "0cc92ec9e84604cc1e97922895f81490c3a0788045b2f51db80206afa73f7fc693449d68b82f570afc151b81eae9f0eb6defe4b08084368c3e4b2d27cc09d3ea9a6dcad31ce7c825bc26a9c0212522f6",
+        "891a193b50a9cfe5a0593254265d5edca926fbaa91394df1674f3dfdc7b4cf45";
+        "identity hashed composite key"
+    )]
+    #[test_case(
         HardenedKeyPath::application_encryption(
             Network::Mainnet,
             HardenedKeyType::MlKem768,
@@ -463,6 +478,38 @@ mod tests {
         "cd79273adbea172b73ee63e1c44ec50c3f831be26b0bebbefc97cb7cf711d079db805d18ca5b34bd3b2b6ab30d249b20da8935f707fc46a784db2fe17a6e43c785e360bdf41297398181173f9b97bd12383aca44fc057e24af041a389e5daa9dba369a68464edbedd19a9f7a9ac6c5c9",
         "77b5088be5a4ce7594f7cdb928ff81948c600c80e6d63382f4817d62f5b64b79";
         "identity composite KEM key"
+    )]
+    #[test_case(
+        HardenedKeyPath::dashpay_receiving_funds(
+            Network::Mainnet,
+            ChildIndex::ZERO,
+            HardenedKeyType::MlDsa65,
+            IDENTITY_ID,
+            FRIEND_ID,
+            ChildIndex::ZERO,
+        ),
+        "m/9'/5'/15'/0'/5'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x2222222222222222222222222222222222222222222222222222222222222222'/0'",
+        "d48fc906fd6fb609612c86ac3398f5befd85aff316f35a549348906e230e9e57",
+        "7aebcaf93712fe99a4924a3f9a107325cc723f193d5aebec8f58c2b10865536c",
+        "c804e73e50bb239953889490c5108529eb6658ac171ac190ec4417257982c05d",
+        "2a21b1e59b84a89f6b599c30fb3515efdf4cdafd4866913c882c580343e05002";
+        "DashPay receiving key"
+    )]
+    #[test_case(
+        HardenedKeyPath::dashpay_receiving_funds(
+            Network::Testnet,
+            ChildIndex::new_const(3),
+            HardenedKeyType::SlhDsaSha2128s,
+            IDENTITY_ID,
+            FRIEND_ID,
+            ChildIndex::new_const(17),
+        ),
+        "m/9'/1'/15'/3'/8'/0x1111111111111111111111111111111111111111111111111111111111111111'/0x2222222222222222222222222222222222222222222222222222222222222222'/17'",
+        "0a250fc33a86391dd89c19516c628f3cf01ea65a315e66bd323f1c76df9c2a4b",
+        "11dc276633ec0ac4176446ef3c5c403baec3a4c54c17f89ff8135f871407e4e4",
+        "586cc129fa6c5b8e064ce135e18fe55ba100a824e5150b7a921c7baaba88c26a",
+        "60f7af39c8717808430a9a1448a6d3c5bf47f48c028dd727e16c05f45c2639ff";
+        "testnet DashPay fallback key"
     )]
     fn key_path_matches_the_pinned_vector(
         key_path: HardenedKeyPath,

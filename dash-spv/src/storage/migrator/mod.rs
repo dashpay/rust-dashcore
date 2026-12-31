@@ -7,7 +7,7 @@ mod v6;
 
 use std::io;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 
 use async_trait::async_trait;
@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use crate::error::{StorageError, StorageResult};
 use crate::storage::io::{atomic_write, ChecksummedFile};
 use crate::storage::segments::{Persistable, SegmentCache};
+use crate::storage::wipe;
 use crate::types::{HashedBlock, HashedBlockHeader};
 use dashcore::consensus;
 use dashcore::hash_types::FilterHeader;
@@ -28,6 +29,9 @@ use v5::V5Migrator;
 use v6::V6Migrator;
 
 pub const CURRENT_VERSION: u32 = 6;
+
+/// File that marks a storage whose migration has not finished.
+const MIGRATION_MARKER: &str = "migration_in_progress";
 
 #[async_trait]
 trait Migrator {
@@ -74,7 +78,7 @@ impl From<MigratorError> for StorageError {
 pub struct StorageMigrator;
 
 impl StorageMigrator {
-    pub async fn migrate(storage_path: &PathBuf) -> StorageResult<()> {
+    pub async fn migrate(storage_path: &Path) -> StorageResult<()> {
         // First try, retry if corruption is detected, by clearing the storage and starting over
         let Err(e) = migration_loop(storage_path).await else {
             return Ok(());
@@ -94,19 +98,7 @@ impl StorageMigrator {
 
         tracing::warn!("Storage migration failed, clearing storage and starting over: {}", e);
 
-        let mut entries = tokio::fs::read_dir(storage_path).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let file_type = entry.file_type().await?;
-
-            // Skip logs directory, first storage versions persist logs
-            // in the storage directory, but they are independent of our
-            // storage system
-            if file_type.is_dir() && entry.file_name() != "logs" {
-                tokio::fs::remove_dir_all(entry.path()).await?;
-            } else if file_type.is_file() {
-                tokio::fs::remove_file(entry.path()).await?;
-            }
-        }
+        wipe(storage_path).await?;
 
         // Now try again, this time it should succeed
         let Err(e) = migration_loop(storage_path).await else {
@@ -124,7 +116,7 @@ async fn migration_loop(storage_path: &Path) -> Result<(), MigratorError> {
     }
 
     let version_path = storage_path.join("version.json");
-    let marker_path = storage_path.join("migration_in_progress");
+    let marker_path = storage_path.join(MIGRATION_MARKER);
 
     // Migrators skip `sync_all`, so files of an interrupted migration may be truncated.
     if marker_path.exists() {
