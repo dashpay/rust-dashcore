@@ -1877,6 +1877,47 @@ mod tests {
         assert_eq!(manager.progress.committed_height(), BACKFILL_TIP - 1);
     }
 
+    /// The scan that follows a backfill reads the headers of the filters it requests.
+    #[tokio::test]
+    async fn a_scan_that_fails_to_start_after_a_backfill_is_started_again() {
+        let stop = |height: u32| Header::dummy(height).block_hash();
+        let header_storage = Arc::new(RwLock::new(FailingFrom {
+            inner: MockHeaderStorage::new([999, 2_008].map(|h| (stop(h), h)).into()),
+            unreadable: stop(2_008),
+            readable: 0,
+            reads: AtomicUsize::new(0),
+            hangs: false,
+        }));
+        let dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet().with_storage_path(dir.path());
+        let storage = backfill_storage(&config, 0..2_009, 1_000..2_000).await;
+        let mut manager = FiltersManager::new(
+            Arc::new(RwLock::new(MockWallet::new())),
+            header_storage.clone(),
+            storage.filter_headers(),
+            storage.filters(),
+            0,
+        )
+        .await
+        .unwrap();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        manager.handle_new_filter_headers(2_008, &network).await.unwrap();
+        assert_eq!(take_filter_requests(&mock).await, [(0, 999)]);
+
+        for height in 0..1_000 {
+            let filter = backfill_filter().content;
+            manager.filter_pipeline.receive_with_data(height, stop(height), &filter);
+        }
+        assert!(manager.tick(&network).await.is_err());
+        assert_eq!(storage.filter_start_height().await, Some(0));
+
+        header_storage.write().await.readable = usize::MAX;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(take_filter_requests(&mock).await, [(2_000, 2_008)]);
+        assert_eq!(manager.active_batches.keys().next(), Some(&0), "the scan started");
+    }
+
     /// An older wallet joins while the filters above the stored ones are requested.
     #[tokio::test]
     async fn backfill_takes_back_the_unsent_requests_above_the_stored_filters() {

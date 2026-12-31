@@ -213,14 +213,13 @@ impl Broker {
         let mut reqs = self.requests.lock().await;
         let queued: HashSet<&RequestKey> =
             keys.iter().filter(|key| matches!(reqs.get(key), Some(ReqState::Queued(_)))).collect();
-        let dropped = self
+        let cancelled = self
             .queue
             .remove(|msg| {
                 let keys = request_keys(msg);
                 !keys.is_empty() && keys.iter().all(|key| queued.contains(key))
             })
             .await;
-        let cancelled: Vec<RequestKey> = dropped.iter().flat_map(request_keys).collect();
         for key in &cancelled {
             reqs.remove(key);
         }
@@ -920,19 +919,22 @@ impl MsgQueue {
         out
     }
 
-    async fn remove(&self, matches: impl Fn(&NetworkMessage) -> bool) -> Vec<NetworkMessage> {
-        let mut removed = Vec::new();
+    /// Drops the messages `matches` selects, and returns their keys.
+    async fn remove(&self, matches: impl Fn(&NetworkMessage) -> bool) -> Vec<RequestKey> {
+        let mut keys = Vec::new();
+        let mut removed = 0;
         for class in DRAIN_PRIORITY {
             self.queue(class).lock().await.retain(|_, msg| {
                 let matched = matches(msg);
                 if matched {
-                    removed.push(msg.clone());
+                    keys.extend(request_keys(msg));
+                    removed += 1;
                 }
                 !matched
             });
         }
-        self.len.fetch_sub(removed.len(), Ordering::SeqCst);
-        removed
+        self.len.fetch_sub(removed, Ordering::SeqCst);
+        keys
     }
 
     async fn push(&self, height: u32, msg: NetworkMessage) {
