@@ -769,6 +769,30 @@ mod tests {
         assert_eq!(mgr.get_header_height_by_hash(&kept_hash).await.unwrap(), Some(3));
     }
 
+    /// A kill while headers are stored below the lowest ones leaves no gap, so the next start
+    /// keeps the storage.
+    #[tokio::test]
+    async fn test_kill_while_storing_below_keeps_the_storage() -> StorageResult<()> {
+        let temp_dir = TempDir::new()?;
+        let config = ClientConfig::regtest().with_storage_path(temp_dir.path());
+        let mut storage = DiskStorageManager::new(&config).await?;
+        let headers = hashed_batch(9_990..40_000);
+        storage.store_headers_at_height(&headers[29_990..], 39_980).await?;
+        storage.persist().await;
+
+        storage.store_headers_at_height(&headers[..29_990], 9_990).await?;
+        drop(storage);
+
+        let storage = DiskStorageManager::new(&config).await?;
+        assert_eq!(storage.get_tip_height().await, Some(39_999));
+        assert_eq!(
+            storage.get_start_height().await,
+            Some(10_000),
+            "only the lowest segment is unsaved"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_lock_lifecycle() {
         let temp_dir = TempDir::new().expect("Failed to create temp directory");

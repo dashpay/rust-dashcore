@@ -128,6 +128,13 @@ fn test_account_management() {
     let wallet = manager.get_wallet(&wallet_id).unwrap();
     assert!(wallet.accounts.account_of_type(taken).is_none());
     assert_eq!(wallet.accounts.all_accounts().len(), account_count);
+
+    // The same wallet added again does not repeat a generation of the removed one.
+    let generation_before = manager.wallet_account_generation(&wallet_id);
+    let (wallet, _) = manager.remove_wallet(&wallet_id).unwrap();
+    let info = ManagedWalletInfo::from_wallet(&wallet, 0);
+    manager.insert_wallet(wallet, info).unwrap();
+    assert!(manager.wallet_account_generation(&wallet_id) > generation_before);
 }
 
 #[test]
