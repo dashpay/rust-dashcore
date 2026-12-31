@@ -485,10 +485,6 @@ impl filters::FilterStorage for DiskStorageManager {
         self.filters.read().await.filter_start_height().await
     }
 
-    async fn clear_filters(&mut self) -> StorageResult<()> {
-        self.filters.write().await.clear_filters().await
-    }
-
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()> {
         self.filters.write().await.truncate_above(target_height).await
     }

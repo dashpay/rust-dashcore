@@ -12,8 +12,11 @@ pub struct FiltersProgress {
     committed_height: u32,
     /// Tip height of the filter storage (how far filters have been downloaded/stored).
     stored_height: u32,
-    /// Number of heights below the stored filters still to download before the scan starts.
+    /// Number of heights between the scan start and the lowest stored filter. The scan starts
+    /// once they are stored.
     missing_below: u32,
+    /// The most heights that were missing below the stored filters in the running scan.
+    backfill: u32,
     /// Target height (peer's best height). Used for progress display.
     target_height: u32,
     /// The tip height of the filter header storage (the download limit for filters).
@@ -36,6 +39,7 @@ impl Default for FiltersProgress {
             committed_height: 0,
             stored_height: 0,
             missing_below: 0,
+            backfill: 0,
             target_height: 0,
             filter_header_tip_height: 0,
             downloaded: 0,
@@ -105,9 +109,16 @@ impl FiltersProgress {
         self.bump_last_activity();
     }
 
-    /// Update how many heights below the stored filters are still to download.
-    pub fn update_missing_below(&mut self, count: u32) {
+    /// Forget what was filled in below the stored filters, as a new scan starts.
+    pub(super) fn reset_backfill(&mut self) {
+        self.missing_below = 0;
+        self.backfill = 0;
+    }
+
+    /// Update how many heights the scan start is below the lowest stored filter.
+    pub(super) fn update_missing_below(&mut self, count: u32) {
         self.missing_below = count;
+        self.backfill = self.backfill.max(count);
         self.bump_last_activity();
     }
 
@@ -181,5 +192,14 @@ impl ProgressPercentage for FiltersProgress {
     }
     fn current_height(&self) -> u32 {
         self.committed_height
+    }
+    /// The heights filled in below the stored filters count beside the scanned ones, so that it
+    /// rises while the scan waits for them.
+    fn percentage(&self) -> f64 {
+        if self.target_height == 0 {
+            return 0.0;
+        }
+        let done = self.committed_height + self.backfill.saturating_sub(self.missing_below);
+        (done as f64 / (self.target_height + self.backfill) as f64).min(1.0)
     }
 }

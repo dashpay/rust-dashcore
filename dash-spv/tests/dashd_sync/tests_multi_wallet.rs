@@ -660,8 +660,9 @@ async fn anchor_at_checkpoint(config: &ClientConfig, node: &DashCoreNode, height
 }
 
 /// A wallet born at genesis, added after the client anchored on a checkpoint
-/// above it synced one born at the tip, gets its full history and downloads
-/// each filter once, optionally across a restart and a block mined meanwhile.
+/// above it synced one born at the tip, gets its full history without
+/// downloading a batch of filters again, optionally across a restart and a
+/// block mined meanwhile.
 #[test_case(false, false ; "at runtime")]
 #[test_case(false, true ; "at runtime mining")]
 #[test_case(true, false ; "across restart")]
@@ -719,7 +720,7 @@ async fn test_wallet_added_below_synced_wallet(restart: bool, mine: bool) {
     assert_eq!(
         earlier + progress.filters().unwrap().processed(),
         tip + 1,
-        "each filter is downloaded once"
+        "no batch of filters is downloaded again"
     );
     for (part, state) in [
         (

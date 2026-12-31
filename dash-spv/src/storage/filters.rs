@@ -30,17 +30,6 @@ pub trait FilterStorage: Send + Sync + 'static {
     /// is contiguous from an arbitrary lower height.
     async fn filter_start_height(&self) -> Option<u32>;
 
-    /// Drop every stored filter, leaving the storage empty.
-    ///
-    /// Used when the stored range cannot serve the current scan (e.g. filters
-    /// were previously stored from a checkpoint above a wallet's rescan
-    /// start): keeping an unreachable island of tip-region filters would leave
-    /// a permanent hole below it that the contiguous store path cannot fill.
-    ///
-    /// Like `truncate_above`, the deletion is not durable until the next
-    /// successful `persist` call.
-    async fn clear_filters(&mut self) -> StorageResult<()>;
-
     /// Drop all filters with `height > target_height`.
     ///
     /// Truncating above the current tip is a no-op, truncating below
@@ -103,10 +92,6 @@ impl FilterStorage for PersistentFilterStorage {
         self.filters.read().await.start_height()
     }
 
-    async fn clear_filters(&mut self) -> StorageResult<()> {
-        self.filters.write().await.clear().await
-    }
-
     async fn truncate_above(&mut self, target_height: u32) -> StorageResult<()> {
         self.filters.write().await.truncate_above(target_height).await
     }
@@ -139,9 +124,9 @@ mod tests {
     /// Filters stored only in a high region (as when headers previously
     /// synced from a checkpoint): the start accessor reports the true lowest
     /// stored height, reads below it fail loudly instead of returning
-    /// sentinels, and `clear_filters` durably empties the storage.
+    /// sentinels, and truncating below it durably empties the storage.
     #[tokio::test]
-    async fn test_filter_start_height_and_clear_filters() {
+    async fn test_filter_start_height_and_truncation_below_it() {
         let tmp_dir = TempDir::new().unwrap();
         let mut storage = PersistentFilterStorage::open(tmp_dir.path()).await.unwrap();
 
@@ -168,7 +153,7 @@ mod tests {
         let mut storage = PersistentFilterStorage::open(tmp_dir.path()).await.unwrap();
         assert_eq!(storage.filter_start_height().await, Some(900));
 
-        storage.clear_filters().await.unwrap();
+        storage.truncate_above(899).await.unwrap();
         assert_eq!(storage.filter_start_height().await, None);
         assert_eq!(storage.filter_tip_height().await.unwrap(), 0);
         assert!(storage.load_filters(900..901).await.is_err());
@@ -176,7 +161,7 @@ mod tests {
         storage.persist(tmp_dir.path()).await.unwrap();
         assert!(!segment_file.exists());
 
-        // Reopen: the clear is durable, and the storage accepts a fresh
+        // Reopen: the truncation is durable, and the storage accepts a fresh
         // contiguous range from a lower start.
         let mut storage = PersistentFilterStorage::open(tmp_dir.path()).await.unwrap();
         assert_eq!(storage.filter_start_height().await, None);
