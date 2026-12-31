@@ -400,7 +400,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> std::fmt::Debug
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::{MessageType, RequestKey};
+    use crate::network::{MessageType, NetworkEvent, PeerInfo, RequestKey};
     use crate::storage::{
         DiskStorageManager, PersistentBlockHeaderStorage, PersistentFilterHeaderStorage,
         StorageManager,
@@ -617,6 +617,27 @@ mod tests {
             }
             assert!(found, "CFHeaders stop hash {stop} is not in the newly discovered range");
         }
+    }
+
+    /// The highest height the peers report in `PeersUpdated` becomes the target.
+    #[tokio::test]
+    async fn test_peers_updated_raises_the_target_to_the_best_peer() {
+        let mut manager = create_test_manager().await;
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+        let peers = NetworkEvent::PeersUpdated(vec![
+            PeerInfo {
+                addr: test_socket_address(1),
+                start_height: 1_000,
+            },
+            PeerInfo {
+                addr: test_socket_address(2),
+                start_height: 2_000,
+            },
+        ]);
+
+        manager.handle_network_event(&peers, &network).await.unwrap();
+
+        assert_eq!(manager.progress.target_height(), 2_000);
     }
 
     #[tokio::test]
