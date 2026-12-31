@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,8 +44,7 @@ enum Reply {
     Tx(Txid),
     InstantLock(InstantSendLockHash),
     ChainLock(ChainLockHash),
-    /// Its base and its target. A diff from another base is no use to its manager.
-    MnListDiff(BlockHash, BlockHash),
+    MnListDiff(BlockHash),
     QrInfo,
 }
 
@@ -60,7 +59,7 @@ impl Reply {
             Reply::Tx(_) => 5,
             Reply::InstantLock(_) => 6,
             Reply::ChainLock(_) => 7,
-            Reply::MnListDiff(..) => 8,
+            Reply::MnListDiff(_) => 8,
             Reply::QrInfo => 9,
         }
     }
@@ -72,9 +71,7 @@ impl Reply {
             NetworkMessage::GetCFHeaders(m) => vec![Reply::CfHeaders(m.stop_hash)],
             NetworkMessage::GetCFilters(m) => vec![Reply::CFilters(m.stop_hash)],
             NetworkMessage::GetData(inv) => inv.iter().filter_map(Reply::of_item).collect(),
-            NetworkMessage::GetMnListD(m) => {
-                vec![Reply::MnListDiff(m.base_block_hash, m.block_hash)]
-            }
+            NetworkMessage::GetMnListD(m) => vec![Reply::MnListDiff(m.block_hash)],
             NetworkMessage::GetQRInfo(_) => vec![Reply::QrInfo],
             _ => Vec::new(),
         }
@@ -82,19 +79,9 @@ impl Reply {
 
     /// Whether a peer sends this reply for every such request it serves, and never unasked.
     /// Peers answer in request order, so such a reply proves the peer skipped every earlier
-    /// request of these kinds it still owes.
+    /// request with a broker key it still owes.
     fn in_order(&self) -> bool {
         matches!(self, Reply::CfHeaders(_) | Reply::CFilters(_) | Reply::Block(_))
-    }
-
-    /// Returns the broker key of the request this reply answers, if the broker tracks it.
-    fn request_key(&self) -> Option<RequestKey> {
-        match self {
-            Reply::CfHeaders(hash) => Some(RequestKey::CfHeaders(*hash)),
-            Reply::CFilters(hash) => Some(RequestKey::CFilters(*hash)),
-            Reply::Block(hash) => Some(RequestKey::Block(*hash)),
-            _ => None,
-        }
     }
 
     fn of_item(item: &Inventory) -> Option<Reply> {
@@ -118,7 +105,7 @@ impl Reply {
             NetworkMessage::CLSig(lock) => Reply::ChainLock(ChainLockHash::from_raw_hash(
                 sha256d::Hash::hash(&encode::serialize(lock)),
             )),
-            NetworkMessage::MnListDiff(m) => Reply::MnListDiff(m.base_block_hash, m.block_hash),
+            NetworkMessage::MnListDiff(m) => Reply::MnListDiff(m.block_hash),
             NetworkMessage::QRInfo(_) => Reply::QrInfo,
             _ => return None,
         })
@@ -181,23 +168,26 @@ struct Awaited {
     bytes: u64,
 }
 
-/// A message of a peer that answers one of its requests.
+/// A message that answers a request.
 #[derive(Debug)]
 pub(super) struct Answer {
-    /// When that request was sent.
-    pub(super) sent: Instant,
     /// The request, if this completes its only reply.
     pub(super) key: Option<RequestKey>,
+    /// Requests sent before it and not since, which the peer passed over.
+    pub(super) passed: Vec<RequestKey>,
     /// Requests it proves the peer skipped.
     pub(super) skipped: Vec<RequestKey>,
 }
 
 impl Answer {
-    /// An answer that completes no request.
-    pub(super) fn part(sent: Instant) -> Self {
+    fn to(awaited: &[Awaited], i: usize) -> Self {
+        let (earlier, rest) = awaited.split_at(i);
+        let passed = (earlier.iter().filter_map(|a| a.key.clone()))
+            .filter(|key| !rest.iter().any(|a| a.key.as_ref() == Some(key)))
+            .collect();
         Self {
-            sent,
             key: None,
+            passed,
             skipped: Vec::new(),
         }
     }
@@ -276,33 +266,29 @@ impl Ledger {
         self.awaited.lock().await.iter().any(|a| a.reply == reply)
     }
 
-    /// Settles what `msg` answers, `None` if that is nothing. A skipped request the peer still owes
-    /// a later copy of is not reported, since it may answer that.
-    pub async fn settle(&self, msg: &NetworkMessage, size: u64) -> Option<Answer> {
+    /// Settles what `msg` answers, `None` if that is nothing or `msg` is a `notfound`. A skipped
+    /// request the peer still owes a later copy of is not reported, since it may answer that.
+    pub(super) async fn settle(&self, msg: &NetworkMessage, size: u64) -> Option<Answer> {
         let mut awaited = self.awaited.lock().await;
         let i = match msg {
             NetworkMessage::NotFound(inv) => {
-                let mut answered = None;
                 for reply in inv.iter().filter_map(Reply::of_item) {
                     if let Some(i) = awaited.iter().position(|a| a.reply == reply) {
                         *self.last_answer.lock().await = Instant::now();
-                        let a = awaited.remove(i);
-                        answered = answered.max(Some(a.sent));
-                        self.release(a.cost);
+                        self.release(awaited.remove(i).cost);
                     }
                 }
-                return answered.map(Answer::part);
+                return None;
             }
             NetworkMessage::CFilter(filter) => {
                 let i = awaited.iter().position(|a| matches!(a.reply, Reply::CFilters(_)))?;
                 *self.last_answer.lock().await = Instant::now();
                 awaited[i].bytes += size;
-                let streaming = awaited[i].sent;
                 let stop = Reply::CFilters(filter.block_hash);
-                let Some(i) = awaited.iter().position(|a| a.reply == stop) else {
-                    return Some(Answer::part(streaming));
+                let Some(end) = awaited.iter().position(|a| a.reply == stop) else {
+                    return Some(Answer::to(&awaited, i));
                 };
-                i
+                end
             }
             msg => {
                 let reply = Reply::of(msg)?;
@@ -312,24 +298,12 @@ impl Ledger {
                 i
             }
         };
+        let mut answer = Answer::to(&awaited, i);
         let mut a = awaited.remove(i);
-        // A masternode list request replaced by one from another base shares its key with it, and
-        // the broker waits for the newest one.
-        let newest = awaited[i..].iter().rfind(|later| later.key == a.key);
-        if newest.is_some_and(|newest| newest.reply != a.reply) {
-            a.key = None;
-        }
-        let mut keys = Vec::new();
         if a.reply.in_order() {
             let (skipped, kept): (Vec<Awaited>, Vec<Awaited>) =
-                awaited.drain(..i).partition(|earlier| earlier.reply.in_order());
+                awaited.drain(..i).partition(|earlier| earlier.key.is_some());
             awaited.splice(0..0, kept);
-            // Most replies skip nothing, and they need no set of everything still owed.
-            let owed: HashSet<Reply> = if skipped.is_empty() {
-                HashSet::new()
-            } else {
-                awaited.iter().map(|later| later.reply).collect()
-            };
             for earlier in skipped {
                 self.release(earlier.cost);
                 // Only a skipped filter batch holds bytes, those of filters streamed after it.
@@ -337,10 +311,8 @@ impl Ledger {
                 if earlier.reply.kind() == a.reply.kind() {
                     a.bytes += earlier.bytes;
                 }
-                if !owed.contains(&earlier.reply) {
-                    keys.extend(earlier.reply.request_key());
-                }
             }
+            answer.skipped = mem::take(&mut answer.passed);
         }
         self.release(a.cost);
         self.costs.record(&a.reply, a.bytes);
@@ -348,11 +320,8 @@ impl Ledger {
         self.latency_ns.fetch_add(ns, Ordering::Relaxed);
         self.latency_count.fetch_add(1, Ordering::Relaxed);
         self.latency_max_ns.fetch_max(ns, Ordering::Relaxed);
-        Some(Answer {
-            sent: a.sent,
-            key: a.key,
-            skipped: keys,
-        })
+        answer.key = a.key;
+        Some(answer)
     }
 
     fn release(&self, cost: u64) {
@@ -369,7 +338,7 @@ mod tests {
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
-    use dashcore::network::message_sml::{GetMnListDiff, MnListDiff};
+    use dashcore::network::message_sml::GetMnListDiff;
     use dashcore::{Block, Header};
     use test_case::test_case;
     use tokio::time;
@@ -388,6 +357,13 @@ mod tests {
 
     fn block(n: u32) -> NetworkMessage {
         NetworkMessage::Block(Block::dummy(n, Vec::new()))
+    }
+
+    fn get_mnlistdiff() -> NetworkMessage {
+        NetworkMessage::GetMnListD(GetMnListDiff {
+            base_block_hash: BlockHash::dummy(1),
+            block_hash: BlockHash::dummy(4),
+        })
     }
 
     fn headers2() -> NetworkMessage {
@@ -455,66 +431,6 @@ mod tests {
         assert_eq!(ledger.is_asked_for(&reply).await, again);
     }
 
-    /// Only a message that answers a request tells when that was sent.
-    #[test_case(NetworkMessage::Headers(Vec::new()), None; "headers nobody asked for")]
-    #[test_case(NetworkMessage::NotFound(Vec::new()), None; "an empty notfound")]
-    #[test_case(NetworkMessage::CFHeaders(CFHeaders::dummy(9)), None; "cfheaders of another batch")]
-    #[test_case(NetworkMessage::CFHeaders(CFHeaders::dummy(1)), Some(0); "the first request")]
-    #[test_case(cfilter(7), Some(1); "a part of the second reply")]
-    #[test_case(NetworkMessage::NotFound(vec![Inventory::Transaction(Txid::from_byte_array([3; 32]))]), Some(2); "a notfound for the third request")]
-    #[test_case(NetworkMessage::NotFound(vec![Inventory::Block(BlockHash::dummy(4)), Inventory::Transaction(Txid::from_byte_array([3; 32]))]), Some(3); "a notfound for the last two requests")]
-    #[test_case(NetworkMessage::NotFound(vec![Inventory::Transaction(Txid::from_byte_array([3; 32])), Inventory::Block(BlockHash::dummy(4))]), Some(3); "the same the other way round")]
-    #[tokio::test(start_paused = true)]
-    async fn a_message_answers_what_was_asked(message: NetworkMessage, answered: Option<u64>) {
-        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
-        let start = Instant::now();
-        let tx = Inventory::Transaction(Txid::from_byte_array([3; 32]));
-        let block = NetworkMessage::GetData(vec![Inventory::Block(BlockHash::dummy(4))]);
-        for request in [get_cfheaders(1), get_cfilters(2), NetworkMessage::GetData(vec![tx]), block]
-        {
-            ledger.charge(&request).await;
-            time::advance(Duration::from_secs(1)).await;
-        }
-
-        let answer = ledger.settle(&message, 100).await;
-        assert_eq!(answer.map(|answer| (answer.sent - start).as_secs()), answered);
-    }
-
-    /// One reply names its request only if no other is due for it.
-    #[tokio::test]
-    async fn a_reply_names_the_request_it_completes() {
-        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
-        let blocks = [1, 2].map(|n| Inventory::Block(Block::dummy(n, Vec::new()).block_hash()));
-        ledger.charge(&NetworkMessage::GetData(blocks.to_vec())).await;
-        ledger.charge(&get_cfheaders(3)).await;
-
-        let part = NetworkMessage::Block(Block::dummy(1, Vec::new()));
-        assert_eq!(ledger.settle(&part, 100).await.unwrap().key, None);
-        let whole =
-            ledger.settle(&NetworkMessage::CFHeaders(CFHeaders::dummy(3)), 100).await.unwrap();
-        assert_eq!(whole.key, request_keys(&get_cfheaders(3)).pop());
-    }
-
-    /// Whether the reply names the newest request, whatever the peer ignored before.
-    #[test_case(&[1, 2], 1 => false; "to the replaced request")]
-    #[test_case(&[1, 2], 2 => true; "to the new request")]
-    #[test_case(&[1, 1], 1 => true; "to a request sent twice")]
-    #[test_case(&[1, 2, 1], 1 => true; "to a request replaced and asked again")]
-    #[tokio::test]
-    async fn a_masternode_list_names_the_request_for_its_base(asked: &[u32], base: u32) -> bool {
-        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
-        for base in asked {
-            let request = GetMnListDiff {
-                base_block_hash: BlockHash::dummy(*base),
-                block_hash: BlockHash::dummy(4),
-            };
-            ledger.charge(&NetworkMessage::GetMnListD(request)).await;
-        }
-
-        let diff = NetworkMessage::MnListDiff(Box::new(MnListDiff::dummy_between(base, 4)));
-        ledger.settle(&diff, 100).await.unwrap().key.is_some()
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_peer_is_silent_while_it_owes_a_reply_and_answers_nothing() {
         let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
@@ -549,6 +465,9 @@ mod tests {
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(3).block_hash()) => true; "blocks")]
     #[test_case(get_cfilters(1), get_block(Header::dummy(2).block_hash()), Some(cfilter(0)), block(2), get_cfilters(3) => true; "a filter batch before a block")]
     #[test_case(get_block(Header::dummy(1).block_hash()), get_block(Header::dummy(2).block_hash()), None, block(2), get_block(Header::dummy(1).block_hash()) => false; "a block asked again")]
+    #[test_case(NetworkMessage::GetHeaders2(locator()), get_block(Header::dummy(2).block_hash()), None, block(2), get_cfilters(3) => true; "headers before a block")]
+    #[test_case(get_mnlistdiff(), get_cfheaders(2), None, NetworkMessage::CFHeaders(CFHeaders::dummy(2)), get_cfheaders(3) => true; "a masternode list before filter headers")]
+    #[test_case(get_mnlistdiff(), get_cfheaders(2), None, NetworkMessage::CFHeaders(CFHeaders::dummy(2)), get_mnlistdiff() => false; "a masternode list asked again")]
     #[tokio::test]
     async fn a_reply_settles_the_requests_its_peer_skipped(
         skipped: NetworkMessage,
@@ -559,11 +478,10 @@ mod tests {
     ) -> bool {
         let costs = Arc::new(ResponseCosts::new());
         let ledger = Ledger::new(costs.clone());
-        let headers = NetworkMessage::GetHeaders2(locator());
-        for request in [&headers, &skipped, &served, &later] {
+        for request in [&skipped, &served, &later] {
             ledger.charge(request).await;
         }
-        let owed = costs.cost(&headers) + costs.cost(&later);
+        let owed = costs.cost(&later);
         let unskipped = Arc::new(ResponseCosts::new());
         let alone = Ledger::new(unskipped.clone());
         alone.charge(&served).await;

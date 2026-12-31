@@ -1546,15 +1546,16 @@ fn spawn_pump(
 mod tests {
     use super::*;
     use crate::client::ClientConfig;
+    use crate::network::broker::request_keys;
     use crate::network::peer::{build_version, WRITE_TIMEOUT};
     use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
     use dashcore::consensus::encode::serialize;
     use dashcore::network::address::{AddrV2Message, Address};
     use dashcore::network::message::{RawNetworkMessage, RawNetworkMessageCodec};
-    use dashcore::network::message_blockdata::Inventory;
+    use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
     use dashcore::network::message_filter::{CFHeaders, CFilter};
-    use dashcore::network::message_sml::{GetMnListDiff, MnListDiff};
-    use dashcore::{Block, BlockHash, Header, Network};
+    use dashcore::network::message_sml::GetMnListDiff;
+    use dashcore::{Block, BlockHash, Header, Network, Transaction};
     use futures::{poll, FutureExt};
     use std::slice;
     use std::sync::atomic::AtomicUsize;
@@ -2814,45 +2815,48 @@ mod tests {
         assert_eq!(banned, stalls, "a peer kicked beside a witness is banned");
     }
 
-    /// The carrier of a request sends one reply while peer 2 proves that our link works.
-    #[test_case(1, false; "usable")]
-    #[test_case(9, true; "from another base")]
+    /// A peer ignores a request but answers each later one, as Dash Core does with a `getmnlistd`
+    /// over its rate limit. A block proves the skip, a transaction does not.
+    #[test_case(NetworkMessage::GetHeaders(GetHeadersMessage::new(vec![BlockHash::dummy(1)], BlockHash::dummy(0))), true; "getheaders")]
+    #[test_case(NetworkMessage::GetMnListD(GetMnListDiff { base_block_hash: BlockHash::dummy(1), block_hash: BlockHash::dummy(4) }), true; "getmnlistd")]
+    #[test_case(get_cfheaders(1), true; "getcfheaders")]
+    #[test_case(NetworkMessage::GetMnListD(GetMnListDiff { base_block_hash: BlockHash::dummy(1), block_hash: BlockHash::dummy(4) }), false; "getmnlistd before transactions")]
     #[tokio::test(start_paused = true)]
-    async fn only_a_usable_reply_holds_a_request(base: u32, stalls: bool) {
+    async fn an_ignored_request_leaves_a_peer_that_answers_later_ones(
+        ignored: NetworkMessage,
+        blocks: bool,
+    ) {
         let net = broker().await;
         let session = net.session.lock().await.clone();
-        let request = NetworkMessage::GetMnListD(GetMnListDiff {
-            base_block_hash: BlockHash::dummy(1),
-            block_hash: BlockHash::dummy(4),
-        });
-        let mut far_ends = Vec::new();
-        for n in 1..=2 {
-            let (peer, far) = ConnectedPeer::for_test_reading(conn(n, 0), net.state.clone()).await;
-            far_ends.push(far);
-            if n == 1 {
-                peer.handle().send(&request).await.expect("loopback send");
-            }
-            let connected = &net.state.connected;
-            connected.admit(peer, &session, &net.state.bans, net.state.max_peers, None).await;
-        }
-        net.state.broker.mark_on_wire(&request, conn(1, 0)).await;
-        let reply = MnListDiff::dummy_between(base, 4);
-        let reply = framed(NetworkMessage::MnListDiff(Box::new(reply)));
-        let ping = framed(NetworkMessage::Ping(1));
+        let (peer, mut far) = ConnectedPeer::for_test_reading(conn(1, 0), net.state.clone()).await;
+        let handle = peer.handle();
+        handle.send(&ignored).await.expect("loopback send");
+        let connected = &net.state.connected;
+        connected.admit(peer, &session, &net.state.bans, net.state.max_peers, None).await;
+        net.state.broker.mark_on_wire(&ignored, conn(1, 0)).await;
 
-        deliver(&net, conn(1, 0), &mut far_ends[0], &reply).await;
-        for _ in 0..20 {
+        let key = request_keys(&ignored).remove(0);
+        let payee = dashcore::Address::dummy(Network::Regtest, 0);
+        let mut left = false;
+        for n in 0..60 {
+            let (request, reply) = if blocks {
+                let block = Block::dummy(n, Vec::new());
+                (get_block(block.block_hash()), NetworkMessage::Block(block))
+            } else {
+                let tx = Transaction::dummy(&payee, 0..1, &[n as u64]);
+                let request = NetworkMessage::GetData(vec![Inventory::Transaction(tx.txid())]);
+                (request, NetworkMessage::Tx(Box::new(tx)))
+            };
+            handle.send(&request).await.expect("loopback send");
             time::advance(TIMEOUT_CHECK).await;
-            deliver(&net, conn(2, 0), &mut far_ends[1], &ping).await;
-            // The carrier is not silent either, which would cost it its place anyway.
-            deliver(&net, conn(1, 0), &mut far_ends[0], &ping).await;
+            deliver(&net, conn(1, 0), &mut far, &framed(reply)).await;
             settle().await;
+            left |= net.state.broker.carrier_of(&key).await.is_none();
         }
 
-        let key = RequestKey::MnListDiff(BlockHash::dummy(4));
-        let carrier = net.state.broker.carrier_of(&key).await;
-        assert_eq!(carrier == Some(conn(1, 0)), !stalls, "carrier {carrier:?}");
-        assert_eq!(net.state.bans.banned().await.contains(&conn(1, 0).addr()), stalls);
+        assert!(left, "it stayed with the peer");
+        assert!(net.state.bans.banned().await.is_empty());
+        assert_eq!(net.state.connected.read().await.len(), 1, "the peer was kicked");
     }
 
     /// A peer kicked beside a witness is banned while still in the set, then closed and
