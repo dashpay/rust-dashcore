@@ -270,7 +270,6 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
     /// until their replies end, see [`FiltersPipeline::reset`].
     pub(super) fn reset_for_rescan(&mut self) {
         self.is_syncing_below = false;
-        self.progress.update_missing_below(0);
         self.active_batches.clear();
         self.tracker.clear();
         self.pending_batches.clear();
@@ -408,6 +407,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         // scan, and resuming the download from their tip would leave a hole below
         // them. Download the missing ones first.
         self.is_syncing_below = false;
+        self.progress.update_missing_below(0);
         if let Some(stored_start) = stored_filters_start.filter(|&start| start > scan_start) {
             // After a kill the stored filters can lie above the stored filter headers.
             let filter_header_tip =
@@ -1625,8 +1625,10 @@ mod tests {
     }
 
     /// Every requested filter can wait in memory, so a long range is requested in parts.
+    #[test_case(false ; "down to the older wallet")]
+    #[test_case(true ; "unless the older wallet is removed")]
     #[tokio::test]
-    async fn backfill_requests_a_window_below_the_stored_filters() {
+    async fn backfill_requests_a_window_below_the_stored_filters(removed: bool) {
         let dir = TempDir::new().unwrap();
         let config = ClientConfig::testnet().with_storage_path(dir.path());
         let mut storage = DiskStorageManager::new(&config).await.unwrap();
@@ -1644,8 +1646,18 @@ mod tests {
 
         assert_eq!(reply_with_filters(&mut manager, 1_500..16_500, &network).await, Some(tip));
         assert_eq!(lowest_requested(&mock).await, 1_500);
+        if removed {
+            let mut wallet = manager.wallet.write().await;
+            wallet.update_wallet_synced_height(&MOCK_WALLET_ID, tip);
+        }
         assert_eq!(reply_with_filters(&mut manager, 16_500..tip, &network).await, Some(1_500));
-        assert_eq!(lowest_requested(&mock).await, 0);
+        let (lowest, missing) = if removed {
+            (1_500, 0)
+        } else {
+            (0, 1_500)
+        };
+        assert_eq!(lowest_requested(&mock).await, lowest);
+        assert_eq!(manager.progress.missing_below(), missing);
     }
 
     async fn lowest_requested(mock: &MockNetworkManager) -> u32 {
