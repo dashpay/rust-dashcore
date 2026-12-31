@@ -560,11 +560,9 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         let mut filter_storage = self.filter_storage.write().await;
         let mut stored_start = filter_storage.filter_start_height().await.unwrap_or(lowest);
         while let Some(batch) =
-            self.pending_batches.last().filter(|batch| batch.end_height() + 1 >= stored_start)
+            self.pending_batches.last().filter(|batch| batch.end_height() + 1 == stored_start)
         {
-            // After a failed write the upper ones of the batch are stored already.
-            let mut filters: Vec<_> =
-                batch.filters().iter().filter(|(key, _)| key.height() < stored_start).collect();
+            let mut filters: Vec<_> = batch.filters().iter().collect();
             filters.sort_unstable_by_key(|(key, _)| Reverse(key.height()));
             for (key, filter) in filters {
                 filter_storage.store_filter(key.height(), &filter.content).await?;
@@ -583,15 +581,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
 
         if stored_start <= lowest {
             self.backfill_to = None;
-            match self.start_download(network).await {
-                Ok(started) => events.extend(started),
-                Err(error) => {
-                    // The next tick tries again.
-                    self.reset_for_rescan();
-                    self.backfill_to = Some(lowest);
-                    return Err(error);
-                }
-            }
+            events.extend(self.start_download(network).await?);
         } else if !events.is_empty() {
             self.request_backfill(lowest, stored_start, network).await?;
         }
@@ -1849,37 +1839,53 @@ mod tests {
         assert_eq!(manager.progress.committed_height(), BACKFILL_TIP - 1);
     }
 
-    /// A write failed in the middle of the last batch, so no other one completes after it.
+    /// The file of the lowest filters cannot be read for a moment as the last batch goes in, and
+    /// no other batch completes after it.
     #[tokio::test]
-    async fn backfill_goes_on_after_a_failed_write() {
+    async fn backfill_tries_a_batch_again_after_a_failed_read() {
         let dir = TempDir::new().unwrap();
         let config = ClientConfig::testnet().with_storage_path(dir.path());
-        let mut storage = backfill_storage(&config, 0..BACKFILL_TIP, 500..BACKFILL_TIP).await;
+        let mut storage = DiskStorageManager::new(&config).await.unwrap();
+        let tip = 4_100;
+        anchor_headers_at(&storage.block_headers(), 0, tip + 1).await;
+        let filter_headers = backfill_filter_headers(0..tip + 1);
+        storage.store_filter_headers_at_height(&filter_headers, 0).await.unwrap();
+        // More than the storage keeps in memory.
+        for height in 500..=tip {
+            storage.store_filter(height, &backfill_filter().content).await.unwrap();
+        }
         let mut manager = backfill_manager(&storage, 0).await;
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
-        filter_headers_reach(&mut manager, BACKFILL_TIP - 1, &network).await;
-        assert_eq!(take_filter_requests(&mock).await, [(0, 499)]);
+        filter_headers_reach(&mut manager, tip, &network).await;
+        reply_with_filters(&mut manager, 0..499, &network).await;
 
-        for (header, height) in Header::dummy_batch(0..500).iter().zip(0..) {
-            let filter = backfill_filter().content;
-            manager.filter_pipeline.receive_with_data(height, header.block_hash(), &filter);
-        }
-        let batch = manager.filter_pipeline.take_completed_batches().pop_first().unwrap();
-        manager.pending_batches.insert(batch);
-        for height in (300..500).rev() {
-            storage.store_filter(height, &backfill_filter().content).await.unwrap();
-        }
+        let file = dir.path().join("filters/segment_000000.dat");
+        let aside = dir.path().join("aside");
+        fs::rename(&file, &aside).unwrap();
+        fs::create_dir(&file).unwrap();
+        let last = NetworkMessage::CFilter(CFilter {
+            filter_type: 0,
+            block_hash: Header::dummy(499).block_hash(),
+            filter: backfill_filter().content,
+        });
+        let peer = test_socket_address(1);
+        let error = manager.handle_message(peer, last.into(), &network).await.unwrap_err();
+        assert!(matches!(error, SyncError::Storage(StorageError::Io(_))), "{error:?}");
 
+        fs::remove_dir(&file).unwrap();
+        fs::rename(&aside, &file).unwrap();
         manager.tick(&network).await.unwrap();
         assert_eq!(storage.filter_start_height().await, Some(0));
         manager.tick(&network).await.unwrap();
-        assert_eq!(manager.progress.committed_height(), BACKFILL_TIP - 1);
+        assert_eq!(manager.progress.committed_height(), tip);
     }
 
     /// The scan that follows a backfill reads the headers of the filters it requests.
+    #[test_case(false ; "at the next tick")]
+    #[test_case(true ; "after a disconnect")]
     #[tokio::test]
-    async fn a_scan_that_fails_to_start_after_a_backfill_is_started_again() {
+    async fn a_scan_that_fails_to_start_after_a_backfill_starts(disconnect: bool) {
         let stop = |height: u32| Header::dummy(height).block_hash();
         let header_storage = Arc::new(RwLock::new(FailingFrom {
             inner: MockHeaderStorage::new([999, 2_008].map(|h| (stop(h), h)).into()),
@@ -1913,6 +1919,10 @@ mod tests {
         assert_eq!(storage.filter_start_height().await, Some(0));
 
         header_storage.write().await.readable = usize::MAX;
+        if disconnect {
+            manager.stop_sync();
+            manager.start_sync(&network).await.unwrap();
+        }
         manager.tick(&network).await.unwrap();
         assert_eq!(take_filter_requests(&mock).await, [(2_000, 2_008)]);
         assert_eq!(manager.active_batches.keys().next(), Some(&0), "the scan started");

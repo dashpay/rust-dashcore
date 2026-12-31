@@ -210,20 +210,21 @@ impl Broker {
     /// Drops those of `keys` whose request is still in the queue, and returns them. One the router
     /// took out to send stays registered.
     pub async fn cancel_queued(&self, keys: &[RequestKey]) -> Vec<RequestKey> {
+        let keys: HashSet<&RequestKey> = keys.iter().collect();
         let mut reqs = self.requests.lock().await;
-        let queued: HashSet<&RequestKey> =
-            keys.iter().filter(|key| matches!(reqs.get(key), Some(ReqState::Queued(_)))).collect();
-        let cancelled = self
+        let mut dropped = self
             .queue
             .remove(|msg| {
-                let keys = request_keys(msg);
-                !keys.is_empty() && keys.iter().all(|key| queued.contains(key))
+                let carried = request_keys(msg);
+                !carried.is_empty() && carried.iter().all(|key| keys.contains(key))
             })
             .await;
-        for key in &cancelled {
+        // A message can still carry a key that was released before.
+        dropped.retain(|key| matches!(reqs.get(key), Some(ReqState::Queued(_))));
+        for key in &dropped {
             reqs.remove(key);
         }
-        cancelled
+        dropped
     }
 
     /// Drops the queued messages carrying `key` that no other registered key still needs.
@@ -1104,6 +1105,18 @@ mod tests {
         assert_eq!(start_heights(&broker.queue.pop_n(3).await), [2]);
         assert!(broker.cancel_queued(&[key(2)]).await.is_empty(), "the router is sending it");
         assert_eq!(broker.state_of(&key(2)).await, Some("queued"));
+
+        let [first, second] = [3, 4].map(BlockHash::dummy);
+        let blocks = [first, second].map(Inventory::Block).to_vec();
+        broker.enqueue(3, NetworkMessage::GetData(blocks)).await;
+        let [first, second] = [first, second].map(RequestKey::Block);
+        assert!(
+            broker.cancel_queued(std::slice::from_ref(&second)).await.is_empty(),
+            "one is still wanted"
+        );
+        broker.release(&first).await;
+        assert_eq!(broker.cancel_queued(&[first, second.clone()]).await, [second]);
+        assert_eq!(broker.queue.len(), 0);
     }
 
     #[tokio::test]
