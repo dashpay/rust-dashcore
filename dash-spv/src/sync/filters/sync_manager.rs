@@ -290,7 +290,6 @@ impl<
                         restart_at
                     );
                     self.reset_for_rescan();
-                    self.cancel_unsent(network).await;
                     self.progress.update_committed_height(stale_min_synced);
                     return self.start_download(network).await;
                 }

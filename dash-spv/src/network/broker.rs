@@ -207,26 +207,6 @@ impl Broker {
         }
     }
 
-    /// Drops those of `keys` whose request is still in the queue, and returns them. One the router
-    /// took out to send stays registered.
-    pub async fn cancel_queued(&self, keys: &[RequestKey]) -> Vec<RequestKey> {
-        let keys: HashSet<&RequestKey> = keys.iter().collect();
-        let mut reqs = self.requests.lock().await;
-        let mut dropped = self
-            .queue
-            .remove(|msg| {
-                let carried = request_keys(msg);
-                !carried.is_empty() && carried.iter().all(|key| keys.contains(key))
-            })
-            .await;
-        // A message can still carry a key that was released before.
-        dropped.retain(|key| matches!(reqs.get(key), Some(ReqState::Queued(_))));
-        for key in &dropped {
-            reqs.remove(key);
-        }
-        dropped
-    }
-
     /// Drops the queued messages carrying `key` that no other registered key still needs.
     async fn drop_queued(&self, key: &RequestKey, reqs: &HashMap<RequestKey, ReqState>) {
         self.queue
@@ -920,22 +900,15 @@ impl MsgQueue {
         out
     }
 
-    /// Drops the messages `matches` selects, and returns their keys.
-    async fn remove(&self, matches: impl Fn(&NetworkMessage) -> bool) -> Vec<RequestKey> {
-        let mut keys = Vec::new();
+    async fn remove(&self, matches: impl Fn(&NetworkMessage) -> bool) {
         let mut removed = 0;
         for class in DRAIN_PRIORITY {
-            self.queue(class).lock().await.retain(|_, msg| {
-                let matched = matches(msg);
-                if matched {
-                    keys.extend(request_keys(msg));
-                    removed += 1;
-                }
-                !matched
-            });
+            let mut q = self.queue(class).lock().await;
+            let before = q.len();
+            q.retain(|_, msg| !matches(msg));
+            removed += before - q.len();
         }
         self.len.fetch_sub(removed, Ordering::SeqCst);
-        keys
     }
 
     async fn push(&self, height: u32, msg: NetworkMessage) {
@@ -1087,36 +1060,6 @@ mod tests {
 
         assert_eq!(gone.in_flight_bytes(), 0);
         assert!(other.in_flight_bytes() > 0);
-    }
-
-    #[tokio::test]
-    async fn only_queued_requests_are_cancelled() {
-        let broker = Broker::new();
-        let peer = ConnectedPeer::for_test(conn(1, 0)).await;
-        broker.mark_on_wire(&get_cfilters(0), peer.id()).await;
-        broker.enqueue(1, get_cfilters(1)).await;
-        broker.enqueue(2, get_cfilters(2)).await;
-
-        let key = |start| RequestKey::CFilters(BlockHash::dummy(start));
-        assert_eq!(broker.cancel_queued(&[key(0), key(1), key(3)]).await, [key(1)]);
-        assert_eq!(broker.state_of(&key(1)).await, None);
-        assert_eq!(broker.state_of(&key(0)).await, Some("on_wire"), "its reply is on its way");
-
-        assert_eq!(start_heights(&broker.queue.pop_n(3).await), [2]);
-        assert!(broker.cancel_queued(&[key(2)]).await.is_empty(), "the router is sending it");
-        assert_eq!(broker.state_of(&key(2)).await, Some("queued"));
-
-        let [first, second] = [3, 4].map(BlockHash::dummy);
-        let blocks = [first, second].map(Inventory::Block).to_vec();
-        broker.enqueue(3, NetworkMessage::GetData(blocks)).await;
-        let [first, second] = [first, second].map(RequestKey::Block);
-        assert!(
-            broker.cancel_queued(slice::from_ref(&second)).await.is_empty(),
-            "one is still wanted"
-        );
-        broker.release(&first).await;
-        assert_eq!(broker.cancel_queued(&[first, second.clone()]).await, [second]);
-        assert_eq!(broker.queue.len(), 0);
     }
 
     #[tokio::test]

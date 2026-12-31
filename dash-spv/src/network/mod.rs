@@ -119,13 +119,6 @@ pub trait NetworkManager: Send + Sync + 'static {
     /// sent is dropped.
     async fn release_request(&self, key: RequestKey);
 
-    /// Drops the requests that were not sent yet and carry none but `keys`, and returns the keys
-    /// of those it dropped. Every other key stays tracked until its reply ends, as do all with
-    /// this default.
-    async fn cancel_unsent(&self, _keys: Vec<RequestKey>) -> Vec<RequestKey> {
-        Vec::new()
-    }
-
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound>;
 
     fn events(&self) -> broadcast::Receiver<NetworkEvent>;

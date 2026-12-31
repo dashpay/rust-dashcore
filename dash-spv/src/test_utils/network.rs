@@ -64,8 +64,6 @@ pub struct MockNetworkManager {
     /// Mirrors the broker's de-duplication, so a manager that re-declares a request
     /// it never correlated fails here instead of hanging against a real broker.
     in_play: Mutex<HashSet<RequestKey>>,
-    /// Those of `in_play` that wait to be sent.
-    unsent: Mutex<HashSet<RequestKey>>,
     subscribers: Mutex<Vec<Subscriber>>,
     events_tx: RwLock<broadcast::Sender<NetworkEvent>>,
     tip: AtomicU32,
@@ -88,7 +86,6 @@ impl MockNetworkManager {
             released: Mutex::new(Vec::new()),
             banned: Mutex::new(Vec::new()),
             in_play: Mutex::new(HashSet::new()),
-            unsent: Mutex::new(HashSet::new()),
             subscribers: Mutex::new(Vec::new()),
             events_tx: RwLock::new(events_tx),
             tip: AtomicU32::new(0),
@@ -134,11 +131,6 @@ impl MockNetworkManager {
     /// where a test's disconnect happens so the keys stop de-duplicating.
     pub async fn release_requests_in_play(&self) {
         self.in_play.lock().await.clear();
-    }
-
-    /// Has the request in play for `key` wait to be sent.
-    pub async fn hold_back(&self, key: RequestKey) {
-        self.unsent.lock().await.insert(key);
     }
 
     pub async fn requests_in_play(&self) -> usize {
@@ -214,16 +206,6 @@ impl NetworkManager for MockNetworkManager {
     async fn release_request(&self, key: RequestKey) {
         self.in_play.lock().await.remove(&key);
         self.released.lock().await.push(key);
-    }
-
-    async fn cancel_unsent(&self, mut keys: Vec<RequestKey>) -> Vec<RequestKey> {
-        let mut unsent = self.unsent.lock().await;
-        keys.retain(|key| unsent.remove(key));
-        let mut in_play = self.in_play.lock().await;
-        for key in &keys {
-            in_play.remove(key);
-        }
-        keys
     }
 
     async fn subscribe(&self, kinds: &[MessageType]) -> UnboundedReceiver<Inbound> {

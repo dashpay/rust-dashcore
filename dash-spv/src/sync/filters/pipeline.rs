@@ -21,7 +21,7 @@ use crate::sync::filters::batch::FiltersBatch;
 use crate::sync::filters::batch_tracker::BatchTracker;
 
 /// Batch size for filter requests.
-pub(super) const FILTER_BATCH_SIZE: u32 = 1000;
+const FILTER_BATCH_SIZE: u32 = 1000;
 
 /// Pipeline for downloading compact block filters.
 #[derive(Debug)]
@@ -35,8 +35,6 @@ pub(super) struct FiltersPipeline {
     block_heights: HashMap<BlockHash, u32>,
     /// Completed filter batches.
     completed_batches: BTreeSet<FiltersBatch>,
-    /// Lowest wanted height, also once it arrived.
-    start_height: u32,
     /// Target height for sync.
     target_height: u32,
     /// Total filters received.
@@ -62,7 +60,6 @@ impl FiltersPipeline {
             batch_stops: HashMap::new(),
             block_heights: HashMap::new(),
             completed_batches: BTreeSet::new(),
-            start_height: 0,
             target_height: 0,
             filters_received: 0,
             highest_received: 0,
@@ -86,7 +83,6 @@ impl FiltersPipeline {
         self.batch_stops.clear();
         self.block_heights.clear();
         self.completed_batches.clear();
-        self.start_height = start_height;
         self.target_height = target_height;
         self.highest_received = start_height.saturating_sub(1);
         self.filters_received = 0;
@@ -119,11 +115,6 @@ impl FiltersPipeline {
         self.draining.remove(block_hash).is_some()
     }
 
-    /// The stops of the draining batches.
-    pub(super) fn draining_stops(&self) -> Vec<BlockHash> {
-        self.draining.keys().copied().collect()
-    }
-
     /// Drops the cached stop `stop` after its request was released, so a rescan does not wait
     /// for its reply. The next [`Self::send_pending`] reads the stop again.
     pub(super) fn forget_stop(&mut self, stop: &BlockHash) {
@@ -144,20 +135,6 @@ impl FiltersPipeline {
             let batch_end = (current + FILTER_BATCH_SIZE - 1).min(new_target);
             self.batch_trackers.insert(current, BatchTracker::new(batch_end));
             current = batch_end + 1;
-        }
-    }
-
-    /// Extend the wanted range downwards, batch by batch, as far as `lowest` and as long as it
-    /// holds at most `window` heights below `stored_start`.
-    pub(super) fn extend_start(&mut self, lowest: u32, stored_start: u32, window: u32) {
-        while self.start_height > lowest {
-            let end = self.start_height - 1;
-            let start = (end - end % FILTER_BATCH_SIZE).max(lowest);
-            if stored_start - start > window {
-                return;
-            }
-            self.batch_trackers.insert(start, BatchTracker::new(end));
-            self.start_height = start;
         }
     }
 
