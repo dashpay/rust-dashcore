@@ -551,11 +551,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         lowest: u32,
         network: &Arc<dyn NetworkManager>,
     ) -> SyncResult<Vec<SyncEvent>> {
-        let completed = self.filter_pipeline.take_completed_batches();
-        if completed.is_empty() {
-            return Ok(vec![]);
-        }
-        for batch in completed {
+        for batch in self.filter_pipeline.take_completed_batches() {
             self.progress.add_processed(batch.end_height() - batch.start_height() + 1);
             self.pending_batches.insert(batch);
         }
@@ -564,9 +560,11 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         let mut filter_storage = self.filter_storage.write().await;
         let mut stored_start = filter_storage.filter_start_height().await.unwrap_or(lowest);
         while let Some(batch) =
-            self.pending_batches.last().filter(|batch| batch.end_height() + 1 == stored_start)
+            self.pending_batches.last().filter(|batch| batch.end_height() + 1 >= stored_start)
         {
-            let mut filters: Vec<_> = batch.filters().iter().collect();
+            // After a failed write the upper ones of the batch are stored already.
+            let mut filters: Vec<_> =
+                batch.filters().iter().filter(|(key, _)| key.height() < stored_start).collect();
             filters.sort_unstable_by_key(|(key, _)| Reverse(key.height()));
             for (key, filter) in filters {
                 filter_storage.store_filter(key.height(), &filter.content).await?;
@@ -579,11 +577,21 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             self.pending_batches.pop_last();
         }
         drop(filter_storage);
-        self.progress.update_missing_below(stored_start.saturating_sub(lowest));
+        if !events.is_empty() {
+            self.progress.update_missing_below(stored_start.saturating_sub(lowest));
+        }
 
         if stored_start <= lowest {
             self.backfill_to = None;
-            events.extend(self.start_download(network).await?);
+            match self.start_download(network).await {
+                Ok(started) => events.extend(started),
+                Err(error) => {
+                    // The next tick tries again.
+                    self.reset_for_rescan();
+                    self.backfill_to = Some(lowest);
+                    return Err(error);
+                }
+            }
         } else if !events.is_empty() {
             self.request_backfill(lowest, stored_start, network).await?;
         }
@@ -1838,6 +1846,34 @@ mod tests {
         assert_eq!(reply_with_filters(&mut manager, 0..2_000, &network).await, Some(0));
         assert_eq!(take_filter_requests(&mock).await, [replaced], "the replaced ones come again");
         reply_with_filters(&mut manager, replaced.0..replaced.1 + 1, &network).await;
+        assert_eq!(manager.progress.committed_height(), BACKFILL_TIP - 1);
+    }
+
+    /// A write failed in the middle of the last batch, so no other one completes after it.
+    #[tokio::test]
+    async fn backfill_goes_on_after_a_failed_write() {
+        let dir = TempDir::new().unwrap();
+        let config = ClientConfig::testnet().with_storage_path(dir.path());
+        let mut storage = backfill_storage(&config, 0..BACKFILL_TIP, 500..BACKFILL_TIP).await;
+        let mut manager = backfill_manager(&storage, 0).await;
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        filter_headers_reach(&mut manager, BACKFILL_TIP - 1, &network).await;
+        assert_eq!(take_filter_requests(&mock).await, [(0, 499)]);
+
+        for (header, height) in Header::dummy_batch(0..500).iter().zip(0..) {
+            let filter = backfill_filter().content;
+            manager.filter_pipeline.receive_with_data(height, header.block_hash(), &filter);
+        }
+        let batch = manager.filter_pipeline.take_completed_batches().pop_first().unwrap();
+        manager.pending_batches.insert(batch);
+        for height in (300..500).rev() {
+            storage.store_filter(height, &backfill_filter().content).await.unwrap();
+        }
+
+        manager.tick(&network).await.unwrap();
+        assert_eq!(storage.filter_start_height().await, Some(0));
+        manager.tick(&network).await.unwrap();
         assert_eq!(manager.progress.committed_height(), BACKFILL_TIP - 1);
     }
 

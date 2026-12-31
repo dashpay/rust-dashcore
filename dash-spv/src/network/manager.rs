@@ -367,7 +367,7 @@ impl NetworkManager for PeerNetworkManager {
     }
 
     async fn cancel_unsent(&self, keys: Vec<RequestKey>) -> Vec<RequestKey> {
-        self.state.broker.cancel_queued(keys).await
+        self.state.broker.cancel_queued(&keys).await
     }
 
     /// Broadcast a message to all connected peers
