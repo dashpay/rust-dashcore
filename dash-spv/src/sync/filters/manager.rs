@@ -998,7 +998,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                 let filters = Arc::new(self.load_filters(chunk, end).await?);
                 let min_height = chunk.saturating_sub(1);
                 for key in match_filters(&filters, vec![], items.clone(), min_height).await {
-                    matched.entry(key).or_default().insert(*id, RescanMatch::Element);
+                    let how = rescan_match(filters.get(&key), &key, &BTreeMap::new(), items);
+                    matched.entry(key).or_default().insert(*id, how);
                     found += 1;
                 }
             }
@@ -1141,15 +1142,6 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             }
         }
 
-        let unreadable = block_to_wallets
-            .iter()
-            .filter(|(_, matched)| {
-                matched.values().any(|m| matches!(m, RescanMatch::DecodeFailure))
-            })
-            .map(|(key, _)| key.height())
-            .collect();
-        warn_unreadable(batch_start, &unreadable);
-
         Ok(self.request_rescan(batch_start, block_to_wallets))
     }
 
@@ -1159,6 +1151,15 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         batch_start: u32,
         block_to_wallets: BTreeMap<FilterMatchKey, BTreeMap<WalletId, RescanMatch>>,
     ) -> Vec<SyncEvent> {
+        let unreadable = block_to_wallets
+            .iter()
+            .filter(|(_, matched)| {
+                matched.values().any(|m| matches!(m, RescanMatch::DecodeFailure))
+            })
+            .map(|(key, _)| key.height())
+            .collect();
+        warn_unreadable(batch_start, &unreadable);
+
         let mut events = Vec::new();
         let mut blocks_needed: BTreeMap<FilterMatchKey, BTreeSet<WalletId>> = BTreeMap::new();
         let mut new_blocks_count = 0;
