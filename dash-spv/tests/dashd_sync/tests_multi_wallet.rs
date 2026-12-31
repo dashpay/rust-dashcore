@@ -751,6 +751,26 @@ async fn test_rescan_below_birth_of_a_wallet_born_at_the_anchor() {
     handle.stop().await;
 }
 
+/// A client started without a wallet completes the sync when it gets one born after the tip
+/// before the first scan, without a new block.
+#[tokio::test]
+async fn test_wallet_born_after_the_tip_added_before_the_first_scan() {
+    let Some(ctx) = TestContext::new(TestChain::Full).await else {
+        return;
+    };
+    let height = ctx.dashd.initial_height;
+    let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(Network::Regtest)));
+    let mut handle = create_and_start_client(&ctx.client_config, Arc::clone(&wallet)).await;
+    wallet
+        .write()
+        .await
+        .create_wallet_from_mnemonic(EMPTY_MNEMONIC, height + 1, default_test_account_options())
+        .unwrap();
+
+    wait_for_sync(&mut handle.progress_receiver, height).await;
+    handle.stop().await;
+}
+
 /// An explicit `start_from_height` limits how far down the client syncs, even
 /// for a wallet born below it.
 #[tokio::test]
