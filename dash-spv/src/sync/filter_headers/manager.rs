@@ -317,7 +317,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage> FilterHeadersManager<H, FH>
 
         // Track checkpoint start height for storing prev header on first batch.
         // Only needed on fresh checkpoint sync (no existing filter headers).
-        // On resume, start_height-1 is already stored so re-inserting would panic in debug builds.
+        // On resume, the one at start_height - 1 is stored and the first batch chains from it.
         if start_height > 0 && filter_headers_tip.is_none() {
             self.checkpoint_start_height = Some(start_height);
         }

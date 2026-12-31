@@ -7,7 +7,11 @@
 
 use std::sync::Arc;
 
-use dash_spv::SyncState;
+use dash_spv::{
+    InstantLockStructureValidator, InstantLockValidationError, InstantLockValidator, SyncState,
+    Validator,
+};
+use dashcore::bls_sig_utils::BLSSignature;
 use dashcore::Amount;
 use key_wallet::transaction_checking::TransactionContext;
 
@@ -33,6 +37,8 @@ use super::setup::{
 /// alive past the session timeout. For each transaction the test asserts:
 ///   1. `SyncEvent::InstantLockReceived { validated: true }` fires.
 ///   2. A wallet event reports `TransactionContext::InstantSend(_)` for the txid.
+/// The first lock also goes through the public `InstantLockValidator::from_client`, which
+/// applications use to verify the locks they keep, and fails once its signature is forged.
 /// Then it mines blocks until a ChainLock is produced and asserts each tx
 /// transitions to `TransactionContext::InChainLockedBlock(_)`.
 #[tokio::test]
@@ -86,6 +92,20 @@ async fn test_instantsend_full_lifecycle() {
         .await;
         assert_eq!(lock.txid, txid);
         tracing::info!("Tx {}/{} islocked (txid={})", i + 1, NUM_TXS, txid);
+
+        if i == 0 {
+            InstantLockStructureValidator.validate(&lock).unwrap();
+            let validator =
+                InstantLockValidator::from_client(&client_handle.client, &lock).await.unwrap();
+            validator.validate(&lock).unwrap();
+            let mut forged = lock;
+            forged.signature = BLSSignature::from([1; 96]);
+            assert!(matches!(
+                validator.validate(&forged),
+                Err(InstantLockValidationError::InvalidSignature(_))
+            ));
+        }
+
         txids.push(txid);
     }
 

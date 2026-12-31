@@ -95,7 +95,7 @@ pub enum SyncEvent {
     },
 
     /// Block downloaded and processed through wallet. Also emitted for each
-    /// re-application of a stored block, with the one wallet it was re-applied for.
+    /// re-application of a stored block, with empty `wallets`.
     ///
     /// Emitted by: `BlocksManager`
     /// Consumed by: `FiltersManager` (for gap limit rescanning),
@@ -105,7 +105,7 @@ pub enum SyncEvent {
         block_hash: BlockHash,
         /// Height of the processed block
         height: u32,
-        /// Wallets the block was actually processed for.
+        /// Wallets a scan had asked to process the block for. Empty for a pass a wallet asked for.
         wallets: BTreeSet<WalletId>,
         /// Cached scriptPubKeys for addresses freshly derived via wallet
         /// gap-limit maintenance, attributed to the wallet that produced them.
@@ -127,7 +127,7 @@ pub enum SyncEvent {
         qr_info_result: Option<QRInfoFeedResult>,
     },
 
-    /// A manager encountered a recoverable error.
+    /// A manager encountered an error. A failed write or an I/O error also stops the client.
     ///
     /// Emitted by: Any manager
     /// Consumed by: Coordinator (for logging/monitoring)

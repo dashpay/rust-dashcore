@@ -191,7 +191,8 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
             events.push(SyncEvent::BlockProcessed {
                 block_hash: *block.hash(),
                 height,
-                wallets,
+                // No scan asked for this pass, so it ends no wait.
+                wallets: BTreeSet::new(),
                 new_scripts: result.new_scripts,
                 confirmed_txids,
             });
@@ -401,7 +402,7 @@ mod tests {
     }
 
     /// A re-application reports its own `BlockProcessed` with the scripts it
-    /// derived, but does not count as another processed block.
+    /// derived, but no wallet, and does not count as another processed block.
     #[tokio::test]
     async fn test_process_buffered_blocks_reapplies_requested_stored_block() {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
@@ -444,7 +445,7 @@ mod tests {
         let derived_scripts = BTreeMap::from([(MOCK_WALLET_ID, vec![derived.script_pubkey()])]);
         assert_eq!(
             reported,
-            vec![(100, &wallets, &BTreeMap::new()), (200, &wallets, &derived_scripts)]
+            vec![(100, &wallets, &BTreeMap::new()), (200, &BTreeSet::new(), &derived_scripts)]
         );
 
         let processed = wallet.read().await.processed_blocks();

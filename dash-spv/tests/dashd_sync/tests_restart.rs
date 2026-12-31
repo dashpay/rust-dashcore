@@ -330,12 +330,13 @@ async fn test_restart_corruption_resyncs(file: &str, damage: fn(&Path) -> Vec<u8
     assert_eq!(fs::read(&path).unwrap(), original, "Corrupted file not synced again");
 }
 
-/// Verify a storage file corrupted while the client runs is wiped and synced again.
-#[test_case("block_headers/segment_000000.dat"; "block headers")]
-#[test_case("filters/segment_000000.dat"; "filters")]
-#[test_case("blocks/segment_000000.dat"; "blocks")]
+/// Verify a storage file corrupted or lost while the client runs is wiped and synced again.
+#[test_case("block_headers/segment_000000.dat", corrupt_file; "block headers")]
+#[test_case("filters/segment_000000.dat", corrupt_file; "filters")]
+#[test_case("blocks/segment_000000.dat", corrupt_file; "blocks")]
+#[test_case("filters/segment_000000.dat", remove; "lost filters")]
 #[tokio::test]
-async fn test_runtime_corruption_resyncs(file: &str) {
+async fn test_runtime_corruption_resyncs(file: &str, damage: fn(&Path) -> Vec<u8>) {
     let Some(ctx) = TestContext::new(TestChain::Full).await else {
         return;
     };
@@ -344,9 +345,9 @@ async fn test_runtime_corruption_resyncs(file: &str) {
     wait_for_sync(&mut client_handle.progress_receiver, height).await;
 
     let path = ctx.client_config.storage_path.join(file);
-    let original = corrupt_file(&path);
+    let original = damage(&path);
 
-    // Adding the wallet again rescans the chain from genesis, so the client reads the corrupted file.
+    // Adding the wallet again rescans the chain from genesis, so the client reads the file.
     {
         let mut wallet = ctx.wallet.write().await;
         wallet.remove_wallet(&ctx.wallet_id).unwrap();
