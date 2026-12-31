@@ -112,8 +112,8 @@ wasm32_crates := "dashcore dashcore-crypto dashcore_hashes dashcore-private dash
 
 # Debian's clang adds the host's libc headers to wasm32 builds of the C dependencies
 # The tests read fixtures by their absolute path, so wasmtime shares the repository at that path
-# TODO: drop the `dash-pkc` debug assertions override once a blst release aligns its exported
-# constants. Until then `dash-pkc` reads them misaligned on wasm32, which the assertions abort on.
+# TODO: drop the `dash-pkc` debug assertions override once we move to `dash-pkc` 0.5.0-beta, which
+# reads the blst constants unaligned. Until then the assertions abort on its misaligned reads on wasm32.
 # Run the tests of the given crates, or of every crate Dash Platform builds for wasm32, under wasmtime
 [unix]
 test-wasm32 *crates=wasm32_crates:
