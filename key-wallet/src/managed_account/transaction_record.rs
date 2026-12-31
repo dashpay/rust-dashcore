@@ -362,6 +362,10 @@ impl TransactionRecord {
 
     /// Update the transaction context
     pub fn update_context(&mut self, context: TransactionContext) {
+        // A decoded record holds its lock only in `context`.
+        if let TransactionContext::InstantSend(lock) = &self.context {
+            self.instant_lock.get_or_insert_with(|| lock.clone());
+        }
         if let TransactionContext::InstantSend(lock) = &context {
             self.instant_lock = Some(lock.clone());
         }
@@ -451,6 +455,19 @@ mod tests {
         let (decoded, _) =
             decode_from_slice::<TransactionRecord, _>(&bytes, config::standard()).unwrap();
         assert!(decoded.instant_lock.is_none());
+
+        // A record stored while InstantSend-locked keeps its lock once mined.
+        let lock = InstantLock::dummy(0..1);
+        let locked = simple_record(
+            Transaction::dummy_empty(),
+            TransactionContext::InstantSend(lock.clone()),
+            50000,
+        );
+        let bytes = encode_to_vec(&locked, config::standard()).unwrap();
+        let (mut decoded, _) =
+            decode_from_slice::<TransactionRecord, _>(&bytes, config::standard()).unwrap();
+        decoded.update_context(test_block_context(95));
+        assert_eq!(decoded.instant_lock, Some(lock));
     }
 
     #[test]
