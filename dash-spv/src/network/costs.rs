@@ -171,8 +171,10 @@ struct Awaited {
 /// A message that answers a request.
 #[derive(Debug)]
 pub(super) struct Answer {
-    /// The request, if this completes its only reply and is not an empty `headers`.
+    /// The request, if this completes its only reply.
     pub(super) key: Option<RequestKey>,
+    /// Whether it is a `headers` without any, which only the tip's manager can use.
+    pub(super) empty: bool,
     /// Requests sent before it and not since, which the peer passed over.
     pub(super) passed: Vec<RequestKey>,
     /// Requests it proves the peer skipped.
@@ -187,6 +189,7 @@ impl Answer {
             .collect();
         Self {
             key: None,
+            empty: false,
             passed,
             skipped: Vec::new(),
         }
@@ -320,13 +323,12 @@ impl Ledger {
         self.latency_ns.fetch_add(ns, Ordering::Relaxed);
         self.latency_count.fetch_add(1, Ordering::Relaxed);
         self.latency_max_ns.fetch_max(ns, Ordering::Relaxed);
-        // Only the tip's manager can use a reply without headers, and it releases the key itself.
-        let empty = match msg {
+        answer.empty = match msg {
             NetworkMessage::Headers(headers) => headers.is_empty(),
             NetworkMessage::Headers2(m) => m.headers.is_empty(),
             _ => false,
         };
-        answer.key = a.key.filter(|_| !empty);
+        answer.key = a.key;
         Some(answer)
     }
 
@@ -408,16 +410,16 @@ mod tests {
         assert_eq!(ledger.in_flight_bytes(), in_flight);
     }
 
-    /// Returns whether the reply completes its request, so that it is no longer waited for.
-    #[test_case(NetworkMessage::Headers(vec![Header::dummy(2)]) => true; "with headers")]
-    #[test_case(NetworkMessage::Headers(Vec::new()) => false; "empty")]
-    #[test_case(headers2() => false; "empty and compressed")]
+    /// Returns whether the reply is reported as empty.
+    #[test_case(NetworkMessage::Headers(vec![Header::dummy(2)]) => false; "with headers")]
+    #[test_case(NetworkMessage::Headers(Vec::new()) => true; "empty")]
+    #[test_case(headers2() => true; "empty and compressed")]
     #[tokio::test]
-    async fn an_empty_headers_reply_completes_no_request(reply: NetworkMessage) -> bool {
+    async fn an_answer_tells_an_empty_headers_reply(reply: NetworkMessage) -> bool {
         let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
         let compressed = matches!(reply, NetworkMessage::Headers2(_));
         ledger.charge(&as_sent(&NetworkMessage::GetHeaders(locator()), compressed)).await;
-        ledger.settle(&reply, 100).await.expect("an answer").key.is_some()
+        ledger.settle(&reply, 100).await.expect("an answer").empty
     }
 
     /// A `cfheaders` counts only from the peer it was asked of, for that batch, and once. A peer

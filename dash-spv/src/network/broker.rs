@@ -90,6 +90,8 @@ struct OnWire {
     sent: Instant,
     /// When the whole reply came, which its manager still has to use.
     answered: Option<Instant>,
+    /// Whether that was an empty `headers`, which its manager may never use.
+    empty: bool,
     /// Whether the last answer passed it over. Its peer works but will not answer it.
     passed: bool,
     /// How long after `sent` the request is overdue although its peer keeps delivering.
@@ -310,6 +312,7 @@ impl Broker {
         if let Some(ReqState::OnWire(o)) = self.requests.lock().await.get_mut(key) {
             if o.peer == peer {
                 o.answered.get_or_insert_with(Instant::now);
+                o.empty = answer.empty;
             }
         }
     }
@@ -344,7 +347,8 @@ impl Broker {
     /// Returns the peers of stalled requests, each with the earliest instant it is blamed from. A
     /// stall is a timeout without progress, or [`ANSWER_TIMEOUTS`] timeouts unanswered. Routed
     /// writes count toward [`KICKING_ATTEMPTS`], hedge copies do not. Past it, once the whole
-    /// reply came or while later requests are answered, stalls blame no one.
+    /// reply came or while later requests are answered, stalls blame no one. An empty reply only
+    /// spares a peer that is not quiet since.
     pub async fn expire(&self, timeout: impl Fn(&PeerId) -> Duration) -> HashMap<PeerId, Instant> {
         let now = Instant::now();
         let mut culprits: HashMap<PeerId, Instant> = HashMap::new();
@@ -355,9 +359,16 @@ impl Broker {
             };
             let timeout = timeout(&o.peer);
             let long = timeout * ANSWER_TIMEOUTS;
-            if let Some(answered) = o.answered {
+            let quiet = now.duration_since(o.last_progress) > timeout;
+            // An empty reply does not excuse a peer that is quiet since.
+            if let Some(answered) = o.answered.filter(|_| !(o.empty && quiet)) {
                 // Its manager is slow, or will never release it.
-                if now.duration_since(answered) > long {
+                let wait = if o.empty {
+                    timeout
+                } else {
+                    long
+                };
+                if now.duration_since(answered) > wait {
                     unanswerable.insert(key.clone());
                 }
                 continue;
@@ -366,7 +377,7 @@ impl Broker {
                 // Blamed from the answer, not the later bytes, so those bytes show our
                 // link works and the peer is not held as a link stall.
                 o.last_answer
-            } else if now.duration_since(o.last_progress) > timeout {
+            } else if quiet {
                 o.last_progress
             } else {
                 continue;
@@ -522,6 +533,7 @@ impl Broker {
                     last_answer: Instant::now(),
                     sent: Instant::now(),
                     answered: None,
+                    empty: false,
                     passed: false,
                     overdue_after: HEDGE_OVERDUE,
                     hedges: Vec::new(),
@@ -641,6 +653,7 @@ impl Broker {
                 last_answer: Instant::now(),
                 sent: Instant::now(),
                 answered: None,
+                empty: false,
                 passed: false,
                 overdue_after: HEDGE_OVERDUE,
                 msg: msg.clone(),
@@ -966,15 +979,17 @@ impl MsgQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network::costs::Ledger;
     use crate::network::peer::{ConnectedPeer, WRITE_TIMEOUT};
     use crate::test_utils::{
         get_block, get_cfheaders, get_cfilters, get_mnlistdiff, test_socket_address,
     };
     use dashcore::network::message_blockdata::GetHeadersMessage;
-    use dashcore::Txid;
+    use dashcore::{Address, Network, Transaction, Txid};
     use futures::FutureExt;
     use std::pin::pin;
     use std::slice;
+    use std::sync::Arc;
     use test_case::test_case;
     use tokio::time;
 
@@ -1555,6 +1570,7 @@ mod tests {
     fn answer(key: Option<RequestKey>) -> Answer {
         Answer {
             key,
+            empty: false,
             passed: Vec::new(),
             skipped: Vec::new(),
         }
@@ -1576,6 +1592,40 @@ mod tests {
         time::advance(Duration::from_secs(1)).await;
         assert!(broker.expire(|_| timeout).await.is_empty());
         assert_eq!(broker.state_of(&key).await, Some("queued"));
+    }
+
+    /// The manager uses an empty reply only for the tip, so any other request must be asked again.
+    #[test_case(true => (0, "queued"); "a peer that sends transactions")]
+    #[test_case(false => (1, "on_wire"); "a quiet peer")]
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_headers_reply_holds_its_request_for_one_timeout(
+        answers: bool,
+    ) -> (usize, &'static str) {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        let broker = Broker::new();
+        let request = get_headers(1);
+        ledger.charge(&request).await;
+        broker.mark_on_wire(&request, conn(1, 0)).await;
+        let empty = ledger.settle(&NetworkMessage::Headers(Vec::new()), 100).await;
+        broker.progress(conn(1, 0), &empty.expect("an answer")).await;
+
+        let timeout = |_: &PeerId| Duration::from_secs(10);
+        let payee = Address::dummy(Network::Regtest, 0);
+        for n in 1..=10 {
+            assert!(broker.expire(timeout).await.is_empty());
+            assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some("on_wire"));
+            time::advance(Duration::from_secs(1)).await;
+            if answers {
+                let tx = Transaction::dummy(&payee, 0..1, &[n]);
+                let inv = Inventory::Transaction(tx.txid());
+                ledger.charge(&NetworkMessage::GetData(vec![inv])).await;
+                let answer = ledger.settle(&NetworkMessage::Tx(Box::new(tx)), 100).await;
+                broker.progress(conn(1, 0), &answer.expect("an answer")).await;
+            }
+        }
+        time::advance(Duration::from_secs(1)).await;
+        let blamed = broker.expire(timeout).await.len();
+        (blamed, broker.state_of(&request_keys(&request)[0]).await.expect("a request"))
     }
 
     #[test_case(get_cfilters(0), false, HEDGE_AFTER => Some(0); "a batch at a silent peer")]
