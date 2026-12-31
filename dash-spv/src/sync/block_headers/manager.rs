@@ -1473,11 +1473,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_announcement_never_stored_does_not_block_sync_completion() {
         let mut manager = create_test_manager().await;
-        let tip = manager.tip().await.unwrap();
-        manager.pipeline.init(tip.height(), *tip.hash(), vec![]);
-        manager.progress.set_state(SyncState::Syncing);
         let mock = Arc::new(MockNetworkManager::new());
         let network: Arc<dyn NetworkManager> = mock.clone();
+        manager.start_sync(&network).await.unwrap();
         let peer = test_socket_address(1);
 
         manager.handle_inventory(&[Inventory::Block(BlockHash::dummy(7))], &network).await.unwrap();
