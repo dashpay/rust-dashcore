@@ -56,12 +56,19 @@ impl SyncManagerTaskContext {
         }
     }
 
-    /// Emits [`SyncEvent::StorageCorrupted`] when `error` is a storage corruption.
-    fn report_corruption(&self, error: &SyncError) {
-        if let SyncError::Storage(StorageError::Corruption(error)) = error {
-            self.emit_sync_event(SyncEvent::StorageCorrupted {
-                error: error.clone(),
-            });
+    /// Emits [`SyncEvent::StorageCorrupted`] when `error` is a storage corruption, and returns a
+    /// failed write or an I/O error. It ends the manager's task, which stops the client and reports
+    /// the error. `ReadFailed` is not returned: a range that isn't stored could stop every run.
+    fn handle_storage_error(&self, error: SyncError) -> SyncResult<()> {
+        match error {
+            SyncError::Storage(StorageError::Corruption(error)) => {
+                self.emit_sync_event(SyncEvent::StorageCorrupted {
+                    error,
+                });
+                Ok(())
+            }
+            SyncError::Storage(StorageError::WriteFailed(_) | StorageError::Io(_)) => Err(error),
+            _ => Ok(()),
         }
     }
 }
@@ -266,12 +273,12 @@ pub trait SyncManager: Send + Sync + std::fmt::Debug {
                         }
                         Err(e) => {
                             tracing::error!("{} error handling message: {}", identifier, e);
-                            context.report_corruption(&e);
                             let error_event = SyncEvent::ManagerError {
                                 manager: identifier,
                                 error: e.to_string(),
                             };
                             context.emit_sync_event(error_event);
+                            context.handle_storage_error(e)?;
                         }
                     }
                 }
@@ -293,7 +300,7 @@ pub trait SyncManager: Send + Sync + std::fmt::Debug {
                                 }
                                 Err(e) => {
                                     tracing::error!("{} error handling event: {}", identifier, e);
-                                    context.report_corruption(&e);
+                                    context.handle_storage_error(e)?;
                                 }
                             }
                         }
@@ -326,7 +333,7 @@ pub trait SyncManager: Send + Sync + std::fmt::Debug {
                                 }
                                 Err(e) => {
                                     tracing::error!("{} error handling network event: {}", identifier, e);
-                                    context.report_corruption(&e);
+                                    context.handle_storage_error(e)?;
                                 }
                             }
                         }
@@ -351,7 +358,7 @@ pub trait SyncManager: Send + Sync + std::fmt::Debug {
                         }
                         Err(e) => {
                             tracing::error!("{} tick error: {}", identifier, e);
-                            context.report_corruption(&e);
+                            context.handle_storage_error(e)?;
                         }
                     }
                 }

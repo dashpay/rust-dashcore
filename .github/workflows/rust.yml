@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.6
         with:
           tool: just
       # Only a pull request leaves crates out. One into `master` is a release and tests them all.
@@ -102,7 +102,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.6
         with:
           tool: just,cargo-deny
       - name: Resolve dependencies into the cache key
@@ -138,7 +138,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.6
         with:
           tool: just
       - name: Resolve dependencies on MSRV into the cache key
@@ -161,7 +161,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.6
         with:
           tool: just
       - name: Check each tested crate compiles on its own

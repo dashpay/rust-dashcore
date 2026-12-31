@@ -11,6 +11,8 @@ use async_trait::async_trait;
 use dashcore::bip158::BlockFilter;
 use dashcore::network::message::NetworkMessage;
 use key_wallet_manager::WalletInterface;
+use std::collections::BTreeMap;
+use std::mem;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -246,6 +248,7 @@ impl<
         // wallets are not re-scanned from scratch.
         if matches!(self.state(), SyncState::Syncing | SyncState::Synced | SyncState::WaitForEvents)
         {
+            let was_restarting = mem::take(&mut self.is_restarting);
             let committed = self.progress.committed_height();
             let wallet_read = self.wallet.read().await;
             let behind = wallet_read.wallets_behind(committed);
@@ -264,6 +267,22 @@ impl<
                 // that reports 0 yet needs nothing below the floor, wiping the in-flight
                 // filter batches before any can complete.
                 if restart_at <= committed {
+                    // A late report for a block of this scan would end a wait of the next one.
+                    if self.tracker.has_in_flight() {
+                        if !was_restarting {
+                            tracing::info!(
+                                "Restarting the scan at {} once the requested blocks are applied",
+                                restart_at
+                            );
+                            // These batches must certify no wallet: one that is removed and added
+                            // again during the wait lacks the blocks that were applied before.
+                            for batch in self.active_batches.values_mut() {
+                                batch.set_scanned_wallets(BTreeMap::new());
+                            }
+                        }
+                        self.is_restarting = true;
+                        return Ok(vec![]);
+                    }
                     tracing::info!(
                         "Wallet synced_height {} fell below filter committed_height {}, restarting scan at {}",
                         stale_min_synced,

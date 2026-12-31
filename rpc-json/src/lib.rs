@@ -186,8 +186,15 @@ pub struct CoinbaseTxDetails {
     pub height: i32,
     #[serde(rename = "merkleRootMNList", with = "serde_hex")]
     merkle_root_mn_list: Vec<u8>,
-    #[serde(rename = "merkleRootQuorums", with = "serde_hex")]
-    merkle_root_quorums: Vec<u8>,
+    /// `None` before version 2 of the coinbase payload.
+    #[serde(
+        default,
+        rename = "merkleRootQuorums",
+        serialize_with = "serialize_hex_opt",
+        deserialize_with = "deserialize_hex_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    merkle_root_quorums: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
@@ -208,16 +215,24 @@ pub struct GetBlockResult {
     pub strippedsize: Option<usize>,
     pub height: usize,
     pub version: i32,
-    #[serde(default, deserialize_with = "deserialize_hex_opt")]
+    #[serde(
+        default,
+        serialize_with = "serialize_hex_opt",
+        deserialize_with = "deserialize_hex_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub version_hex: Option<Vec<u8>>,
     pub merkleroot: TxMerkleNode,
     pub tx: Vec<Txid>,
-    pub cb_tx: CoinbaseTxDetails,
+    /// `None` for a block from before DIP3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cb_tx: Option<CoinbaseTxDetails>,
     pub time: usize,
     pub mediantime: usize,
     pub nonce: u32,
     pub bits: String,
     pub difficulty: f64,
+    #[serde(with = "serde_hex")]
     pub chainwork: Vec<u8>,
     pub n_tx: usize,
     pub previousblockhash: Option<BlockHash>,
@@ -3069,7 +3084,6 @@ pub struct QuorumConnection {
     pub quorum_connections: Option<Vec<QuorumConnectionInfo>>,
 }
 
-#[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuorumMinableCommitments {
@@ -3079,18 +3093,18 @@ pub struct QuorumMinableCommitments {
     pub quorum_hash: QuorumHash,
     pub quorum_index: u32,
     pub signers_count: u32,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub signers: Vec<u8>,
     pub valid_members_count: u32,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub valid_members: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub quorum_public_key: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub quorum_vvec_hash: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub quorum_sig: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub members_sig: Vec<u8>,
 }
 
@@ -3159,7 +3173,7 @@ pub struct QuorumMemberOfResult(pub Vec<QuorumMemberOf>);
 pub struct QuorumSnapshot {
     pub active_quorum_members: Vec<bool>,
     pub mn_skip_list_mode: u8,
-    pub mn_skip_list: Vec<u8>,
+    pub mn_skip_list: Vec<i32>,
 }
 
 #[serde_as]
@@ -3174,30 +3188,43 @@ pub struct QuorumMasternodeListItem {
     pub service: SocketAddr,
     #[serde(with = "serde_hex")]
     pub pub_key_operator: Vec<u8>,
-    #[serde_as(as = "Bytes")]
-    pub voting_address: Vec<u8>,
+    #[serde(deserialize_with = "deserialize_address_or_hash")]
+    pub voting_address: [u8; 20],
     pub is_valid: bool,
 }
 
-#[serde_as]
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MasternodeDiff {
     pub base_block_hash: BlockHash,
     pub block_hash: BlockHash,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub cb_tx_merkle_tree: Vec<u8>,
-    #[serde_as(as = "Bytes")]
+    #[serde(with = "serde_hex")]
     pub cb_tx: Vec<u8>,
     #[serde(rename = "deletedMNs")]
-    pub deleted_mns: Vec<QuorumMasternodeListItem>,
+    pub deleted_mns: Vec<ProTxHash>,
     pub mn_list: Vec<QuorumMasternodeListItem>,
     pub deleted_quorums: Vec<QuorumItemDeleted>,
     pub new_quorums: Vec<QuorumMinableCommitments>,
-    #[serde(rename = "merkleRootMNList", with = "serde_hex")]
-    pub merkle_root_mn_list: Vec<u8>,
-    #[serde(rename = "merkleRootQuorums", with = "serde_hex")]
-    pub merkle_root_quorums: Vec<u8>,
+    /// `None` for a block from before DIP3.
+    #[serde(
+        default,
+        rename = "merkleRootMNList",
+        serialize_with = "serialize_hex_opt",
+        deserialize_with = "deserialize_hex_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub merkle_root_mn_list: Option<Vec<u8>>,
+    /// `None` before version 2 of the coinbase payload.
+    #[serde(
+        default,
+        rename = "merkleRootQuorums",
+        serialize_with = "serialize_hex_opt",
+        deserialize_with = "deserialize_hex_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub merkle_root_quorums: Option<Vec<u8>>,
 }
 
 #[serde_as]
@@ -3302,14 +3329,25 @@ impl From<MasternodeListDiffIntermediate> for MasternodeListDiff {
 pub struct QuorumRotationInfo {
     pub extra_share: bool,
     pub quorum_snapshot_at_h_minus_c: QuorumSnapshot,
+    #[serde(rename = "quorumSnapshotAtHMinus2C")]
     pub quorum_snapshot_at_h_minus_2c: QuorumSnapshot,
+    #[serde(rename = "quorumSnapshotAtHMinus3C")]
     pub quorum_snapshot_at_h_minus_3c: QuorumSnapshot,
+    /// Present only with `extra_share`.
+    #[serde(rename = "quorumSnapshotAtHMinus4C", skip_serializing_if = "Option::is_none")]
+    pub quorum_snapshot_at_h_minus_4c: Option<QuorumSnapshot>,
     pub mn_list_diff_tip: MasternodeDiff,
     pub mn_list_diff_h: MasternodeDiff,
     pub mn_list_diff_at_h_minus_c: MasternodeDiff,
+    #[serde(rename = "mnListDiffAtHMinus2C")]
     pub mn_list_diff_at_h_minus_2c: MasternodeDiff,
+    #[serde(rename = "mnListDiffAtHMinus3C")]
     pub mn_list_diff_at_h_minus_3c: MasternodeDiff,
-    pub block_hash_list: Vec<BlockHash>,
+    /// Present only with `extra_share`.
+    #[serde(rename = "mnListDiffAtHMinus4C", skip_serializing_if = "Option::is_none")]
+    pub mn_list_diff_at_h_minus_4c: Option<MasternodeDiff>,
+    /// The newest commitment of each quorum index.
+    pub last_commitment_per_index: Vec<QuorumMinableCommitments>,
     pub quorum_snapshot_list: Vec<QuorumSnapshot>,
     pub mn_list_diff_list: Vec<MasternodeDiff>,
 }
@@ -3438,6 +3476,16 @@ impl Error for HexError {}
 impl From<DecodeVariableLengthBytesError> for HexError {
     fn from(err: DecodeVariableLengthBytesError) -> HexError {
         HexError(err)
+    }
+}
+
+fn serialize_hex_opt<S: Serializer>(
+    bytes: &Option<Vec<u8>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match bytes {
+        Some(bytes) => serde_hex::serialize(bytes, serializer),
+        None => serializer.serialize_none(),
     }
 }
 

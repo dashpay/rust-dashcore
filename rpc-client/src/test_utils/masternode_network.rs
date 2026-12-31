@@ -216,6 +216,17 @@ impl MasternodeTestContext {
             // between masternodes would fail (dashd connects to registered addresses).
             update_mn_service_addresses(&controller, &masternodes, &metadata);
 
+            // Core 24 can't read the older `sporks.dat` of the pre-generated datadirs.
+            for spork in [
+                "SPORK_2_INSTANTSEND_ENABLED",
+                "SPORK_17_QUORUM_DKG_ENABLED",
+                "SPORK_19_CHAINLOCKS_ENABLED",
+            ] {
+                if controller.try_rpc_call("sporkupdate", &[spork.into(), 0.into()]).is_none() {
+                    warn!("Failed to enable {spork}");
+                }
+            }
+
             // Disable `SPORK_21_QUORUM_ALL_CONNECTED` to match upstream Dash
             // Core functional tests (`p2p_instantsend.py`,
             // `feature_llmq_is_*.py`, `feature_llmq_rotation.py`) which all
