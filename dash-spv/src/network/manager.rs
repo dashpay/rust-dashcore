@@ -9,7 +9,7 @@ use std::{
 };
 
 // Tokio's clock, so tests can pause time to drive the request-timeout machinery.
-use tokio::time::{self, Instant};
+use tokio::time::{self, Instant, MissedTickBehavior};
 
 use dashcore::network::constants::ServiceFlags;
 use dashcore::network::message::NetworkMessage;
@@ -686,6 +686,8 @@ fn spawn_flow_controller(state: Arc<NetworkState>, shutdown: CancellationToken) 
         let mut reported_bandwidth = None;
         let mut ticks = 0u64;
         let mut ticker = tokio::time::interval(FLOW_TICK);
+        // Ticks replayed after a delay would find no new bytes and read as a stall.
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
@@ -3726,6 +3728,20 @@ mod tests {
         }
         stream(&net, &mut feeders, &frame, after).await;
         receiver_of(&mut feeders, &request).await
+    }
+
+    /// The flow controller runs late, as after a suspend, and finds all the bytes at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_flow_tick_stalls_no_delivering_peer() {
+        let net = broker().await;
+        let mut feeders = drained_peers(&net, &[16 << 10]).await;
+        let feeder = &mut feeders[0];
+        feeder.handle.send(&get_block(BlockHash::dummy(1))).await.expect("loopback send");
+        feeder.tick(&net, &filter_frame(32 * 1024)).await;
+
+        time::advance(HEDGE_AFTER + FLOW_TICK * 2).await;
+        settle().await;
+        assert!(!feeder.handle.stalled());
     }
 
     /// Set up as [`a_stalled_peer_gets_no_new_requests`]. Two blocks are queued while the
