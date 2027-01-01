@@ -110,25 +110,37 @@ pub struct AddMultiSigAddressResult {
     pub redeem_script: ScriptBuf,
 }
 
+/// Warnings of a wallet RPC, in whichever field the node sent them.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+pub struct WalletWarnings {
+    /// Newline-separated warnings. Core 24 prints them only with
+    /// `-deprecatedrpc=walletwarningfield`, and then also in `warnings` when there are any.
+    warning: Option<String>,
+    /// One warning per entry. Absent when there are none or on nodes older than Core 24.
+    warnings: Option<Vec<String>>,
+}
+
+impl WalletWarnings {
+    /// Returns the warnings, one per entry. Empty when there are none.
+    pub fn messages(&self) -> Vec<String> {
+        match &self.warnings {
+            Some(warnings) => warnings.clone(),
+            None => self.warning.iter().flat_map(|w| w.lines()).map(str::to_string).collect(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 pub struct LoadWalletResult {
     pub name: String,
-    /// Newline-separated warnings. Core 24 prints them only with
-    /// `-deprecatedrpc=walletwarningfield`, and then also in [`warnings`](Self::warnings) when
-    /// there are any.
-    pub warning: Option<String>,
-    /// One warning per entry. Absent when there are none or on nodes older than Core 24.
-    pub warnings: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub warnings: WalletWarnings,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 pub struct UnloadWalletResult {
-    /// Newline-separated warnings. Core 24 prints them only with
-    /// `-deprecatedrpc=walletwarningfield`, and then also in [`warnings`](Self::warnings) when
-    /// there are any.
-    pub warning: Option<String>,
-    /// One warning per entry. Absent when there are none or on nodes older than Core 24.
-    pub warnings: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub warnings: WalletWarnings,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
@@ -4532,27 +4544,34 @@ mod tests {
 
     #[test]
     fn wallet_results_read_core_23_and_core_24_fields() {
-        let core_23: LoadWalletResult =
-            serde_json::from_value(json!({"name": "a", "warning": ""})).expect("Core 23");
-        assert_eq!((core_23.warning, core_23.warnings), (Some(String::new()), None));
-        let warning = "Empty string given as passphrase, wallet will not be encrypted.";
-        let core_24: LoadWalletResult =
-            serde_json::from_value(json!({"name": "a", "warnings": [warning]})).expect("Core 24");
-        assert_eq!((core_24.warning, core_24.warnings), (None, Some(vec![warning.to_string()])));
+        let load = |value| {
+            let result: LoadWalletResult = serde_json::from_value(value).expect("load result");
+            assert_eq!(result.name, "a");
+            result.warnings.messages()
+        };
+        let unload = |value| {
+            let result: UnloadWalletResult = serde_json::from_value(value).expect("unload result");
+            result.warnings.messages()
+        };
+        let empty_passphrase = "Empty string given as passphrase, wallet will not be encrypted.";
+        let load_on_startup = "Wallet load on startup setting could not be updated, so wallet may still be loaded next node startup.";
+        let joined = format!("{empty_passphrase}\n{load_on_startup}");
+        let both = [empty_passphrase, load_on_startup];
 
-        let core_23: UnloadWalletResult =
-            serde_json::from_value(json!({"warning": ""})).expect("Core 23");
-        assert_eq!(core_23.warning, Some(String::new()));
-        let core_24: UnloadWalletResult = serde_json::from_value(json!({})).expect("Core 24");
-        assert_eq!((core_24.warning, core_24.warnings), (None, None));
-        let unload_warning = "Wallet load on startup setting could not be updated, so wallet may still be loaded next node startup.";
-        let core_24: UnloadWalletResult =
-            serde_json::from_value(json!({"warnings": [unload_warning]}))
-                .expect("Core 24 warnings");
-        assert_eq!(
-            (core_24.warning, core_24.warnings),
-            (None, Some(vec![unload_warning.to_string()]))
-        );
+        // Core 23 always sends `warning`.
+        assert!(load(json!({"name": "a", "warning": ""})).is_empty());
+        assert_eq!(load(json!({"name": "a", "warning": joined})), both);
+        assert!(unload(json!({"warning": ""})).is_empty());
+        assert_eq!(unload(json!({"warning": load_on_startup})), [load_on_startup]);
+
+        // Core 24 sends `warnings` only when there are any.
+        assert!(load(json!({"name": "a"})).is_empty());
+        assert_eq!(load(json!({"name": "a", "warnings": both})), both);
+        assert!(unload(json!({})).is_empty());
+        assert_eq!(unload(json!({"warnings": [load_on_startup]})), [load_on_startup]);
+
+        // Core 24 with `-deprecatedrpc=walletwarningfield` sends both fields.
+        assert_eq!(load(json!({"name": "a", "warning": joined, "warnings": both})), both);
 
         // `getwalletinfo` of a descriptor wallet from Dash Core v24.0.5, without the legacy
         // wallet fields.

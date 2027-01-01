@@ -1110,15 +1110,12 @@ fn test_create_wallet(cl: &Client, node: &DashCoreNode) {
                 .unwrap();
 
             assert_eq!(result.name, wallet_param.name);
-            let warnings = result.warnings.unwrap_or_else(|| {
-                result.warning.into_iter().filter(|warning| !warning.is_empty()).collect()
-            });
             let expected_warnings = if wallet_param.passphrase == Some("") {
                 vec!["Empty string given as passphrase, wallet will not be encrypted."]
             } else {
                 vec![]
             };
-            assert_eq!(warnings, expected_warnings);
+            assert_eq!(result.warnings.messages(), expected_warnings);
         }
 
         let wallet_client = node.rpc_client_for_wallet(wallet_param.name);
