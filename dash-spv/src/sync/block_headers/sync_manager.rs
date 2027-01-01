@@ -13,7 +13,8 @@ use dashcore::BlockHash;
 use std::iter;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Timeout waiting for unsolicited header messages after a block announcement.
 pub(super) const UNSOLICITED_HEADERS_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -174,8 +175,9 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
             return Ok(events);
         }
 
-        // Post-sync: check for stale block announcements
-        if self.state() == SyncState::Synced {
+        // Post-sync: check for stale block announcements, but not while a tip request is
+        // unanswered. Its answer may predate the block, and the broker drops a duplicate.
+        if self.state() == SyncState::Synced && !self.pipeline.tip_segment_has_pending_request() {
             let now = Instant::now();
             let stale: Vec<BlockHash> = self
                 .pending_announcements
