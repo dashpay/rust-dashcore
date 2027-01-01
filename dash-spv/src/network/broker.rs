@@ -364,19 +364,11 @@ impl Broker {
     }
 
     /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`]
-    /// picks. A stalled peer's cap counts only while every peer is stalled, so work waits for a
-    /// peer that delivers. A stalled peer still takes a request every other peer refused.
+    /// picks. A stalled peer's cap counts only while every peer is stalled or a queued request
+    /// is refused. It takes only what every delivering peer refused, and all other work waits
+    /// for a peer that delivers.
     pub async fn route(&self, peers: &[PeerHandle], costs: &ResponseCosts) -> usize {
         if peers.is_empty() {
-            return 0;
-        }
-        // A closed peer still listed is sent nothing, so its room would pop work that only
-        // goes back to the queue and wakes the router again at once.
-        let budget: u64 = routable(peers, |_| false)
-            .iter()
-            .map(|p| p.cap().saturating_sub(p.in_flight_bytes()))
-            .sum();
-        if budget == 0 {
             return 0;
         }
 
@@ -393,6 +385,19 @@ impl Broker {
             }
             refusers(&reqs, peers)
         };
+        // A closed peer still listed is sent nothing, so its room would pop work that only
+        // goes back to the queue and wakes the router again at once.
+        let with_room = if refusers.is_empty() {
+            routable(peers, |_| false)
+        } else {
+            peers.iter().filter(|p| has_room(p)).collect()
+        };
+        let budget: u64 =
+            with_room.iter().map(|p| p.cap().saturating_sub(p.in_flight_bytes())).sum();
+        if budget == 0 {
+            return 0;
+        }
+
         let refuses = |peer: &PeerHandle, msg: &NetworkMessage| refuses(&refusers, peer, msg);
         // A request no peer with room would take stays queued and costs no budget, so the
         // requests behind it still go out.
@@ -521,13 +526,13 @@ impl Broker {
         self.requeue(|k, o| o.peer == peer && keys.contains(k), Requeue::Lost).await;
     }
 
-    /// Whether a queued message would go out now: [`Broker::route`] has a budget and
-    /// [`routable`] returns a peer for the message.
+    /// Whether a queued message would go out now: [`routable`] returns a peer for it. While
+    /// no request is refused every message has the same peers, so none means no queue scan.
     pub(super) async fn has_routable(&self, peers: &[PeerHandle]) -> bool {
-        if routable(peers, |_| false).is_empty() {
+        let refusers = refusers(&*self.requests.lock().await, peers);
+        if refusers.is_empty() && routable(peers, |_| false).is_empty() {
             return false;
         }
-        let refusers = refusers(&*self.requests.lock().await, peers);
         self.queue.any(|msg| !routable(peers, |p| refuses(&refusers, p, msg)).is_empty()).await
     }
 
