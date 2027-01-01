@@ -110,19 +110,37 @@ pub struct AddMultiSigAddressResult {
     pub redeem_script: ScriptBuf,
 }
 
+/// Warnings of a wallet RPC, in whichever field the node sent them.
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
-pub struct LoadWalletResult {
-    pub name: String,
-    pub warning: Option<String>,
+pub struct WalletWarnings {
+    /// Newline-separated warnings. Core 24 prints them only with
+    /// `-deprecatedrpc=walletwarningfield`, and then also in `warnings` when there are any.
+    warning: Option<String>,
+    /// One warning per entry. Absent when there are none or on nodes older than Core 24.
+    warnings: Option<Vec<String>>,
+}
+
+impl WalletWarnings {
+    /// Returns the warnings, one per entry. Empty when there are none.
+    pub fn messages(&self) -> Vec<String> {
+        match &self.warnings {
+            Some(warnings) => warnings.clone(),
+            None => self.warning.iter().flat_map(|w| w.lines()).map(str::to_string).collect(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum UnloadWalletResult {
-    Empty(),
-    Warning {
-        warning: String,
-    },
+pub struct LoadWalletResult {
+    pub name: String,
+    #[serde(flatten)]
+    pub warnings: WalletWarnings,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+pub struct UnloadWalletResult {
+    #[serde(flatten)]
+    pub warnings: WalletWarnings,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
@@ -141,10 +159,12 @@ pub struct GetWalletInfoResult {
     pub immature_balance: Amount,
     #[serde(rename = "txcount")]
     pub tx_count: usize,
+    /// `None` for a descriptor wallet.
     #[serde(rename = "timefirstkey")]
-    pub time_first_key: u32,
+    pub time_first_key: Option<u32>,
+    /// `None` for a descriptor wallet.
     #[serde(rename = "keypoololdest")]
-    pub keypool_oldest: usize,
+    pub keypool_oldest: Option<usize>,
     #[serde(rename = "keypoolsize")]
     pub keypool_size: usize,
     #[serde(rename = "keypoolsize_hd_internal")]
@@ -3791,10 +3811,10 @@ mod tests {
 
     use crate::{
         Bip9SoftforkStatus, DMNPayout, DMNState, DMNStateDiff, ExtendedQuorumListResult,
-        GetBlockchainInfoResult, GetDeploymentInfoResult, Masternode, MasternodeAddresses,
-        MasternodeListDiff, MasternodeState, MasternodeStatus, MnSyncStatus, ProTxInfo,
-        QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType, deserialize_u32_opt,
-        parse_host_port,
+        GetBlockchainInfoResult, GetDeploymentInfoResult, GetWalletInfoResult, LoadWalletResult,
+        Masternode, MasternodeAddresses, MasternodeListDiff, MasternodeState, MasternodeStatus,
+        MnSyncStatus, ProTxInfo, QuorumMasternodeListItem, QuorumType, SoftforkInfo, SoftforkType,
+        UnloadWalletResult, deserialize_u32_opt, parse_host_port,
     };
     use hex_conservative::DisplayHex;
 
@@ -4520,6 +4540,62 @@ mod tests {
         .expect("non-IP service must not fail the status");
         assert_eq!(status.service, unspecified_service());
         assert_eq!(status.dmn_state.unwrap().service, unspecified_service());
+    }
+
+    #[test]
+    fn wallet_results_read_core_23_and_core_24_fields() {
+        let load = |value| {
+            let result: LoadWalletResult = serde_json::from_value(value).expect("load result");
+            assert_eq!(result.name, "a");
+            result.warnings.messages()
+        };
+        let unload = |value| {
+            let result: UnloadWalletResult = serde_json::from_value(value).expect("unload result");
+            result.warnings.messages()
+        };
+        let empty_passphrase = "Empty string given as passphrase, wallet will not be encrypted.";
+        let load_on_startup = "Wallet load on startup setting could not be updated, so wallet may still be loaded next node startup.";
+        let joined = format!("{empty_passphrase}\n{load_on_startup}");
+        let both = [empty_passphrase, load_on_startup];
+
+        // Core 23 always sends `warning`.
+        assert!(load(json!({"name": "a", "warning": ""})).is_empty());
+        assert_eq!(load(json!({"name": "a", "warning": joined})), both);
+        assert!(unload(json!({"warning": ""})).is_empty());
+        assert_eq!(unload(json!({"warning": load_on_startup})), [load_on_startup]);
+
+        // Core 24 sends `warnings` only when there are any.
+        assert!(load(json!({"name": "a"})).is_empty());
+        assert_eq!(load(json!({"name": "a", "warnings": both})), both);
+        assert!(unload(json!({})).is_empty());
+        assert_eq!(unload(json!({"warnings": [load_on_startup]})), [load_on_startup]);
+
+        // Core 24 with `-deprecatedrpc=walletwarningfield` sends both fields.
+        assert_eq!(load(json!({"name": "a", "warning": joined, "warnings": both})), both);
+
+        // `getwalletinfo` of a descriptor wallet from Dash Core v24.0.5, without the legacy
+        // wallet fields.
+        let descriptor: GetWalletInfoResult = serde_json::from_value(json!({
+            "walletname": "desc",
+            "walletversion": 120200,
+            "format": "sqlite",
+            "balance": 0.0,
+            "coinjoin_balance": 0.0,
+            "unconfirmed_balance": 0.0,
+            "immature_balance": 0.0,
+            "txcount": 0,
+            "keypoolsize": 1000,
+            "keypoolsize_hd_internal": 1000,
+            "keys_left": 0,
+            "paytxfee": 0.0,
+            "private_keys_enabled": true,
+            "avoid_reuse": false,
+            "scanning": false,
+            "descriptors": true,
+            "external_signer": false
+        }))
+        .expect("descriptor wallet");
+        assert_eq!((descriptor.time_first_key, descriptor.keypool_oldest), (None, None));
     }
 
     #[test]
