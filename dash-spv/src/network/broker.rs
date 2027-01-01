@@ -622,7 +622,7 @@ impl Broker {
     }
 
     /// Writes `msg` to `peer` and returns how many messages went out. A failed write goes back
-    /// to the queue.
+    /// to the queue. A keyed message none of whose keys still wait for an answer is not sent.
     async fn write(
         &self,
         peer: &PeerHandle,
@@ -633,6 +633,10 @@ impl Broker {
     ) -> usize {
         // Recorded before the write, so a reply that proves it skipped finds it on the wire.
         let tracked = self.put_on_wire(&msg, height, peer.id()).await;
+        // Its keys can be dropped, answered or released while the pass waits on an earlier write.
+        if !tracked && !request_keys(&msg).is_empty() {
+            return 0;
+        }
         if peer.send(&msg).await.is_ok() {
             // Before the next send, which queues behind this request.
             let overdue_after = overdue_after(peer);
@@ -1568,10 +1572,15 @@ mod tests {
         );
     }
 
-    /// A lock request dropped as stale while a routing pass holds its message does not return to
-    /// the queue, where a peer that never announced the lock could be asked for it.
+    /// A lock request dropped as stale while a routing pass holds its message is not sent, and
+    /// does not return to the queue, where a peer that never announced the lock could be asked
+    /// for it.
+    #[test_case(Duration::from_millis(1); "with write time left")]
+    #[test_case(BOUND_WRITE_TIME; "with the write time spent")]
     #[tokio::test(start_paused = true)]
-    async fn an_instant_lock_dropped_during_a_send_pass_is_not_queued_again() {
+    async fn an_instant_lock_dropped_during_a_send_pass_is_not_sent_or_queued_again(
+        first_write: Duration,
+    ) {
         let broker = Broker::new();
         let costs = ResponseCosts::new();
         let announcer = ConnectedPeer::for_test(conn(1, 0)).await.handle();
@@ -1585,7 +1594,7 @@ mod tests {
         let writes = announcer.hold_writes().await;
         let mut route = pin!(broker.route(&peers, &costs));
         assert_eq!(route.as_mut().now_or_never(), None, "the first lock write is held");
-        time::advance(BOUND_WRITE_TIME).await;
+        time::advance(first_write).await;
         assert!(broker.expire(|_| HEDGE_AFTER).await.is_empty());
         drop(writes);
         assert_eq!(route.await, 1);
