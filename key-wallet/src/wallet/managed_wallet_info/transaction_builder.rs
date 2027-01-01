@@ -353,6 +353,10 @@ impl TransactionBuilder {
         self
     }
 
+    /// Set the special transaction payload.
+    ///
+    /// An asset lock takes its credit outputs from the payload. Its build fails with
+    /// [`BuilderError::OutputsOnAssetLock`] if the caller also adds outputs.
     pub fn set_special_payload(mut self, payload: TransactionPayload) -> Self {
         self.special_payload = Some(payload);
         self
