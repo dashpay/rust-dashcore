@@ -1551,7 +1551,7 @@ mod tests {
 
         let builder = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change_address.clone())
             .add_output(&recipient_address, 150000)
             .add_inputs(utxos);
@@ -1607,7 +1607,7 @@ mod tests {
 
         let tx = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal()) // 1 duff per byte
+            .set_fee_rate(FeeRate::min()) // 1 duff per byte
             .set_change_address(change_address.clone())
             .add_inputs(utxos)
             .add_output(&recipient_address, 500000)
@@ -1626,6 +1626,21 @@ mod tests {
     }
 
     #[test]
+    fn test_default_fee_rate_is_100_duffs_per_byte() {
+        let (_, fee, _) = TransactionBuilder::new()
+            .set_current_height(200)
+            .set_change_address(Address::dummy(Network::Testnet, 0))
+            .add_inputs([Utxo::dummy(0, 1_000_000, 100, false, true)])
+            .add_output(&Address::dummy(Network::Testnet, 1), 500_000)
+            .build_unsigned_reserved()
+            .unwrap();
+
+        // One input and two outputs are 226 bytes.
+        assert_eq!(fee, 22_600);
+        assert_eq!(FeeRate::default(), FeeRate::normal());
+    }
+
+    #[test]
     fn test_exact_change_no_change_output() {
         // Test when the exact amount is used (no change output needed)
         let utxos = vec![Utxo::dummy(0, 150226, 100, false, true)]; // Exact amount for output + fee
@@ -1636,7 +1651,7 @@ mod tests {
         let tx = TransactionBuilder::new()
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change_address.clone())
             .add_inputs(utxos)
             .add_output(&recipient_address, 150000)
@@ -1663,7 +1678,7 @@ mod tests {
         let (tx, fee, _) = TransactionBuilder::new()
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change_address)
             .add_inputs(utxos)
             .add_output(&recipient_address, 150000)
@@ -1695,7 +1710,7 @@ mod tests {
 
         let (tx, fee, _) = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change_address)
             .set_special_payload(TransactionPayload::AssetLockPayloadType(asset_lock_payload))
             .add_inputs(utxos)
@@ -1730,7 +1745,7 @@ mod tests {
 
         let tx = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change_address)
             .add_inputs([utxo])
             // Add outputs in non-sorted order
@@ -1761,7 +1776,7 @@ mod tests {
         let (tx, fee, _reservation) = TransactionBuilder::new()
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_inputs(utxos)
             .add_output(&vault, 120_000)
             .add_op_return(&memo)
@@ -1795,7 +1810,7 @@ mod tests {
             as u64;
         assert!(
             fee >= signed_size,
-            "fee {fee} must cover the signed size {signed_size} at the 1 duff/byte relay minimum"
+            "fee {fee} must cover the signed size {signed_size} at 1 duff/byte"
         );
     }
 
@@ -1810,7 +1825,7 @@ mod tests {
         let builder = TransactionBuilder::new()
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(Address::dummy(Network::Testnet, 13))
             .add_inputs([routed_input])
             .add_output(&Address::dummy(Network::Testnet, 42), 50_000)
@@ -1976,7 +1991,7 @@ mod tests {
         let builder = TransactionBuilder::new()
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change)
             .add_inputs(inputs)
             .add_output(&destination_a, 80_000)
@@ -1987,7 +2002,7 @@ mod tests {
         let (tx, fee, _reservation) = TransactionBuilder::new()
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(Address::dummy(Network::Testnet, 13))
             .add_inputs([
                 Utxo::dummy(0x03, 120_000, 100, false, true),
@@ -2055,7 +2070,7 @@ mod tests {
 
         let tx = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change)
             // Add inputs in non-sorted order
             .add_inputs([utxo1.clone()])
@@ -2123,7 +2138,7 @@ mod tests {
         let tx = TransactionBuilder::new()
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change_address)
             .set_special_payload(TransactionPayload::AssetLockPayloadType(asset_lock_payload))
             .add_output(&recipient_address, 50000)
@@ -2559,7 +2574,7 @@ mod tests {
         let destination = Address::dummy(Network::Testnet, 0);
         let builder = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .add_output(&destination, 500_000);
@@ -2592,7 +2607,7 @@ mod tests {
         let destination = Address::dummy(Network::Testnet, 0);
         let (tx, _, _) = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .add_output(&destination, 500_000)
@@ -2652,6 +2667,7 @@ mod tests {
         let build = |with_memo: bool| {
             let mut b = TransactionBuilder::new()
                 .set_current_height(200)
+                .set_fee_rate(FeeRate::min())
                 .add_inputs([Utxo::dummy(0, 100_000, 100, false, true)])
                 .add_output(&Address::dummy(Network::Testnet, 0), 1)
                 .set_selection_strategy(SelectionStrategy::All);
@@ -2887,7 +2903,7 @@ mod tests {
 
         let (tx, fee, token) = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .set_special_payload(pro_up_serv_placeholder(ScriptBuf::new()))
@@ -2951,7 +2967,7 @@ mod tests {
 
         let result = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .set_special_payload(pro_up_serv_placeholder(ScriptBuf::new()))
@@ -2988,7 +3004,7 @@ mod tests {
 
         let result = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .set_special_payload(pro_up_serv_placeholder(ScriptBuf::new()))
@@ -3027,7 +3043,7 @@ mod tests {
 
         let result = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             // Placeholder priced with an empty payout script...
@@ -3061,7 +3077,7 @@ mod tests {
 
         let result = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .add_output(&Address::dummy(Network::Testnet, 0), 500_000)
@@ -3100,7 +3116,7 @@ mod tests {
 
         let (tx, _fee, token) = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .set_special_payload(pro_up_serv_placeholder(ScriptBuf::new()))
@@ -3222,7 +3238,7 @@ mod tests {
         let probe = ApprovalProbe::new(&ctx.wallet, false);
         let (tx, _fee, _token) = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .add_output(&Address::dummy(Network::Testnet, 0), 1_000_000)
@@ -3297,7 +3313,7 @@ mod tests {
         let build = |funds: &mut ManagedCoreFundsAccount| {
             TransactionBuilder::new()
                 .set_current_height(200)
-                .set_fee_rate(FeeRate::normal())
+                .set_fee_rate(FeeRate::min())
                 .add_funding(funds, &account)
                 .set_change_address(Address::dummy(Network::Testnet, 1))
                 .add_output(&Address::dummy(Network::Testnet, 0), 500_000)
@@ -3349,7 +3365,7 @@ mod tests {
         probe.methods = &[SignerMethod::Transaction(TransactionCategory::Classical)];
         let result = TransactionBuilder::new()
             .set_current_height(200)
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .add_funding(&mut funds, &account)
             .set_change_address(Address::dummy(Network::Testnet, 1))
             .add_output(&Address::dummy(Network::Testnet, 0), 500_000)

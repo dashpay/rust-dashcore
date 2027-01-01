@@ -885,8 +885,7 @@ mod tests {
         let utxos = vec![Utxo::dummy(0, 150_200, 100, false, true)];
         let target = 150_000;
 
-        let result =
-            CoinSelector::new(strategy).select_coins(&utxos, target, FeeRate::normal(), 200);
+        let result = CoinSelector::new(strategy).select_coins(&utxos, target, FeeRate::min(), 200);
 
         // The bug's tell-tale: InsufficientFunds with available > required.
         if let Err(SelectionError::InsufficientFunds {
@@ -926,8 +925,7 @@ mod tests {
         let utxos = vec![Utxo::dummy(0, 10_000_000, 100, false, true)];
         let target = 9_999_780;
 
-        let result =
-            CoinSelector::new(strategy).select_coins(&utxos, target, FeeRate::normal(), 200);
+        let result = CoinSelector::new(strategy).select_coins(&utxos, target, FeeRate::min(), 200);
 
         let selection = result.unwrap_or_else(|e| {
             panic!("{strategy:?}: #911 send rejected (phantom change output in fallback?): {e:?}")
@@ -956,7 +954,7 @@ mod tests {
         let result = CoinSelector::new(strategy).select_coins_with_size(
             &utxos,
             target,
-            FeeRate::normal(),
+            FeeRate::min(),
             200,
             base_size,
             0, // no change address => no change output to drop
@@ -982,7 +980,7 @@ mod tests {
         let target = 100_000;
         let base_size = 10 + 34; // one (target) output, no change output budgeted
         let selection = CoinSelector::new(strategy)
-            .select_coins_with_size(&utxos, target, FeeRate::normal(), 200, base_size, 0)
+            .select_coins_with_size(&utxos, target, FeeRate::min(), 200, base_size, 0)
             .unwrap_or_else(|e| panic!("{strategy:?}: {e:?}"));
 
         // No-change fee is 192 (44 + 148); the ~9.9M remainder is change, not fee.
