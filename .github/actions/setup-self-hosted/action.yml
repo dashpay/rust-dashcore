@@ -5,6 +5,9 @@ inputs:
   build-tools:
     description: Whether to install a C toolchain, which needs `sudo`. The light runners have none.
     default: "true"
+  packages:
+    description: More Ubuntu packages to install with the C toolchain, separated by spaces.
+    default: ""
 
 runs:
   using: composite
@@ -12,11 +15,14 @@ runs:
     - name: Install build tools
       if: runner.environment == 'self-hosted' && inputs.build-tools == 'true'
       shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
       # actionlint skips its shell checks without `shellcheck`.
       run: |
+        read -ra packages <<< "$PACKAGES"
         apt=(sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300)
         "${apt[@]}" update
-        "${apt[@]}" install -y --no-install-recommends build-essential shellcheck > /dev/null
+        "${apt[@]}" install -y --no-install-recommends build-essential shellcheck "${packages[@]}" > /dev/null
 
     - name: Install rustup
       if: runner.environment == 'self-hosted'

@@ -177,9 +177,12 @@ jobs:
     name: Tests on wasm32
     needs: [draft-gate, changes]
     if: needs.draft-gate.outputs.run == 'true' && needs.changes.outputs.wasm32 != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.draft-gate.outputs.build-runner }}
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-self-hosted
+        with:
+          packages: clang
       - name: Resolve dependencies into the cache key
         run: cargo generate-lockfile
       - uses: Swatinem/rust-cache@v2.9.3
