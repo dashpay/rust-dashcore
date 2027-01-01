@@ -111,8 +111,8 @@ impl ManagedCoreKeysAccount {
     /// returning `true`.
     ///
     /// Exception: on masternode provider-key accounts, records whose
-    /// transaction carries a DIP-3 provider payload (`ProRegTx`,
-    /// `ProUpServTx`, `ProUpRegTx`, `ProUpRevTx`) are retained. Their
+    /// transaction carries a provider payload (`ProRegTx`, `ProUpServTx`,
+    /// `ProUpRegTx`, `ProUpSharedRegTx`, `ProUpRevTx`) are retained. Their
     /// payload data — most importantly the masternode's service IP:port
     /// and `proTxHash` linkage — is what the account exists to surface,
     /// and it would otherwise become unreachable the moment the
@@ -194,6 +194,7 @@ impl ManagedCoreKeysAccount {
                     TransactionPayload::ProviderRegistrationPayloadType(_)
                         | TransactionPayload::ProviderUpdateServicePayloadType(_)
                         | TransactionPayload::ProviderUpdateRegistrarPayloadType(_)
+                        | TransactionPayload::ProviderUpdateSharedRegistrarPayloadType(_)
                         | TransactionPayload::ProviderUpdateRevocationPayloadType(_)
                 )
             )
