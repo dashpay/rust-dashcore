@@ -40,7 +40,7 @@ tokio = { workspace = true, features = [
     "sync",
     "time",
 ] }
-tokio-util = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 async-trait = { workspace = true }
 futures = { workspace = true }

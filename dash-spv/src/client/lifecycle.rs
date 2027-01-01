@@ -28,7 +28,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
-use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
 
 impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// Create a new SPV client with the given configuration, network and wallet.
@@ -78,9 +78,11 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             sync_coordinator: Arc::new(Mutex::new(SyncCoordinator::new(initial_progress.clone()))),
             sync_loop: Arc::new(Mutex::new(None)),
             running: Arc::new(AtomicBool::new(false)),
-            detached_tasks: Arc::new(Mutex::new(JoinSet::new())),
+            detached_tasks: TaskTracker::new(),
             event_handlers: Arc::new(event_handlers),
         };
+        // `wait` only returns on a closed tracker, which still takes new tasks.
+        client.detached_tasks.close();
 
         // Load wallet data from storage
         client.load_wallet_data().await?;
@@ -232,7 +234,17 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         }
         drop(sync_loop);
 
-        self.join_detached_tasks().await;
+        self.detached_tasks.wait().await;
+    }
+
+    /// Spawns a `task` that takes the lock on `sync_loop`. Detaching never waits, so a failing loop
+    /// can always end. `stop` waits for the task after releasing that lock.
+    pub(super) fn detach(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.detached_tasks.spawn(async move {
+            if let Err(e) = tokio::spawn(task).await {
+                tracing::warn!("Detached client task failed: {}", e);
+            }
+        });
     }
 
     /// Clears the storage and progress of a stopped client. The caller holds the lock on `sync_loop`.
@@ -240,19 +252,6 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         self.storage.lock().await.clear().await?;
         self.sync_coordinator.lock().await.reset_progress();
         Ok(())
-    }
-
-    /// Waits for detached tasks. They lock `sync_loop`, so the caller must release it first.
-    pub(super) async fn join_detached_tasks(&self) {
-        // Joined under the lock, so a concurrent `stop` waits for them too. A
-        // task only stops the loop that spawned it, which has already spawned
-        // all it does, so none waits on a loop that waits on this lock.
-        let mut tasks = self.detached_tasks.lock().await;
-        while let Some(result) = tasks.join_next().await {
-            if let Err(e) = result {
-                tracing::warn!("Detached client task failed: {}", e);
-            }
-        }
     }
 
     /// Stop the client if its sync loop `loop_id` failed. A loop that was

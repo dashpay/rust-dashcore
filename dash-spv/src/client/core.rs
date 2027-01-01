@@ -12,8 +12,9 @@ use crate::sml_engine::MasternodeListEngine;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use super::ClientConfig;
 use crate::error::{Result, SpvError, StorageResult};
@@ -114,8 +115,8 @@ pub struct DashSpvClient<W: WalletInterface, N: NetworkManager> {
     /// Whether the sync loop is running, readable without locking `sync_loop`.
     /// Set once `run` started it, cleared as soon as it stops or fails.
     pub(super) running: Arc<AtomicBool>,
-    /// Tasks the sync loop detached, each holding a client clone. `stop` joins them.
-    pub(super) detached_tasks: Arc<Mutex<JoinSet<()>>>,
+    /// Tasks the sync loop detached, each holding a client clone. `stop` waits for them.
+    pub(super) detached_tasks: TaskTracker,
     pub(super) event_handlers: Arc<Vec<Arc<dyn super::EventHandler>>>,
 }
 
@@ -144,7 +145,7 @@ impl<W: WalletInterface, N: NetworkManager> Clone for DashSpvClient<W, N> {
             sync_coordinator: Arc::clone(&self.sync_coordinator),
             sync_loop: Arc::clone(&self.sync_loop),
             running: Arc::clone(&self.running),
-            detached_tasks: Arc::clone(&self.detached_tasks),
+            detached_tasks: self.detached_tasks.clone(),
             event_handlers: Arc::clone(&self.event_handlers),
         }
     }
@@ -201,7 +202,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         let wiped = self.wipe_locked().await;
         drop(sync_loop);
 
-        self.join_detached_tasks().await;
+        self.detached_tasks.wait().await;
         wiped
     }
 
