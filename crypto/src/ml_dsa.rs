@@ -88,12 +88,13 @@ macro_rules! parameter_set {
         #[doc = concat!(
             "An ", $name, " secret key. Its key material is zeroized when it is dropped."
         )]
-        pub struct $SecretKey(ExpandedSigningKey<$Params>);
+        // Boxed so that a move copies a pointer, not the expanded key of tens of KiB.
+        pub struct $SecretKey(Box<ExpandedSigningKey<$Params>>);
 
         impl $SecretKey {
             /// Expands `seed` into its key pair, as `ML-DSA.KeyGen_internal` does.
             pub fn from_seed(seed: &[u8; $SEED_LEN]) -> Self {
-                Self(ExpandedSigningKey::from_seed(seed.into()))
+                Self(Box::new(ExpandedSigningKey::from_seed(seed.into())))
             }
 
             /// Returns the public key of this key pair.

@@ -50,7 +50,8 @@ dashcore_hashes = { workspace = true }
 hex-conservative = { workspace = true }
 internals = { workspace = true }
 # Exact pins: a release that derives, signs or verifies differently would split wallets from Dash Platform.
-ml-dsa = { version = "=0.1.3", default-features = false, features = ["zeroize"], optional = true }
+# `alloc` keeps the key matrix on the heap, which unoptimised wasm32 builds need to fit their 1 MiB stack.
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "zeroize"], optional = true }
 # Exact pin, as `ml-dsa` is. It fixes `ml-kem` only: `module-lattice`, `sha3` and `shake` follow
 # caret requirements, so the tests pin the key of a seed, the ciphertext, the secret and the key check.
 ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"], optional = true }

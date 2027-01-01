@@ -225,6 +225,8 @@ fn test_max_transaction_size() {
     assert_eq!(tx.output.len(), 10000);
 }
 
+// wasm32-wasip1 cannot spawn threads
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn test_concurrent_access_simulation() {
     use std::sync::{Arc, Mutex};
