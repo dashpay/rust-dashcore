@@ -68,7 +68,8 @@ fn collect_spenders_of_records(
 }
 
 /// What [`ManagedWalletInfo::sweep_conflicts`] removed from the wallet: the
-/// union, across every account swept, of the per-account `ConflictSweep`s.
+/// union of the `ConflictSweep` of each account that holds funds and of the
+/// records removed from accounts that hold only keys, with their inputs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WalletConflictSweep {
     /// Loser txids removed, deduplicated — one transaction can be recorded
@@ -105,14 +106,16 @@ impl WalletConflictSweep {
     /// Drop outpoints some surviving record elsewhere in the wallet still
     /// spends.
     ///
-    /// Each account decides what it released from its own records alone
-    /// (`release_spent_marks` rebuilds the retained set from that account's
-    /// transactions), and a loser is removed from every account it was
-    /// recorded in. Pooled funding puts those accounts and the spender of a
-    /// given coin in different places: an account that removed a loser but
-    /// never recorded the transaction still claiming one of its inputs sees
-    /// nothing retaining that coin and reports it free. Unioning the
-    /// per-account answers then carries that mistake out of the wallet.
+    /// An account that holds funds decides what it released from its own
+    /// records alone (`release_spent_marks` rebuilds the retained set from
+    /// that account's transactions). An account that holds only keys offers
+    /// every input the winner did not spend. A loser is removed from every
+    /// account it was recorded in. Pooled funding puts those accounts and
+    /// the spender of a given coin in different places: an account that
+    /// removed a loser but never recorded the transaction still claiming one
+    /// of its inputs sees nothing retaining that coin and reports it free.
+    /// Unioning the per-account answers then carries that mistake out of the
+    /// wallet.
     ///
     /// Re-checking against every account's surviving records is the only
     /// view that can settle it. Note this does not need to cover the winner

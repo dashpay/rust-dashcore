@@ -1596,7 +1596,8 @@ pub(crate) fn add_descendants<'a>(
     // unconfirmed descendant closure; confirmed records are never
     // followed, since a transaction in a block spent something real,
     // and neither are InstantSend-locked ones, whose lock the network
-    // already signed.
+    // already signed. A fork that drops the block of a locked transaction
+    // leaves its record without the lock, so that one is followed.
     //
     // The walk builds a parent→children index in one pass and then
     // follows a queue, so each record is looked at once. Rescanning the
