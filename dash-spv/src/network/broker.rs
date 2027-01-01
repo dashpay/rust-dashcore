@@ -364,9 +364,7 @@ impl Broker {
     }
 
     /// Sends what fits in the peers' byte caps, each message to the peer [`choose_peer`]
-    /// picks. A stalled peer's cap counts only while every peer is stalled or a queued request
-    /// is refused. It takes only what every delivering peer refused, and all other work waits
-    /// for a peer that delivers.
+    /// picks among the [`routable`] ones.
     pub async fn route(&self, peers: &[PeerHandle], costs: &ResponseCosts) -> usize {
         if peers.is_empty() {
             return 0;
