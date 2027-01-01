@@ -178,7 +178,7 @@ pub(crate) fn spawn_progress_monitor(
 /// than applied; only that height is passed on
 /// (`note_chain_lock_height`). At `SyncComplete { cycle: 0 }` the buffered height
 /// is applied once, then every subsequent validated chainlock is
-/// applied directly. Only validated chainlocks advance the wallet.
+/// applied directly.
 ///
 /// This is the single-writer point that the architecture relies on:
 /// promotions never interleave with each other.
@@ -200,10 +200,7 @@ where
             tokio::select! {
                 result = sync_event_rx.recv() => {
                     match result {
-                        Ok(SyncEvent::ChainLockReceived { chain_lock, validated }) => {
-                            if !validated {
-                                continue;
-                            }
+                        Ok(SyncEvent::ChainLockReceived(chain_lock)) => {
                             if initial_sync_complete {
                                 wallet.write().await.apply_chain_lock(chain_lock);
                             } else if deferred_chain_lock

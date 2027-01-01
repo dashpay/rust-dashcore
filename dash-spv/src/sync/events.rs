@@ -138,16 +138,11 @@ pub enum SyncEvent {
         error: String,
     },
 
-    /// ChainLock received and processed.
+    /// ChainLock received and verified. Unverified ChainLocks are not reported.
     ///
     /// Emitted by: `ChainLockManager`
     /// Consumed by: External listeners, wallet state updates
-    ChainLockReceived {
-        /// The complete ChainLock data
-        chain_lock: ChainLock,
-        /// Whether the BLS signature was validated
-        validated: bool,
-    },
+    ChainLockReceived(ChainLock),
 
     /// InstantSend lock received and processed.
     ///
@@ -281,14 +276,9 @@ impl fmt::Display for SyncEvent {
                 error,
                 ..
             } => write!(f, "ManagerError({}, {})", manager, error),
-            SyncEvent::ChainLockReceived {
-                chain_lock,
-                validated,
-            } => write!(
-                f,
-                "ChainLockReceived(height={}, validated={})",
-                chain_lock.block_height, validated
-            ),
+            SyncEvent::ChainLockReceived(chain_lock) => {
+                write!(f, "ChainLockReceived(height={})", chain_lock.block_height)
+            }
             SyncEvent::InstantLockReceived {
                 instant_lock,
                 validated,

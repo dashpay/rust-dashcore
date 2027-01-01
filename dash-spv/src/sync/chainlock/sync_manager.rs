@@ -112,10 +112,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for ChainLockManager
             return Ok(self
                 .revalidate_pending()
                 .await?
-                .map(|chain_lock| SyncEvent::ChainLockReceived {
-                    chain_lock,
-                    validated: true,
-                })
+                .map(SyncEvent::ChainLockReceived)
                 .into_iter()
                 .collect());
         }
@@ -131,10 +128,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for ChainLockManager
         // chainlock that arrived during initial sync but couldn't be
         // validated until now.
         if let Some(chain_lock) = chainlock {
-            return Ok(vec![SyncEvent::ChainLockReceived {
-                chain_lock,
-                validated: true,
-            }]);
+            return Ok(vec![SyncEvent::ChainLockReceived(chain_lock)]);
         }
 
         Ok(vec![])
