@@ -94,8 +94,7 @@ pip install pre-commit
 # or: pipx install pre-commit (isolated install)
 
 # 2. Install git hooks (in this repo)
-pre-commit install                    # Runs on every commit
-pre-commit install --hook-type pre-push  # Runs on every push
+pre-commit install  # Installs the commit, commit message and push hooks
 ```
 
 That's it! Hooks run automatically from now on.
@@ -108,10 +107,13 @@ That's it! Hooks run automatically from now on.
 - `actionlint` — GitHub Actions workflow validation
 - File checks — Trailing whitespace, EOF newlines, YAML/JSON/TOML syntax (auto-fixes)
 
+**On every commit message**:
+- Commit subject length — at most 72 characters
+
 **On git push** (~30-90 seconds additional):
 - `cargo clippy` — Strict linting on the entire workspace in three profiles
 
-`just check` runs all of them on every file, the push stage included.
+`just check` runs all of them on every file, the push stage included. It does not check commit messages.
 
 **Note:** CI runs the exact same checks, so passing locally = passing in CI.
 
@@ -123,8 +125,8 @@ Add these to your `~/.bashrc`, `~/.zshrc`, or `~/.bash_aliases`:
 # Pre-commit shortcuts
 alias checks='pre-commit run --all-files'
 alias checks-all='pre-commit run --all-files --hook-stage pre-push'
-alias checks-on='pre-commit install && pre-commit install --hook-type pre-push'
-alias checks-off='pre-commit uninstall && pre-commit uninstall --hook-type pre-push'
+alias checks-on='pre-commit install'
+alias checks-off='pre-commit uninstall'
 ```
 
 **Usage:**
@@ -147,10 +149,10 @@ git commit --no-verify
 git push --no-verify
 
 # Temporarily disable all hooks
-checks-off # or: pre-commit uninstall --hook-type pre-commit --hook-type pre-push
+checks-off # or: pre-commit uninstall
 
 # Re-enable later
-checks-on  # or: pre-commit install && pre-commit install --hook-type pre-push
+checks-on  # or: pre-commit install
 ```
 
 ### Peer review

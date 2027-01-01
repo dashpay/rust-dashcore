@@ -29,3 +29,11 @@ jobs:
             perf
             refactor
             test
+      - name: Check PR title length
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [ "${#TITLE}" -gt 72 ]; then
+            echo "::error::The PR title \"$TITLE\" is ${#TITLE} characters, the limit is 72"
+            exit 1
+          fi
