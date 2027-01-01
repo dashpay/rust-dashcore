@@ -625,6 +625,18 @@ impl WalletInfoInterface for ManagedWalletInfo {
             }
         }
 
+        // The block that guarded the inputs of these locked transactions is gone.
+        let unmined: Vec<Transaction> = unconfirmed_txids
+            .iter()
+            .filter_map(|txid| {
+                self.accounts.all_accounts().into_iter().find_map(|a| a.transactions().get(txid))
+            })
+            .map(|record| record.transaction.clone())
+            .collect();
+        for tx in &unmined {
+            self.note_instant_locked_spends(tx);
+        }
+
         if height < self.metadata.synced_height {
             self.account_generation += 1;
             self.metadata.synced_height = height;
@@ -685,13 +697,16 @@ impl WalletInfoInterface for ManagedWalletInfo {
                     any_changed = true;
                 }
                 if locked_transaction.is_none() {
-                    locked_transaction = Some(record.transaction.clone());
+                    locked_transaction = Some((record.transaction.clone(), record.is_confirmed()));
                 }
             }
         }
         // Lock-only callers still settle conflicts when full transaction checking
         // cannot attribute the transaction, including spends with no owned outputs.
-        let swept = locked_transaction.is_some_and(|tx| {
+        let swept = locked_transaction.is_some_and(|(tx, confirmed)| {
+            if !confirmed {
+                self.note_instant_locked_spends(&tx);
+            }
             !self.sweep_conflicts(&tx, &TransactionContext::InstantSend(lock.clone())).is_empty()
         });
         if any_changed && !swept {

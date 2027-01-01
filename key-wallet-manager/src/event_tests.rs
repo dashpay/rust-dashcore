@@ -1180,6 +1180,48 @@ async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height() {
          consumer a finality horizon the winner does not have"
     );
     assert_eq!(swept.4, &vec![coin_b], "only the coin the winner did not take is released");
+
+    manager.process_mempool_transaction(&loser, None).await;
+    let events = drain_events(&mut rx);
+    assert!(events.is_empty(), "the loser is not recorded again, got {:?}", events);
+}
+
+/// A child recorded before its parent is refused goes with the refusal. The event names the
+/// locked winner, not the refused transaction whose arrival triggered it.
+#[tokio::test]
+async fn test_refusal_sweeps_the_child_in_the_name_of_the_locked_winner() {
+    let (mut manager, wallet_id, addr) = setup_manager_with_wallet();
+    let contested = 0..1;
+    let winner = Transaction::dummy(&addr, contested.clone(), &[400_000]);
+    let refused = Transaction::dummy(&addr, contested, &[300_000]);
+    let mut child = Transaction::dummy(&addr, 1..2, &[200_000]);
+    child.input[0].previous_output = OutPoint::new(refused.txid(), 0);
+    manager.process_mempool_transaction(&winner, Some(dummy_instant_lock(winner.txid()))).await;
+    manager.process_mempool_transaction(&child, None).await;
+
+    let mut rx = manager.subscribe_events();
+    let result = manager.process_mempool_transaction(&refused, None).await;
+    assert!(!result.is_relevant);
+
+    let events = drain_events(&mut rx);
+    let [WalletEvent::TransactionsSwept {
+        wallet_id: swept_wallet,
+        txids,
+        superseded_by,
+        winner_block,
+        released_outpoints,
+        balance,
+        ..
+    }] = events.as_slice()
+    else {
+        panic!("only the sweep is emitted, got {:?}", events);
+    };
+    assert_eq!(swept_wallet, &wallet_id);
+    assert_eq!(txids, &vec![child.txid()]);
+    assert_eq!(superseded_by, &winner.txid());
+    assert_eq!(winner_block, &None);
+    assert!(released_outpoints.is_empty(), "the child spent no coin of the wallet");
+    assert_eq!(balance.total(), 400_000);
 }
 
 /// A mirror that applies `account_balances` of each event in order holds the wallet's balances,

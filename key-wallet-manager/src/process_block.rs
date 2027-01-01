@@ -224,6 +224,7 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             per_wallet_updated_records,
             per_wallet_swept,
             per_wallet_released_outpoints: mut per_wallet_released,
+            per_wallet_conflicts_with,
             per_wallet_locked_outpoints: mut per_wallet_locked,
             ..
         } = self.check_transaction_in_all_wallets(tx, context, true, false).await;
@@ -331,10 +332,13 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletInterface for WalletM
             let event = WalletEvent::TransactionsSwept {
                 wallet_id,
                 txids,
-                superseded_by: tx.txid(),
-                // Off-chain arrival: only an InstantSend-locked winner sweeps
-                // from this path (an unlocked mempool arrival never does),
-                // and an IS-locked winner is by definition not mined yet.
+                superseded_by: per_wallet_conflicts_with
+                    .get(&wallet_id)
+                    .copied()
+                    .unwrap_or_else(|| tx.txid()),
+                // Off-chain arrival: the winner is `tx` with an InstantSend lock, or
+                // the locked transaction that `tx` was refused for. The wallet does
+                // not remember the block of the second one if it is mined already.
                 winner_block: None,
                 released_outpoints,
                 balance: info.balance(),

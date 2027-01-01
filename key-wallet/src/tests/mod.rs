@@ -16,6 +16,8 @@ mod dashpay_contact_gap_limit_tests;
 
 mod edge_case_tests;
 
+mod instant_locked_spends_tests;
+
 mod integration_tests;
 
 mod keep_finalized_transactions_tests;
