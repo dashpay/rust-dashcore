@@ -29,7 +29,8 @@ pub use wallet_interface::{BlockProcessingResult, MempoolTransactionResult, Wall
 use dashcore::blockdata::transaction::{OutPoint, Transaction};
 use dashcore::prelude::CoreBlockHeight;
 use dashcore::Txid;
-use key_wallet::account::AccountCollection;
+use key_wallet::account::{AccountCollection, StandardAccountType};
+use key_wallet::bip32::ChildNumber;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::{DerivedAddressInfo, TransactionContext};
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
@@ -49,6 +50,9 @@ use tokio::sync::{broadcast, mpsc};
 
 /// Default capacity for the wallet event bus.
 const DEFAULT_WALLET_EVENT_CAPACITY: usize = 1000;
+
+/// The depth of `m/44'/coin'/account'`.
+const ACCOUNT_DEPTH: u8 = 3;
 
 /// Unique identifier for a wallet (32-byte hash)
 pub type WalletId = [u8; 32];
@@ -454,8 +458,10 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
 
     /// Import a wallet from an extended public key and add it to the manager
     ///
-    /// This creates a watch-only wallet that can monitor addresses and transactions
-    /// but cannot sign them.
+    /// The wallet can't sign by itself, and it has no accounts, because an extended public key
+    /// can't derive them. Add each with its own key with [`create_account`](Self::create_account),
+    /// or import the key of an account with
+    /// [`import_wallet_from_account_xpub`](Self::import_wallet_from_account_xpub).
     ///
     /// # Arguments
     /// * `xpub` - The extended public key string (base58check encoded)
@@ -494,6 +500,67 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
         // Create managed wallet info
         let managed_info = T::from_wallet(&wallet, birth_height);
 
+        self.wallets.insert(wallet_id, wallet);
+        self.wallet_infos.insert(wallet_id, managed_info);
+        Ok(wallet_id)
+    }
+
+    /// Import the extended public key of a BIP44 account (`m/44'/coin'/account'`) as a wallet with
+    /// that account
+    ///
+    /// The wallet can't sign by itself. It gets the account number that the key names. The key
+    /// doesn't name its purpose, so one from another path at this depth is taken for a BIP44
+    /// account. A `tpub` key fits every network but mainnet.
+    ///
+    /// A wallet from the seed of this account has another ID. A manager that holds both counts the
+    /// account's coins twice.
+    ///
+    /// # Arguments
+    /// * `xpub` - The extended public key string (base58check encoded)
+    /// * `birth_height` - Birth height for wallet scanning (0 to sync from genesis)
+    /// * `can_sign_externally` - Whether another device holds the keys and signs
+    ///
+    /// # Returns
+    /// * `Ok(WalletId)` - The wallet ID, which depends only on the key and the network
+    /// * `Err(WalletError)` - If the key is not one of an account on this network, or the wallet
+    ///   already exists
+    pub fn import_wallet_from_account_xpub(
+        &mut self,
+        xpub: &str,
+        birth_height: CoreBlockHeight,
+        can_sign_externally: bool,
+    ) -> Result<WalletId, WalletError> {
+        let mut key = ExtendedPubKey::from_str(xpub)
+            .map_err(|e| WalletError::InvalidParameter(format!("Invalid xpub: {e}")))?;
+        if (key.network == Network::Mainnet) != (self.network == Network::Mainnet) {
+            return Err(WalletError::InvalidParameter(format!(
+                "The xpub is not for {}",
+                self.network
+            )));
+        }
+        key.network = self.network;
+        let index = match key.child_number {
+            ChildNumber::Hardened(index) if key.depth == ACCOUNT_DEPTH => index,
+            _ => {
+                return Err(WalletError::InvalidParameter(
+                    "The xpub is not that of a BIP44 account".to_string(),
+                ))
+            }
+        };
+        let account_type = AccountType::Standard {
+            index,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        let mut wallet = Wallet::from_xpub(key, AccountCollection::new(), can_sign_externally)
+            .map_err(|e| WalletError::WalletCreation(e.to_string()))?;
+        wallet
+            .add_account(account_type, Some(key))
+            .map_err(|e| WalletError::AccountCreation(e.to_string()))?;
+        let wallet_id = wallet.wallet_id;
+        if self.wallets.contains_key(&wallet_id) {
+            return Err(WalletError::WalletExists(wallet_id));
+        }
+        let managed_info = T::from_wallet(&wallet, birth_height);
         self.wallets.insert(wallet_id, wallet);
         self.wallet_infos.insert(wallet_id, managed_info);
         Ok(wallet_id)
