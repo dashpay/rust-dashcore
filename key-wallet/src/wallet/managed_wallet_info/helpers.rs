@@ -6,6 +6,7 @@ use crate::account::ManagedCoreFundsAccount;
 use crate::account::TransactionRecord;
 use crate::managed_account::managed_account_ref::ManagedAccountRefMut;
 use crate::managed_account::managed_account_trait::ManagedAccountTrait;
+use crate::managed_account::managed_core_funds_account::{add_descendants, transactions_beaten_by};
 use crate::managed_account::managed_platform_account::ManagedPlatformAccount;
 use crate::managed_account::ManagedCoreKeysAccount;
 use crate::transaction_checking::TransactionContext;
@@ -115,7 +116,7 @@ impl WalletConflictSweep {
     ///
     /// Re-checking against every account's surviving records is the only
     /// view that can settle it. Note this does not need to cover the winner
-    /// that triggered the sweep: `drop_conflicted_transactions` already
+    /// that triggered the sweep: `drop_losers` already
     /// withholds the inputs it spends, which it must, since on the checker
     /// path the sweep runs before the winner is recorded anywhere.
     ///
@@ -190,27 +191,41 @@ impl ManagedWalletInfo {
                 }
             }
         }
+        let records =
+            || self.accounts.all_accounts().into_iter().flat_map(|a| a.transactions().values());
+        let mut losers = transactions_beaten_by(records(), tx, context);
+        if losers.is_empty() {
+            return result;
+        }
+        let winner = tx.txid();
+        let spent = tx.input.iter().map(|input| input.previous_output).collect();
+        add_descendants(records(), &mut losers, winner);
         let mut taken = Vec::new();
         for account in self.accounts.all_accounts_mut() {
-            if let ManagedAccountRefMut::Funds(funds) = account {
-                let swept = funds.drop_conflicted_transactions(tx, context);
-                result.txids.extend(swept.txids);
-                result.released_outpoints.extend(swept.released_outpoints);
-                taken.push(swept.taken);
-            }
-        }
-        if !result.txids.is_empty() {
-            // Keys-only accounts hold no UTXOs, but they do hold records — an
-            // asset lock is recorded in its funding account and in the identity
-            // account it pays. Left behind, such a record keeps claiming the
-            // loser's inputs in `retain_unclaimed` below.
-            for account in self.accounts.all_accounts_mut() {
-                if let ManagedAccountRefMut::Keys(keys) = account {
-                    for txid in &result.txids {
-                        keys.transactions_mut().remove(txid);
+            match account {
+                ManagedAccountRefMut::Funds(funds) => {
+                    let swept = funds.drop_losers(&losers, winner, &spent);
+                    result.txids.extend(swept.txids);
+                    result.released_outpoints.extend(swept.released_outpoints);
+                    taken.push(swept.taken);
+                }
+                // Keys-only accounts hold no UTXOs, but they do hold records — an
+                // asset lock is recorded in its funding account and in the identity
+                // account it pays. Left behind, such a record keeps claiming the
+                // loser's inputs in `retain_unclaimed` below.
+                ManagedAccountRefMut::Keys(keys) => {
+                    for txid in &losers {
+                        let Some(record) = keys.transactions_mut().remove(txid) else {
+                            continue;
+                        };
+                        result.txids.push(*txid);
+                        let inputs = record.transaction.input.iter().map(|i| i.previous_output);
+                        result.released_outpoints.extend(inputs.filter(|i| !spent.contains(i)));
                     }
                 }
             }
+        }
+        if !result.txids.is_empty() {
             self.update_balance();
             // One transaction can be recorded in several accounts, so the
             // per-account results overlap.
