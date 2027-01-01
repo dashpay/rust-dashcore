@@ -9,12 +9,12 @@
 //! - Configuration updates
 
 use crate::sml_engine::MasternodeListEngine;
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{watch, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use super::ClientConfig;
 use crate::error::{Result, SpvError, StorageResult};
@@ -36,49 +36,6 @@ pub(super) type SyncManagers<W> = Managers<
     PersistentMetadataStorage,
     W,
 >;
-
-/// The tasks a client detached, as a count: a loop that ends spawns one without waiting for a
-/// stop that waits for the others.
-pub(super) struct DetachedTasks(watch::Sender<usize>);
-
-/// Counts one task until it is dropped.
-struct RunningTask(Arc<DetachedTasks>);
-
-impl Default for DetachedTasks {
-    fn default() -> Self {
-        Self(watch::channel(0).0)
-    }
-}
-
-impl DetachedTasks {
-    pub(super) fn spawn(self: &Arc<Self>, task: impl Future<Output = ()> + Send + 'static) {
-        self.0.send_modify(|running| *running += 1);
-        let running = RunningTask(Arc::clone(self));
-        tokio::spawn(async move {
-            let _running = running;
-            task.await;
-        });
-    }
-
-    /// Waits until none runs. They lock `sync_loop`, so the caller must release it first.
-    pub(super) async fn wait(&self) {
-        let _ = self.0.subscribe().wait_for(|running| *running == 0).await;
-    }
-
-    #[cfg(test)]
-    pub(super) fn running(&self) -> usize {
-        *self.0.borrow()
-    }
-}
-
-impl Drop for RunningTask {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            tracing::warn!("Detached client task failed");
-        }
-        self.0 .0.send_modify(|running| *running -= 1);
-    }
-}
 
 /// Main Dash SPV client with generic trait-based architecture.
 ///
@@ -159,7 +116,7 @@ pub struct DashSpvClient<W: WalletInterface, N: NetworkManager> {
     /// Set once `run` started it, cleared as soon as it stops or fails.
     pub(super) running: Arc<AtomicBool>,
     /// Tasks the sync loop detached, each holding a client clone. `stop` waits for them.
-    pub(super) detached_tasks: Arc<DetachedTasks>,
+    pub(super) detached_tasks: TaskTracker,
     pub(super) event_handlers: Arc<Vec<Arc<dyn super::EventHandler>>>,
 }
 
@@ -188,7 +145,7 @@ impl<W: WalletInterface, N: NetworkManager> Clone for DashSpvClient<W, N> {
             sync_coordinator: Arc::clone(&self.sync_coordinator),
             sync_loop: Arc::clone(&self.sync_loop),
             running: Arc::clone(&self.running),
-            detached_tasks: Arc::clone(&self.detached_tasks),
+            detached_tasks: self.detached_tasks.clone(),
             event_handlers: Arc::clone(&self.event_handlers),
         }
     }

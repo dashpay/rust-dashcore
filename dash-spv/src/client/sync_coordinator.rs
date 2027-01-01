@@ -162,7 +162,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                         loop_shutdown.cancel();
                         let recovering = client.clone();
 
-                        client.detached_tasks.spawn(async move {
+                        client.detach(async move {
                             if let Err(e) = recovering.handle_fork(fork_height, loop_id).await {
                                 tracing::warn!("Error recovering from the fork: {}", e);
                             }
@@ -178,7 +178,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                         let recovering = client.clone();
                         let handlers = handlers.clone();
 
-                        client.detached_tasks.spawn(async move {
+                        client.detach(async move {
                             if let Err(e) = recovering.handle_corruption(error, loop_id).await {
                                 tracing::warn!("Error recovering from the corruption: {}", e);
                                 for handler in handlers.iter() {
@@ -217,7 +217,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
                 }
                 // Stopping waits for this task, so it runs in a task of its own.
                 let stopping = client.clone();
-                client.detached_tasks.spawn(async move { stopping.stop_failed(loop_id).await });
+                client.detach(async move { stopping.stop_failed(loop_id).await });
             }
         });
 

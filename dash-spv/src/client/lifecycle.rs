@@ -28,6 +28,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
+use tokio_util::task::TaskTracker;
 
 impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     /// Create a new SPV client with the given configuration, network and wallet.
@@ -77,9 +78,11 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
             sync_coordinator: Arc::new(Mutex::new(SyncCoordinator::new(initial_progress.clone()))),
             sync_loop: Arc::new(Mutex::new(None)),
             running: Arc::new(AtomicBool::new(false)),
-            detached_tasks: Arc::default(),
+            detached_tasks: TaskTracker::new(),
             event_handlers: Arc::new(event_handlers),
         };
+        // `wait` only returns on a closed tracker, which still takes new tasks.
+        client.detached_tasks.close();
 
         // Load wallet data from storage
         client.load_wallet_data().await?;
@@ -232,6 +235,16 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         drop(sync_loop);
 
         self.detached_tasks.wait().await;
+    }
+
+    /// Spawns a `task` that takes the lock on `sync_loop`. Detaching never waits, so a failing loop
+    /// can always end. `stop` waits for the task after releasing that lock.
+    pub(super) fn detach(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.detached_tasks.spawn(async move {
+            if let Err(e) = tokio::spawn(task).await {
+                tracing::warn!("Detached client task failed: {}", e);
+            }
+        });
     }
 
     /// Clears the storage and progress of a stopped client. The caller holds the lock on `sync_loop`.

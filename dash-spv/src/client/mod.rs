@@ -38,29 +38,73 @@ mod config_test;
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientConfig, DashSpvClient};
+    use super::{ClientConfig, DashSpvClient, EventHandler};
     use crate::client::config::MempoolStrategy;
     use crate::error::MasternodeListNotCurrentError::{Disabled, NotRunning, Syncing};
     use crate::storage::{FilterStorage, StorageManager};
     use crate::test_utils::MockNetworkManager;
     use crate::Network;
+    use futures::poll;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
     use key_wallet_manager::WalletManager;
+    use std::pin::pin;
+    use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::Arc;
     use std::time::Duration;
     use tempfile::TempDir;
-    use tokio::sync::RwLock;
-    use tokio::task;
-    use tokio::time::{sleep, timeout};
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+    use tokio::sync::{Mutex, RwLock};
+    use tokio::time::timeout;
+    use tokio::{select, task};
 
     type TestClient = DashSpvClient<WalletManager<ManagedWalletInfo>, MockNetworkManager>;
 
     async fn offline_client(config: ClientConfig) -> TestClient {
+        offline_client_with_handler(config, Arc::new(())).await
+    }
+
+    async fn offline_client_with_handler(
+        config: ClientConfig,
+        handler: Arc<dyn EventHandler>,
+    ) -> TestClient {
         let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
-        DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![Arc::new(())])
+        DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![handler])
             .await
             .expect("client construction must succeed")
+    }
+
+    /// Pauses a failed sync loop before it detaches the task that stops it.
+    struct PauseFailedLoops {
+        failed: UnboundedSender<()>,
+        released: Mutex<Receiver<()>>,
+    }
+
+    impl EventHandler for PauseFailedLoops {
+        fn on_error(&self, _error: &str) {
+            self.failed.send(()).unwrap();
+            let released = self.released.try_lock().unwrap();
+            let _ = task::block_in_place(|| released.recv_timeout(Duration::from_secs(60)));
+        }
+    }
+
+    /// A client whose failed sync loops are paused. The receiver tells of each one, and a message
+    /// to the sender releases it. Needs a multi-threaded runtime.
+    async fn client_with_paused_loops(
+        config: ClientConfig,
+    ) -> (TestClient, UnboundedReceiver<()>, Sender<()>) {
+        let (failed_tx, failed_rx) = unbounded_channel();
+        let (release, released) = channel();
+        let handler = PauseFailedLoops {
+            failed: failed_tx,
+            released: Mutex::new(released),
+        };
+        (offline_client_with_handler(config, Arc::new(handler)).await, failed_rx, release)
+    }
+
+    async fn fail_loop(client: &TestClient, failed: &mut UnboundedReceiver<()>) {
+        client.network.close_network_events().await;
+        timeout(Duration::from_secs(30), failed.recv()).await.expect("the loop must fail").unwrap();
     }
 
     const TEST_MNEMONIC: &str =
@@ -123,99 +167,86 @@ mod tests {
         assert_eq!(anchored_tip(120_000, Some(60_000)).await.0, 50_000);
     }
 
-    /// A failed sync loop is stopped by a task of its own, and `stop` waits for
-    /// it, so it no longer holds the storage once `stop` returns.
-    #[tokio::test]
+    /// `stop` waits for the task a failed loop detached, so nothing uses the storage once it
+    /// returns.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stop_waits_for_the_stop_of_a_failed_loop() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::testnet()
             .without_filters()
             .without_masternodes()
             .with_storage_path(temp_dir.path());
-        let client = offline_client(config).await;
-
+        let (client, mut failed, release) = client_with_paused_loops(config).await;
         client.run().await.expect("client must start");
-        client.network.close_network_events().await;
+        fail_loop(&client, &mut failed).await;
 
-        timeout(Duration::from_secs(5), async {
-            while client.detached_tasks.running() == 0 {
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the failed loop must be stopped by a detached task");
-
-        client.stop().await;
+        let mut stop = pin!(client.stop());
+        assert!(poll!(&mut stop).is_pending(), "the failed loop has not ended");
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(30), stop).await.expect("the stop must end");
         assert_eq!(Arc::strong_count(&client.storage), 1);
     }
 
     /// While a stop waits for the task that stops a failed loop, a second loop that fails can still
     /// end. Otherwise a stop of that second loop, which has `sync_loop` locked, would never return,
     /// and the task of the first loop would never get that lock.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_stops_and_two_failed_loops_do_not_wait_for_each_other() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::testnet()
             .without_filters()
             .without_masternodes()
             .with_storage_path(temp_dir.path());
-        let client = offline_client(config).await;
+        let (client, mut failed, release) = client_with_paused_loops(config).await;
         client.run().await.unwrap();
+        fail_loop(&client, &mut failed).await;
 
-        let mut sync_loop = client.sync_loop.lock().await;
-        client.network.close_network_events().await;
-        timeout(Duration::from_secs(5), async {
-            while client.detached_tasks.running() == 0 {
-                sleep(Duration::from_millis(10)).await;
+        // They get the lock in this order, and the task of the first loop after them.
+        let mut first = pin!(client.stop());
+        let mut run = pin!(client.run());
+        let mut second = pin!(client.stop());
+        assert!(poll!(&mut first).is_pending());
+        assert!(poll!(&mut run).is_pending());
+        assert!(poll!(&mut second).is_pending());
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(30), async {
+            select! {
+                _ = &mut first => panic!("the first stop must wait for the task of its loop"),
+                result = &mut run => result.unwrap(),
             }
         })
         .await
-        .expect("the first loop must be stopped by a detached task");
-        client.run_locked(&mut sync_loop).await.unwrap();
+        .expect("the run must start");
 
-        let waiting = client.clone();
-        let mut first = tokio::spawn(async move { waiting.detached_tasks.wait().await });
-        let waits = timeout(Duration::from_millis(200), &mut first).await;
-        assert!(waits.is_err(), "the first loop's own stop waits for the lock");
-
-        client.network.close_network_events().await;
-        timeout(Duration::from_secs(5), async {
-            while client.is_running() {
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the second loop must fail");
-        let second = sync_loop.take().expect("the second loop waits for its stop");
-        timeout(Duration::from_secs(30), client.stop_locked(second))
-            .await
-            .expect("the second loop must end");
-        assert_eq!(client.detached_tasks.running(), 2, "each loop detached its own stop");
-        drop(sync_loop);
-        timeout(Duration::from_secs(30), first).await.expect("the first stop must end").unwrap();
+        // The second stop is next, but takes the loop only when it is polled again.
+        fail_loop(&client, &mut failed).await;
+        assert!(poll!(&mut first).is_pending(), "the task of the first loop has no lock yet");
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(30), second).await.expect("the second stop must end");
+        timeout(Duration::from_secs(30), first).await.expect("the first stop must end");
+        assert_eq!(Arc::strong_count(&client.storage), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_run_during_a_clear_starts_on_the_wiped_storage() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::testnet().without_filters().with_storage_path(temp_dir.path());
-        let client = offline_client(config).await;
+        let (client, mut failed, release) = client_with_paused_loops(config).await;
         client.run().await.unwrap();
+        fail_loop(&client, &mut failed).await;
 
         timeout(Duration::from_secs(30), async {
-            // `clear_storage` cannot return while this task runs, so the run below overlaps it.
-            let (release, released) = tokio::sync::oneshot::channel::<()>();
-            client.detached_tasks.spawn(async move { drop(released.await) });
-            let clearing = client.clone();
-            let clearing = tokio::spawn(async move { clearing.clear_storage().await });
-            while client.is_running() {
-                assert!(!clearing.is_finished(), "the clear must stop the client");
-                task::yield_now().await;
-            }
-            client.run().await.unwrap();
-            assert!(!clearing.is_finished());
+            // The clear waits for the task of the failed loop, which gets the lock after the run.
+            let mut clear = pin!(client.clear_storage());
+            let mut run = pin!(client.run());
+            assert!(poll!(&mut clear).is_pending());
+            assert!(poll!(&mut run).is_pending());
             release.send(()).unwrap();
-            clearing.await.unwrap().unwrap();
+            select! {
+                _ = &mut clear => panic!("the clear must wait for the task of the failed loop"),
+                result = &mut run => result.unwrap(),
+            }
+            clear.await.unwrap();
         })
         .await
         .expect("neither the clear nor the run may hang");
