@@ -5,8 +5,10 @@ use crate::bip32::{
 use bincode_derive::{Decode, Encode};
 use bitflags::bitflags;
 use dashcore::Network;
+use hex_conservative::DisplayHex;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -522,13 +524,13 @@ impl From<ApplicationKeyPurpose> for u32 {
     }
 }
 
-/// The key type level of a path in the Dash hardened tree: Dash Platform's number for the key
-/// type. ECDSA `0` and BLS `1` of [`KeyDerivationType`] use the same numbers but derive with BIP32,
-/// and ECDSA P-384 `10` derives in the P-384 tree of [`P384KeyPath`].
+/// The key type level of a path in the post-quantum tree: Dash Platform's number for the key type.
+/// ECDSA `0` and BLS `1` of [`KeyDerivationType`] use the same numbers but derive with BIP32, and
+/// ECDSA P-384 `10` derives in the P-384 tree of [`P384KeyPath`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
 #[non_exhaustive]
 #[repr(u32)]
-pub enum HardenedKeyType {
+pub enum PostQuantumKeyType {
     /// ML-DSA-65 of FIPS 204, Platform's `ML_DSA_65`.
     MlDsa65 = 5,
     /// ML-KEM-768 of FIPS 203, Platform's `ML_KEM_768`.
@@ -541,181 +543,271 @@ pub enum HardenedKeyType {
     /// `ML_DSA_65_HASH256`. Its own key type level makes it a different key from `MlDsa65`.
     MlDsa65Hash256 = 9,
     /// The ML-DSA-65 and ECDSA P-384 composite of RFC 10073, Platform's `ML_DSA_65_ECDSA_P384`.
-    /// The number is provisional until Platform adds the key type.
     MlDsa65EcdsaP384 = 11,
-    /// ML-DSA-44 of FIPS 204. Platform has no such key type yet, so it takes none of these keys.
-    /// The number is provisional, and another number would change every key derived with it.
+    /// ML-DSA-44 of FIPS 204, Platform's `ML_DSA_44`.
     MlDsa44 = 12,
     /// The ML-KEM-768 and ECDH P-384 composite `id-MLKEM768-ECDH-P384-SHA3-256` of
-    /// draft-ietf-lamps-pq-composite-kem, Platform's `ML_KEM_768_ECDH_P384`. The number is
-    /// provisional until Platform adds the key type.
+    /// draft-ietf-lamps-pq-composite-kem, Platform's `ML_KEM_768_ECDH_P384`.
     MlKem768EcdhP384 = 13,
     /// The composite of [`Self::MlDsa65EcdsaP384`] with the public key stored as its SHA-256,
     /// Platform's `ML_DSA_65_ECDSA_P384_HASH256`. Its own key type level makes it a different key
-    /// from `MlDsa65EcdsaP384`. The number is provisional until Platform adds the key type.
+    /// from `MlDsa65EcdsaP384`.
     MlDsa65EcdsaP384Hash256 = 14,
 }
 
-impl From<HardenedKeyType> for u32 {
-    fn from(val: HardenedKeyType) -> Self {
+impl PostQuantumKeyType {
+    fn scheme(self) -> PostQuantumScheme {
+        match self {
+            Self::MlDsa65 | Self::MlDsa65Hash256 => PostQuantumScheme::MlDsa65,
+            Self::MlKem768 => PostQuantumScheme::MlKem768,
+            Self::MlKem1024 => PostQuantumScheme::MlKem1024,
+            Self::SlhDsaSha2128s => PostQuantumScheme::SlhDsaSha2128s,
+            Self::MlDsa65EcdsaP384 | Self::MlDsa65EcdsaP384Hash256 => {
+                PostQuantumScheme::MlDsa65EcdsaP384
+            }
+            Self::MlDsa44 => PostQuantumScheme::MlDsa44,
+            Self::MlKem768EcdhP384 => PostQuantumScheme::MlKem768EcdhP384,
+        }
+    }
+}
+
+impl From<PostQuantumKeyType> for u32 {
+    fn from(val: PostQuantumKeyType) -> Self {
         val as u32
     }
 }
 
-/// The path of a key in the Dash hardened tree, and the type of the key at its end. Every level is
-/// hardened. No DIP defines these layouts yet.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct HardenedKeyPath {
-    key_type: HardenedKeyType,
-    path: DerivationPath,
+/// The scheme of a key that receives DashPay payments. An address commits to one key of each.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DashpayKeyScheme {
+    /// ML-DSA-65 of FIPS 204, which the user spends with.
+    MlDsa65,
+    /// SLH-DSA-SHA2-128s of FIPS 205, the fallback.
+    SlhDsaSha2128s,
 }
 
-impl HardenedKeyPath {
-    /// Returns `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_index'` in the hardened tree.
+impl DashpayKeyScheme {
+    fn scheme(self) -> PostQuantumScheme {
+        match self {
+            Self::MlDsa65 => PostQuantumScheme::MlDsa65,
+            Self::SlhDsaSha2128s => PostQuantumScheme::SlhDsaSha2128s,
+        }
+    }
+}
+
+/// A scheme that keys of the post-quantum tree are generated with.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PostQuantumScheme {
+    MlDsa44,
+    MlDsa65,
+    MlKem768,
+    MlKem1024,
+    SlhDsaSha2128s,
+    MlDsa65EcdsaP384,
+    MlKem768EcdhP384,
+}
+
+impl PostQuantumScheme {
+    /// Returns the scheme label: the one SLIP-0027 registers, or for a composite, which it does
+    /// not list, the name of the Platform key type.
+    fn label(self) -> &'static str {
+        match self {
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlKem768 => "ML-KEM-768",
+            Self::MlKem1024 => "ML-KEM-1024",
+            Self::SlhDsaSha2128s => "SLH-DSA-SHA2-128s",
+            Self::MlDsa65EcdsaP384 => "ML_DSA_65_ECDSA_P384",
+            Self::MlKem768EcdhP384 => "ML_KEM_768_ECDH_P384",
+        }
+    }
+}
+
+/// The first label of every path, which SLIP-0021 asks to name the application.
+const POST_QUANTUM_APPLICATION_LABEL: &str = "DIP-0009";
+
+/// A level of a path in the post-quantum tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PathLabel {
+    Text(&'static str),
+    Number(u32),
+    Identifier([u8; 32]),
+}
+
+impl PathLabel {
+    /// Returns the bytes that are hashed: a number as its decimal digits, an identifier as it is.
+    pub(crate) fn to_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Text(text) => text.as_bytes().to_vec(),
+            Self::Number(number) => number.to_string().into_bytes(),
+            Self::Identifier(identifier) => identifier.to_vec(),
+        }
+    }
+}
+
+impl fmt::Display for PathLabel {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Text(text) => write!(f, "\"{text}\""),
+            Self::Number(number) => write!(f, "\"{number}\""),
+            Self::Identifier(identifier) => write!(f, "0x{}", identifier.as_hex()),
+        }
+    }
+}
+
+/// The path of a key in the post-quantum tree, which is the SLIP-0021 tree with the key paths of
+/// SLIP-0027. Its levels are labels and not child numbers. It displays as
+/// `m/"DIP-0009"/"5"/"5"/"0"/"0"/"5"/"ML-DSA-65"/"0"`, an identifier as `0x` and its hex.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PostQuantumKeyPath {
+    scheme: PostQuantumScheme,
+    labels: Vec<PathLabel>,
+}
+
+impl PostQuantumKeyPath {
+    /// Returns `m/"DIP-0009"/coin_type/"5"/"0"/identity_index/key_type/SCHEME/key_index`.
     pub fn identity_authentication(
         network: Network,
-        key_type: HardenedKeyType,
+        key_type: PostQuantumKeyType,
         identity_index: ChildIndex,
         key_index: ChildIndex,
     ) -> Self {
-        let root = match network {
-            Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
-            _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
-        };
-        Self::under(
-            root,
-            key_type,
-            [
-                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
-                ChildNumber::Hardened(identity_index),
-                ChildNumber::Hardened(key_index),
+        Self::new(
+            network,
+            &[
+                PathLabel::Number(FEATURE_PURPOSE_IDENTITIES),
+                PathLabel::Number(FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION),
+                PathLabel::Number(identity_index.get()),
+                PathLabel::Number(key_type.into()),
             ],
+            key_type.scheme(),
+            PathLabel::Number(key_index.get()),
         )
     }
 
-    /// Returns `m/9'/coin_type'/5'/6'/key_type'/identity_id'/request_id'` in the hardened tree. The
-    /// identity id and request id are 256-bit children.
+    /// Returns `m/"DIP-0009"/coin_type/"5"/"6"/identity_id/key_type/SCHEME/request_id`.
     pub fn application_session_authentication(
         network: Network,
-        key_type: HardenedKeyType,
+        key_type: PostQuantumKeyType,
         identity_id: [u8; 32],
         request_id: [u8; 32],
     ) -> Self {
-        let root = match network {
-            Network::Mainnet => APPLICATION_SESSION_AUTHENTICATION_PATH_MAINNET,
-            _ => APPLICATION_SESSION_AUTHENTICATION_PATH_TESTNET,
-        };
-        Self::under(
-            root,
-            key_type,
-            [
-                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
-                ChildNumber::Hardened256(identity_id),
-                ChildNumber::Hardened256(request_id),
+        Self::new(
+            network,
+            &[
+                PathLabel::Number(FEATURE_PURPOSE_IDENTITIES),
+                PathLabel::Number(
+                    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+                ),
+                PathLabel::Identifier(identity_id),
+                PathLabel::Number(key_type.into()),
             ],
+            key_type.scheme(),
+            PathLabel::Identifier(request_id),
         )
     }
 
-    /// Returns `m/9'/coin_type'/5'/7'/key_type'/identity_id'/contract_id'/key_purpose'/rotation'`
-    /// in the hardened tree, where the ids are 256-bit children. Dash Platform, not this function,
-    /// checks that `key_type` suits `key_purpose`.
+    /// Returns `m/"DIP-0009"/coin_type/"5"/"7"/identity_id/contract_id/key_purpose/key_type/SCHEME/rotation`.
+    /// Dash Platform, not this function, checks that `key_type` suits `key_purpose`.
     pub fn application_encryption(
         network: Network,
-        key_type: HardenedKeyType,
+        key_type: PostQuantumKeyType,
         identity_id: [u8; 32],
         contract_id: [u8; 32],
         key_purpose: ApplicationKeyPurpose,
         rotation: ChildIndex,
     ) -> Self {
-        let root = match network {
-            Network::Mainnet => APPLICATION_ENCRYPTION_PATH_MAINNET,
-            _ => APPLICATION_ENCRYPTION_PATH_TESTNET,
-        };
-        Self::under(
-            root,
-            key_type,
-            [
-                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
-                ChildNumber::Hardened256(identity_id),
-                ChildNumber::Hardened256(contract_id),
-                ChildNumber::Hardened(ChildIndex::new_const(key_purpose.into())),
-                ChildNumber::Hardened(rotation),
+        Self::new(
+            network,
+            &[
+                PathLabel::Number(FEATURE_PURPOSE_IDENTITIES),
+                PathLabel::Number(FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION),
+                PathLabel::Identifier(identity_id),
+                PathLabel::Identifier(contract_id),
+                PathLabel::Number(key_purpose.into()),
+                PathLabel::Number(key_type.into()),
             ],
+            key_type.scheme(),
+            PathLabel::Number(rotation.get()),
         )
     }
 
-    /// Returns `m/9'/coin_type'/17'/account'/key_class'/key_type'/index'` in the hardened tree.
-    /// DIP-17's path has no key type level and a non-hardened index, so it finds none of these.
+    /// Returns `m/"DIP-0009"/coin_type/"17"/account/key_class/key_type/SCHEME/index`.
     pub fn platform_payment(
         network: Network,
         account: ChildIndex,
         key_class: ChildIndex,
-        key_type: HardenedKeyType,
+        key_type: PostQuantumKeyType,
         index: ChildIndex,
     ) -> Self {
-        let root = match network {
-            Network::Mainnet => PLATFORM_PAYMENT_ROOT_PATH_MAINNET,
-            _ => PLATFORM_PAYMENT_ROOT_PATH_TESTNET,
-        };
-        Self::under(
-            root,
-            key_type,
-            [
-                ChildNumber::Hardened(account),
-                ChildNumber::Hardened(key_class),
-                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
-                ChildNumber::Hardened(index),
+        Self::new(
+            network,
+            &[
+                PathLabel::Number(FEATURE_PURPOSE_PLATFORM_PAYMENT),
+                PathLabel::Number(account.get()),
+                PathLabel::Number(key_class.get()),
+                PathLabel::Number(key_type.into()),
             ],
+            key_type.scheme(),
+            PathLabel::Number(index.get()),
         )
     }
 
-    /// Returns `m/9'/coin_type'/15'/account'/key_type'/user_identity_id'/friend_identity_id'/index'`
-    /// in the hardened tree, the ids being 256-bit children. The key receives what the friend pays
-    /// the user. The friend gets addresses, as the tree has no extended public key to give.
+    /// Returns `m/"DIP-0009"/coin_type/"15"/account/user_identity_id/friend_identity_id/SCHEME/index`.
+    /// The key receives what the friend pays the user. The friend gets addresses, as the tree has
+    /// no extended public key to give.
     pub fn dashpay_receiving_funds(
         network: Network,
         account: ChildIndex,
-        key_type: HardenedKeyType,
+        scheme: DashpayKeyScheme,
         user_identity_id: [u8; 32],
         friend_identity_id: [u8; 32],
         index: ChildIndex,
     ) -> Self {
-        let root = match network {
-            Network::Mainnet => DASHPAY_ROOT_PATH_MAINNET,
-            _ => DASHPAY_ROOT_PATH_TESTNET,
-        };
-        Self::under(
-            root,
-            key_type,
-            [
-                ChildNumber::Hardened(account),
-                ChildNumber::Hardened(ChildIndex::new_const(key_type.into())),
-                ChildNumber::Hardened256(user_identity_id),
-                ChildNumber::Hardened256(friend_identity_id),
-                ChildNumber::Hardened(index),
+        Self::new(
+            network,
+            &[
+                PathLabel::Number(FEATURE_PURPOSE_DASHPAY),
+                PathLabel::Number(account.get()),
+                PathLabel::Identifier(user_identity_id),
+                PathLabel::Identifier(friend_identity_id),
             ],
+            scheme.scheme(),
+            PathLabel::Number(index.get()),
         )
     }
 
-    /// Returns the type of the key at the end of the path.
-    pub fn key_type(&self) -> HardenedKeyType {
-        self.key_type
+    pub(crate) fn scheme(&self) -> PostQuantumScheme {
+        self.scheme
     }
 
-    /// Returns the path. It names a node of the hardened tree, not of the BIP32 tree.
-    pub fn path(&self) -> &DerivationPath {
-        &self.path
+    pub(crate) fn labels(&self) -> &[PathLabel] {
+        &self.labels
     }
 
-    fn under<const N: usize, const M: usize>(
-        root: IndexConstPath<N>,
-        key_type: HardenedKeyType,
-        children: [ChildNumber; M],
+    fn new(
+        network: Network,
+        feature: &[PathLabel],
+        scheme: PostQuantumScheme,
+        key: PathLabel,
     ) -> Self {
+        let coin_type = match network {
+            Network::Mainnet => DASH_COIN_TYPE,
+            _ => DASH_TESTNET_COIN_TYPE,
+        };
+        let application =
+            [PathLabel::Text(POST_QUANTUM_APPLICATION_LABEL), PathLabel::Number(coin_type)];
         Self {
-            key_type,
-            path: DerivationPath::from(root).extend(children),
+            scheme,
+            labels: [&application, feature, &[PathLabel::Text(scheme.label()), key]].concat(),
         }
+    }
+}
+
+impl fmt::Display for PostQuantumKeyPath {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("m")?;
+        self.labels.iter().try_for_each(|label| write!(f, "/{label}"))
     }
 }
 
@@ -909,8 +1001,8 @@ impl DerivationPath {
     /// DIP-13 application session authentication key path,
     /// `m/9'/coin_type'/5'/6'/0'/identity_id'/request_id'`. The identity id and request id are
     /// DIP-14 256-bit hardened children. Of the BIP32 style derivations only secp256k1 defines
-    /// them, so the key type level is always ECDSA (`0'`). The key types of [`HardenedKeyType`]
-    /// use [`HardenedKeyPath::application_session_authentication`].
+    /// them, so the key type level is always ECDSA (`0'`). The key types of [`PostQuantumKeyType`]
+    /// use [`PostQuantumKeyPath::application_session_authentication`].
     pub fn application_session_authentication_path(
         network: Network,
         identity_id: [u8; 32],
@@ -932,7 +1024,7 @@ impl DerivationPath {
     /// `m/9'/coin_type'/5'/7'/0'/identity_id'/contract_id'/key_purpose'/rotation'`. The identity
     /// id and contract id are DIP-14 256-bit hardened children. Of the BIP32 style derivations
     /// only secp256k1 defines them, so the key type level is always ECDSA (`0'`). The key types
-    /// of [`HardenedKeyType`] use [`HardenedKeyPath::application_encryption`].
+    /// of [`PostQuantumKeyType`] use [`PostQuantumKeyPath::application_encryption`].
     /// `rotation` is the hardened 31-bit rotation level, starting at `0`, that lets an identity
     /// replace its encryption key for a contract.
     pub fn application_encryption_path(

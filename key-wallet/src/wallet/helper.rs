@@ -5,10 +5,10 @@
 use super::initialization::WalletAccountCreationOptions;
 use super::{Wallet, WalletType};
 use crate::account::{Account, AccountType, StandardAccountType};
-use crate::derivation_hardened;
 use crate::derivation_p384::{self, ExtendedP384PrivKey};
+use crate::derivation_slip27;
 use crate::error::Result;
-use crate::{ChildIndex, Error, HardenedKeyPath, P384KeyPath};
+use crate::{ChildIndex, Error, P384KeyPath, PostQuantumKeyPath};
 use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSecretKey};
 use hex_conservative::DisplayHex;
 use zeroize::Zeroizing;
@@ -418,15 +418,15 @@ impl Wallet {
         Ok(extended.private_key.clone())
     }
 
-    /// Returns the private key at `key_path` in the Dash hardened tree, in the form Dash Platform
+    /// Returns the private key at `key_path` in the post-quantum tree, in the form Dash Platform
     /// takes it. The tree starts from the BIP39 seed, which a wallet made from an extended private
     /// key does not have.
-    pub fn derive_hardened_private_key(
+    pub fn derive_post_quantum_private_key(
         &self,
-        key_path: &HardenedKeyPath,
+        key_path: &PostQuantumKeyPath,
     ) -> Result<Zeroizing<Vec<u8>>> {
         let seed = self.bip39_seed()?;
-        derivation_hardened::derive_private_key(&seed, key_path)
+        Ok(derivation_slip27::derive_private_key(&seed, key_path))
     }
 
     /// Returns the extended private key at `key_path` in the Dash P-384 tree. The tree starts from
