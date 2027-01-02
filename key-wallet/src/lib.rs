@@ -25,10 +25,10 @@ pub mod bip32;
 pub mod derivation;
 #[cfg(feature = "bls")]
 pub mod derivation_bls_bip32;
-pub mod derivation_hardened;
 pub mod derivation_p384;
 #[cfg(feature = "eddsa")]
 pub mod derivation_slip10;
+pub mod derivation_slip27;
 pub mod dip9;
 pub mod error;
 pub mod managed_account;
@@ -47,7 +47,8 @@ pub use dashcore::Network;
 pub use dashcore::{Address, AddressType};
 pub use derivation::{DerivationStrategy, KeyDerivation};
 pub use dip9::{
-    DerivationPathReference, DerivationPathType, HardenedKeyPath, HardenedKeyType, P384KeyPath,
+    DashpayKeyScheme, DerivationPathReference, DerivationPathType, P384KeyPath, PostQuantumKeyPath,
+    PostQuantumKeyType,
 };
 pub use error::{Error, Result};
 pub use managed_account::address_pool::{AddressInfo, AddressPool, KeySource};

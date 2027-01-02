@@ -10,18 +10,18 @@ use crate::wallet::root_extended_keys::RootExtendedPrivKey;
 use crate::wallet::{Wallet, WalletType};
 use crate::ChildIndex;
 use crate::Network;
-use crate::{Error, HardenedKeyPath, HardenedKeyType, P384KeyPath};
+use crate::{Error, P384KeyPath, PostQuantumKeyPath, PostQuantumKeyType};
 use hex_conservative::DisplayHex;
 
 /// Known test mnemonic for deterministic testing
 const TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-/// `m/9'/1'/5'/0'/5'/1'/2'` in the hardened tree, pinned in `derivation_hardened`.
-fn hardened_identity_key_path() -> HardenedKeyPath {
-    HardenedKeyPath::identity_authentication(
+/// `m/"DIP-0009"/"1"/"5"/"0"/"1"/"5"/"ML-DSA-65"/"2"`, pinned in `derivation_slip27`.
+fn post_quantum_identity_key_path() -> PostQuantumKeyPath {
+    PostQuantumKeyPath::identity_authentication(
         Network::Testnet,
-        HardenedKeyType::MlDsa65,
+        PostQuantumKeyType::MlDsa65,
         ChildIndex::new_const(1),
         ChildIndex::new_const(2),
     )
@@ -87,10 +87,11 @@ fn test_wallet_creation_from_mnemonic() {
     let seed = wallet.wallet_seed_bytes().expect("mnemonic wallet has a seed");
     assert_eq!(seed, mnemonic.to_seed(""));
 
-    let hardened_key = wallet.derive_hardened_private_key(&hardened_identity_key_path()).unwrap();
+    let post_quantum_key =
+        wallet.derive_post_quantum_private_key(&post_quantum_identity_key_path()).unwrap();
     assert_eq!(
-        hardened_key.to_lower_hex_string(),
-        "47ec49862f0eff151083bbf7c09bb6dca920fc7050bcbc91120028f58f061fdf"
+        post_quantum_key.to_lower_hex_string(),
+        "9a5ef8e21b054ca33bca80ef8e32294cf799daf5a4455eb477f42456ccc73459"
     );
     let p384_key = wallet.derive_p384_extended_private_key(&p384_identity_key_path()).unwrap();
     assert_eq!(
@@ -162,7 +163,7 @@ fn test_wallet_creation_from_extended_key() {
 
     // The hardened and P-384 trees start from the BIP39 seed, which this wallet does not keep
     assert!(matches!(
-        wallet.derive_hardened_private_key(&hardened_identity_key_path()),
+        wallet.derive_post_quantum_private_key(&post_quantum_identity_key_path()),
         Err(Error::InvalidParameter(_))
     ));
     assert!(matches!(
@@ -194,7 +195,7 @@ fn test_wallet_creation_watch_only() {
     assert!(wallet.root_extended_pub_key().is_err());
     assert!(wallet.wallet_seed_bytes().is_none());
     assert!(matches!(
-        wallet.derive_hardened_private_key(&hardened_identity_key_path()),
+        wallet.derive_post_quantum_private_key(&post_quantum_identity_key_path()),
         Err(Error::InvalidParameter(_))
     ));
     assert!(matches!(
