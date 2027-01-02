@@ -39,6 +39,8 @@ pub(super) struct FiltersBatch {
     tested: HashMap<WalletId, HashSet<Vec<u8>>>,
     /// Newly derived scripts still to be matched against this batch, per wallet.
     deferred_scripts: HashMap<WalletId, DerivedScripts>,
+    /// Items already matched against the filters below this batch, per wallet.
+    looked_back: HashMap<WalletId, HashSet<Vec<u8>>>,
 }
 
 impl FiltersBatch {
@@ -58,6 +60,7 @@ impl FiltersBatch {
             scanned_wallets: BTreeMap::new(),
             tested: HashMap::new(),
             deferred_scripts: HashMap::new(),
+            looked_back: HashMap::new(),
         }
     }
     /// Start height of this batch (inclusive).
@@ -129,6 +132,26 @@ impl FiltersBatch {
     ) -> impl Iterator<Item = &'a T> {
         let tested = self.tested.get(wallet_id);
         monitored.iter().filter(move |item| tested.is_none_or(|t| !t.contains(item.as_ref())))
+    }
+
+    /// Everything the wallet has had matched against this batch.
+    pub(super) fn tested(&self, wallet_id: &WalletId) -> HashSet<Vec<u8>> {
+        self.tested.get(wallet_id).cloned().unwrap_or_default()
+    }
+
+    /// The wallet's tested items that are neither `known` nor looked back yet.
+    pub(super) fn new_items(&self, wallet_id: &WalletId, known: &HashSet<Vec<u8>>) -> Vec<Vec<u8>> {
+        let looked_back = self.looked_back.get(wallet_id);
+        let tested = self.tested.get(wallet_id).into_iter().flatten();
+        tested
+            .filter(|item| !known.contains(*item) && looked_back.is_none_or(|l| !l.contains(*item)))
+            .cloned()
+            .collect()
+    }
+
+    /// Record that `items` have been matched against the filters below this batch.
+    pub(super) fn mark_looked_back(&mut self, wallet_id: WalletId, items: Vec<Vec<u8>>) {
+        self.looked_back.entry(wallet_id).or_default().extend(items);
     }
 
     /// Defer the wallet's `scripts` this batch still has to be matched against,

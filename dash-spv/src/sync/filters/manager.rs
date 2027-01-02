@@ -110,6 +110,13 @@ fn rescan_match(
     RescanMatch::Element
 }
 
+/// Returns what `wallet_id` watches, as the bytes a filter query matches.
+fn watched<W: WalletInterface>(wallet: &W, wallet_id: &WalletId) -> HashSet<Vec<u8>> {
+    let scripts = wallet.scan_script_pubkeys_for(wallet_id).into_iter();
+    let elements = wallet.monitored_filter_elements_for(wallet_id);
+    scripts.map(ScriptBuf::into_bytes).chain(elements).collect()
+}
+
 /// Warns once for the filters at `heights` of the batch at `batch_start`, none of which decodes.
 fn warn_unreadable(batch_start: u32, heights: &BTreeSet<u32>) {
     if let Some(first) = heights.first() {
@@ -124,6 +131,14 @@ fn warn_unreadable(batch_start: u32, heights: &BTreeSet<u32>) {
 
 /// Batch size for processing filters.
 const BATCH_PROCESSING_SIZE: u32 = 5000;
+
+/// Number of committed filters a newly watched script is matched against: the blocks of
+/// 336 hours, Dash Core's default mempool expiry.
+const SCRIPT_LOOKBACK: u32 = 8_064;
+
+/// Length of a serialized outpoint, the filter element of a coin. Nothing spends or
+/// names a coin below its own block, so outpoints need no lookback.
+const OUTPOINT_LEN: usize = 36;
 
 /// One wallet's scripts to rescan, keyed by the block pass that derived them.
 pub(super) type DerivedScripts = BTreeMap<u64, HashSet<ScriptBuf>>;
@@ -197,6 +212,9 @@ pub struct FiltersManager<
     /// Whether a new scan waits until the requested blocks are applied. The running one commits and
     /// scans no batch meanwhile, as it could go on finding blocks up to the tip.
     pub(super) is_restarting: bool,
+    /// Everything each wallet had matched against the filters up to its `synced_height`, with
+    /// the account generation it was noted at.
+    matched: HashMap<WalletId, (u64, HashSet<Vec<u8>>)>,
 }
 
 impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: WalletInterface>
@@ -224,7 +242,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         initial_progress.update_target_height(target_height);
         initial_progress.update_filter_header_tip_height(filter_header_tip);
 
-        Ok(Self {
+        let mut manager = Self {
             progress: initial_progress,
             header_storage,
             filter_header_storage,
@@ -239,7 +257,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             tracker: BlockMatchTracker::new(checks_derived_addresses),
             sync_floor,
             is_restarting: false,
-        })
+            matched: HashMap::new(),
+        };
+        manager.track_wallets().await;
+        Ok(manager)
     }
 
     /// Returns true if there is no in-flight processing state.
@@ -252,6 +273,28 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             && self.tracker.is_empty()
             && self.pending_batches.is_empty()
             && self.filter_pipeline.is_idle()
+    }
+
+    /// Returns the lowest `synced_height` of the wallets behind the committed height, if
+    /// a scan from there starts below the committed height.
+    pub(super) async fn rescan_from(&self) -> Option<u32> {
+        let committed = self.progress.committed_height();
+        let wallet_read = self.wallet.read().await;
+        let behind = wallet_read.wallets_behind(committed);
+        let stale_min_synced =
+            behind.iter().map(|id| wallet_read.wallet_synced_height(id)).min()?;
+        let birth_height = wallet_read.earliest_required_height().await;
+        drop(wallet_read);
+        // Where a restart would actually resume: `start_download` floors the
+        // scan at the wallets' birth heights and at the stored headers' start.
+        let scan_floor = birth_height
+            .max(self.header_storage.read().await.get_start_height().await.unwrap_or(0));
+        let restart_at = stale_min_synced.saturating_add(1).max(scan_floor);
+        // Restart only if that reaches below the committed frontier. Comparing
+        // the raw `synced_height` instead would fire on every tick for a wallet
+        // that reports 0 yet needs nothing below the floor, wiping the in-flight
+        // filter batches before any can complete.
+        (restart_at <= committed).then_some(stale_min_synced)
     }
 
     /// Drop all in-flight processing state so a fresh scan can begin from a
@@ -645,6 +688,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             && matches!(self.state(), SyncState::Syncing | SyncState::Synced)
             && self.progress.committed_height() >= self.progress.filter_header_tip_height()
             && self.progress.committed_height() >= self.progress.target_height()
+            && self.rescan_from().await.is_none()
         {
             // Blocks applied after the last commit leave processed records that
             // no commit will prune.
@@ -690,6 +734,10 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                     break;
                 }
             }
+            events.extend(self.look_back(batch_start, header_start).await?);
+            if self.active_batches.get(&batch_start).is_some_and(|b| b.pending_blocks() > 0) {
+                break;
+            }
 
             // Commit this batch. Advance per-wallet `synced_height` only for
             // wallets that were behind for this batch at scan time. Already-synced
@@ -731,6 +779,8 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
                             .max(scan_floor.saturating_sub(1));
                         if effective_synced.saturating_add(1) >= batch_start {
                             wallet.update_wallet_synced_height(wallet_id, end);
+                            let items = batch.tested(wallet_id);
+                            self.matched.insert(*wallet_id, (*generation_at_scan, items));
                             // A committed batch certifies the whole range for
                             // this wallet, so it is also the wallet's maturity
                             // clock: filters have no false negatives and every
@@ -877,6 +927,98 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
         self.rescan_batch(batch_start, &untested).await
     }
 
+    /// Takes what a wallet added since the last call watches as matched already, and forgets
+    /// removed wallets. A new generation can be a wallet that was removed and added again in
+    /// between, so only what it still watches stays matched.
+    pub(super) async fn track_wallets(&mut self) {
+        let wallet = self.wallet.read().await;
+        // Every wallet the manager holds: none can sit at `u32::MAX`.
+        let held = wallet.wallets_behind(u32::MAX);
+        self.matched.retain(|id, _| held.contains(id));
+        for id in held {
+            let generation = wallet.wallet_account_generation(&id);
+            let (noted, items) =
+                self.matched.entry(id).or_insert_with(|| (generation, watched(&*wallet, &id)));
+            if *noted != generation {
+                let watched = watched(&*wallet, &id);
+                items.retain(|item| watched.contains(item));
+                *noted = generation;
+            }
+        }
+    }
+
+    /// Matches what the wallets started watching since the last commit against the filters up
+    /// to their `synced_height`. The batch at `batch_start` waits for the matched blocks. One
+    /// that changes a wallet lowers its `synced_height`, and the rescan from there does the rest.
+    async fn look_back(
+        &mut self,
+        batch_start: u32,
+        header_start: u32,
+    ) -> SyncResult<Vec<SyncEvent>> {
+        let Some(batch) = self.active_batches.get(&batch_start) else {
+            return Ok(vec![]);
+        };
+        let mut grown = Vec::new();
+        let wallet = self.wallet.read().await;
+        let scan_floor = wallet.earliest_required_height().await.max(header_start);
+        for (id, generation) in batch.scanned_wallets() {
+            let synced = wallet.wallet_synced_height(id);
+            // A wallet the batch does not certify is rescanned from its own height instead.
+            let certified = synced.max(scan_floor.saturating_sub(1)) + 1 >= batch_start
+                && wallet.wallet_account_generation(id) == *generation;
+            if let Some((_, known)) = self.matched.get(id).filter(|_| certified) {
+                let mut items = batch.new_items(id, known);
+                items.retain(|item| item.len() != OUTPOINT_LEN);
+                if !items.is_empty() {
+                    grown.push((*id, synced, items));
+                }
+            }
+        }
+        drop(wallet);
+
+        let stored = self.filter_storage.read().await.filter_start_height().await;
+        let mut matched: BTreeMap<FilterMatchKey, BTreeMap<WalletId, RescanMatch>> =
+            BTreeMap::new();
+        for (id, synced, items) in &grown {
+            let wanted = (synced + 1).saturating_sub(SCRIPT_LOOKBACK).max(scan_floor);
+            let start = wanted.max(stored.unwrap_or(u32::MAX));
+            if wanted < start && wanted <= *synced {
+                tracing::warn!(
+                    "Filters {}-{} are not stored: payments there to new scripts are not found",
+                    wanted,
+                    synced.min(&(start - 1))
+                );
+            }
+            if start > *synced {
+                continue;
+            }
+            let mut found = 0;
+            for chunk in (start..=*synced).step_by(BATCH_PROCESSING_SIZE as usize) {
+                let end = (*synced).min(chunk + BATCH_PROCESSING_SIZE - 1);
+                let filters = Arc::new(self.load_filters(chunk, end).await?);
+                let min_height = chunk.saturating_sub(1);
+                for key in match_filters(&filters, vec![], items.clone(), min_height).await {
+                    let how = rescan_match(filters.get(&key), &key, &BTreeMap::new(), items);
+                    matched.entry(key).or_default().insert(*id, how);
+                    found += 1;
+                }
+            }
+            tracing::info!(
+                "Looked back over filters {}-{} for {} new scripts: {} matching blocks",
+                start,
+                synced,
+                items.len(),
+                found
+            );
+        }
+        if let Some(batch) = self.active_batches.get_mut(&batch_start) {
+            for (id, _, items) in grown {
+                batch.mark_looked_back(id, items);
+            }
+        }
+        Ok(self.request_rescan(batch_start, matched))
+    }
+
     /// Defer `new_scripts`, derived by `pass`, to every scanned batch that has not matched them yet,
     /// then rescan the lowest batch at once: the next commit waits on its blocks.
     /// The other batches are rescanned by [`Self::rescan_next_deferred`].
@@ -1000,6 +1142,15 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             }
         }
 
+        Ok(self.request_rescan(batch_start, block_to_wallets))
+    }
+
+    /// Requests the blocks a rescan matched. The batch at `batch_start` waits for them.
+    fn request_rescan(
+        &mut self,
+        batch_start: u32,
+        block_to_wallets: BTreeMap<FilterMatchKey, BTreeMap<WalletId, RescanMatch>>,
+    ) -> Vec<SyncEvent> {
         let unreadable = block_to_wallets
             .iter()
             .filter(|(_, matched)| {
@@ -1067,7 +1218,7 @@ impl<H: BlockHeaderStorage, FH: FilterHeaderStorage, F: FilterStorage, W: Wallet
             });
         }
 
-        Ok(events)
+        events
     }
 
     /// Scan a specific batch, matching its filters against each behind-wallet's

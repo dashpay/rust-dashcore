@@ -64,7 +64,10 @@ impl BlockProcessingResult {
 pub trait WalletInterface: Send + Sync + 'static {
     /// Process a block, but only against the listed wallets. Implementations
     /// must update the per-wallet `last_processed_height` for each wallet in
-    /// `wallets` once the block is applied to its state.
+    /// `wallets` once the block is applied to its state. A block at or below a
+    /// wallet's `synced_height` that changes the wallet lowers that height to just
+    /// below the block, so the blocks above are scanned again. Dropping an unconfirmed
+    /// transaction that lost to one in the block does not lower it.
     ///
     /// Pass the result of `wallets_behind(height)` for the canonical "scan
     /// only the wallets that need this block" semantics.
