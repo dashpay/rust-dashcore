@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -176,9 +176,42 @@ struct Awaited {
     bytes: u64,
 }
 
+/// The replies a peer owes in send order, indexed by reply so that finding one does not walk
+/// them all.
+#[derive(Default)]
+struct Owed {
+    by_seq: BTreeMap<u64, Awaited>,
+    by_reply: HashMap<Reply, VecDeque<u64>>,
+    next_seq: u64,
+}
+
+impl Owed {
+    fn push(&mut self, awaited: Awaited) {
+        self.by_reply.entry(awaited.reply).or_default().push_back(self.next_seq);
+        self.by_seq.insert(self.next_seq, awaited);
+        self.next_seq += 1;
+    }
+
+    /// Returns the send position of the oldest owed copy of `reply`.
+    fn oldest(&self, reply: &Reply) -> Option<u64> {
+        self.by_reply.get(reply).and_then(|seqs| seqs.front().copied())
+    }
+
+    fn remove(&mut self, seq: u64) -> Option<Awaited> {
+        let awaited = self.by_seq.remove(&seq)?;
+        if let Some(seqs) = self.by_reply.get_mut(&awaited.reply) {
+            seqs.retain(|s| *s != seq);
+            if seqs.is_empty() {
+                self.by_reply.remove(&awaited.reply);
+            }
+        }
+        Some(awaited)
+    }
+}
+
 pub struct Ledger {
     costs: Arc<ResponseCosts>,
-    awaited: Mutex<Vec<Awaited>>,
+    awaited: Mutex<Owed>,
     last_answer: Mutex<Instant>,
     in_flight_bytes: AtomicU64,
     latency_ns: AtomicU64,
@@ -190,7 +223,7 @@ impl Ledger {
     pub fn new(costs: Arc<ResponseCosts>) -> Self {
         Self {
             costs,
-            awaited: Mutex::new(Vec::new()),
+            awaited: Mutex::new(Owed::default()),
             last_answer: Mutex::new(Instant::now()),
             in_flight_bytes: AtomicU64::new(0),
             latency_ns: AtomicU64::new(0),
@@ -210,7 +243,8 @@ impl Ledger {
     /// Returns how long the peer has owed a reply without answering anything, zero while it
     /// owes none.
     pub(super) async fn silent_for(&self) -> Duration {
-        let Some(oldest) = self.awaited.lock().await.first().map(|a| a.sent) else {
+        let Some(oldest) = self.awaited.lock().await.by_seq.first_key_value().map(|(_, a)| a.sent)
+        else {
             return Duration::ZERO;
         };
         oldest.max(*self.last_answer.lock().await).elapsed()
@@ -242,61 +276,67 @@ impl Ledger {
         let NetworkMessage::CFHeaders(m) = msg else {
             return true;
         };
-        let reply = Reply::CfHeaders(m.stop_hash);
-        self.awaited.lock().await.iter().any(|a| a.reply == reply)
+        self.awaited.lock().await.by_reply.contains_key(&Reply::CfHeaders(m.stop_hash))
     }
 
     /// Settles what `msg` answers and returns the requests it proves the peer skipped. A
     /// request the peer still owes a later copy of is not reported, since it may answer that.
     pub async fn settle(&self, msg: &NetworkMessage, size: u64) -> Vec<RequestKey> {
         let mut awaited = self.awaited.lock().await;
-        let i = match msg {
+        let seq = match msg {
             NetworkMessage::NotFound(inv) => {
+                let mut settled = false;
                 for reply in inv.iter().filter_map(Reply::of_item) {
-                    if let Some(i) = awaited.iter().position(|a| a.reply == reply) {
-                        *self.last_answer.lock().await = Instant::now();
-                        self.release(awaited.remove(i).cost);
+                    let Some(seq) = awaited.oldest(&reply) else {
+                        continue;
+                    };
+                    if let Some(a) = awaited.remove(seq) {
+                        self.release(a.cost);
+                        settled = true;
                     }
+                }
+                if settled {
+                    *self.last_answer.lock().await = Instant::now();
                 }
                 return Vec::new();
             }
             NetworkMessage::CFilter(filter) => {
-                let Some(i) = awaited.iter().position(|a| matches!(a.reply, Reply::CFilters(_)))
+                let Some(batch) =
+                    awaited.by_seq.values_mut().find(|a| matches!(a.reply, Reply::CFilters(_)))
                 else {
                     return Vec::new();
                 };
                 *self.last_answer.lock().await = Instant::now();
-                awaited[i].bytes += size;
-                let stop = Reply::CFilters(filter.block_hash);
-                let Some(i) = awaited.iter().position(|a| a.reply == stop) else {
+                batch.bytes += size;
+                let Some(seq) = awaited.oldest(&Reply::CFilters(filter.block_hash)) else {
                     return Vec::new();
                 };
-                i
+                seq
             }
             msg => {
-                let Some(reply) = Reply::of(msg) else {
-                    return Vec::new();
-                };
-                let Some(i) = awaited.iter().position(|a| a.reply == reply) else {
+                let Some(seq) = Reply::of(msg).and_then(|reply| awaited.oldest(&reply)) else {
                     return Vec::new();
                 };
                 *self.last_answer.lock().await = Instant::now();
-                awaited[i].bytes += size;
-                i
+                if let Some(a) = awaited.by_seq.get_mut(&seq) {
+                    a.bytes += size;
+                }
+                seq
             }
         };
-        let mut a = awaited.remove(i);
+        let Some(mut a) = awaited.remove(seq) else {
+            return Vec::new();
+        };
         let mut keys = Vec::new();
         if a.reply.in_order() {
-            let (skipped, kept): (Vec<Awaited>, Vec<Awaited>) =
-                awaited.drain(..i).partition(|earlier| earlier.reply.in_order());
-            awaited.splice(0..0, kept);
-            // Most replies skip nothing, and they need no set of everything still owed.
-            let owed: HashSet<Reply> = if skipped.is_empty() {
-                HashSet::new()
-            } else {
-                awaited.iter().map(|later| later.reply).collect()
-            };
+            let skipped: Vec<u64> = awaited
+                .by_seq
+                .range(..seq)
+                .filter(|(_, earlier)| earlier.reply.in_order())
+                .map(|(seq, _)| *seq)
+                .collect();
+            let skipped: Vec<Awaited> =
+                skipped.into_iter().filter_map(|seq| awaited.remove(seq)).collect();
             for earlier in skipped {
                 self.release(earlier.cost);
                 // Only a skipped filter batch holds bytes, those of filters streamed after it.
@@ -304,7 +344,7 @@ impl Ledger {
                 if earlier.reply.kind() == a.reply.kind() {
                     a.bytes += earlier.bytes;
                 }
-                if !owed.contains(&earlier.reply) {
+                if awaited.oldest(&earlier.reply).is_none() {
                     keys.extend(earlier.reply.request_key());
                 }
             }
@@ -330,10 +370,12 @@ mod tests {
     use super::*;
     use crate::network::broker::request_keys;
     use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
+    use dashcore::network::message::MAX_INV_SIZE;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
     use dashcore::{Block, Header};
+    use std::ops::Range;
     use test_case::test_case;
     use tokio::time;
 
@@ -483,5 +525,46 @@ mod tests {
             assert_eq!(reported, request_keys(&skipped));
         }
         !reported.is_empty()
+    }
+
+    /// `notfound` messages settle one copy of each owed request they name, quickly even against
+    /// a long ledger: many that name one unowed hash, then a full one.
+    #[tokio::test]
+    async fn a_notfound_settles_one_copy_of_each_request_it_names() {
+        let blocks =
+            |heights: Range<u32>| heights.map(|n| Inventory::Block(BlockHash::dummy(n))).collect();
+        let owed = MAX_INV_SIZE as u32;
+        let costs = Arc::new(ResponseCosts::new());
+        let ledger = Ledger::new(costs.clone());
+        let repeated = NetworkMessage::GetData(blocks(0..1));
+
+        ledger.charge(&NetworkMessage::GetData(blocks(0..owed))).await;
+        ledger.charge(&repeated).await;
+
+        let start = Instant::now();
+
+        for n in owed..owed + 10_000 {
+            ledger.settle(&NetworkMessage::NotFound(blocks(n..n + 1)), 0).await;
+        }
+        ledger.settle(&NetworkMessage::NotFound(blocks(0..owed)), 0).await;
+
+        assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
+        assert_eq!(ledger.in_flight_bytes(), costs.cost(&repeated));
+    }
+
+    /// A `notfound` settles the oldest copy of a repeated request, so a reply to a request sent
+    /// between the copies does not report the request as skipped.
+    #[tokio::test]
+    async fn a_notfound_settles_the_oldest_copy() {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        let repeated = get_block(Header::dummy(1).block_hash());
+        for request in [&repeated, &get_block(Header::dummy(2).block_hash()), &repeated] {
+            ledger.charge(request).await;
+        }
+        let missing = vec![Inventory::Block(Header::dummy(1).block_hash())];
+
+        ledger.settle(&NetworkMessage::NotFound(missing), 0).await;
+
+        assert!(ledger.settle(&block(2), 100).await.is_empty());
     }
 }
