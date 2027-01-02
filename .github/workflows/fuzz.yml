@@ -12,12 +12,13 @@ permissions:
 jobs:
   fuzz:
     if: ${{ !github.event.act }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_SELFHOSTED_BUILD || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Install test dependencies
         run: sudo apt-get update -y && sudo apt-get install -y binutils-dev libunwind8-dev libcurl4-openssl-dev libelf-dev libdw-dev cmake gcc libiberty-dev
       - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-self-hosted
       - name: Resolve dependencies into the cache key
         run: cargo generate-lockfile
       - name: Cache cargo dependencies

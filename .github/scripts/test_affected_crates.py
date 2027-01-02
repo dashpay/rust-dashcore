@@ -44,7 +44,8 @@ class AffectedTest(unittest.TestCase):
 
     def test_a_file_the_tests_run_through_affects_every_tested_crate(self):
         for file in ["Cargo.toml", "Justfile", "mod.just", "rust-toolchain.toml", "contrib/setup-dashd.py", "contrib/new.py",
-                     ".github/workflows/rust.yml", ".github/workflows/build-and-test.yml", ".github/mod.just"]:
+                     ".github/workflows/rust.yml", ".github/workflows/build-and-test.yml", ".github/mod.just",
+                     ".github/actions/setup-self-hosted/action.yml"]:
             self.assertEqual(affected(METADATA, [file], ["fuzz"]), ["core", "hashes", "rpc", "spv", "wallet"], file)
 
     def test_untested_crates_are_left_out(self):
