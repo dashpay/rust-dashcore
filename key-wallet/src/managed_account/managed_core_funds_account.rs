@@ -745,11 +745,18 @@ impl ManagedCoreFundsAccount {
         winner: Txid,
         spent: &BTreeSet<OutPoint>,
     ) -> ConflictSweep {
-        let recorded: Vec<Txid> = losers
-            .iter()
-            .copied()
-            .filter(|txid| self.transactions().get(txid).is_some_and(|r| !r.is_confirmed()))
-            .collect();
+        let is_settled = |txid: &Txid| {
+            self.transaction_is_finalized(txid)
+                || self.transactions().get(txid).is_some_and(|r| r.is_confirmed())
+        };
+        let unsettled: BTreeSet<Txid> =
+            losers.iter().copied().filter(|txid| !is_settled(txid)).collect();
+        // A host can restore an output into an account that has no record of its transaction.
+        self.utxos.retain(|outpoint, _| !unsettled.contains(&outpoint.txid));
+        self.spent_before_funded.retain(|outpoint, _| !unsettled.contains(&outpoint.txid));
+        self.claim_guarded_outputs.retain(|outpoint, _| !unsettled.contains(&outpoint.txid));
+        let recorded: Vec<Txid> =
+            unsettled.into_iter().filter(|txid| self.transactions().contains_key(txid)).collect();
         if recorded.is_empty() {
             return ConflictSweep::default();
         }
@@ -757,13 +764,6 @@ impl ManagedCoreFundsAccount {
         let mut freed: HashSet<OutPoint> = HashSet::new();
         let mut taken = Vec::new();
         for loser in &recorded {
-            let removed: Vec<OutPoint> =
-                self.utxos.keys().filter(|outpoint| outpoint.txid == *loser).copied().collect();
-            for outpoint in removed {
-                self.utxos.remove(&outpoint);
-            }
-            self.spent_before_funded.retain(|outpoint, _| outpoint.txid != *loser);
-            self.claim_guarded_outputs.retain(|outpoint, _| outpoint.txid != *loser);
             taken.extend(self.unsettled_spends.remove(loser).unwrap_or_default());
             if let Some(record) = self.keys.transactions_mut().remove(loser) {
                 freed.extend(record.transaction.input.iter().map(|input| input.previous_output));
@@ -1596,7 +1596,8 @@ pub(crate) fn add_descendants<'a>(
     // unconfirmed descendant closure; confirmed records are never
     // followed, since a transaction in a block spent something real,
     // and neither are InstantSend-locked ones, whose lock the network
-    // already signed.
+    // already signed. A fork that drops the block of a locked transaction
+    // leaves its record without the lock, so that one is followed.
     //
     // The walk builds a parent→children index in one pass and then
     // follows a queue, so each record is looked at once. Rescanning the

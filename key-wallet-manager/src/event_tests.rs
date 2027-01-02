@@ -1184,12 +1184,16 @@ async fn test_is_locked_mempool_winner_sweeps_with_no_mined_height() {
 
 /// A mirror that applies `account_balances` of each event in order holds the wallet's balances,
 /// also for an account that only the sweep changed.
-#[test_case(true, true; "mined winner that pays us")]
-#[test_case(true, false; "mined winner that pays others")]
-#[test_case(false, true; "locked winner that pays us")]
-#[test_case(false, false; "locked winner that pays others")]
+#[test_case(true, true, false; "mined winner that pays us")]
+#[test_case(true, false, false; "mined winner that pays others")]
+#[test_case(false, true, false; "locked winner that pays us")]
+#[test_case(false, false, false; "locked winner that pays others")]
+#[test_case(true, true, true; "descendant, mined winner that pays us")]
+#[test_case(true, false, true; "descendant, mined winner that pays others")]
+#[test_case(false, true, true; "descendant, locked winner that pays us")]
+#[test_case(false, false, true; "descendant, locked winner that pays others")]
 #[tokio::test]
-async fn events_report_every_account_a_sweep_changed(mined: bool, pays_us: bool) {
+async fn events_report_every_account_a_sweep_changed(mined: bool, pays_us: bool, chained: bool) {
     let (mut manager, wallet_id, addr) = setup_manager_with_wallet();
     let coinjoin_addr = coinjoin_external_addresses(&manager, &wallet_id, 1).remove(0);
     let wallets = BTreeSet::from([wallet_id]);
@@ -1197,13 +1201,24 @@ async fn events_report_every_account_a_sweep_changed(mined: bool, pays_us: bool)
     let block = make_block(vec![funding.clone()], 0x6a, 2000);
     manager.process_block_for_wallets(&block, block.block_hash(), 100, &wallets).await;
 
-    let mut loser = create_tx_paying(&[addr.clone(), coinjoin_addr], 0);
+    let payees = [addr.clone(), coinjoin_addr];
+    let (first, rest) = payees.split_at(2 - usize::from(chained));
+    let mut loser = create_tx_paying(first, 0);
     loser.input[0].previous_output = OutPoint::new(funding.txid(), 0);
     manager.process_mempool_transaction(&loser, None).await;
+    if chained {
+        let mut child = create_tx_paying(rest, 0);
+        child.input[0].previous_output = OutPoint::new(loser.txid(), 0);
+        manager.process_mempool_transaction(&child, None).await;
+    }
     let account_balances = |manager: &WalletManager<ManagedWalletInfo>| {
         manager.get_wallet_info(&wallet_id).unwrap().account_balances()
     };
+    let coinjoin = AccountType::CoinJoin {
+        index: ChildIndex::ZERO,
+    };
     let mut mirror = account_balances(&manager);
+    assert_eq!(mirror[&coinjoin].total(), TX_AMOUNT);
     let mut rx = manager.subscribe_events();
 
     let payee = if pays_us {
@@ -1213,6 +1228,8 @@ async fn events_report_every_account_a_sweep_changed(mined: bool, pays_us: bool)
     };
     let mut winner = create_tx_paying_to(&payee, 0);
     winner.input = loser.input.clone();
+    winner.output[0].value -= 1;
+    assert_ne!(winner.txid(), loser.txid());
     if mined {
         let block = make_block(vec![winner], 0x6b, 2100);
         manager.process_block_for_wallets(&block, block.block_hash(), 101, &wallets).await;
@@ -1243,6 +1260,7 @@ async fn events_report_every_account_a_sweep_changed(mined: bool, pays_us: bool)
         }
     }
     assert_eq!(mirror, account_balances(&manager));
+    assert_eq!(mirror[&coinjoin].total(), 0);
 }
 
 #[tokio::test]
