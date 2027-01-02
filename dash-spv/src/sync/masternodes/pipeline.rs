@@ -41,7 +41,7 @@ pub(super) struct MnListDiffPipeline {
 
 impl MnListDiffPipeline {
     /// Drops every wanted diff and releases it from the broker. Otherwise the broker keeps
-    /// retrying it, and kicks peers as stalled when we ignore their answers.
+    /// asking for it, although we ignore the answers.
     pub(super) async fn clear(&mut self, network: &Arc<dyn NetworkManager>) {
         for target in mem::take(&mut self.wanted).into_keys() {
             network.release_request(RequestKey::MnListDiff(target)).await;

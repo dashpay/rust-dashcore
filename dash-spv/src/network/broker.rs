@@ -10,13 +10,13 @@ use dashcore::BlockHash;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::Instant;
 
-use crate::network::costs::ResponseCosts;
+use crate::network::costs::{Answer, ResponseCosts};
 use crate::network::peer::{PeerHandle, PeerId};
 
 const KICKING_ATTEMPTS: u32 = 2;
-/// How many timeouts a request lives on bytes of a message still arriving, without an
-/// answer. A big answer on a slow link must fit, but a message that never finishes must
-/// not keep its request alive forever.
+/// How many timeouts a request lives on bytes of a message still arriving, without an answer, or
+/// on a manager that has not used its reply. A big answer on a slow link must fit, but a message
+/// that never finishes must not keep its request alive forever.
 pub(super) const ANSWER_TIMEOUTS: u32 = 6;
 const HEDGE_AFTER: Duration = Duration::from_secs(2);
 /// A request on the wire this long gets a second copy even while its peer delivers other
@@ -81,13 +81,19 @@ struct OnWire {
     /// The connection, not the address: a late close of an old connection must not
     /// pull back the work of a new one to the same address.
     peer: PeerId,
-    /// Refreshed by every answer and by bytes of a message still arriving, since a big
-    /// answer can take longer than a timeout to arrive.
+    /// Refreshed by answers to this request or an earlier one and by bytes of a message still
+    /// arriving, since a big answer can take longer than a timeout to arrive.
     last_progress: Instant,
     /// Refreshed only by answers, so a block still arriving slowly can be hedged and a
     /// message that never finishes cannot keep the request alive forever.
     last_answer: Instant,
     sent: Instant,
+    /// When the whole reply came, which its manager still has to use.
+    answered: Option<Instant>,
+    /// Whether that was an empty `headers`, which its manager may never use.
+    empty: bool,
+    /// Whether the last answer passed it over. Its peer works but will not answer it.
+    passed: bool,
     /// How long after `sent` the request is overdue although its peer keeps delivering.
     overdue_after: Duration,
     msg: NetworkMessage,
@@ -297,35 +303,52 @@ impl Broker {
         self.wake();
     }
 
-    /// Peers answer in order, so any answer is progress on all of its requests.
-    pub async fn progress(&self, peer: PeerId) {
-        self.refresh(&[peer], true).await;
+    /// Refreshes the requests of `peer` except those it passed over, and records a whole reply.
+    pub(super) async fn progress(&self, peer: PeerId, answer: &Answer) {
+        self.refresh(&[peer], Some(&answer.passed)).await;
+        let Some(key) = &answer.key else {
+            return;
+        };
+        if let Some(ReqState::OnWire(o)) = self.requests.lock().await.get_mut(key) {
+            if o.peer == peer {
+                o.answered.get_or_insert_with(Instant::now);
+                o.empty = answer.empty;
+            }
+        }
     }
 
     /// Bytes of a message still arriving from any of `peers` are progress on their requests.
     pub async fn receiving(&self, peers: &[PeerId]) {
         if !peers.is_empty() {
-            self.refresh(peers, false).await;
+            self.refresh(peers, None).await;
         }
     }
 
-    async fn refresh(&self, peers: &[PeerId], answered: bool) {
+    /// `passed` is what an answer passed over, `None` for mere bytes.
+    async fn refresh(&self, peers: &[PeerId], passed: Option<&[RequestKey]>) {
         let now = Instant::now();
-        for state in self.requests.lock().await.values_mut() {
+        for (key, state) in self.requests.lock().await.iter_mut() {
             if let ReqState::OnWire(o) = state {
-                if peers.contains(&o.peer) {
-                    o.last_progress = now;
-                    if answered {
-                        o.last_answer = now;
-                    }
+                if !peers.contains(&o.peer) {
+                    continue;
                 }
+                if let Some(passed) = passed {
+                    o.passed = passed.contains(key);
+                    if o.passed {
+                        continue;
+                    }
+                    o.last_answer = now;
+                }
+                o.last_progress = now;
             }
         }
     }
 
     /// Returns the peers of stalled requests, each with the earliest instant it is blamed from. A
     /// stall is a timeout without progress, or [`ANSWER_TIMEOUTS`] timeouts unanswered. Routed
-    /// writes count toward [`KICKING_ATTEMPTS`], hedge copies do not. Past it, stalls blame no one.
+    /// writes count toward [`KICKING_ATTEMPTS`], hedge copies do not. Past it, once the whole
+    /// reply came or while later requests are answered, stalls blame no one. An empty reply only
+    /// spares a peer that is not quiet since.
     pub async fn expire(&self, timeout: impl Fn(&PeerId) -> Duration) -> HashMap<PeerId, Instant> {
         let now = Instant::now();
         let mut culprits: HashMap<PeerId, Instant> = HashMap::new();
@@ -335,16 +358,31 @@ impl Broker {
                 continue;
             };
             let timeout = timeout(&o.peer);
-            let silent_since = if now.duration_since(o.last_answer) > timeout * ANSWER_TIMEOUTS {
+            let long = timeout * ANSWER_TIMEOUTS;
+            let quiet = now.duration_since(o.last_progress) > timeout;
+            // An empty reply does not excuse a peer that is quiet since.
+            if let Some(answered) = o.answered.filter(|_| !(o.empty && quiet)) {
+                // Its manager is slow, or will never release it.
+                let wait = if o.empty {
+                    timeout
+                } else {
+                    long
+                };
+                if now.duration_since(answered) > wait {
+                    unanswerable.insert(key.clone());
+                }
+                continue;
+            }
+            let silent_since = if now.duration_since(o.last_answer) > long {
                 // Blamed from the answer, not the later bytes, so those bytes show our
                 // link works and the peer is not held as a link stall.
                 o.last_answer
-            } else if now.duration_since(o.last_progress) > timeout {
+            } else if quiet {
                 o.last_progress
             } else {
                 continue;
             };
-            if o.retry.attempts < KICKING_ATTEMPTS {
+            if o.retry.attempts < KICKING_ATTEMPTS && !o.passed {
                 let since = culprits.entry(o.peer).or_insert(silent_since);
                 *since = (*since).min(silent_since);
             } else {
@@ -494,6 +532,9 @@ impl Broker {
                     last_progress: Instant::now(),
                     last_answer: Instant::now(),
                     sent: Instant::now(),
+                    answered: None,
+                    empty: false,
+                    passed: false,
                     overdue_after: HEDGE_OVERDUE,
                     hedges: Vec::new(),
                     retry,
@@ -611,6 +652,9 @@ impl Broker {
                 last_progress: Instant::now(),
                 last_answer: Instant::now(),
                 sent: Instant::now(),
+                answered: None,
+                empty: false,
+                passed: false,
                 overdue_after: HEDGE_OVERDUE,
                 msg: msg.clone(),
                 height: 0,
@@ -935,14 +979,17 @@ impl MsgQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network::costs::Ledger;
     use crate::network::peer::{ConnectedPeer, WRITE_TIMEOUT};
-    use crate::test_utils::{get_block, get_cfheaders, get_cfilters, test_socket_address};
+    use crate::test_utils::{
+        get_block, get_cfheaders, get_cfilters, get_mnlistdiff, test_socket_address,
+    };
     use dashcore::network::message_blockdata::GetHeadersMessage;
-    use dashcore::network::message_sml::GetMnListDiff;
-    use dashcore::Txid;
+    use dashcore::{Address, Network, Transaction, Txid};
     use futures::FutureExt;
     use std::pin::pin;
     use std::slice;
+    use std::sync::Arc;
     use test_case::test_case;
     use tokio::time;
 
@@ -951,14 +998,6 @@ mod tests {
             vec![BlockHash::dummy(locator)],
             BlockHash::dummy(0),
         ))
-    }
-
-    /// Requests the diff from block `base` to block 4.
-    fn get_mnlistdiff(base: u32) -> NetworkMessage {
-        NetworkMessage::GetMnListD(GetMnListDiff {
-            base_block_hash: BlockHash::dummy(base),
-            block_hash: BlockHash::dummy(4),
-        })
     }
 
     fn block(n: u32) -> Inventory {
@@ -1124,7 +1163,7 @@ mod tests {
         assert_eq!(broker.hedge(&peers).await, None, "the lowest block has not waited long enough");
 
         tokio::time::advance(HEDGE_AFTER / 2).await;
-        broker.progress(slow[0].id()).await;
+        broker.progress(slow[0].id(), &answer(None)).await;
         tokio::time::advance(HEDGE_AFTER / 2).await;
         assert_eq!(broker.hedge(&peers).await, None, "the slow peer is still delivering");
 
@@ -1380,7 +1419,7 @@ mod tests {
             let deadline = Duration::from_secs(deadline);
             while waited < deadline {
                 time::advance(step).await;
-                broker.progress(holder.id()).await;
+                broker.progress(holder.id(), &answer(None)).await;
                 waited += step;
             }
             assert_eq!(hedge_for(&broker, &request, &peers).await, hedged, "after {deadline:?}");
@@ -1497,11 +1536,96 @@ mod tests {
             time::advance(HEDGE_AFTER / 2).await;
             // Both keep delivering, so only the deadline of the lowest batch can hedge.
             for peer in &peers[..2] {
-                broker.progress(peer.id()).await;
+                broker.progress(peer.id(), &answer(None)).await;
             }
             waited += HEDGE_AFTER / 2;
         }
         assert_eq!(broker.hedge_filters(&peers).await, Some(0));
+    }
+
+    /// Nobody else can be asked, so the request comes back, but not at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_the_only_peer_passes_over_comes_back_to_it_later() {
+        let broker = Broker::new();
+        let peer = ConnectedPeer::for_test(conn(1, 0)).await;
+        let request = get_mnlistdiff(1);
+        broker.enqueue(0, request.clone()).await;
+        let passed_over = Answer {
+            passed: request_keys(&request),
+            ..answer(None)
+        };
+
+        let mut sent = Vec::new();
+        for second in 0..60 {
+            if broker.route(&[peer.handle()], &ResponseCosts::new()).await > 0 {
+                sent.push(second);
+            }
+            time::advance(Duration::from_secs(1)).await;
+            broker.progress(peer.id(), &passed_over).await;
+            assert!(broker.expire(|_| Duration::from_secs(10)).await.is_empty());
+        }
+        assert_eq!(sent, [0, 21, 42]);
+    }
+
+    fn answer(key: Option<RequestKey>) -> Answer {
+        Answer {
+            key,
+            empty: false,
+            passed: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
+
+    /// A manager that never releases the key does not hold it for ever either.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_answered_is_not_blamed_for_a_slow_manager() {
+        let broker = Broker::new();
+        let request = get_mnlistdiff(1);
+        let key = request_keys(&request).remove(0);
+        broker.mark_on_wire(&request, conn(1, 0)).await;
+        let timeout = Duration::from_secs(10);
+
+        broker.progress(conn(1, 0), &answer(Some(key.clone()))).await;
+        time::advance(timeout * ANSWER_TIMEOUTS).await;
+        assert!(broker.expire(|_| timeout).await.is_empty());
+        assert_eq!(broker.state_of(&key).await, Some("on_wire"));
+        time::advance(Duration::from_secs(1)).await;
+        assert!(broker.expire(|_| timeout).await.is_empty());
+        assert_eq!(broker.state_of(&key).await, Some("queued"));
+    }
+
+    /// The manager uses an empty reply only for the tip, so any other request must be asked again.
+    #[test_case(true => (0, "queued"); "a peer that sends transactions")]
+    #[test_case(false => (1, "on_wire"); "a quiet peer")]
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_headers_reply_holds_its_request_for_one_timeout(
+        answers: bool,
+    ) -> (usize, &'static str) {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        let broker = Broker::new();
+        let request = get_headers(1);
+        ledger.charge(&request).await;
+        broker.mark_on_wire(&request, conn(1, 0)).await;
+        let empty = ledger.settle(&NetworkMessage::Headers(Vec::new()), 100).await;
+        broker.progress(conn(1, 0), &empty.expect("an answer")).await;
+
+        let timeout = |_: &PeerId| Duration::from_secs(10);
+        let payee = Address::dummy(Network::Regtest, 0);
+        for n in 1..=10 {
+            assert!(broker.expire(timeout).await.is_empty());
+            assert_eq!(broker.state_of(&request_keys(&request)[0]).await, Some("on_wire"));
+            time::advance(Duration::from_secs(1)).await;
+            if answers {
+                let tx = Transaction::dummy(&payee, 0..1, &[n]);
+                let inv = Inventory::Transaction(tx.txid());
+                ledger.charge(&NetworkMessage::GetData(vec![inv])).await;
+                let answer = ledger.settle(&NetworkMessage::Tx(Box::new(tx)), 100).await;
+                broker.progress(conn(1, 0), &answer.expect("an answer")).await;
+            }
+        }
+        time::advance(Duration::from_secs(1)).await;
+        let blamed = broker.expire(timeout).await.len();
+        (blamed, broker.state_of(&request_keys(&request)[0]).await.expect("a request"))
     }
 
     #[test_case(get_cfilters(0), false, HEDGE_AFTER => Some(0); "a batch at a silent peer")]
@@ -1528,7 +1652,7 @@ mod tests {
         for _ in 0..waited.as_millis() / step.as_millis() {
             time::advance(step).await;
             if delivering {
-                broker.progress(conn(1, 0)).await;
+                broker.progress(conn(1, 0), &answer(None)).await;
             }
         }
 
