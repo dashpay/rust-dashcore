@@ -13,6 +13,7 @@ use core::str::FromStr;
 #[cfg(feature = "serde")]
 use dashcore::address::NetworkUnchecked;
 use dashcore::blockdata::transaction::Transaction;
+use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::Txid;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -162,6 +163,10 @@ pub struct TransactionRecord {
     pub account_type: AccountType,
     /// The context in which this transaction was last seen
     pub context: TransactionContext,
+    /// The InstantSend lock seen for this transaction. It is kept once the transaction is mined.
+    /// It is not serialized, so data stored before this field still decodes.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub instant_lock: Option<InstantLock>,
     /// Classification of the transaction type
     pub transaction_type: TransactionType,
     /// Direction of the transaction from the wallet's perspective
@@ -194,10 +199,15 @@ impl TransactionRecord {
         net_amount: i64,
     ) -> Self {
         let txid = transaction.txid();
+        let instant_lock = match &context {
+            TransactionContext::InstantSend(lock) => Some(lock.clone()),
+            _ => None,
+        };
         Self {
             txid,
             account_type,
             transaction,
+            instant_lock,
             context,
             transaction_type,
             direction,
@@ -352,6 +362,13 @@ impl TransactionRecord {
 
     /// Update the transaction context
     pub fn update_context(&mut self, context: TransactionContext) {
+        // A decoded record holds its lock only in `context`.
+        if let TransactionContext::InstantSend(lock) = &self.context {
+            self.instant_lock.get_or_insert_with(|| lock.clone());
+        }
+        if let TransactionContext::InstantSend(lock) = &context {
+            self.instant_lock = Some(lock.clone());
+        }
         self.context = context;
     }
 
@@ -419,6 +436,39 @@ mod tests {
         assert_eq!(record.net_amount, 50000);
         assert_eq!(record.direction, TransactionDirection::Incoming);
         assert!(!record.is_confirmed());
+    }
+
+    /// The lock is left out of the serialized record, so its encoding matches data stored before.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn the_instant_lock_is_not_serialized() {
+        let tx = Transaction::dummy_empty();
+        let without = simple_record(tx.clone(), test_block_context(95), 50000);
+        let mut with =
+            simple_record(tx, TransactionContext::InstantSend(InstantLock::dummy(0..1)), 50000);
+        with.update_context(test_block_context(95));
+        assert!(with.instant_lock.is_some());
+
+        let bytes = encode_to_vec(&with, config::standard()).unwrap();
+
+        assert_eq!(bytes, encode_to_vec(&without, config::standard()).unwrap());
+        let (decoded, _) =
+            decode_from_slice::<TransactionRecord, _>(&bytes, config::standard()).unwrap();
+        assert!(decoded.instant_lock.is_none());
+
+        // A record stored while InstantSend-locked keeps its lock once mined.
+        let lock = InstantLock::dummy(0..1);
+        let locked = simple_record(
+            Transaction::dummy_empty(),
+            TransactionContext::InstantSend(lock.clone()),
+            50000,
+        );
+        assert_eq!(locked.instant_lock.as_ref(), Some(&lock));
+        let bytes = encode_to_vec(&locked, config::standard()).unwrap();
+        let (mut decoded, _) =
+            decode_from_slice::<TransactionRecord, _>(&bytes, config::standard()).unwrap();
+        decoded.update_context(test_block_context(95));
+        assert_eq!(decoded.instant_lock, Some(lock));
     }
 
     #[test]
