@@ -16,9 +16,7 @@ pub struct FeeRate {
 
 impl Default for FeeRate {
     fn default() -> Self {
-        Self {
-            sat_per_kb: 1000,
-        }
+        Self::normal()
     }
 }
 
@@ -63,31 +61,19 @@ impl FeeRate {
         self.calculate_fee(vsize)
     }
 
-    /// Default minimum fee rate (1 sat/byte)
+    /// Lowest fee rate (1 duff per byte). Dash Core v24.1 relays it only for old enough coins once
+    /// its `relay_fee` deployment is signalled.
     pub fn min() -> Self {
         Self {
             sat_per_kb: 1000,
         }
     }
 
-    /// Economy fee rate (0.5 sat/byte)
-    pub fn economy() -> Self {
-        Self {
-            sat_per_kb: 500,
-        }
-    }
-
-    /// Normal fee rate (1 sat/byte)
+    /// Normal fee rate (100 duffs per byte), which Dash Core v24.1 relays whatever the age of the
+    /// coins.
     pub fn normal() -> Self {
         Self {
-            sat_per_kb: 1000,
-        }
-    }
-
-    /// Priority fee rate (2 sat/byte)
-    pub fn priority() -> Self {
-        Self {
-            sat_per_kb: 2000,
+            sat_per_kb: 100_000,
         }
     }
 }

@@ -377,7 +377,7 @@ mod tests {
             .unwrap();
 
         let tx = TransactionBuilder::new()
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_current_height(200)
             .set_change_address(change_address.clone())
             .add_output(&recipient_address, 150000)
@@ -415,7 +415,7 @@ mod tests {
             .unwrap();
 
         let (tx, _fee, _) = TransactionBuilder::new()
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_current_height(200)
             .set_change_address(change_address)
             .add_output(&recipient_address, 150000)
@@ -439,10 +439,10 @@ mod tests {
 
         // `All` selects every input and pays total - fee to `dest` as one output, no change
         let total = 600_000u64;
-        let fee = FeeRate::normal().calculate_fee(8 + 1 + 1 + 34 + 3 * 148);
+        let fee = FeeRate::min().calculate_fee(8 + 1 + 1 + 34 + 3 * 148);
         let deliverable = total - fee;
         let (tx, _fee, _) = TransactionBuilder::new()
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::All)
             .add_inputs(utxos)
@@ -527,7 +527,7 @@ mod tests {
             .unwrap();
 
         let builder = TransactionBuilder::new()
-            .set_fee_rate(FeeRate::normal())
+            .set_fee_rate(FeeRate::min())
             .set_current_height(200)
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
             .set_change_address(change_address.clone())
@@ -563,6 +563,7 @@ mod tests {
 
         let builder = TransactionBuilder::new()
             .set_current_height(200)
+            .set_fee_rate(FeeRate::min())
             .set_change_address(change_address.clone())
             .add_output(&recipient_address, 500000)
             .add_inputs(utxos);
@@ -619,6 +620,7 @@ mod tests {
 
         let builder = TransactionBuilder::new()
             .set_current_height(200)
+            .set_fee_rate(FeeRate::min())
             .set_selection_strategy(SelectionStrategy::SmallestFirst)
             .set_change_address(change_address.clone())
             .add_output(&recipient_address, 150000)
@@ -760,7 +762,7 @@ mod tests {
                 &[AccountTypePreference::BIP44],
                 ChildIndex::new_const(99),
                 dest_outputs(100_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
                 &signer,
             )
@@ -799,7 +801,7 @@ mod tests {
                 &[AccountTypePreference::BIP44],
                 ChildIndex::ZERO,
                 dest_outputs(100_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
                 &NoDigestSigner,
             )
@@ -865,7 +867,7 @@ mod tests {
                 &[AccountTypePreference::BIP44],
                 ChildIndex::ZERO,
                 dest_outputs(send_amount),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
                 &signer,
             )
@@ -906,7 +908,7 @@ mod tests {
                 &[AccountTypePreference::BIP44],
                 ChildIndex::ZERO,
                 dest_outputs(500_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
                 &signer,
             )
@@ -957,7 +959,7 @@ mod tests {
                 &[AccountTypePreference::BIP44],
                 ChildIndex::ZERO,
                 outputs,
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
                 &signer,
             )
@@ -1046,7 +1048,7 @@ mod tests {
                 &[AccountTypePreference::BIP44, AccountTypePreference::BIP44],
                 ChildIndex::ZERO,
                 dest_outputs(400_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
             )
             .await;
@@ -1084,7 +1086,7 @@ mod tests {
                 ],
                 ChildIndex::ZERO,
                 dest_outputs(200_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
             )
             .await
@@ -1099,7 +1101,7 @@ mod tests {
                 &[AccountTypePreference::AllDashpayReceivingFunds],
                 ChildIndex::ZERO,
                 dest_outputs(200_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
             )
             .await;
@@ -1127,7 +1129,7 @@ mod tests {
                 sources,
                 ChildIndex::ZERO,
                 dest_outputs(500_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
             )
             .await
@@ -1196,7 +1198,7 @@ mod tests {
                 &[friendship(0xaa, 0xbb), AccountTypePreference::BIP44],
                 ChildIndex::ZERO,
                 dest_outputs(send_amount),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
             )
             .await
@@ -1252,7 +1254,7 @@ mod tests {
                 &sources,
                 ChildIndex::ZERO,
                 dest_outputs(400_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::All,
             )
             .await
@@ -1290,7 +1292,7 @@ mod tests {
                 &[source, AccountTypePreference::BIP44],
                 ChildIndex::ZERO,
                 dest_outputs(500_000),
-                FeeRate::normal(),
+                FeeRate::min(),
                 SelectionStrategy::BranchAndBound,
             )
             .await;

@@ -123,7 +123,7 @@ fn send(
         &[AccountTypePreference::BIP44],
         ChildIndex::ZERO,
         vec![(elsewhere(), amount)],
-        FeeRate::normal(),
+        FeeRate::min(),
         strategy,
     )?;
     ctx.bip44_account().release_reservation(&tx);
@@ -865,7 +865,7 @@ async fn special_transaction_funding_skips_the_collateral_even_when_seeded() {
 
     let (tx, _fee, _reservation) = TransactionBuilder::new()
         .set_current_height(TIP)
-        .set_fee_rate(FeeRate::normal())
+        .set_fee_rate(FeeRate::min())
         .add_inputs([stale])
         .add_funding(funds, &account)
         .set_special_payload(provider_update_service())

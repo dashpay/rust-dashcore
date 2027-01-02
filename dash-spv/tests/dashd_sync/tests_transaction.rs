@@ -590,7 +590,7 @@ async fn test_drain_account_into_another() {
             &[AccountTypePreference::BIP32],
             ChildIndex::ZERO,
             vec![(dest.as_unchecked().clone(), 0)],
-            FeeRate::normal(),
+            FeeRate::min(),
             SelectionStrategy::All,
         )
         .await
