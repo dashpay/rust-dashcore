@@ -63,10 +63,20 @@ impl<T: WalletInfoInterface + Send + Sync + 'static> WalletManager<T> {
     /// Errors with [`WalletError::WalletExists`] if a wallet with the same ID is
     /// already registered.
     pub fn insert_wallet(&mut self, wallet: Wallet, info: T) -> Result<WalletId, WalletError> {
+        self.insert_wallet_with(wallet, |_| info)
+    }
+
+    /// Insert a wallet and the info that `info` makes for it, unless the wallet is known already.
+    pub(crate) fn insert_wallet_with(
+        &mut self,
+        wallet: Wallet,
+        info: impl FnOnce(&Wallet) -> T,
+    ) -> Result<WalletId, WalletError> {
         let wallet_id = wallet.compute_wallet_id();
         if self.wallets.contains_key(&wallet_id) {
             return Err(WalletError::WalletExists(wallet_id));
         }
+        let info = info(&wallet);
         self.wallets.insert(wallet_id, wallet);
         self.wallet_infos.insert(wallet_id, info);
         Ok(wallet_id)

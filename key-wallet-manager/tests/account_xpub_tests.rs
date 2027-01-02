@@ -56,12 +56,17 @@ fn the_wallet_can_be_external_signable() {
     assert!(wallet.is_external_signable() && !wallet.is_watch_only());
 }
 
-#[test_case(Network::Mainnet, TPUB_ACCOUNT_0, "not for")]
-#[test_case(Network::Testnet, XPUB_ACCOUNT_0, "not for")]
-#[test_case(Network::Testnet, TPUB_MASTER, "not that of a BIP44 account")]
-#[test_case(Network::Testnet, "tpub", "Invalid xpub")]
-fn other_keys_are_refused(network: Network, xpub: &str, reason: &str) {
-    let mut manager = Manager::new(network);
+#[test_case(Network::Mainnet, TPUB_ACCOUNT_0)]
+#[test_case(Network::Testnet, XPUB_ACCOUNT_0)]
+fn a_key_for_another_network_is_refused(network: Network, xpub: &str) {
+    let error = Manager::new(network).import_wallet_from_account_xpub(xpub, 0, false).unwrap_err();
+    assert!(matches!(error, WalletError::InvalidNetwork), "{error}");
+}
+
+#[test_case(TPUB_MASTER, "not that of a BIP44 account")]
+#[test_case("tpub", "Invalid extended key")]
+fn other_keys_are_refused(xpub: &str, reason: &str) {
+    let mut manager = Manager::new(Network::Testnet);
     let error = manager.import_wallet_from_account_xpub(xpub, 0, false).unwrap_err();
     assert!(matches!(&error, WalletError::InvalidParameter(e) if e.contains(reason)), "{error}");
 }
