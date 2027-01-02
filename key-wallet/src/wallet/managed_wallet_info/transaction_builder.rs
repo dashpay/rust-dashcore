@@ -2601,7 +2601,7 @@ mod tests {
 
         // Every input the build selected is reserved, so a later build observes
         // them as taken and skips them.
-        let reserved = funds.reservations().reserved(200);
+        let reserved = funds.reserved_outpoints(200);
         assert!(!reserved.is_empty());
         for input in &tx.input {
             assert!(reserved.contains(&input.previous_output));
@@ -2610,7 +2610,7 @@ mod tests {
         // Abandoning the build releases its inputs immediately rather than
         // stranding them until the TTL backstop reclaims them.
         funds.release_reservation(&tx);
-        assert!(funds.reservations().reserved(200).is_empty());
+        assert!(funds.reserved_outpoints(200).is_empty());
     }
 
     /// A MAYACHAIN-style drain: sweep the wallet to the vault while the swap memo rides along

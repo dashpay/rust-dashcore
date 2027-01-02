@@ -169,6 +169,13 @@ impl ManagedCoreFundsAccount {
         &self.reservations
     }
 
+    /// Returns the outpoints in-flight transaction builds hold at `last_processed_height`.
+    /// A build funded by this account skips them, and [`Self::spendable_utxos`] does not.
+    /// Reservations that have expired by that height are not returned. Nothing is released.
+    pub fn reserved_outpoints(&self, last_processed_height: u32) -> HashSet<OutPoint> {
+        self.reservations.unexpired(last_processed_height)
+    }
+
     /// Release the reservations held for `tx`'s inputs. Call this when a built
     /// transaction will not be broadcast, e.g. the user cancelled, so its inputs
     /// become selectable again immediately instead of waiting out the TTL
