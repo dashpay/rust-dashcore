@@ -13,7 +13,8 @@ use dashcore::BlockHash;
 use std::iter;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Timeout waiting for unsolicited header messages after a block announcement.
 pub(super) const UNSOLICITED_HEADERS_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -150,6 +151,30 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
         self.store_completed_below().await?;
         self.pipeline.send_below(network).await;
 
+        // Expire in `Syncing` too: an announced block that never gets stored would
+        // otherwise hold back `finalize_sync_if_complete` forever.
+        let now = Instant::now();
+        let stale: Vec<BlockHash> = self
+            .pending_announcements
+            .iter()
+            .filter(|(_, announced_at)| {
+                now.duration_since(**announced_at) > UNSOLICITED_HEADERS_WAIT_TIMEOUT
+            })
+            .map(|(hash, _)| *hash)
+            .collect();
+
+        if !stale.is_empty() {
+            tracing::info!("Sending fallback GetHeaders for {} stale announcements", stale.len());
+
+            // Reset tip segment and send requests via pipeline
+            self.pipeline.reset_tip_segment();
+            self.pipeline.send_pending(network).await?;
+
+            for hash in stale {
+                self.pending_announcements.remove(&hash);
+            }
+        }
+
         if self.state() == SyncState::Syncing {
             // Take, refill, then store — the same order `handle_headers_pipeline`
             // uses, since draining can expose a segment the refill should pick
@@ -172,34 +197,6 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> SyncManager for BlockHeadersMana
             let mut events = self.store_ready_batches(ready_batches).await?;
             events.extend(self.finalize_sync_if_complete(network).await?);
             return Ok(events);
-        }
-
-        // Post-sync: check for stale block announcements
-        if self.state() == SyncState::Synced {
-            let now = Instant::now();
-            let stale: Vec<BlockHash> = self
-                .pending_announcements
-                .iter()
-                .filter(|(_, announced_at)| {
-                    now.duration_since(**announced_at) > UNSOLICITED_HEADERS_WAIT_TIMEOUT
-                })
-                .map(|(hash, _)| *hash)
-                .collect();
-
-            if !stale.is_empty() {
-                tracing::info!(
-                    "Sending fallback GetHeaders for {} stale announcements",
-                    stale.len()
-                );
-
-                // Reset tip segment and send requests via pipeline
-                self.pipeline.reset_tip_segment();
-                self.pipeline.send_pending(network).await?;
-
-                for hash in stale {
-                    self.pending_announcements.remove(&hash);
-                }
-            }
         }
 
         Ok(vec![])
