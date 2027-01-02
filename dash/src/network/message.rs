@@ -35,9 +35,8 @@ use crate::network::{
 use crate::prelude::*;
 use crate::{ChainLock, InstantLock};
 
-/// The maximum number of [super::message_blockdata::Inventory] items in an `inv` message.
-///
-/// This limit is not currently enforced by this implementation.
+/// The maximum number of [super::message_blockdata::Inventory] items in an `inv`, `getdata` or
+/// `notfound` message. Decoding refuses more, as Dash Core does.
 pub const MAX_INV_SIZE: usize = 50_000;
 
 /// Maximum size, in bytes, of a message payload: Dash Core's `MAX_PROTOCOL_MESSAGE_LENGTH`,
@@ -438,15 +437,9 @@ impl NetworkMessage {
             "addr" => {
                 NetworkMessage::Addr(Decodable::consensus_decode_from_finite_reader(&mut mem_d)?)
             }
-            "inv" => {
-                NetworkMessage::Inv(Decodable::consensus_decode_from_finite_reader(&mut mem_d)?)
-            }
-            "getdata" => {
-                NetworkMessage::GetData(Decodable::consensus_decode_from_finite_reader(&mut mem_d)?)
-            }
-            "notfound" => NetworkMessage::NotFound(Decodable::consensus_decode_from_finite_reader(
-                &mut mem_d,
-            )?),
+            "inv" => NetworkMessage::Inv(decode_inventory(&mut mem_d)?),
+            "getdata" => NetworkMessage::GetData(decode_inventory(&mut mem_d)?),
+            "notfound" => NetworkMessage::NotFound(decode_inventory(&mut mem_d)?),
             "getblocks" => NetworkMessage::GetBlocks(
                 Decodable::consensus_decode_from_finite_reader(&mut mem_d)?,
             ),
@@ -795,6 +788,20 @@ impl Encodable for RawNetworkMessage {
         len += CheckedData(self.payload.consensus_encode_payload()).consensus_encode(w)?;
         Ok(len)
     }
+}
+
+/// Decodes the items of an `inv`, `getdata` or `notfound` message, refusing more than
+/// [`MAX_INV_SIZE`].
+fn decode_inventory<R: io::Read + ?Sized>(
+    r: &mut R,
+) -> Result<Vec<message_blockdata::Inventory>, encode::Error> {
+    let inv: Vec<message_blockdata::Inventory> = Decodable::consensus_decode_from_finite_reader(r)?;
+
+    if inv.len() > MAX_INV_SIZE {
+        return Err(encode::Error::ParseFailed("inventory message has too many items"));
+    }
+
+    Ok(inv)
 }
 
 /// Maximum number of headers Core sends in one `headers` message
