@@ -131,14 +131,14 @@ impl<W: WalletInterface + 'static> SyncManager for MempoolManager<W> {
             }
             SyncEvent::BlockProcessed {
                 confirmed_txids,
+                spent_outpoints,
                 ..
             } => {
                 // Remove confirmed transactions from mempool.
                 // Bloom filter rebuild is handled by the tick's monitor hash check.
-                if !confirmed_txids.is_empty() {
-                    return Ok(self.remove_confirmed(confirmed_txids));
-                }
-                Ok(vec![])
+                let mut events = self.remove_confirmed(confirmed_txids);
+                events.extend(self.end_conflicted(spent_outpoints));
+                Ok(events)
             }
             SyncEvent::InstantLockReceived {
                 instant_lock,
@@ -394,6 +394,7 @@ mod tests {
             wallets: BTreeSet::new(),
             new_scripts: BTreeMap::new(),
             confirmed_txids: txids.clone(),
+            spent_outpoints: Arc::new([]),
         };
         let events = manager.handle_sync_event(&event, &network).await.unwrap();
         assert!(events.is_empty());
@@ -781,6 +782,7 @@ mod tests {
             wallets: BTreeSet::new(),
             new_scripts: BTreeMap::new(),
             confirmed_txids: vec![dashcore::Txid::all_zeros()],
+            spent_outpoints: Arc::new([]),
         };
         manager.handle_sync_event(&event, &network).await.unwrap();
 
@@ -810,6 +812,7 @@ mod tests {
             wallets: BTreeSet::new(),
             new_scripts: BTreeMap::new(),
             confirmed_txids: vec![],
+            spent_outpoints: Arc::new([]),
         };
         manager.handle_sync_event(&event, &network).await.unwrap();
     }

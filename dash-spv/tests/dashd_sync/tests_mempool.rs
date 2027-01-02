@@ -10,9 +10,9 @@ use dash_spv::Network;
 use dashcore::{Amount, Txid};
 
 use super::helpers::{
-    assert_no_mempool_tx_both, wait_for_mempool_synced_both, wait_for_mempool_tx,
-    wait_for_mempool_tx_both, wait_for_mempool_txs_both, wait_for_network_event,
-    wait_for_network_event_both, wait_for_sync_both,
+    assert_no_mempool_tx_both, wait_for_broadcast_conflict, wait_for_mempool_synced_both,
+    wait_for_mempool_tx, wait_for_mempool_tx_both, wait_for_mempool_txs_both,
+    wait_for_network_event, wait_for_network_event_both, wait_for_sync_both,
 };
 use super::setup::{client_has_transaction, create_and_start_client, ClientHandle, TestContext};
 
@@ -766,6 +766,12 @@ async fn test_broadcast_transaction_network_acceptance() {
         "double spend must resolve uncertain (no echo, no BIP61 reject), got {}",
         ds_result
     );
+
+    // Mining the first spend settles the coin, which ends the broadcast of the double spend.
+    let mut sync_events = handle.sync_event_receiver.resubscribe();
+    ctx.dashd.node.generate_blocks(1, &miner_address);
+    let by = wait_for_broadcast_conflict(&mut sync_events, ds_txid, MEMPOOL_TIMEOUT).await;
+    assert_eq!(by, Some(txid), "the double spend must lose to the mined transaction");
 
     handle.stop().await;
     tracing::info!("test_broadcast_transaction_network_acceptance passed");

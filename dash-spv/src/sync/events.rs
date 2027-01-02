@@ -3,10 +3,11 @@ use crate::sync::mempool::BroadcastResult;
 use crate::sync::ManagerIdentifier;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::{BlockHash, ScriptBuf, Txid};
+use dashcore::{BlockHash, OutPoint, ScriptBuf, Txid};
 use key_wallet_manager::{FilterMatchKey, WalletId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 /// Events that managers can emit and subscribe to.
 ///
@@ -99,7 +100,7 @@ pub enum SyncEvent {
     ///
     /// Emitted by: `BlocksManager`
     /// Consumed by: `FiltersManager` (for gap limit rescanning),
-    ///              `MempoolManager` (to remove confirmed txs)
+    ///              `MempoolManager` (to remove confirmed txs and end conflicting broadcasts)
     BlockProcessed {
         /// Hash of the processed block
         block_hash: BlockHash,
@@ -112,6 +113,9 @@ pub enum SyncEvent {
         new_scripts: BTreeMap<WalletId, Vec<ScriptBuf>>,
         /// Transaction IDs confirmed in this block that are relevant to the wallet
         confirmed_txids: Vec<Txid>,
+        /// Every outpoint the block spends, with the transaction that spends it. A transaction
+        /// that beat one of ours can be missing from `confirmed_txids`.
+        spent_outpoints: Arc<[(OutPoint, Txid)]>,
     },
 
     /// Masternode state updated to a new height.
@@ -157,8 +161,11 @@ pub enum SyncEvent {
 
     /// The network-level outcome of a self-broadcast transaction was
     /// determined: accepted (echoed back by non-recipient peers, InstantSend
-    /// locked, or confirmed) or uncertain (no signal within the timeout).
-    /// An `Uncertain` outcome may later be followed by an `Accepted` one.
+    /// locked, or confirmed), uncertain (no signal within the timeout) or
+    /// conflicted (another transaction took an input of it or of an ancestor).
+    /// An `Uncertain` outcome may later be followed by an `Accepted` one, and
+    /// both by a `Conflicted` one. `Accepted` may follow a `Conflicted` one
+    /// when a block or a lock overturns the winner.
     ///
     /// Emitted by: `MempoolManager`
     /// Consumed by: External listeners, `broadcast_transaction_and_wait`

@@ -14,6 +14,7 @@ use crate::network::NetworkManager;
 use crate::storage::{BlockHeaderStorage, BlockStorage};
 use crate::sync::{BlocksProgress, SyncEvent, SyncManager, SyncState};
 use crate::types::HashedBlock;
+use dashcore::{Block, OutPoint, Txid};
 use key_wallet_manager::{BlockProcessingResult, WalletId, WalletInterface};
 
 /// Blocks manager for downloading and processing matching blocks.
@@ -102,6 +103,7 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
                 wallets: interested,
                 new_scripts: result.new_scripts,
                 confirmed_txids,
+                spent_outpoints: spent_outpoints(block.block()),
             });
 
             events.extend(self.reapply_blocks(result.reapply_heights).await?);
@@ -195,10 +197,25 @@ impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> BlocksManager<H
                 wallets: BTreeSet::new(),
                 new_scripts: result.new_scripts,
                 confirmed_txids,
+                spent_outpoints: spent_outpoints(block.block()),
             });
         }
         Ok(events)
     }
+}
+
+/// Returns every outpoint `block` spends, with the transaction that spends it. The input of a
+/// coinbase names no coin.
+fn spent_outpoints(block: &Block) -> Arc<[(OutPoint, Txid)]> {
+    block
+        .txdata
+        .iter()
+        .filter(|tx| !tx.is_coin_base())
+        .flat_map(|tx| {
+            let txid = tx.txid();
+            tx.input.iter().map(move |input| (input.previous_output, txid))
+        })
+        .collect()
 }
 
 impl<H: BlockHeaderStorage, B: BlockStorage, W: WalletInterface> std::fmt::Debug
@@ -226,8 +243,8 @@ mod tests {
     use test_case::test_case;
 
     use dashcore::network::message::NetworkMessage;
-    use dashcore::{Address, Block, BlockHash, Network};
-    use key_wallet_manager::test_utils::{MockWallet, MOCK_WALLET_ID};
+    use dashcore::{Address, Block, BlockHash, Network, Transaction};
+    use key_wallet_manager::test_utils::{MockWallet, NonMatchingMockWallet, MOCK_WALLET_ID};
     use key_wallet_manager::FilterMatchKey;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -401,6 +418,45 @@ mod tests {
         assert_eq!(processed[0].1, 100);
     }
 
+    fn spends(events: &[SyncEvent]) -> Vec<(OutPoint, Txid)> {
+        events
+            .iter()
+            .flat_map(|event| match event {
+                SyncEvent::BlockProcessed {
+                    spent_outpoints,
+                    ..
+                } => spent_outpoints.to_vec(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_processed_block_reports_the_spends_of_irrelevant_transactions() {
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let wallet = Arc::new(RwLock::new(NonMatchingMockWallet::new()));
+        let mut manager =
+            BlocksManager::new(wallet, storage.block_headers(), storage.blocks()).await;
+        let address = Address::dummy(Network::Regtest, 7);
+        let [first, second] = [0..2, 2..3].map(|ids| Transaction::dummy(&address, ids, &[1_000]));
+        let expected = [
+            (first.input[0].previous_output, first.txid()),
+            (first.input[1].previous_output, first.txid()),
+            (second.input[0].previous_output, second.txid()),
+        ];
+        let coinbase = Transaction::dummy_coinbase(&address, 1_000);
+        let block = HashedBlock::dummy(100, vec![coinbase, first, second]);
+        manager.pipeline.add_from_storage(block, 100, BTreeSet::from([MOCK_WALLET_ID]));
+
+        let events = manager.process_buffered_blocks().await.unwrap();
+
+        assert!(matches!(
+            &events[..],
+            [SyncEvent::BlockProcessed { confirmed_txids, .. }] if confirmed_txids.is_empty()
+        ));
+        assert_eq!(spends(&events), expected);
+    }
+
     /// A re-application reports its own `BlockProcessed` with the scripts it
     /// derived, but no wallet, and does not count as another processed block.
     #[tokio::test]
@@ -410,6 +466,7 @@ mod tests {
         wallet.set_reapply_heights(100, BTreeSet::from([200]));
         let derived = Address::dummy(Network::Regtest, 7);
         wallet.set_derived_addresses(200, vec![derived.clone()]);
+        let reapplied = Transaction::dummy(&derived, 0..1, &[1_000]);
         let wallet = Arc::new(RwLock::new(wallet));
         let mut manager: TestBlocksManager =
             BlocksManager::new(wallet.clone(), storage.block_headers(), storage.blocks()).await;
@@ -419,7 +476,7 @@ mod tests {
             .block_storage
             .write()
             .await
-            .store_block(200, HashedBlock::dummy(200, vec![]))
+            .store_block(200, HashedBlock::dummy(200, vec![reapplied.clone()]))
             .await
             .unwrap();
         manager.pipeline.add_from_storage(
@@ -429,6 +486,7 @@ mod tests {
         );
 
         let events = manager.process_buffered_blocks().await.unwrap();
+        assert_eq!(spends(&events), [(reapplied.input[0].previous_output, reapplied.txid())]);
         let reported: Vec<_> = events
             .iter()
             .filter_map(|event| match event {

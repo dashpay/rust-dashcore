@@ -1044,7 +1044,7 @@ The trait provides a default `run()` implementation with the standard event loop
 | `FilterHeadersStored` | FilterHeadersManager | FiltersManager |
 | `FiltersSyncComplete` | FiltersManager | BlocksManager |
 | `BlocksNeeded` | FiltersManager | BlocksManager |
-| `BlockProcessed` | BlocksManager | FiltersManager (gap limit rescan), MempoolManager (confirmed tx removal) |
+| `BlockProcessed` | BlocksManager | FiltersManager (gap limit rescan), MempoolManager (confirmed tx removal, end of conflicting broadcasts) |
 | `ChainLockReceived` | ChainLockManager | External listeners |
 | `InstantLockReceived` | InstantSendManager | MempoolManager (IS lock association) |
 | `SyncComplete` | Coordinator | MempoolManager (activation trigger), External listeners |
@@ -1173,8 +1173,8 @@ The `seen_txids` map provides a 180-second deduplication window to handle the ca
 | Event | Action |
 |-------|--------|
 | `SyncComplete` | Activate mempool relay on all connected peers (transitions to `Synced`) |
-| `BlockProcessed` | Remove confirmed txids from mempool state; immediately rebuild bloom filter if new addresses |
-| `InstantLockReceived` | Mark transaction as IS-locked, or store in pending_is_locks if TX not yet received |
+| `BlockProcessed` | Remove confirmed txids from mempool state; end the broadcasts that conflict with the block as `Conflicted`; immediately rebuild bloom filter if new addresses |
+| `InstantLockReceived` | Mark transaction as IS-locked, or store in pending_is_locks if TX not yet received; end the broadcasts that conflict with it as `Conflicted` |
 | `PeerConnected` | Activate on new peer immediately if already synced |
 | `PeerDisconnected` | Remove peer; redistribute its queued txids to a random activated peer |
 | `PeersUpdated` with no addresses | All peers lost: call `stop_sync()`, transition to `WaitingForConnections` |

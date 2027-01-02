@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use dashcore::Transaction;
+use dashcore::{Transaction, Txid};
 
 /// How many peers to withhold a broadcast transaction from.
 ///
@@ -80,6 +80,13 @@ pub enum BroadcastResult {
     /// later; a late echo, InstantSend lock, or confirmation upgrades the
     /// outcome to `Accepted`.
     Uncertain,
+    /// Another transaction took an input of it or of an unconfirmed ancestor, so it is not sent
+    /// again and a new dispatch of it ends the same way. A block can still overturn the lock of
+    /// the winner, or a lock its block, and an `Accepted` can then follow.
+    Conflicted {
+        /// The mined or InstantSend-locked transaction that won.
+        by: Txid,
+    },
 }
 
 impl std::fmt::Display for BroadcastResult {
@@ -89,14 +96,17 @@ impl std::fmt::Display for BroadcastResult {
                 relayed_by,
             } => write!(f, "Accepted(relayed_by={})", relayed_by),
             BroadcastResult::Uncertain => write!(f, "Uncertain"),
+            BroadcastResult::Conflicted {
+                by,
+            } => write!(f, "Conflicted(by={})", by),
         }
     }
 }
 
 /// Internal lifecycle state of a tracked broadcast.
 ///
-/// Valid transitions: `Pending -> Accepted | Uncertain` and
-/// `Uncertain -> Accepted`. Every transition emits exactly one
+/// Valid transitions: `Pending -> Accepted | Uncertain`, `Uncertain -> Accepted`
+/// and any other state `-> Conflicted`. Every transition emits exactly one
 /// `SyncEvent::TransactionBroadcastResult`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BroadcastStatus {
@@ -106,6 +116,11 @@ pub(crate) enum BroadcastStatus {
     Accepted,
     /// Timed out without a definitive signal.
     Uncertain,
+    /// Beaten by another transaction. Kept so that the transaction is neither sent
+    /// nor taken for a peer relay when it is dispatched again.
+    Conflicted {
+        by: Txid,
+    },
 }
 
 /// Per-transaction broadcast tracking state.
