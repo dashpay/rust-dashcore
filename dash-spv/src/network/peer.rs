@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(test)]
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+#[cfg(test)]
 use tokio::{io, net::TcpListener};
 use tokio::{
     io::{AsyncRead, AsyncWriteExt, ReadBuf},
@@ -290,6 +292,8 @@ pub struct PeerHandle {
     /// Bytes/s this peer served over its last two seconds of serving all it could, 0 before.
     /// A rough stand-in for `serving_rate` while that is still being measured.
     served: Arc<AtomicU64>,
+    /// Whether this peer delivered nearly nothing for a while although it owes replies.
+    stalled: Arc<AtomicBool>,
     headers2: bool,
     /// Child of the global shutdown; cancelling it stops the reader and closes the socket.
     token: CancellationToken,
@@ -310,6 +314,10 @@ impl PeerHandle {
 
     pub(super) fn served(&self) -> u64 {
         self.served.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn stalled(&self) -> bool {
+        self.stalled.load(Ordering::Relaxed)
     }
 
     pub fn in_flight_bytes(&self) -> u64 {
@@ -442,6 +450,10 @@ impl ConnectedPeer {
         self.handle.served.store(bytes_per_sec, Ordering::Relaxed);
     }
 
+    pub(super) fn set_stalled(&self, stalled: bool) {
+        self.handle.stalled.store(stalled, Ordering::Relaxed);
+    }
+
     /// A handshaken connection `id` over a loopback socket, with no reader running.
     /// The far end discards what it reads, so sends succeed.
     #[cfg(test)]
@@ -465,18 +477,48 @@ impl ConnectedPeer {
         id: PeerId,
         state: Arc<NetworkState>,
     ) -> (Self, OwnedWriteHalf) {
+        let (peer, mut far_read, far_write) = Self::for_test_link(id, state).await;
+        tokio::spawn(async move { io::copy(&mut far_read, &mut io::sink()).await });
+        (peer, far_write)
+    }
+
+    /// Like [`Self::for_test_reading`], and also returns the messages the far end receives.
+    #[cfg(test)]
+    pub(crate) async fn for_test_recording(
+        id: PeerId,
+        state: Arc<NetworkState>,
+    ) -> (Self, OwnedWriteHalf, UnboundedReceiver<Result<NetworkMessage, encode::Error>>) {
+        let (peer, far_read, far_write) = Self::for_test_link(id, state).await;
+        let (received_tx, received) = unbounded_channel();
+        tokio::spawn(async move {
+            let mut frames = FramedRead::new(far_read, RawNetworkMessageCodec);
+            while let Some(frame) = frames.next().await {
+                // Read on after the receiver is gone, so the peer's writes never block.
+                let _ = received_tx.send(frame.map(|raw| raw.payload));
+            }
+            // The codec yields nothing after an error, so drain the rest raw.
+            let _ = io::copy(frames.get_mut(), &mut io::sink()).await;
+        });
+        (peer, far_write, received)
+    }
+
+    /// The connection of [`Self::for_test_reading`] with both halves of the far end.
+    #[cfg(test)]
+    async fn for_test_link(
+        id: PeerId,
+        state: Arc<NetworkState>,
+    ) -> (Self, OwnedReadHalf, OwnedWriteHalf) {
         let (link, far) = test_link().await;
         // A test writes in small pieces, which Nagle would hold back for a delayed ACK.
         far.set_nodelay(true).expect("loopback nodelay");
-        let (mut far_read, far_write) = far.into_split();
-        tokio::spawn(async move { io::copy(&mut far_read, &mut io::sink()).await });
+        let (far_read, far_write) = far.into_split();
         let (reader, bytes, partial) = peer_reader(link.reader, link.codec, state.clone());
         let writer = Arc::new(Mutex::new(link.writer));
         let ledger = Arc::new(Ledger::new(state.costs.clone()));
         let token = CancellationToken::new();
         let magic = Network::Regtest.magic();
         spawn_reader(id, magic, reader, writer.clone(), state, token.clone(), ledger.clone());
-        (Self::from_test_parts(id, writer, ledger, (bytes, partial), token), far_write)
+        (Self::from_test_parts(id, writer, ledger, (bytes, partial), token), far_read, far_write)
     }
 
     #[cfg(test)]
@@ -495,6 +537,7 @@ impl ConnectedPeer {
                 cap: Arc::new(AtomicU64::new(INITIAL_CAP_BYTES)),
                 serving_rate: Arc::new(AtomicU64::new(0)),
                 served: Arc::new(AtomicU64::new(0)),
+                stalled: Arc::new(AtomicBool::new(false)),
                 headers2: false,
                 token,
             },
@@ -746,6 +789,7 @@ impl DisconnectedPeer {
                 cap,
                 serving_rate: Arc::new(AtomicU64::new(0)),
                 served: Arc::new(AtomicU64::new(0)),
+                stalled: Arc::new(AtomicBool::new(false)),
                 headers2,
                 token,
             },
