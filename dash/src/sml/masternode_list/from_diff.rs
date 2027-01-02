@@ -7,9 +7,6 @@ use crate::network::constants::NetworkExt;
 use crate::network::message_sml::MnListDiff;
 use crate::prelude::CoreBlockHeight;
 use crate::sml::error::SmlError;
-use crate::sml::llmq_entry_verification::{
-    LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
-};
 use crate::sml::llmq_type::LLMQType;
 use crate::sml::masternode_list::MasternodeList;
 use crate::sml::quorum_entry::qualified_quorum_entry::{
@@ -75,9 +72,6 @@ impl MasternodeList {
 
                     Arc::new(QualifiedQuorumEntry {
                         quorum_entry: quorum,
-                        verified: LLMQEntryVerificationStatus::Skipped(
-                            LLMQEntryVerificationSkipStatus::NotMarkedForVerification,
-                        ),
                         commitment_hash,
                         entry_hash,
                         verifying_chain_lock_signature: quorum_sig_lookup

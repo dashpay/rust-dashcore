@@ -13,6 +13,10 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
+use dashcore::sml::llmq_type::LLMQType;
+use dashcore::QuorumHash;
+
 /// Default timeout for sync operations in integration tests.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -65,4 +69,15 @@ where
     N: crate::network::NetworkManager,
 {
     client.masternode_list_engine()
+}
+
+/// Sets the verification status of a quorum in `engine` without validating it, for tests
+/// that need a quorum in a given status.
+pub fn set_quorum_status<H: BlockHeaderStorage>(
+    engine: &mut MasternodeListEngine<H>,
+    llmq_type: LLMQType,
+    quorum_hash: QuorumHash,
+    status: LLMQEntryVerificationStatus,
+) {
+    engine.set_quorum_status(llmq_type, quorum_hash, status);
 }

@@ -108,13 +108,15 @@ pub(super) fn assert_all_rotated_quorums_verified<H: BlockHeaderStorage>(
 ) {
     for (cycle_key, cycle_quorums) in engine.rotated_quorums_per_cycle() {
         for (idx, entry) in cycle_quorums {
+            let status =
+                engine.quorum_status(entry.quorum_entry.llmq_type, entry.quorum_entry.quorum_hash);
             assert!(
-                matches!(entry.verified, LLMQEntryVerificationStatus::Verified),
+                matches!(status, LLMQEntryVerificationStatus::Verified),
                 "Rotated quorum (cycle_key={}, idx={}, hash={}) should be Verified, got {}",
                 cycle_key,
                 idx,
                 entry.quorum_entry.quorum_hash,
-                entry.verified
+                status
             );
         }
     }
