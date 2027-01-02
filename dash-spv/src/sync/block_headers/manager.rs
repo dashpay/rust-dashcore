@@ -9,7 +9,6 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::chain::{Checkpoint, CheckpointManager};
 use crate::error::{StorageError, SyncError, SyncResult};
@@ -27,6 +26,7 @@ use dashcore::network::message_blockdata::Inventory;
 use dashcore::pow::DGW_PAST_BLOCKS;
 use dashcore::{BlockHash, Network};
 use tokio::sync::RwLock;
+use tokio::time::Instant;
 
 /// Headers manager for downloading and validating block headers.
 ///
@@ -589,6 +589,7 @@ mod tests {
     };
     use crate::sync::block_headers::pipeline::ACTIVE_SEGMENT_WINDOW;
     use crate::sync::block_headers::segment_state::SegmentState;
+    use crate::sync::block_headers::sync_manager::UNSOLICITED_HEADERS_WAIT_TIMEOUT;
     use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
     use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
     use crate::ClientConfig;
@@ -597,6 +598,7 @@ mod tests {
     use std::iter;
     use tempfile::TempDir;
     use test_case::test_case;
+    use tokio::time;
 
     type TestBlockHeadersManager =
         BlockHeadersManager<PersistentBlockHeaderStorage, PersistentMetadataStorage>;
@@ -1591,6 +1593,43 @@ mod tests {
             other => panic!("Expected GetHeaders, got {:?}", other),
         };
         assert_eq!(resumed_locator, synced_hash);
+    }
+
+    /// A block announced while a tip request is unanswered is requested after that answer,
+    /// which the peer may have prepared before it had the block.
+    #[tokio::test(start_paused = true)]
+    async fn a_block_announced_during_a_tip_request_is_requested_after_it() {
+        let mut manager = create_test_manager().await;
+        let genesis = *manager.tip().await.unwrap().hash();
+        let mock = Arc::new(MockNetworkManager::new());
+        let network: Arc<dyn NetworkManager> = mock.clone();
+        let peer = test_socket_address(1);
+        let announce = |hash| NetworkMessage::Inv(vec![Inventory::Block(hash)]).into();
+        let headers = |headers| NetworkMessage::Headers(headers).into();
+
+        manager.start_sync(&network).await.unwrap();
+        manager.handle_message(peer, headers(vec![]), &network).await.unwrap();
+        assert_eq!(manager.state(), SyncState::Synced);
+        mock.clear_sent().await;
+
+        manager.handle_message(peer, announce(BlockHash::dummy(7)), &network).await.unwrap();
+        time::advance(UNSOLICITED_HEADERS_WAIT_TIMEOUT * 2).await;
+        manager.tick(&network).await.unwrap();
+        assert_eq!(sent_locator(&mock).await, [genesis]);
+
+        let block = Header::dummy_chain(1, genesis)[0];
+        manager.handle_message(peer, announce(block.block_hash()), &network).await.unwrap();
+        time::advance(UNSOLICITED_HEADERS_WAIT_TIMEOUT * 2).await;
+        manager.tick(&network).await.unwrap();
+        assert!(mock.sent_messages().await.is_empty());
+
+        manager.handle_message(peer, headers(vec![]), &network).await.unwrap();
+        manager.tick(&network).await.unwrap();
+        assert_eq!(sent_locator(&mock).await, [genesis]);
+        assert!(manager.pending_announcements.is_empty());
+
+        manager.handle_message(peer, headers(vec![block]), &network).await.unwrap();
+        assert_eq!(manager.tip().await.unwrap().height(), 1);
     }
 
     #[tokio::test]
