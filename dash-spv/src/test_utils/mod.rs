@@ -6,6 +6,7 @@ mod filter;
 mod header_storage;
 mod metadata_storage;
 mod network;
+mod peer_info;
 mod types;
 mod wallet;
 

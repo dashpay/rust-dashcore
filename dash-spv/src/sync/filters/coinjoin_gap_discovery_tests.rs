@@ -50,7 +50,7 @@
 
 use super::tests::anchor_headers_at;
 use super::*;
-use crate::network::NetworkEvent;
+use crate::network::{NetworkEvent, PeerInfo};
 use crate::storage::{
     DiskStorageManager, PersistentBlockHeaderStorage, PersistentBlockStorage,
     PersistentFilterHeaderStorage, PersistentFilterStorage, StorageManager,
@@ -797,10 +797,14 @@ async fn a_scan_that_waits_to_start_over_does(meanwhile: Meanwhile) {
         }
         Meanwhile::Reconnected => {
             for addresses in [vec![], vec![test_socket_address(2)]] {
-                let event = NetworkEvent::PeersUpdated {
-                    addresses,
-                    best_height: 10_999,
-                };
+                let peers = addresses
+                    .into_iter()
+                    .map(|addr| PeerInfo {
+                        addr,
+                        start_height: 10_999,
+                    })
+                    .collect();
+                let event = NetworkEvent::PeersUpdated(peers);
                 let mut events = filters.handle_network_event(&event, &network).await.unwrap();
                 events.extend(blocks.handle_network_event(&event, &network).await.unwrap());
                 settle(&mut filters, &mut blocks, &network, events).await;

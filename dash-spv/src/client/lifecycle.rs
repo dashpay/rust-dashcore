@@ -476,7 +476,7 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::NetworkEvent;
+    use crate::network::{NetworkEvent, PeerInfo};
     use crate::test_utils::{test_socket_address, MockNetworkManager};
     use crate::types::HashedBlockHeader;
     use crate::EventHandler;
@@ -532,10 +532,10 @@ mod tests {
                 client.network.release_requests_in_play().await;
             }
             client.run().await.unwrap();
-            let peers = NetworkEvent::PeersUpdated {
-                addresses: vec![test_socket_address(1)],
-                best_height: 20_005,
-            };
+            let peers = NetworkEvent::PeersUpdated(vec![PeerInfo {
+                addr: test_socket_address(1),
+                start_height: 20_005,
+            }]);
             client.network.emit_event(peers).await;
             let synced = async {
                 while client.network.sent_messages().await.is_empty() {

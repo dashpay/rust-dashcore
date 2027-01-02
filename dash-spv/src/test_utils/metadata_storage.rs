@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use dashcore::prelude::CoreBlockHeight;
 use serde::de::DeserializeOwned;
 
 use crate::error::{StorageError, StorageResult};
@@ -18,14 +17,6 @@ impl MetadataStorage for FailingMetadataStorage {
         &self,
         _key: &str,
     ) -> StorageResult<Option<T>> {
-        Ok(None)
-    }
-
-    async fn store_last_target_height(&mut self, _height: CoreBlockHeight) -> StorageResult<()> {
-        Err(StorageError::WriteFailed("disk full".to_string()))
-    }
-
-    async fn load_last_target_height(&self) -> StorageResult<Option<CoreBlockHeight>> {
         Ok(None)
     }
 }
