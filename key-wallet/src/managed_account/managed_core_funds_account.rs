@@ -171,9 +171,9 @@ impl ManagedCoreFundsAccount {
 
     /// Returns the outpoints in-flight transaction builds hold at `last_processed_height`.
     /// A build funded by this account skips them, and [`Self::spendable_utxos`] does not.
-    /// Reservations that have expired by that height are dropped first.
+    /// Reservations that have expired by that height are not returned. Nothing is released.
     pub fn reserved_outpoints(&self, last_processed_height: u32) -> HashSet<OutPoint> {
-        self.reservations.reserved(last_processed_height)
+        self.reservations.unexpired(last_processed_height)
     }
 
     /// Release the reservations held for `tx`'s inputs. Call this when a built

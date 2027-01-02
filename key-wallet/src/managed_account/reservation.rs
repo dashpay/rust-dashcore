@@ -86,6 +86,18 @@ struct Reservation {
     owner: ReservationToken,
 }
 
+impl Reservation {
+    /// Whether the TTL backstop reclaims this reservation at `current_height`.
+    fn is_expired(&self, current_height: u32) -> bool {
+        // Height 0 means the wallet has no processed height yet, so the elapsed
+        // span is unknown and no entry can be reliably judged stale. An entry
+        // stamped at height 0 therefore relies on a later non-zero height being
+        // presented before it can ever be reclaimed by the TTL backstop.
+        current_height != 0
+            && current_height.saturating_sub(self.reserved_at_height) >= RESERVATION_TTL_BLOCKS
+    }
+}
+
 /// Mutex-guarded interior: the reservations keyed by outpoint.
 #[derive(Debug, Default)]
 struct Reserved {
@@ -110,16 +122,7 @@ impl ReservationSet {
     }
 
     fn sweep(reserved: &mut Reserved, current_height: u32) {
-        // Height 0 means the wallet has no processed height yet, so the elapsed
-        // span is unknown and no entry can be reliably judged stale. An entry
-        // stamped at height 0 therefore relies on a later non-zero height being
-        // presented before it can ever be reclaimed by the TTL backstop.
-        if current_height == 0 {
-            return;
-        }
-        reserved.entries.retain(|_, reservation| {
-            current_height.saturating_sub(reservation.reserved_at_height) < RESERVATION_TTL_BLOCKS
-        });
+        reserved.entries.retain(|_, reservation| !reservation.is_expired(current_height));
     }
 
     /// Reserve `outpoints` as of `current_height` on behalf of `owner`,
@@ -158,6 +161,16 @@ impl ReservationSet {
         let mut reserved = self.lock();
         Self::sweep(&mut reserved, current_height);
         reserved.entries.keys().copied().collect()
+    }
+
+    /// Returns the outpoints reserved at `current_height`, and keeps the expired entries it skips.
+    pub(crate) fn unexpired(&self, current_height: u32) -> HashSet<OutPoint> {
+        self.lock()
+            .entries
+            .iter()
+            .filter(|(_, reservation)| !reservation.is_expired(current_height))
+            .map(|(outpoint, _)| *outpoint)
+            .collect()
     }
 
     /// Unconditionally release the given outpoints, regardless of owner.
@@ -261,6 +274,9 @@ mod tests {
         // The boundary is exclusive, so the entry survives until exactly
         // `reserved_at + RESERVATION_TTL_BLOCKS`.
         assert_eq!(set.reserved(100 + RESERVATION_TTL_BLOCKS - 1), HashSet::from([a]));
+        // A read at a later height skips the entry and leaves it for the builds.
+        assert!(set.unexpired(100 + RESERVATION_TTL_BLOCKS).is_empty());
+        assert_eq!(set.unexpired(100 + RESERVATION_TTL_BLOCKS - 1), HashSet::from([a]));
         // At that height the sweep's strict less-than drops the entry.
         assert!(set.reserved(100 + RESERVATION_TTL_BLOCKS).is_empty());
     }
