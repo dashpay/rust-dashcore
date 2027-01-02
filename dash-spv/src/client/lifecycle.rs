@@ -19,7 +19,7 @@ use crate::storage::{
 };
 use crate::sync::{
     BlockHeadersManager, BlocksManager, ChainLockManager, FilterHeadersManager, FiltersManager,
-    InstantSendManager, Managers, MasternodesManager, MempoolManager, SyncCoordinator,
+    InstantSendManager, Managers, MasternodesManager, MempoolManager, SyncCoordinator, SyncEvent,
 };
 use dashcore::network::constants::NetworkExt;
 use key_wallet_manager::WalletInterface;
@@ -55,8 +55,14 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
         };
 
         // Report the progress of the data already in storage before the first run.
-        let managers =
-            Self::open_managers(&config, &mut storage, &wallet, masternode_engine.as_ref()).await?;
+        let managers = Self::open_managers(
+            &config,
+            &mut storage,
+            &wallet,
+            masternode_engine.as_ref(),
+            &event_handlers,
+        )
+        .await?;
         let initial_progress = managers.progress();
 
         // Wrap storage in Arc<Mutex>
@@ -105,18 +111,27 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     }
 
     /// Writes the genesis or checkpoint header if `storage` has none, then builds the sync
-    /// managers on it. Corruption met while building them wipes `storage` and builds them again.
+    /// managers on it. Corruption met while building them is reported to `event_handlers`, wipes
+    /// `storage` and builds them again.
     async fn open_managers(
         config: &ClientConfig,
         storage: &mut DiskStorageManager,
         wallet: &Arc<RwLock<W>>,
         masternode_engine: Option<&Arc<RwLock<MasternodeListEngine<PersistentBlockHeaderStorage>>>>,
+        event_handlers: &[Arc<dyn EventHandler>],
     ) -> Result<SyncManagers<W>> {
         let start_from_height = Self::resolve_start_height(config, wallet).await;
         Self::initialize_genesis_block(config, start_from_height, storage).await?;
         match Self::build_managers(config, storage, wallet, masternode_engine).await {
             Err(SpvError::Storage(StorageError::Corruption(e))) => {
                 tracing::warn!("Storage corrupted, wiping it and syncing again: {}", e);
+                // Not sent on the sync event bus: a running sync loop would wipe it again.
+                let event = SyncEvent::StorageCorrupted {
+                    error: e,
+                };
+                for handler in event_handlers {
+                    handler.on_sync_event(&event);
+                }
                 storage.clear().await?;
                 Self::initialize_genesis_block(config, start_from_height, storage).await?;
                 Self::build_managers(config, storage, wallet, masternode_engine).await
@@ -211,8 +226,14 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
     async fn build_sync_managers(&self) -> Result<SyncManagers<W>> {
         let config = self.config.read().await.clone();
         let mut storage = self.storage.lock().await;
-        Self::open_managers(&config, &mut storage, &self.wallet, self.masternode_engine.as_ref())
-            .await
+        Self::open_managers(
+            &config,
+            &mut storage,
+            &self.wallet,
+            self.masternode_engine.as_ref(),
+            &self.event_handlers,
+        )
+        .await
     }
 
     /// Start the sync managers, the network and the storage worker.
@@ -491,7 +512,9 @@ mod tests {
     use super::*;
     use crate::network::NetworkEvent;
     use crate::storage::StorageManager;
-    use crate::test_utils::{corrupt_header_tip, test_socket_address, MockNetworkManager};
+    use crate::test_utils::{
+        corrupt_header_tip, test_socket_address, MockNetworkManager, TestEventHandler,
+    };
     use crate::types::HashedBlockHeader;
     use crate::EventHandler;
     use dashcore::network::message::NetworkMessage;
@@ -599,14 +622,16 @@ mod tests {
         assert!(write.contains("Write failed") && read.contains("IO error"), "{errors:?}");
     }
 
-    /// A storage corruption met while building the sync managers on a run wipes the storage, so
-    /// the client still starts.
+    /// A storage corruption met while building the sync managers on a run is reported and wipes
+    /// the storage, so the client still starts.
     #[tokio::test]
     async fn a_corruption_met_building_the_managers_wipes_the_storage() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::regtest().without_filters().with_storage_path(temp_dir.path());
         let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
-        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
+        let handler = Arc::new(TestEventHandler::new());
+        let mut events = handler.subscribe_sync_events();
+        let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![handler])
             .await
             .expect("client construction must succeed");
         let headers = client.storage.lock().await.block_headers();
@@ -615,6 +640,7 @@ mod tests {
         client.build_sync_managers().await.expect("building the managers on a run must succeed");
 
         assert_eq!(client.tip_header().await.unwrap().map(|tip| tip.height()), Some(0));
+        assert!(matches!(events.try_recv(), Ok(SyncEvent::StorageCorrupted { .. })));
     }
 
     /// Following a fork drops the masternode lists built above it, so they stop
