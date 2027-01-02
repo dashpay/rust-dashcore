@@ -32,13 +32,8 @@ pub trait FilterStorage: Send + Sync + 'static {
 
     /// Drop every stored filter, leaving the storage empty.
     ///
-    /// Used when the stored range cannot serve the current scan (e.g. filters
-    /// were previously stored from a checkpoint above a wallet's rescan
-    /// start): keeping an unreachable island of tip-region filters would leave
-    /// a permanent hole below it that the contiguous store path cannot fill.
-    ///
-    /// Like `truncate_above`, the deletion is not durable until the next
-    /// successful `persist` call.
+    /// Deletes the files at once.
+    #[cfg(any(test, feature = "test-utils"))]
     async fn clear_filters(&mut self) -> StorageResult<()>;
 
     /// Drop all filters with `height > target_height`.
@@ -103,6 +98,7 @@ impl FilterStorage for PersistentFilterStorage {
         self.filters.read().await.start_height()
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     async fn clear_filters(&mut self) -> StorageResult<()> {
         self.filters.write().await.clear().await
     }

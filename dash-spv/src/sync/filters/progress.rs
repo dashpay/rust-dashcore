@@ -12,6 +12,8 @@ pub struct FiltersProgress {
     committed_height: u32,
     /// Tip height of the filter storage (how far filters have been downloaded/stored).
     stored_height: u32,
+    /// Number of heights below the stored ones still to sync.
+    missing_below: u32,
     /// Target height (peer's best height). Used for progress display.
     target_height: u32,
     /// The tip height of the filter header storage (the download limit for filters).
@@ -33,6 +35,7 @@ impl Default for FiltersProgress {
             state: Default::default(),
             committed_height: 0,
             stored_height: 0,
+            missing_below: 0,
             target_height: 0,
             filter_header_tip_height: 0,
             downloaded: 0,
@@ -102,6 +105,12 @@ impl FiltersProgress {
         self.bump_last_activity();
     }
 
+    /// Update the number of heights below the stored ones still to sync.
+    pub fn update_missing_below(&mut self, count: u32) {
+        self.missing_below = count;
+        self.bump_last_activity();
+    }
+
     /// Update the target height (peer's best height, for progress display).
     /// Only updates if the new height is greater than the current target (monotonic increase).
     pub fn update_target_height(&mut self, height: u32) {
@@ -164,6 +173,9 @@ impl fmt::Display for FiltersProgress {
 }
 
 impl ProgressPercentage for FiltersProgress {
+    fn missing_below(&self) -> u32 {
+        self.missing_below
+    }
     fn target_height(&self) -> u32 {
         self.target_height
     }
