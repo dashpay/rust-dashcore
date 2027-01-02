@@ -129,7 +129,11 @@ pub enum StorageError {
 
 impl From<encode::Error> for StorageError {
     fn from(e: encode::Error) -> Self {
-        StorageError::Corruption(format!("Failed to decode item: {e}"))
+        match e {
+            // The data may be intact after a failed read, but not in a file that ends early.
+            encode::Error::Io(e) if e.kind() != io::ErrorKind::UnexpectedEof => StorageError::Io(e),
+            e => StorageError::Corruption(format!("Failed to decode item: {e}")),
+        }
     }
 }
 

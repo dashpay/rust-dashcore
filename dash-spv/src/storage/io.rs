@@ -249,6 +249,20 @@ mod tests {
         assert!(matches!(bytes_file.read_bytes().await, Err(StorageError::Corruption(_))));
     }
 
+    /// A failed read says nothing about the data, so only a file that ends early is corrupted.
+    #[test]
+    fn test_read_unverified_at_tells_a_failed_read_from_corruption() {
+        let temp_dir = TempDir::new().unwrap();
+        let folder = ChecksummedFile::<Vec<u8>>::new(temp_dir.path());
+        assert!(matches!(folder.read_unverified_at(0), Err(StorageError::Io(_))));
+
+        let path = temp_dir.path().join("items.dat");
+        // The length prefix announces three bytes, only one follows.
+        fs::write(&path, [3, 1]).unwrap();
+        let file = ChecksummedFile::<Vec<u8>>::new(path);
+        assert!(matches!(file.read_unverified_at(0), Err(StorageError::Corruption(_))));
+    }
+
     #[test]
     fn test_get_temp_path_uniqueness() {
         let path = Path::new("some").join("path").join("file.dat");
