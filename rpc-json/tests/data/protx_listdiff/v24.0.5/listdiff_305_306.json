@@ -1,0 +1,26 @@
+{
+  "baseHeight": 305,
+  "blockHeight": 306,
+  "addedMNs": [],
+  "removedMNs": [],
+  "updatedMNs": [
+    {
+      "7f003d178be63b5ee48283d0a19b62c0bf54c4b64eb2635443836603de8f2b32": {
+        "lastPaidHeight": 306
+      }
+    },
+    {
+      "6aaf4a6d9ed5247145b1d48a727f2223fc5ae01c6d710d063a5f57ebccc66aa3": {
+        "version": 2,
+        "PoSeRevivedHeight": 306,
+        "PoSeBanHeight": -1,
+        "operatorPayoutAddress": "yMwwqB5w8ap1mybmaMLiNUMBJVUFJRH9xJ",
+        "addresses": {
+          "core_p2p": [
+            "127.0.0.1:30000"
+          ]
+        }
+      }
+    }
+  ]
+}

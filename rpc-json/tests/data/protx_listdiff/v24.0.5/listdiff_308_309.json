@@ -1,0 +1,13 @@
+{
+  "baseHeight": 308,
+  "blockHeight": 309,
+  "addedMNs": [],
+  "removedMNs": [],
+  "updatedMNs": [
+    {
+      "6aaf4a6d9ed5247145b1d48a727f2223fc5ae01c6d710d063a5f57ebccc66aa3": {
+        "lastPaidHeight": 309
+      }
+    }
+  ]
+}

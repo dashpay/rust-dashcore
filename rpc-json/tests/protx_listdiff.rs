@@ -1,4 +1,4 @@
-//! `protx listdiff` output recorded from Dash Core v23.1.8 and v24.0.0-rc.3 on regtest
+//! `protx listdiff` output recorded from Dash Core v23.1.8, v24.0.0-rc.3 and v24.0.5 on regtest
 //! (`tests/data/protx_listdiff/README.md`), followed the way a client keeps a masternode list:
 //! start from the full list at the first height and apply each block's diff.
 
@@ -70,8 +70,8 @@ struct Recording {
     whole_diff: &'static str,
 }
 
-fn recordings() -> [Recording; 2] {
-    [recording!("v23.1.8"), recording!("v24.0.0-rc.3")]
+fn recordings() -> [Recording; 3] {
+    [recording!("v23.1.8"), recording!("v24.0.0-rc.3"), recording!("v24.0.5")]
 }
 
 fn parse_diff(json: &str) -> MasternodeListDiff {
