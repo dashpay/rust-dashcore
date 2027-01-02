@@ -23,7 +23,7 @@ permissions:
 jobs:
   review:
     timeout-minutes: 30
-    runs-on: ${{ vars.MANKI_RUNNER || 'ms-a2' }}
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/setup-node@v7.2.0
         with:
