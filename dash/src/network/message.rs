@@ -1443,12 +1443,34 @@ mod test {
             .unwrap()
     }
 
-    #[test_case(MAX_HEADERS_RESULTS, true; "full Core batch decodes")]
-    #[test_case(MAX_HEADERS_RESULTS + 1, false; "above Core batch is rejected")]
-    fn headers_count_limit(count: usize, decodes: bool) {
+    fn headers(count: usize) -> NetworkMessage {
+        NetworkMessage::Headers(block::Header::dummy_batch(0..count as u32))
+    }
+
+    fn inv(count: usize) -> NetworkMessage {
+        NetworkMessage::Inv(vec![Inventory::Error; count])
+    }
+
+    fn getdata(count: usize) -> NetworkMessage {
+        NetworkMessage::GetData(vec![Inventory::Error; count])
+    }
+
+    fn notfound(count: usize) -> NetworkMessage {
+        NetworkMessage::NotFound(vec![Inventory::Error; count])
+    }
+
+    #[test_case(headers, MAX_HEADERS_RESULTS, true; "full Core batch decodes")]
+    #[test_case(headers, MAX_HEADERS_RESULTS + 1, false; "above Core batch is rejected")]
+    #[test_case(inv, MAX_INV_SIZE, true; "full inv decodes")]
+    #[test_case(inv, MAX_INV_SIZE + 1, false; "oversized inv is rejected")]
+    #[test_case(getdata, MAX_INV_SIZE, true; "full getdata decodes")]
+    #[test_case(getdata, MAX_INV_SIZE + 1, false; "oversized getdata is rejected")]
+    #[test_case(notfound, MAX_INV_SIZE, true; "full notfound decodes")]
+    #[test_case(notfound, MAX_INV_SIZE + 1, false; "oversized notfound is rejected")]
+    fn message_count_limit(message: fn(usize) -> NetworkMessage, count: usize, decodes: bool) {
         let msg = RawNetworkMessage {
             magic: 0xd9b4bef9,
-            payload: NetworkMessage::Headers(block::Header::dummy_batch(0..count as u32)),
+            payload: message(count),
         };
         let decoded = deserialize::<RawNetworkMessage>(&serialize(&msg));
         assert_eq!(decoded.ok(), decodes.then_some(msg));

@@ -330,10 +330,12 @@ mod tests {
     use super::*;
     use crate::network::broker::request_keys;
     use crate::test_utils::{get_block, get_cfheaders, get_cfilter_range, get_cfilters};
+    use dashcore::network::message::MAX_INV_SIZE;
     use dashcore::network::message_blockdata::GetHeadersMessage;
     use dashcore::network::message_filter::{CFHeaders, CFilter, GetCFilters};
     use dashcore::network::message_headers2::Headers2Message;
     use dashcore::{Block, Header};
+    use std::ops::Range;
     use test_case::test_case;
     use tokio::time;
 
@@ -483,5 +485,46 @@ mod tests {
             assert_eq!(reported, request_keys(&skipped));
         }
         !reported.is_empty()
+    }
+
+    /// `notfound` messages settle one copy of each owed request they name, quickly even against
+    /// a long ledger: many that name one unowed hash, then a full one.
+    #[tokio::test]
+    async fn a_notfound_settles_one_copy_of_each_request_it_names() {
+        let blocks =
+            |heights: Range<u32>| heights.map(|n| Inventory::Block(BlockHash::dummy(n))).collect();
+        let owed = MAX_INV_SIZE as u32;
+        let costs = Arc::new(ResponseCosts::new());
+        let ledger = Ledger::new(costs.clone());
+        let repeated = NetworkMessage::GetData(blocks(0..1));
+
+        ledger.charge(&NetworkMessage::GetData(blocks(0..owed))).await;
+        ledger.charge(&repeated).await;
+
+        let start = Instant::now();
+
+        for n in owed..owed + 10_000 {
+            ledger.settle(&NetworkMessage::NotFound(blocks(n..n + 1)), 0).await;
+        }
+        ledger.settle(&NetworkMessage::NotFound(blocks(0..owed)), 0).await;
+
+        assert!(start.elapsed() < Duration::from_secs(1), "took {:?}", start.elapsed());
+        assert_eq!(ledger.in_flight_bytes(), costs.cost(&repeated));
+    }
+
+    /// A `notfound` settles the oldest copy of a repeated request, so a reply to a request sent
+    /// between the copies does not report the request as skipped.
+    #[tokio::test]
+    async fn a_notfound_settles_the_oldest_copy() {
+        let ledger = Ledger::new(Arc::new(ResponseCosts::new()));
+        let repeated = get_block(Header::dummy(1).block_hash());
+        for request in [&repeated, &get_block(Header::dummy(2).block_hash()), &repeated] {
+            ledger.charge(request).await;
+        }
+        let missing = vec![Inventory::Block(Header::dummy(1).block_hash())];
+
+        ledger.settle(&NetworkMessage::NotFound(missing), 0).await;
+
+        assert!(ledger.settle(&block(2), 100).await.is_empty());
     }
 }
