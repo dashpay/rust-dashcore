@@ -4,6 +4,7 @@
 //! when building transactions.
 
 use crate::wallet::managed_wallet_info::fee::FeeRate;
+use crate::wallet::managed_wallet_info::transaction_builder::MAX_STANDARD_TX_INPUTS;
 use crate::Utxo;
 use core::cmp::Reverse;
 
@@ -11,9 +12,9 @@ pub(crate) const TX_OUTPUT_SIZE: usize = 34;
 pub(crate) const TX_INPUT_SIZE: usize = 148;
 pub(crate) const CHANGE_OUTPUT_SIZE: usize = TX_OUTPUT_SIZE;
 
-/// Nodes the search may visit before giving up and falling back to accumulation.
+/// Nodes a search may visit before giving up and falling back to accumulation.
 /// Caps the worst case so no input set can stall a build. Same figure as Bitcoin Core.
-const BNB_NODE_BUDGET: u32 = 100_000;
+const SEARCH_NODE_BUDGET: u32 = 100_000;
 
 #[derive(Clone, Copy)]
 struct BnbCandidate {
@@ -81,6 +82,69 @@ impl BnbSearch<'_> {
     }
 }
 
+/// UTXOs an exact match of `OptimalConsolidation` may have at most.
+const MAX_EXACT_MATCH_INPUTS: usize = 10;
+
+/// Depth-first search for UTXOs that add up to exactly a payment and its fee.
+struct ExactSearch<'a> {
+    /// Ascending value, so that the bounds bite early and smaller UTXOs win.
+    utxos: &'a [&'a Utxo],
+    budget: u32,
+}
+
+impl ExactSearch<'_> {
+    /// The match with the fewest UTXOs. `None` when there is none, or the budget runs out.
+    fn find(&mut self, target: u64, fee_rate: FeeRate, base_size: usize) -> Option<Vec<Utxo>> {
+        let chosen = (1..=MAX_EXACT_MATCH_INPUTS.min(self.utxos.len())).find_map(|num_inputs| {
+            let fee = fee_rate.calculate_fee(base_size + TX_INPUT_SIZE * num_inputs);
+            let required = target.checked_add(fee)?;
+            let mut chosen = Vec::with_capacity(num_inputs);
+
+            self.run(0, num_inputs, required, &mut chosen).then_some(chosen)
+        })?;
+
+        Some(chosen.into_iter().map(|i| self.utxos[i].clone()).collect())
+    }
+
+    /// Choose `picks` UTXOs, at least one, from `start` onwards that add up to `missing`. There must
+    /// be at least `picks` left. On success, `chosen` holds their positions.
+    fn run(&mut self, start: usize, picks: usize, missing: u64, chosen: &mut Vec<usize>) -> bool {
+        // Looking the last one up costs no budget, so a pair is found within one node per UTXO.
+        if picks == 1 {
+            let i = start + self.utxos[start..].partition_point(|u| u.value() < missing);
+            let found = self.utxos.get(i).is_some_and(|u| u.value() == missing);
+            if found {
+                chosen.push(i);
+            }
+            return found;
+        }
+
+        let sum = |utxos: &[&Utxo]| utxos.iter().map(|u| u.value()).fold(0, u64::saturating_add);
+        let last_start = self.utxos.len() - picks;
+
+        // Even the largest UTXOs fall short.
+        if sum(&self.utxos[last_start..]) < missing {
+            return false;
+        }
+
+        for i in start..=last_start {
+            // Even the smallest UTXOs left overshoot, and later ones are no smaller.
+            if sum(&self.utxos[i..i + picks]) > missing || self.budget == 0 {
+                return false;
+            }
+            self.budget -= 1;
+
+            chosen.push(i);
+            if self.run(i + 1, picks - 1, missing - self.utxos[i].value(), chosen) {
+                return true;
+            }
+            chosen.pop();
+        }
+
+        false
+    }
+}
+
 /// UTXO selection strategy
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionStrategy {
@@ -106,7 +170,9 @@ pub enum SelectionStrategy {
     /// prioritizes using smaller UTXOs first to reduce wallet fragmentation over time.
     /// It searches for exact matches (no change output needed) using smaller denominations,
     /// which helps clean up dust and small UTXOs while making payments. If no exact match
-    /// exists, it tries to minimize change while still preferring smaller inputs.
+    /// exists, or the search for one reaches its limit, it tries to minimize change while still
+    /// preferring smaller inputs. If those can't pay, or are too many for one transaction, it
+    /// takes the largest first.
     OptimalConsolidation,
     /// Random selection for privacy
     Random,
@@ -553,7 +619,7 @@ impl CoinSelector {
             suffix: &suffix,
             target,
             window,
-            budget: BNB_NODE_BUDGET,
+            budget: SEARCH_NODE_BUDGET,
             best: None,
         };
         search.run(0, &mut Vec::new(), 0);
@@ -589,7 +655,8 @@ impl CoinSelector {
     /// This algorithm:
     /// - Sorts UTXOs by value ascending (smallest first)
     /// - Prioritizes exact matches using smaller denominations
-    /// - Falls back to minimal change if no exact match exists
+    /// - Falls back to minimal change if the search finds no exact match
+    /// - Takes the largest UTXOs first if the smallest can't pay
     /// - Helps reduce UTXO set size over time
     ///
     /// Trade-offs vs BranchAndBound:
@@ -617,30 +684,23 @@ impl CoinSelector {
         let mut sorted_asc: Vec<&'a Utxo> = utxos.to_vec();
         sorted_asc.sort_by_key(|u| u.value());
 
-        // Try combinations of up to 10 UTXOs for exact match
+        let mut search = ExactSearch {
+            utxos: &sorted_asc,
+            budget: SEARCH_NODE_BUDGET,
+        };
+        if let Some(combination) = search.find(target_amount, fee_rate, base_size) {
+            let estimated_size = base_size + (TX_INPUT_SIZE * combination.len());
+            let estimated_fee = fee_rate.calculate_fee(estimated_size);
 
-        // Try to find exact match with smaller UTXOs first
-        for max_inputs in 1..=10.min(sorted_asc.len()) {
-            if let Some(combination) = self.find_exact_combination(
-                &sorted_asc, // Check all UTXOs
+            return Ok(SelectionResult {
+                total_value: combination.iter().map(|u| u.value()).sum(),
+                selected: combination,
                 target_amount,
-                fee_rate,
-                base_size,
-                max_inputs,
-            ) {
-                let estimated_size = base_size + (TX_INPUT_SIZE * combination.len());
-                let estimated_fee = fee_rate.calculate_fee(estimated_size);
-
-                return Ok(SelectionResult {
-                    selected: combination.clone(),
-                    total_value: combination.iter().map(|u| u.value()).sum(),
-                    target_amount,
-                    change_amount: 0,
-                    estimated_size,
-                    estimated_fee,
-                    exact_match: true,
-                });
-            }
+                change_amount: 0,
+                estimated_size,
+                estimated_fee,
+                exact_match: true,
+            });
         }
 
         // Minimize change while consolidating small UTXOs. `base_size` already budgets the
@@ -686,83 +746,21 @@ impl CoinSelector {
             });
         }
 
-        // Fall back to accumulate; `base_size` already budgets the change output.
-        self.accumulate_coins_with_size(
-            sorted_asc,
-            target_amount,
-            fee_rate,
-            base_size,
-            change_output_size,
-        )
-    }
-
-    /// Find exact combination of UTXOs
-    fn find_exact_combination(
-        &self,
-        utxos: &[&Utxo],
-        target: u64,
-        fee_rate: FeeRate,
-        base_size: usize,
-        max_inputs: usize,
-    ) -> Option<Vec<Utxo>> {
-        // Simple subset sum solver for exact matches
-        // This is a simplified version - could be optimized with dynamic programming
-
-        for num_inputs in 1..=max_inputs.min(utxos.len()) {
-            let estimated_size = base_size + (TX_INPUT_SIZE * num_inputs);
-            let estimated_fee = fee_rate.calculate_fee(estimated_size);
-            let required = target + estimated_fee;
-
-            // Try combinations of this size
-            if let Some(combo) =
-                Self::find_combination_recursive(utxos, required, num_inputs, 0, Vec::new(), 0)
-            {
-                return Some(combo);
-            }
-        }
-
-        None
-    }
-
-    /// Recursive helper to find exact combination
-    fn find_combination_recursive(
-        utxos: &[&Utxo],
-        target: u64,
-        remaining_picks: usize,
-        start_index: usize,
-        current: Vec<Utxo>,
-        current_sum: u64,
-    ) -> Option<Vec<Utxo>> {
-        if remaining_picks == 0 {
-            return if current_sum == target {
-                Some(current)
-            } else {
-                None
-            };
-        }
-
-        if start_index >= utxos.len() || current_sum > target {
-            return None;
-        }
-
-        for i in start_index..=utxos.len().saturating_sub(remaining_picks) {
-            let mut new_current = current.clone();
-            new_current.push(utxos[i].clone());
-            let new_sum = current_sum + utxos[i].value();
-
-            if let Some(result) = Self::find_combination_recursive(
+        // Fall back to accumulate; `base_size` already budgets the change output. The smallest UTXOs
+        // can cost more than they are worth, or be too many for one transaction.
+        let accumulate = |utxos: &mut dyn Iterator<Item = &'a Utxo>| {
+            self.accumulate_coins_with_size(
                 utxos,
-                target,
-                remaining_picks - 1,
-                i + 1,
-                new_current,
-                new_sum,
-            ) {
-                return Some(result);
-            }
+                target_amount,
+                fee_rate,
+                base_size,
+                change_output_size,
+            )
+        };
+        match accumulate(&mut sorted_asc.iter().copied()) {
+            Ok(result) if result.selected.len() <= MAX_STANDARD_TX_INPUTS => Ok(result),
+            _ => accumulate(&mut sorted_asc.iter().rev().copied()),
         }
-
-        None
     }
 }
 
@@ -1183,6 +1181,91 @@ mod tests {
         );
     }
 
+    /// Small sets are searched to the end, so the choice is the first exact match, or the smallest
+    /// UTXOs when there is none.
+    #[test_case(&[10_000, 20_000, 30_000, 40_000, 50_000], 39_774 => vec![40_000]; "one input")]
+    #[test_case(&[50_000, 40_000, 30_000, 20_000, 10_000], 59_626 => vec![10_000, 50_000]; "two inputs")]
+    #[test_case(&[10_000, 20_000, 30_000, 40_000, 50_000], 99_330 => vec![10_000, 20_000, 30_000, 40_000]; "four inputs")]
+    #[test_case(&[7_000, 7_000, 7_000, 9_000], 22_478 => vec![7_000, 7_000, 9_000]; "equal values")]
+    #[test_case(&[10_000, 20_000, 30_000, 40_000, 50_000], 25_000 => vec![10_000, 20_000]; "no match")]
+    fn test_optimal_consolidation_of_small_sets(values: &[u64], target: u64) -> Vec<u64> {
+        let utxos: Vec<Utxo> =
+            values.iter().map(|value| Utxo::dummy(0, *value, 100, false, true)).collect();
+        let result = CoinSelector::new(SelectionStrategy::OptimalConsolidation)
+            .select_coins(&utxos, target, FeeRate::new(1000), 200)
+            .unwrap();
+        result.selected.iter().map(Utxo::value).collect()
+    }
+
+    /// The small UTXOs cost more than they are worth, or are too many for one transaction.
+    #[test_case(100; "worthless")]
+    #[test_case(1_200; "too many")]
+    fn test_optimal_consolidation_pays_with_the_largest_utxo(small: u64) {
+        let mut utxos = vec![Utxo::dummy(0, small, 100, false, true); 500];
+        utxos.push(Utxo::dummy(0, 1_000_000, 100, false, true));
+        let result = CoinSelector::new(SelectionStrategy::OptimalConsolidation)
+            .select_coins(&utxos, 990_000, FeeRate::new(1000), 200)
+            .unwrap();
+        assert_eq!(result.selected, utxos[500..]);
+        assert_eq!((result.estimated_fee, result.change_amount), (226, 9_774));
+    }
+
+    /// More pairs than the search may visit come before the match.
+    #[test]
+    fn test_optimal_consolidation_finds_a_pair_among_hundreds() {
+        let utxos: Vec<Utxo> = (10_000..10_450)
+            .chain([14_000, 16_000, 25_000])
+            .map(|value| Utxo::dummy(0, value, 100, false, true))
+            .collect();
+        let result = CoinSelector::new(SelectionStrategy::OptimalConsolidation)
+            .select_coins_with_size(&utxos, 29_660, FeeRate::new(1000), 200, 10 + TX_OUTPUT_SIZE, 0)
+            .unwrap();
+        assert_eq!(result.selected, utxos[450..452]);
+        assert_eq!((result.estimated_fee, result.change_amount), (340, 0));
+    }
+
+    /// Without bounds and a budget, a search over 60 UTXOs would take hours.
+    #[test_case(28, 0, 12_500_000, 13; "28 equal")]
+    #[test_case(60, 0, 12_500_000, 13; "60 equal")]
+    #[test_case(500, 0, 12_500_000, 13; "500 equal")]
+    #[test_case(60, 0, 4_500_000, 5; "60 equal, few needed")]
+    #[test_case(60, 7_919, 11_000_000, 11; "60 different")]
+    #[test_case(500, 7_919, 11_000_000, 11; "500 different")]
+    fn test_optimal_consolidation_pays_from_many_utxos(
+        count: u64,
+        step: u64,
+        target: u64,
+        inputs: usize,
+    ) {
+        let fee_rate = FeeRate::new(1000);
+        let utxos: Vec<Utxo> =
+            (0..count).map(|i| Utxo::dummy(0, 1_000_000 + i * step, 100, false, true)).collect();
+        let base_size = 10 + TX_OUTPUT_SIZE + CHANGE_OUTPUT_SIZE;
+
+        let result = CoinSelector::new(SelectionStrategy::OptimalConsolidation)
+            .select_coins(&utxos, target, fee_rate, 200)
+            .unwrap();
+        assert_eq!(result.selected, utxos[..inputs]);
+        assert_eq!(
+            result.estimated_fee,
+            fee_rate.calculate_fee(base_size + inputs * TX_INPUT_SIZE)
+        );
+        assert_eq!(result.total_value, target + result.estimated_fee + result.change_amount);
+
+        let mut search = ExactSearch {
+            utxos: &utxos.iter().collect::<Vec<_>>(),
+            budget: SEARCH_NODE_BUDGET,
+        };
+        assert_eq!(search.find(target, fee_rate, base_size), None);
+        let visited = SEARCH_NODE_BUDGET - search.budget;
+        let expected = if step == 0 {
+            0
+        } else {
+            SEARCH_NODE_BUDGET
+        };
+        assert_eq!(visited, expected);
+    }
+
     /// Candidates and suffix sums as `branch_and_bound` builds them, so a test can
     /// drive the search directly and count what it costs.
     fn bnb_setup(values: &[u64], fee_rate: FeeRate) -> (Vec<BnbCandidate>, Vec<u64>) {
@@ -1211,11 +1294,11 @@ mod tests {
             suffix,
             target,
             window: 546,
-            budget: BNB_NODE_BUDGET,
+            budget: SEARCH_NODE_BUDGET,
             best: None,
         };
         search.run(0, &mut Vec::new(), 0);
-        BNB_NODE_BUDGET - search.budget
+        SEARCH_NODE_BUDGET - search.budget
     }
 
     /// The mirror of the near-total case: a low target leaves a huge feasible space
@@ -1231,7 +1314,7 @@ mod tests {
         let visited = run_bnb(&candidates, &suffix, total / 3);
 
         assert_eq!(
-            visited, BNB_NODE_BUDGET,
+            visited, SEARCH_NODE_BUDGET,
             "the budget should be the binding constraint here; if the bounds now settle \
              this case in {visited} nodes the budget may be sized wrong"
         );

@@ -25,7 +25,7 @@ use std::collections::HashSet;
 
 /// A transaction with more inputs would exceed the relay standard-size cap (~100 KB at ~148
 /// bytes/signed input) and be rejected by the network
-const MAX_STANDARD_TX_INPUTS: usize = 500;
+pub(crate) const MAX_STANDARD_TX_INPUTS: usize = 500;
 /// Most inputs Dash Core relays in an asset lock (`MAX_STANDARD_ASSET_LOCK_INPUTS`).
 pub const MAX_STANDARD_ASSET_LOCK_INPUTS: usize = 100;
 /// Largest asset lock in bytes that Dash Core relays.
