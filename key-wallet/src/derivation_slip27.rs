@@ -1,7 +1,8 @@
 //! The post-quantum tree: the SLIP-0021 tree, which has no public derivation, with the key
 //! generation of SLIP-0027. Where SLIP-0027 has no answer, for the two composites, it follows the
-//! DIP that also defines the paths of [`PostQuantumKeyPath`]. It has no extended public keys, so a
-//! watch-only wallet cannot derive these keys or their addresses.
+//! DIP that also defines the paths of [`PostQuantumKeyPath`] and the test vectors. That DIP is a
+//! draft, <https://github.com/dashpay/dips/pull/217>, so these keys may still change. The tree has
+//! no extended public keys, so a watch-only wallet cannot derive these keys or their addresses.
 
 use dashcore_crypto::ecdsa_p384::{
     private_key_from_extra_random_bits, ECDSA_P384_EXTRA_RANDOM_BITS_LEN, ECDSA_P384_SECRET_KEY_LEN,
@@ -455,6 +456,18 @@ mod tests {
         "ac76713cadcf6951d62302efdf6fd39380c9e5ac02655b23a4efd5aa0a6debd230a020815de8b24d731986ed4aec907daad5fe5086a477e18d0ce3932325dedc60266b8584fc3f7ce96f848d35bd049b4b1df1e52e2c322da67abd9410a05872391f938dd99baf66d712eabcad9f4cc3",
         "7e9ee691135e3d423f02ad3ee0fae8b3b622ef82b1b672c7cb349ea5358516ac";
         "vector 24"
+    )]
+    #[test_case(
+        PostQuantumKeyPath::application_session_authentication(
+            Network::Mainnet,
+            PostQuantumKeyType::MlDsa65,
+            std::array::from_fn(|i| i as u8),
+            std::array::from_fn(|i| 32 + i as u8),
+        ),
+        r#"m/"DIP-0009"/"5"/"5"/"6"/0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f/"5"/"ML-DSA-65"/0x202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"#,
+        "9a80a44226e2199ec60e8f949cfb646d50e3ae720c1be63531e86cd8cd698b5f",
+        "27f281e9bf2e9440659dec44e5af24b31e4a3b736f6ff0ce9a4577ddfb4f7463";
+        "vector 25, identifiers of different bytes"
     )]
     fn key_path_matches_the_dip_vector(
         key_path: PostQuantumKeyPath,

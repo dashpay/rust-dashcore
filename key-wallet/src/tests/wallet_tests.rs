@@ -161,7 +161,7 @@ fn test_wallet_creation_from_extended_key() {
         _ => panic!("Expected extended private key wallet type"),
     }
 
-    // The hardened and P-384 trees start from the BIP39 seed, which this wallet does not keep
+    // The post-quantum and P-384 trees start from the BIP39 seed, which this wallet does not keep
     assert!(matches!(
         wallet.derive_post_quantum_private_key(&post_quantum_identity_key_path()),
         Err(Error::InvalidParameter(_))
