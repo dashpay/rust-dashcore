@@ -3,6 +3,8 @@
 //! This module contains all methods for creating and initializing wallets.
 
 use super::root_extended_keys::{RootExtendedPrivKey, RootExtendedPubKey};
+#[cfg(feature = "bincode")]
+use super::unsupported_accounts::UnsupportedAccounts;
 use super::{Wallet, WalletType};
 use crate::account::account_collection::AccountCollection;
 use crate::account::AccountType;
@@ -161,6 +163,8 @@ impl Wallet {
             wallet_id,
             wallet_type,
             accounts: AccountCollection::new(),
+            #[cfg(feature = "bincode")]
+            unsupported_accounts: UnsupportedAccounts::default(),
         }
     }
 
@@ -185,6 +189,8 @@ impl Wallet {
             wallet_id,
             wallet_type: WalletType::WatchOnly,
             accounts,
+            #[cfg(feature = "bincode")]
+            unsupported_accounts: UnsupportedAccounts::default(),
         }
     }
 
@@ -208,6 +214,8 @@ impl Wallet {
             wallet_id,
             wallet_type: WalletType::ExternalSignable,
             accounts,
+            #[cfg(feature = "bincode")]
+            unsupported_accounts: UnsupportedAccounts::default(),
         }
     }
 

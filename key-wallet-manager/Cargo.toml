@@ -13,7 +13,7 @@ version.workspace = true
 default = []
 parallel-filters = ["dep:rayon"]
 serde = ["dep:serde", "key-wallet/serde", "dashcore/serde"]
-bincode = ["key-wallet/bincode", "dep:bincode"]
+bincode = ["key-wallet/bincode"]
 test-utils = ["key-wallet/test-utils"]
 bls = ["key-wallet/bls"]
 eddsa = ["key-wallet/eddsa"]
@@ -39,7 +39,6 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 hex-conservative = { workspace = true }
 rayon = { workspace = true, optional = true }
-bincode = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 
 [dev-dependencies]

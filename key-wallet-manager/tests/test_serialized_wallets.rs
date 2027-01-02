@@ -5,7 +5,7 @@ mod tests {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-    use key_wallet::Network;
+    use key_wallet::{Language, Mnemonic, Network, Wallet};
     use key_wallet_manager::WalletManager;
 
     #[test]
@@ -114,5 +114,22 @@ mod tests {
             );
             assert_eq!(import_result.unwrap(), wallet_id);
         }
+    }
+
+    #[test]
+    fn import_reads_a_backup() {
+        let wallet = Wallet::from_mnemonic(
+            Mnemonic::generate(12, Language::English).unwrap(),
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        let mut manager = WalletManager::<ManagedWalletInfo>::new(Network::Testnet);
+        let id = manager.import_wallet_from_bytes(&wallet.backup().unwrap(), 0).unwrap();
+        assert_eq!(id, wallet.wallet_id);
+        assert_eq!(
+            manager.get_wallet(&id).unwrap().wallet_seed_bytes(),
+            wallet.wallet_seed_bytes()
+        );
     }
 }

@@ -6,16 +6,22 @@
 pub mod accounts;
 pub mod backup;
 pub mod balance;
+#[cfg(feature = "bincode")]
+mod file;
 pub mod helper;
 pub mod initialization;
 pub mod managed_wallet_info;
 pub mod metadata;
 pub mod root_extended_keys;
 pub mod stats;
+#[cfg(feature = "bincode")]
+mod unsupported_accounts;
 
 pub use self::balance::WalletCoreBalance;
 pub use self::managed_wallet_info::ManagedWalletInfo;
 use self::root_extended_keys::{RootExtendedPrivKey, RootExtendedPubKey};
+#[cfg(feature = "bincode")]
+use self::unsupported_accounts::UnsupportedAccounts;
 use crate::account::account_collection::AccountCollection;
 use crate::mnemonic::Mnemonic;
 use crate::seed::Seed;
@@ -33,6 +39,7 @@ use zeroize::Zeroize;
 #[derive(Debug, Clone, Zeroize)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "bincode", derive(Encode, Decode))]
+#[non_exhaustive]
 pub enum WalletType {
     /// Standard mnemonic wallet without passphrase
     Mnemonic {
@@ -70,9 +77,13 @@ pub enum WalletType {
 /// This is an immutable wallet structure that only changes when accounts are added.
 /// Mutable metadata like name, description, and sync status are stored separately
 /// in ManagedWalletInfo.
+///
+/// Its `serde` and `bincode` encodings depend on the features `bls` and `eddsa`, and another build
+/// can read the accounts wrongly. To store a wallet, use `Wallet::backup` and `Wallet::restore`.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "bincode", derive(Encode, Decode))]
+#[non_exhaustive]
 pub struct Wallet {
     /// Network this wallet is associated with
     pub network: Network,
@@ -82,6 +93,9 @@ pub struct Wallet {
     pub wallet_type: WalletType,
     /// All accounts organized by network
     pub accounts: AccountCollection,
+    #[cfg(feature = "bincode")]
+    #[cfg_attr(feature = "serde", serde(skip))]
+    unsupported_accounts: UnsupportedAccounts,
 }
 
 /// Wallet scan result

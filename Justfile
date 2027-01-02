@@ -65,10 +65,13 @@ coverage *crates: _coverage-clean (_cargo "llvm-cov --no-report" crates)
 _coverage-clean:
     cargo llvm-cov clean --workspace
 
-# `--all-features` turns on `keep-finalized-transactions`, so key-wallet-manager also runs with its defaults
+# `--all-features` turns on `keep-finalized-transactions`, so key-wallet-manager also runs with its defaults.
+# Wallet backups depend on `bls` and `eddsa`, so their tests also run with only one of them
 _cargo command crates:
     {{ python }} {{ setup_dashd }} -- cargo {{ command }} {{ if crates == "" { all_packages } else { prepend("-p ", crates) } }} --all-features --no-fail-fast
     {{ if crates =~ '^$|(^| )key-wallet-manager( |$)' { "cargo " + command + " -p key-wallet-manager --no-fail-fast" } else { "" } }}
+    {{ if crates =~ '^$|(^| )key-wallet-manager( |$)' { "cargo " + command + " -p key-wallet-manager --features bls --test wallet_backup_layouts" } else { "" } }}
+    {{ if crates =~ '^$|(^| )key-wallet-manager( |$)' { "cargo " + command + " -p key-wallet-manager --features eddsa --test wallet_backup_layouts" } else { "" } }}
 
 # Defaults to the core crypto crates for their unsafe code
 # Run crates' tests under AddressSanitizer on nightly
