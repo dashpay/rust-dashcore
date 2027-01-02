@@ -16,13 +16,10 @@ use crate::error::{StorageError, StorageResult, SyncError, SyncResult};
 use crate::network::{NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, BlockHeaderTip, MetadataStorage};
 use crate::sync::block_headers::HeadersPipeline;
-use crate::sync::{
-    BlockHeadersProgress, SyncEvent, SyncManager, SyncState, BEST_CHAINLOCK_METADATA_STORAGE_KEY,
-};
+use crate::sync::{load_best_chainlock, BlockHeadersProgress, SyncEvent, SyncManager, SyncState};
 use crate::types::HashedBlockHeader;
 use crate::validation::{BlockHeaderValidator, Validator};
 use dashcore::block::Header;
-use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::pow::DGW_PAST_BLOCKS;
 use dashcore::{BlockHash, Network};
@@ -392,12 +389,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         let Some(tip) = storage.get_tip_height().await.filter(|&tip| tip > 0) else {
             return Ok(None);
         };
-        let chain_lock = self
-            .metadata_storage
-            .read()
-            .await
-            .load_metadata::<ChainLock>(BEST_CHAINLOCK_METADATA_STORAGE_KEY)
-            .await?;
+        let chain_lock = load_best_chainlock(&*self.metadata_storage.read().await).await?;
         let checkpoint = self.checkpoint_manager.last_checkpoint_before_height(tip);
         let final_height = chain_lock
             .map_or(0, |cl| cl.block_height)
@@ -596,11 +588,15 @@ mod tests {
     };
     use crate::sync::block_headers::pipeline::ACTIVE_SEGMENT_WINDOW;
     use crate::sync::block_headers::segment_state::SegmentState;
-    use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
+    use crate::sync::{
+        ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress,
+        BEST_CHAINLOCK_METADATA_STORAGE_KEY,
+    };
     use crate::test_utils::{
         corrupt_header_tip, test_socket_address, FailingMetadataStorage, MockNetworkManager,
     };
     use crate::ClientConfig;
+    use dashcore::ephemerealdata::chain_lock::ChainLock;
     use dashcore::network::message::NetworkMessage;
     use std::fs;
     use std::iter;
@@ -761,13 +757,18 @@ mod tests {
         assert_eq!(manager.tip().await.unwrap().height(), 0);
     }
 
+    fn chain_lock(height: u32) -> Option<Vec<u8>> {
+        Some(serde_json::to_vec(&ChainLock::dummy(height)).unwrap())
+    }
+
     #[test_case(None, 5, Some(5); "no ChainLock")]
-    #[test_case(Some(6), 5, None; "below the ChainLock")]
-    #[test_case(Some(5), 5, Some(5); "at the ChainLock")]
-    #[test_case(Some(3), 5, Some(5); "above the ChainLock")]
+    #[test_case(chain_lock(6), 5, None; "below the ChainLock")]
+    #[test_case(chain_lock(5), 5, Some(5); "at the ChainLock")]
+    #[test_case(chain_lock(3), 5, Some(5); "above the ChainLock")]
+    #[test_case(Some(b"not json".to_vec()), 5, Some(5); "an undecodable ChainLock")]
     #[tokio::test]
     async fn a_branch_off_below_the_best_chain_lock_is_no_fork(
-        chain_locked: Option<u32>,
+        chain_lock: Option<Vec<u8>>,
         branch_off: u32,
         expected: Option<u32>,
     ) {
@@ -777,8 +778,7 @@ mod tests {
             .store_headers(&stored.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
             .await
             .unwrap();
-        if let Some(height) = chain_locked {
-            let bytes = serde_json::to_vec(&ChainLock::dummy(height)).unwrap();
+        if let Some(bytes) = chain_lock {
             storage.store_metadata(BEST_CHAINLOCK_METADATA_STORAGE_KEY, &bytes).await.unwrap();
         }
         let manager = BlockHeadersManager::new(

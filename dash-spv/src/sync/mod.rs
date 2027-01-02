@@ -1,5 +1,10 @@
 //! Synchronization management for the Dash SPV client.
 
+use dashcore::ephemerealdata::chain_lock::ChainLock;
+
+use crate::error::{StorageError, StorageResult};
+use crate::storage::MetadataStorage;
+
 mod block_headers;
 mod blocks;
 mod chainlock;
@@ -31,3 +36,15 @@ pub use sync_coordinator::{Managers, SyncCoordinator};
 pub use sync_manager::{SyncManager, SyncManagerProgress, SyncManagerTaskContext};
 
 const BEST_CHAINLOCK_METADATA_STORAGE_KEY: &str = "best_chainlock";
+
+/// Returns the best ChainLock stored in `metadata`. One that does not decode is logged and treated
+/// as absent, because peers send the ChainLock again.
+async fn load_best_chainlock<M: MetadataStorage>(metadata: &M) -> StorageResult<Option<ChainLock>> {
+    match metadata.load_metadata(BEST_CHAINLOCK_METADATA_STORAGE_KEY).await {
+        Err(StorageError::Corruption(e)) => {
+            tracing::warn!("Ignoring the stored ChainLock: {e}");
+            Ok(None)
+        }
+        chain_lock => chain_lock,
+    }
+}

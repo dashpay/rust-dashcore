@@ -490,8 +490,8 @@ impl<W: WalletInterface, N: NetworkManager> DashSpvClient<W, N> {
 mod tests {
     use super::*;
     use crate::network::NetworkEvent;
-    use crate::storage::{MetadataStorage, StorageManager};
-    use crate::test_utils::{test_socket_address, MockNetworkManager};
+    use crate::storage::StorageManager;
+    use crate::test_utils::{corrupt_header_tip, test_socket_address, MockNetworkManager};
     use crate::types::HashedBlockHeader;
     use crate::EventHandler;
     use dashcore::network::message::NetworkMessage;
@@ -599,31 +599,22 @@ mod tests {
         assert!(write.contains("Write failed") && read.contains("IO error"), "{errors:?}");
     }
 
-    /// A storage corruption met while building the sync managers, on construction or on a
-    /// run, wipes the storage, so the client still starts.
+    /// A storage corruption met while building the sync managers on a run wipes the storage, so
+    /// the client still starts.
     #[tokio::test]
-    async fn a_corrupted_persisted_chainlock_wipes_the_storage() {
+    async fn a_corruption_met_building_the_managers_wipes_the_storage() {
         let temp_dir = TempDir::new().unwrap();
-        let config = ClientConfig::testnet().without_filters().with_storage_path(temp_dir.path());
-        let mut storage = DiskStorageManager::new(&config).await.unwrap();
-        storage.store_metadata("best_chainlock", b"not json").await.unwrap();
-        storage.stop().await;
-        drop(storage);
+        let config = ClientConfig::regtest().without_filters().with_storage_path(temp_dir.path());
         let wallet = Arc::new(RwLock::new(WalletManager::<ManagedWalletInfo>::new(config.network)));
-
         let client = DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![])
             .await
             .expect("client construction must succeed");
+        let headers = client.storage.lock().await.block_headers();
+        corrupt_header_tip(&mut *headers.write().await, temp_dir.path()).await;
 
-        let mut storage = client.storage.lock().await;
-        assert!(storage.load_metadata::<Vec<u8>>("best_chainlock").await.unwrap().is_none());
-
-        storage.store_metadata("best_chainlock", b"not json").await.unwrap();
-        drop(storage);
         client.build_sync_managers().await.expect("building the managers on a run must succeed");
 
-        let storage = client.storage.lock().await;
-        assert!(storage.load_metadata::<Vec<u8>>("best_chainlock").await.unwrap().is_none());
+        assert_eq!(client.tip_header().await.unwrap().map(|tip| tip.height()), Some(0));
     }
 
     /// Following a fork drops the masternode lists built above it, so they stop
