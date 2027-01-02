@@ -9,6 +9,7 @@ mod transport;
 
 use crate::error::NetworkResult;
 use async_trait::async_trait;
+use dashcore::hash_types::InstantSendLockHash;
 use dashcore::network::message::NetworkMessage;
 use dashcore::network::message_blockdata::{GetHeadersMessage, Inventory};
 use dashcore::network::message_filter::{GetCFHeaders, GetCFilters};
@@ -105,7 +106,13 @@ pub trait NetworkManager: Send + Sync + 'static {
 
     /// Fire-and-forget: keyed requests are de-duplicated, paced, timed out and retried.
     /// Within a message class, the lowest `height` is sent first. Use [`SendRequest::send`].
+    /// Send one inventory item per message, since one registered key drops the whole message.
     async fn enqueue(&self, height: u32, msg: NetworkMessage);
+
+    /// Requests the InstantLock `hash` that `peer` announced. It is asked only of `peer` and of
+    /// the peers that announce it before it is released.
+    /// Returns `false` if it arrived, `peer` is already to be asked or `peer` is not connected.
+    async fn request_instant_lock(&self, peer: SocketAddr, hash: InstantSendLockHash) -> bool;
 
     /// Returns `false` if the peer is not connected or the write failed.
     async fn send_to(&self, addr: SocketAddr, msg: NetworkMessage) -> bool;
