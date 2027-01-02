@@ -138,7 +138,7 @@ mod tests {
             DashSpvClient::new(config, MockNetworkManager::new(), wallet, vec![Arc::new(())])
                 .await
                 .expect("client construction must succeed");
-        let tip = client.tip_header().await;
+        let tip = client.tip_header().await.unwrap();
         (tip.as_ref().map_or(0, |tip| tip.height()), tip.map(|tip| *tip.hash()))
     }
 
@@ -252,7 +252,10 @@ mod tests {
         .expect("neither the clear nor the run may hang");
 
         assert!(client.is_running());
-        assert!(client.tip_header().await.is_some(), "the running client has its anchor stored");
+        assert!(
+            client.tip_header().await.unwrap().is_some(),
+            "the running client has its anchor stored"
+        );
         assert!(client.progress().await.masternodes().is_ok());
         client.stop().await;
     }

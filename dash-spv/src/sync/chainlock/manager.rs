@@ -15,7 +15,9 @@ use tokio::sync::RwLock;
 
 use crate::error::{StorageError, StorageResult, SyncResult};
 use crate::storage::{BlockHeaderStorage, MetadataStorage};
-use crate::sync::{ChainLockProgress, SyncEvent, BEST_CHAINLOCK_METADATA_STORAGE_KEY};
+use crate::sync::{
+    load_best_chainlock, ChainLockProgress, SyncEvent, BEST_CHAINLOCK_METADATA_STORAGE_KEY,
+};
 use crate::validation::{ChainLockValidationError, ChainLockValidator, Validator};
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 
@@ -288,7 +290,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> ChainLockManager<H, M> {
     /// Load the best chainlock from metadata storage and restore progress.
     pub(super) async fn load_best_chainlock(&mut self) -> StorageResult<()> {
         let storage = self.metadata_storage.read().await;
-        match storage.load_metadata::<ChainLock>(BEST_CHAINLOCK_METADATA_STORAGE_KEY).await? {
+        match load_best_chainlock(&*storage).await? {
             Some(chainlock) => {
                 let height = chainlock.block_height;
                 tracing::info!("Restored persisted ChainLock at height {}", height);
@@ -703,7 +705,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_corrupted_persisted_chainlock_fails_construction() {
+    async fn test_corrupted_persisted_chainlock_is_ignored() {
         let storage = DiskStorageManager::with_temp_dir().await.unwrap();
         storage
             .metadata()
@@ -717,10 +719,12 @@ mod tests {
             storage.block_headers(),
         )));
 
-        let result =
-            ChainLockManager::new(storage.block_headers(), storage.metadata(), engine).await;
+        let manager = ChainLockManager::new(storage.block_headers(), storage.metadata(), engine)
+            .await
+            .unwrap();
 
-        assert!(matches!(result, Err(StorageError::Corruption(_))));
+        assert!(manager.best_chainlock.is_none());
+        assert_eq!(manager.progress.best_validated_height(), 0);
     }
 
     #[tokio::test]

@@ -1,3 +1,4 @@
+use crate::error::StorageResult;
 use crate::sml_engine::{
     cycle_quarter_work_heights, rotated_cycle_base_height, MasternodeListEngine,
 };
@@ -24,7 +25,8 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
         &'a self,
         quorums: &[&'a QualifiedQuorumEntry],
         snapshots: &BTreeMap<BlockHash, QuorumSnapshot>,
-    ) -> Vec<Result<Vec<&'a QualifiedMasternodeListEntry>, QuorumValidationError>> {
+    ) -> StorageResult<Vec<Result<Vec<&'a QualifiedMasternodeListEntry>, QuorumValidationError>>>
+    {
         // Quorums of a cycle share its reconstruction.
         let mut cycles: BTreeMap<CoreBlockHeight, Vec<Vec<&QualifiedMasternodeListEntry>>> =
             BTreeMap::new();
@@ -35,7 +37,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                 quorum_hash,
                 index,
             };
-            let Some(height) = self.height_if_known(&quorum_hash).await else {
+            let Some(height) = self.height_of(&quorum_hash).await? else {
                 members.push(Err(QuorumValidationError::RequiredBlockNotPresent(
                     quorum_hash,
                     "rotated quorum height".to_string(),
@@ -74,7 +76,7 @@ impl<H: BlockHeaderStorage> MasternodeListEngine<H> {
                     .ok_or(invalid_index(quorum_index)),
             );
         }
-        members
+        Ok(members)
     }
 
     /// The members of every quorum of the cycle based at `cycle_base`, by
@@ -373,7 +375,7 @@ mod tests {
             [rotated_quorum(negative_index_hash, -1), rotated_quorum(index_above_height_hash, 5)];
         let borrowed: Vec<&QualifiedQuorumEntry> = quorums.iter().collect();
         let results =
-            engine.find_rotated_masternodes_for_quorums(&borrowed, &BTreeMap::new()).await;
+            engine.find_rotated_masternodes_for_quorums(&borrowed, &BTreeMap::new()).await.unwrap();
         assert_eq!(results.len(), 2);
         for result in &results {
             assert!(
@@ -410,7 +412,8 @@ mod tests {
         assert!(quorums.iter().all(|quorum| quorum.verifying_chain_lock_signature.is_none()));
         let borrowed: Vec<&QualifiedQuorumEntry> = quorums.iter().collect();
 
-        let results = engine.find_rotated_masternodes_for_quorums(&borrowed, &snapshots).await;
+        let results =
+            engine.find_rotated_masternodes_for_quorums(&borrowed, &snapshots).await.unwrap();
         for result in &results {
             assert!(
                 matches!(
@@ -423,7 +426,8 @@ mod tests {
         }
 
         engine.coinbase_chain_locks.insert(h_2c, (BlockHash::dummy(h_2c), None));
-        let results = engine.find_rotated_masternodes_for_quorums(&borrowed, &snapshots).await;
+        let results =
+            engine.find_rotated_masternodes_for_quorums(&borrowed, &snapshots).await.unwrap();
         assert!(
             results.iter().all(Result::is_ok),
             "with every quarter's coinbase ChainLock recorded the cycle resolves, got {results:?}"

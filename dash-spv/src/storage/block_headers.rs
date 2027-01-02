@@ -79,7 +79,7 @@ pub trait BlockHeaderStorage: Send + Sync + 'static {
 
     async fn get_tip_height(&self) -> Option<u32>;
 
-    async fn get_tip(&self) -> Option<BlockHeaderTip>;
+    async fn get_tip(&self) -> StorageResult<Option<BlockHeaderTip>>;
 
     async fn get_start_height(&self) -> Option<u32>;
 
@@ -179,12 +179,13 @@ impl BlockHeaderStorage for PersistentBlockHeaderStorage {
         self.block_headers.read().await.tip_height()
     }
 
-    async fn get_tip(&self) -> Option<BlockHeaderTip> {
+    async fn get_tip(&self) -> StorageResult<Option<BlockHeaderTip>> {
         let mut block_headers = self.block_headers.write().await;
-        let tip_height = block_headers.tip_height()?;
-        let hashed_header =
-            block_headers.get_items(tip_height..tip_height + 1).await.ok()?.into_iter().next()?;
-        Some(BlockHeaderTip::new(tip_height, hashed_header))
+        let Some(tip_height) = block_headers.tip_height() else {
+            return Ok(None);
+        };
+        let header = block_headers.get_items(tip_height..tip_height + 1).await?.into_iter().next();
+        Ok(header.map(|header| BlockHeaderTip::new(tip_height, header)))
     }
 
     async fn get_start_height(&self) -> Option<u32> {
@@ -223,10 +224,21 @@ impl BlockHeaderStorage for PersistentBlockHeaderStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::StorageError;
+    use crate::test_utils::corrupt_header_tip;
     use tempfile::TempDir;
 
     fn hashed_batch(r: std::ops::Range<u32>) -> Vec<HashedBlockHeader> {
         BlockHeader::dummy_batch(r).into_iter().map(HashedBlockHeader::from).collect()
+    }
+
+    #[tokio::test]
+    async fn test_get_tip_reports_a_corrupted_tip_segment() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut storage = PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap();
+        corrupt_header_tip(&mut storage, tmp_dir.path()).await;
+
+        assert!(matches!(storage.get_tip().await, Err(StorageError::Corruption(_))));
     }
 
     #[tokio::test]
@@ -235,16 +247,16 @@ mod tests {
         let tmp_dir = TempDir::new().unwrap();
         let mut storage = PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap();
         // Tip should be none before storing headers
-        assert!(storage.get_tip().await.is_none());
+        assert!(storage.get_tip().await.unwrap().is_none());
         // Add one header and validate tip
         storage.store_headers(&headers[0..1]).await.unwrap();
-        let tip = storage.get_tip().await.unwrap();
+        let tip = storage.get_tip().await.unwrap().unwrap();
         let expected_tip = BlockHeaderTip::new(0, headers[0].clone());
         assert_eq!(tip, expected_tip);
         assert_eq!(storage.get_tip_height().await, Some(0));
         // Add multiple headers and validate tip
         storage.store_headers(&headers[1..]).await.unwrap();
-        let tip = storage.get_tip().await.unwrap();
+        let tip = storage.get_tip().await.unwrap().unwrap();
         let expected_tip = BlockHeaderTip::new(4, headers[4].clone());
         assert_eq!(tip, expected_tip);
         assert_eq!(storage.get_tip_height().await, Some(4));

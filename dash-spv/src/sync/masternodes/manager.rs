@@ -304,7 +304,7 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
         engine: Arc<RwLock<MasternodeListEngine<H>>>,
         network: dashcore::Network,
         engine_storage: Option<Arc<RwLock<PersistentMasternodeStorage<H>>>>,
-    ) -> Self {
+    ) -> StorageResult<Self> {
         // Recover sync state from the engine's stored masternode lists so that a
         // restart can resume from where the previous run left off.
         let current_height =
@@ -312,7 +312,7 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
 
         // Load block header tip for progress display
         let header_tip =
-            header_storage.read().await.get_tip().await.map(|t| t.height()).unwrap_or(0);
+            header_storage.read().await.get_tip().await?.map(|t| t.height()).unwrap_or(0);
 
         let mut initial_progress = MasternodesProgress::default();
         initial_progress.update_current_height(current_height);
@@ -322,14 +322,14 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
 
         let sync_state = MasternodeSyncState::new();
 
-        Self {
+        Ok(Self {
             progress: initial_progress,
             header_storage,
             engine,
             network,
             sync_state,
             engine_storage,
-        }
+        })
     }
 
     /// Stores the engine for the next start. A failure is logged and only
@@ -447,7 +447,7 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
     ) -> SyncResult<Vec<SyncEvent>> {
         let new_tip_hash = {
             let storage = self.header_storage.read().await;
-            match storage.get_tip().await {
+            match storage.get_tip().await? {
                 Some(tip) => *tip.hash(),
                 None => return Ok(vec![]),
             }
@@ -606,7 +606,7 @@ impl<H: BlockHeaderStorage> MasternodesManager<H> {
         // Get info from storage
         let (tip_height, tip_block_hash) = {
             let storage = self.header_storage.read().await;
-            match storage.get_tip().await {
+            match storage.get_tip().await? {
                 Some(tip) => (tip.height(), *tip.hash()),
                 None => {
                     tracing::warn!("MasternodesManager: No headers available for QRInfo request");
@@ -706,14 +706,18 @@ impl<H: BlockHeaderStorage> std::fmt::Debug for MasternodesManager<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{StorageError, SyncError};
     use crate::network::MessageType;
     use crate::sml_engine::test_support::TestEngine;
-    use crate::storage::{DiskStorageManager, PersistentBlockHeaderStorage, StorageManager};
+    use crate::storage::{
+        DiskStorageManager, PersistentBlockHeaderStorage, PersistentStorage, StorageManager,
+    };
     use crate::sync::sync_manager::SyncManager;
     use crate::sync::{ManagerIdentifier, SyncManagerProgress};
-    use crate::test_utils::MockNetworkManager;
+    use crate::test_utils::{corrupt_header_tip, MockNetworkManager};
     use dashcore::block::Header;
     use dashcore::sml::masternode_list::MasternodeList;
+    use tempfile::TempDir;
 
     type TestMasternodesManager = MasternodesManager<PersistentBlockHeaderStorage>;
 
@@ -727,6 +731,7 @@ mod tests {
             None,
         )
         .await
+        .unwrap()
     }
 
     async fn create_test_manager() -> TestMasternodesManager {
@@ -765,7 +770,8 @@ mod tests {
             dashcore::Network::Regtest,
             None,
         )
-        .await;
+        .await
+        .unwrap();
         manager.set_state(SyncState::Synced);
         manager.sync_state.pipeline_mode = PipelineMode::Incremental;
         manager.progress.update_block_header_tip_height(tip);
@@ -1000,7 +1006,8 @@ mod tests {
             dashcore::Network::Testnet,
             None,
         )
-        .await;
+        .await
+        .unwrap();
 
         assert_eq!(
             manager.progress.current_height(),
@@ -1059,6 +1066,37 @@ mod tests {
             "the catch-up must send a `GetQRInfo`, got {:?}",
             sent
         );
+    }
+
+    /// A tip our header storage fails to read fails the QRInfo and tip diff requests.
+    #[tokio::test]
+    async fn a_tip_that_does_not_read_fails_the_requests_built_on_it() {
+        let tmp_dir = TempDir::new().unwrap();
+        let headers = Arc::new(RwLock::new(
+            PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap(),
+        ));
+        let mut engine =
+            MasternodeListEngine::new(dashcore::Network::Regtest, Arc::clone(&headers));
+        add_lists(&mut engine, &[(70, 1)]);
+        let mut manager = MasternodesManager::new(
+            Arc::clone(&headers),
+            Arc::new(RwLock::new(engine)),
+            dashcore::Network::Regtest,
+            None,
+        )
+        .await
+        .unwrap();
+        corrupt_header_tip(&mut *headers.write().await, tmp_dir.path()).await;
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        assert!(matches!(
+            manager.send_qrinfo_for_tip(&network).await,
+            Err(SyncError::Storage(StorageError::Corruption(_)))
+        ));
+        assert!(matches!(
+            manager.send_tip_mnlistdiff_update(Instant::now(), &network).await,
+            Err(SyncError::Storage(StorageError::Corruption(_)))
+        ));
     }
 
     #[tokio::test]

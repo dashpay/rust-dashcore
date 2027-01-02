@@ -265,7 +265,7 @@ async fn test_clear_storage_stops_running_client() {
 
     client_handle.client.clear_storage().await.unwrap();
     assert!(!client_handle.client.is_running());
-    assert!(client_handle.client.tip_header().await.is_none());
+    assert!(client_handle.client.tip_header().await.unwrap().is_none());
     assert_eq!(client_handle.client.progress().await, SyncProgress::default());
 
     client_handle.stop().await;
@@ -297,7 +297,7 @@ async fn test_restart_finishes_interrupted_clear() {
         DashSpvClient::new(ctx.client_config.clone(), network, Arc::clone(&ctx.wallet), vec![])
             .await
             .unwrap();
-    assert_eq!(client.tip_header().await.map(|tip| tip.height()), Some(0));
+    assert_eq!(client.tip_header().await.unwrap().map(|tip| tip.height()), Some(0));
 }
 
 /// Verify a storage file corrupted or lost while the client is stopped is wiped and synced again.

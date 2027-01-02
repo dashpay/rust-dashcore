@@ -12,17 +12,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::chain::{Checkpoint, CheckpointManager};
-use crate::error::{StorageError, SyncError, SyncResult};
+use crate::error::{StorageError, StorageResult, SyncError, SyncResult};
 use crate::network::{NetworkManager, RequestKey};
 use crate::storage::{BlockHeaderStorage, BlockHeaderTip, MetadataStorage};
 use crate::sync::block_headers::HeadersPipeline;
-use crate::sync::{
-    BlockHeadersProgress, SyncEvent, SyncManager, SyncState, BEST_CHAINLOCK_METADATA_STORAGE_KEY,
-};
+use crate::sync::{load_best_chainlock, BlockHeadersProgress, SyncEvent, SyncManager, SyncState};
 use crate::types::HashedBlockHeader;
 use crate::validation::{BlockHeaderValidator, Validator};
 use dashcore::block::Header;
-use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::network::message_blockdata::Inventory;
 use dashcore::pow::DGW_PAST_BLOCKS;
 use dashcore::{BlockHash, Network};
@@ -73,13 +70,14 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         metadata_storage: Arc<RwLock<M>>,
         checkpoint_manager: &'static CheckpointManager,
         network: Network,
-    ) -> SyncResult<Self> {
+    ) -> StorageResult<Self> {
+        // The client stores the genesis or checkpoint header first, so no tip means lost data.
         let tip = header_storage
             .read()
             .await
             .get_tip()
-            .await
-            .ok_or_else(|| SyncError::MissingDependency("No tip in storage".to_string()))?;
+            .await?
+            .ok_or_else(|| StorageError::Corruption("No tip in storage".to_string()))?;
 
         // Restore persisted target height, fall back to tip height. Peers rebuild the target, so
         // a failed read must not block startup.
@@ -117,7 +115,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
             .read()
             .await
             .get_tip()
-            .await
+            .await?
             .ok_or_else(|| SyncError::MissingDependency("storage not initialized".to_string()))
     }
 
@@ -391,12 +389,7 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
         let Some(tip) = storage.get_tip_height().await.filter(|&tip| tip > 0) else {
             return Ok(None);
         };
-        let chain_lock = self
-            .metadata_storage
-            .read()
-            .await
-            .load_metadata::<ChainLock>(BEST_CHAINLOCK_METADATA_STORAGE_KEY)
-            .await?;
+        let chain_lock = load_best_chainlock(&*self.metadata_storage.read().await).await?;
         let checkpoint = self.checkpoint_manager.last_checkpoint_before_height(tip);
         let final_height = chain_lock
             .map_or(0, |cl| cl.block_height)
@@ -563,8 +556,13 @@ impl<H: BlockHeaderStorage, M: MetadataStorage> BlockHeadersManager<H, M> {
                 }
 
                 // Check if we already have this block
-                if let Ok(Some(_)) =
-                    self.header_storage.read().await.get_header_height_by_hash(block_hash).await
+                if self
+                    .header_storage
+                    .read()
+                    .await
+                    .get_header_height_by_hash(block_hash)
+                    .await?
+                    .is_some()
                 {
                     continue;
                 }
@@ -585,13 +583,20 @@ mod tests {
     use crate::chain::Checkpoint;
     use crate::network::{MessageType, NetworkEvent};
     use crate::storage::{
-        DiskStorageManager, PersistentBlockHeaderStorage, PersistentMetadataStorage, StorageManager,
+        DiskStorageManager, PersistentBlockHeaderStorage, PersistentMetadataStorage,
+        PersistentStorage, StorageManager,
     };
     use crate::sync::block_headers::pipeline::ACTIVE_SEGMENT_WINDOW;
     use crate::sync::block_headers::segment_state::SegmentState;
-    use crate::sync::{ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress};
-    use crate::test_utils::{test_socket_address, FailingMetadataStorage, MockNetworkManager};
+    use crate::sync::{
+        ManagerIdentifier, ProgressPercentage, SyncManager, SyncManagerProgress,
+        BEST_CHAINLOCK_METADATA_STORAGE_KEY,
+    };
+    use crate::test_utils::{
+        corrupt_header_tip, test_socket_address, FailingMetadataStorage, MockNetworkManager,
+    };
     use crate::ClientConfig;
+    use dashcore::ephemerealdata::chain_lock::ChainLock;
     use dashcore::network::message::NetworkMessage;
     use std::fs;
     use std::iter;
@@ -752,13 +757,18 @@ mod tests {
         assert_eq!(manager.tip().await.unwrap().height(), 0);
     }
 
+    fn chain_lock(height: u32) -> Option<Vec<u8>> {
+        Some(serde_json::to_vec(&ChainLock::dummy(height)).unwrap())
+    }
+
     #[test_case(None, 5, Some(5); "no ChainLock")]
-    #[test_case(Some(6), 5, None; "below the ChainLock")]
-    #[test_case(Some(5), 5, Some(5); "at the ChainLock")]
-    #[test_case(Some(3), 5, Some(5); "above the ChainLock")]
+    #[test_case(chain_lock(6), 5, None; "below the ChainLock")]
+    #[test_case(chain_lock(5), 5, Some(5); "at the ChainLock")]
+    #[test_case(chain_lock(3), 5, Some(5); "above the ChainLock")]
+    #[test_case(Some(b"not json".to_vec()), 5, Some(5); "an undecodable ChainLock")]
     #[tokio::test]
     async fn a_branch_off_below_the_best_chain_lock_is_no_fork(
-        chain_locked: Option<u32>,
+        chain_lock: Option<Vec<u8>>,
         branch_off: u32,
         expected: Option<u32>,
     ) {
@@ -768,8 +778,7 @@ mod tests {
             .store_headers(&stored.iter().map(HashedBlockHeader::from).collect::<Vec<_>>())
             .await
             .unwrap();
-        if let Some(height) = chain_locked {
-            let bytes = serde_json::to_vec(&ChainLock::dummy(height)).unwrap();
+        if let Some(bytes) = chain_lock {
             storage.store_metadata(BEST_CHAINLOCK_METADATA_STORAGE_KEY, &bytes).await.unwrap();
         }
         let manager = BlockHeadersManager::new(
@@ -1170,6 +1179,65 @@ mod tests {
             let stored = headers.read().await.get_header(height).await.unwrap();
             assert_eq!(stored.map(|header| *header.hash()), Some(*chain[height as usize].hash()));
         }
+    }
+
+    /// A tip our header storage fails to read is reported.
+    #[tokio::test]
+    async fn test_corrupted_header_tip_is_reported() {
+        let tmp_dir = TempDir::new().unwrap();
+        let headers = Arc::new(RwLock::new(
+            PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap(),
+        ));
+        let genesis: Vec<_> =
+            Header::dummy_batch(0..1).iter().map(HashedBlockHeader::from).collect();
+        headers.write().await.store_headers(&genesis).await.unwrap();
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let manager = BlockHeadersManager::new(
+            Arc::clone(&headers),
+            storage.metadata(),
+            create_test_checkpoint_manager(),
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        corrupt_header_tip(&mut *headers.write().await, tmp_dir.path()).await;
+
+        assert!(matches!(
+            manager.tip().await,
+            Err(SyncError::Storage(StorageError::Corruption(_)))
+        ));
+    }
+
+    /// A storage corruption met while looking up an announced block is reported.
+    #[tokio::test]
+    async fn test_corrupted_header_storage_is_reported_on_inventory() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut header_storage = PersistentBlockHeaderStorage::open(tmp_dir.path()).await.unwrap();
+        let headers: Vec<_> =
+            Header::dummy_batch(0..20_001).iter().map(HashedBlockHeader::from).collect();
+        header_storage.store_headers(&headers).await.unwrap();
+        // The first segment is no longer cached, so the lookup reads its file.
+        fs::File::options()
+            .write(true)
+            .open(tmp_dir.path().join("block_headers/segment_000000.dat"))
+            .unwrap()
+            .set_len(1)
+            .unwrap();
+        let storage = DiskStorageManager::with_temp_dir().await.unwrap();
+        let mut manager = BlockHeadersManager::new(
+            Arc::new(RwLock::new(header_storage)),
+            storage.metadata(),
+            create_test_checkpoint_manager(),
+            Network::Regtest,
+        )
+        .await
+        .unwrap();
+        let network: Arc<dyn NetworkManager> = Arc::new(MockNetworkManager::new());
+
+        let result =
+            manager.handle_inventory(&[Inventory::Block(*headers[5].hash())], &network).await;
+
+        assert!(matches!(result, Err(SyncError::Storage(StorageError::Corruption(_)))));
     }
 
     #[tokio::test]
