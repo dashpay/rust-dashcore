@@ -237,6 +237,8 @@ pub enum MNSkipListMode {
     SkipExcept = 2,
     /// Mode 3: Every node was skipped – the skip list is empty (no DKG sessions attempted).
     SkipAll = 3,
+    /// Skipped steps across all slots, encoded as an absolute step then positive deltas.
+    ShortQuarters = 4,
 }
 
 impl From<u32> for MNSkipListMode {
@@ -246,6 +248,7 @@ impl From<u32> for MNSkipListMode {
             1 => MNSkipListMode::SkipFirst,
             2 => MNSkipListMode::SkipExcept,
             3 => MNSkipListMode::SkipAll,
+            4 => MNSkipListMode::ShortQuarters,
             _ => MNSkipListMode::NoSkipping,
         }
     }
@@ -257,6 +260,7 @@ impl From<MNSkipListMode> for u32 {
             MNSkipListMode::SkipFirst => 1,
             MNSkipListMode::SkipExcept => 2,
             MNSkipListMode::SkipAll => 3,
+            MNSkipListMode::ShortQuarters => 4,
         }
     }
 }
@@ -276,6 +280,7 @@ impl Display for MNSkipListMode {
             MNSkipListMode::SkipFirst => "Skip First Entry (relative skips)",
             MNSkipListMode::SkipExcept => "Not Skipped Entries (explicit list)",
             MNSkipListMode::SkipAll => "All Nodes Skipped (empty list, no DKG)",
+            MNSkipListMode::ShortQuarters => "Short Quarters (skipped steps)",
         };
         write!(f, "{}", description)
     }
@@ -283,7 +288,7 @@ impl Display for MNSkipListMode {
 
 impl Encodable for MNSkipListMode {
     fn consensus_encode<W: io::Write + ?Sized>(&self, w: &mut W) -> Result<usize, io::Error> {
-        (*self as u32).consensus_encode(w)
+        self.index().consensus_encode(w)
     }
 }
 
@@ -295,6 +300,7 @@ impl Decodable for MNSkipListMode {
             1 => Ok(MNSkipListMode::SkipFirst),
             2 => Ok(MNSkipListMode::SkipExcept),
             3 => Ok(MNSkipListMode::SkipAll),
+            4 => Ok(MNSkipListMode::ShortQuarters),
             _ => Err(encode::Error::ParseFailed("Invalid MnSkipListMode")),
         }
     }
@@ -323,6 +329,13 @@ mod tests {
         let decoded: QuorumSnapshot = deserialize(&bytes).expect("deserialize QuorumSnapshot");
 
         assert_eq!(snapshot, decoded);
+
+        let short: MNSkipListMode = deserialize(&4_u32.to_le_bytes()).unwrap();
+        assert_eq!(short, MNSkipListMode::ShortQuarters);
+        assert_eq!(short.index(), 4);
+        assert_eq!(MNSkipListMode::from(4), short);
+        assert_eq!(serialize(&short), 4_u32.to_le_bytes());
+        assert!(deserialize::<MNSkipListMode>(&5_u32.to_le_bytes()).is_err());
     }
 
     #[test]

@@ -92,6 +92,28 @@ impl Network {
         }
     }
 
+    /// Returns the cycle base hash that keeps the legacy rotation walk at this height.
+    pub fn legacy_rotation_cycle_hash(self, height: u32) -> Option<&'static str> {
+        if self != Self::Testnet {
+            return None;
+        }
+        match height {
+            838_368 => Some("000000c2b743330194753dd04612d315c6d6fa82bb2dd8133390d322665652a8"),
+            901_152 => Some("0000019b49d8472cf7a61eebcde5b3ae76899fda0eb6977b4c4b89e83a61c5d6"),
+            901_440 => Some("0000002ebb49b371fc4048530d4a86120ad7df05494f4f6796486794e074cbb0"),
+            901_728 => Some("0000006bf3f118e89b51caabdf52ffbf25307fa3de29dbaaf4fd8885767b4a9b"),
+            902_016 => Some("000000c62c4ec85e413a688ab555063cdb20f286b93f2ea30baa57a3ead62c32"),
+            902_304 => Some("00000032576582b5908013c96bbccbeecb29266aaa65db56ef2a7a3f52d2e7f1"),
+            902_592 => Some("0000008725d64d01965d95ae510dfcc74f00cfec09ac152e0b2e0eb2899b4e41"),
+            902_880 => Some("00000130a955271036c1661e1892549d22b0089c03619446066cda443dd44dc8"),
+            903_168 => Some("00000273417c2fdb13dcf3c35fcab3ace02605c67bd7b6c37df4f75038c357fc"),
+            1_366_560 => Some("0000007dba91b5abb6003250d435f1e84e28999fa46486f67fb47e5a91eebca3"),
+            1_366_848 => Some("000000bbf499d2303e41488c13296197a01647d7e1712e64390c8bbbf7e70906"),
+            1_367_136 => Some("0000017466c3129af87638058f3abc27096061a8b06d0894095ad7b640f46c79"),
+            _ => None,
+        }
+    }
+
     /// The default P2P port for this network.
     ///
     /// Devnets can vary and should usually take theirs from configuration.
@@ -194,6 +216,32 @@ mod tests {
         assert_eq!(Network::Testnet.to_string(), "testnet");
         assert_eq!(Network::Devnet.to_string(), "devnet");
         assert_eq!(Network::Regtest.to_string(), "regtest");
+    }
+
+    #[test]
+    fn legacy_rotation_is_limited_to_twelve_testnet_cycles() {
+        for (height, hash) in [
+            (838_368, "000000c2b743330194753dd04612d315c6d6fa82bb2dd8133390d322665652a8"),
+            (901_152, "0000019b49d8472cf7a61eebcde5b3ae76899fda0eb6977b4c4b89e83a61c5d6"),
+            (901_440, "0000002ebb49b371fc4048530d4a86120ad7df05494f4f6796486794e074cbb0"),
+            (901_728, "0000006bf3f118e89b51caabdf52ffbf25307fa3de29dbaaf4fd8885767b4a9b"),
+            (902_016, "000000c62c4ec85e413a688ab555063cdb20f286b93f2ea30baa57a3ead62c32"),
+            (902_304, "00000032576582b5908013c96bbccbeecb29266aaa65db56ef2a7a3f52d2e7f1"),
+            (902_592, "0000008725d64d01965d95ae510dfcc74f00cfec09ac152e0b2e0eb2899b4e41"),
+            (902_880, "00000130a955271036c1661e1892549d22b0089c03619446066cda443dd44dc8"),
+            (903_168, "00000273417c2fdb13dcf3c35fcab3ace02605c67bd7b6c37df4f75038c357fc"),
+            (1_366_560, "0000007dba91b5abb6003250d435f1e84e28999fa46486f67fb47e5a91eebca3"),
+            (1_366_848, "000000bbf499d2303e41488c13296197a01647d7e1712e64390c8bbbf7e70906"),
+            (1_367_136, "0000017466c3129af87638058f3abc27096061a8b06d0894095ad7b640f46c79"),
+        ] {
+            assert_eq!(Network::Testnet.legacy_rotation_cycle_hash(height), Some(hash));
+            for network in [Network::Mainnet, Network::Devnet, Network::Regtest] {
+                assert_eq!(network.legacy_rotation_cycle_hash(height), None);
+            }
+        }
+        for height in [838_656, 900_864, 903_456, 1_366_272, 1_367_424] {
+            assert!(Network::Testnet.legacy_rotation_cycle_hash(height).is_none());
+        }
     }
 
     #[test_case(Network::Mainnet, 0xBD6B0CBF, 9999, 1_987_776)]
